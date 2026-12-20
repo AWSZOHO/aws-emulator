@@ -22,6 +22,11 @@
 //! the rows too (an empty routing list, a list naming a connector, with and without a call
 //! distribution type), because the sentence is the id's and not the body's.
 //!
+//! The REMOVED-id branch of the update's sentence has a table of its own at the end of this
+//! suite: a set of ids this emulator minted for groups that differ in what they routed to, how
+//! their calls were distributed and how they were named, each removed by a delete, so the one
+//! sentence the update states for every removed id is pinned over a set of them.
+//!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared engine,
 //! the service, and the router dispatching signed restJson1 requests to it, so routing,
 //! deserialization, the modelled constraints, the handler and the response envelope are all
@@ -429,5 +434,204 @@ async fn the_group_update_words_each_miss_with_its_own_template() {
             "case {case:?}: expected {expected_rest:?} after the fixed text {prefix:?}, got \
              {rest:?}"
         );
+    }
+}
+
+/// The groups a removed id can have been: `(case, the create body, whether its routing has to
+/// be emptied before the delete)`. `{connector-<n>}` stands for the id of the `n`th Voice
+/// Connector seeded below, since a group may only route to connectors that exist.
+///
+/// The rows differ along everything the removed-id rule generalises over — how many connectors
+/// the group routed to (none, one, the per-group maximum of three:
+/// `smithy_query(query="shape", shape="VoiceConnectorItem")` documents "Limit: 3
+/// VoiceConnectorItems per Voice Connector group"), whether its items stated a priority, which
+/// `CallDistributionType` it carried (both values of `smithy_query(query="shape",
+/// shape="CallDistributionType")`, and none at all) and the form of its name (a dashed word, a
+/// name with a space, one with a dot and an underscore, and the shortest
+/// `VoiceConnectorGroupName` the modelled `length 1..256` admits) — because the sentence is the
+/// removed ID's and nothing else's.
+const REMOVED_GROUPS: [(&str, &str, bool); 4] = [
+    (
+        "a group that routed to nothing",
+        r#"{ "Name": "removed-group-empty", "VoiceConnectorItems": [] }"#,
+        false,
+    ),
+    (
+        "a group that routed to one connector, priority weighted",
+        r#"{
+            "Name": "removed group one member",
+            "CallDistributionType": "PriorityWeightedDistribution",
+            "VoiceConnectorItems": [{ "VoiceConnectorId": "{connector-0}", "Priority": 2 }]
+        }"#,
+        true,
+    ),
+    (
+        "a group that routed to the per-group maximum of connectors",
+        r#"{
+            "Name": "removed.group_three_members",
+            "VoiceConnectorItems": [
+                { "VoiceConnectorId": "{connector-0}", "Priority": 1 },
+                { "VoiceConnectorId": "{connector-1}", "Priority": 2 },
+                { "VoiceConnectorId": "{connector-2}", "Priority": 3 }
+            ]
+        }"#,
+        true,
+    ),
+    (
+        "a load-balanced group whose items stated no priority",
+        r#"{
+            "Name": "r",
+            "CallDistributionType": "LoadBalancedDistribution",
+            "VoiceConnectorItems": [{ "VoiceConnectorId": "{connector-1}" }]
+        }"#,
+        true,
+    ),
+];
+
+/// RULE: the UPDATE states ONE sentence for every id this account HELD a group under until a
+/// delete removed it — the fixed text `Could not find VoiceConnectorGroup for Id '`, the id the
+/// request's URI label carried, and a closing quote — whatever the group had been and whatever
+/// the refused update's body carries, and never the sentence the READ or the DELETE states for
+/// that same id.
+///
+/// Every id here is one the EMULATOR minted and a delete then removed, so the removed-id branch
+/// is pinned over a SET of ids rather than the single one the other suites drive, and no row is
+/// the shape of a recorded request.
+#[tokio::test]
+async fn the_group_update_states_one_sentence_for_every_removed_group_id() {
+    let router = emulator();
+    let bodies = update_bodies();
+    // The connectors the groups below route to: as many as the per-group maximum, so a row can
+    // name three distinct ones.
+    let connectors = crate::voice_connector_group_deletion::seed_connectors(&router, 3).await;
+
+    for (index, (group_case, create_body, empty_first)) in REMOVED_GROUPS.iter().enumerate() {
+        let mut create_json = (*create_body).to_string();
+        for (seeded, connector) in connectors.iter().enumerate() {
+            create_json = create_json.replace(&format!("{{connector-{seeded}}}"), connector);
+        }
+        let body: Value = serde_json::from_str(&create_json)
+            .unwrap_or_else(|e| panic!("case {group_case:?}: expected a JSON create body ({e})"));
+        let created = call(&router, "POST", "/voice-connector-groups", Some(body)).await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {group_case:?}: expected the create to answer HTTP 201, got {} with body {:?}",
+            created.status,
+            String::from_utf8_lossy(&created.body)
+        );
+        let id = created.json(group_case)["VoiceConnectorGroup"]["VoiceConnectorGroupId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {group_case:?}: expected a minted VoiceConnectorGroupId, got {}",
+                    created.json(group_case)
+                )
+            })
+            .to_string();
+        let path = format!("/voice-connector-groups/{id}");
+
+        // A group that still routes to connectors cannot be deleted, so its routing is emptied
+        // first — the same operation whose refusal is checked below, on its success path.
+        if *empty_first {
+            let emptied = call(
+                &router,
+                "PUT",
+                &path,
+                Some(json!({ "Name": "removed-group-emptied", "VoiceConnectorItems": [] })),
+            )
+            .await;
+            assert_eq!(
+                emptied.status,
+                202,
+                "case {group_case:?}: expected the emptying update to answer HTTP 202, got {} \
+                 with body {:?}",
+                emptied.status,
+                String::from_utf8_lossy(&emptied.body)
+            );
+        }
+        let deleted = call(&router, "DELETE", &path, None).await;
+        assert_eq!(
+            deleted.status,
+            204,
+            "case {group_case:?}: expected the delete to answer HTTP 204, got {} with body {:?}",
+            deleted.status,
+            String::from_utf8_lossy(&deleted.body)
+        );
+
+        // The id now names nothing, so the update states the removed-id sentence for it. The
+        // body varies per row; the sentence does not.
+        let update_body = bodies[index % bodies.len()].clone();
+        let case = format!("the update of {group_case} after its delete");
+        let refused = call(&router, "PUT", &path, Some(update_body.clone())).await;
+        assert_eq!(
+            refused.status,
+            404,
+            "case {case:?}: expected HTTP 404, got {} with body {:?}",
+            refused.status,
+            String::from_utf8_lossy(&refused.body)
+        );
+        let class = refused.error_code(&case);
+        assert_eq!(
+            class, NOT_FOUND_CLASS,
+            "case {case:?}: expected the {NOT_FOUND_CLASS} class, got {class:?}"
+        );
+        let code = refused.json(&case)["Code"].clone();
+        assert_eq!(
+            code,
+            json!(NOT_FOUND_CODE),
+            "case {case:?}: expected the {NOT_FOUND_CODE} code, got {code}"
+        );
+        let message = message_of(&refused, &case);
+        let expected = expected_update_message(&id, true);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        let Some(rest) = message.strip_prefix(UPDATE_DELETED_PREFIX) else {
+            panic!(
+                "case {case:?}: expected a sentence starting {UPDATE_DELETED_PREFIX:?}, got \
+                 {message:?}"
+            );
+        };
+        assert_eq!(
+            rest,
+            format!("{id}'"),
+            "case {case:?}: expected the requested id quoted after the fixed text, got {rest:?}"
+        );
+
+        // Refusing wrote nothing, so the same call states the same sentence again.
+        let again = call(&router, "PUT", &path, Some(update_body)).await;
+        let repeated = message_of(&again, &case);
+        assert_eq!(
+            repeated, message,
+            "case {case:?}: expected a second update to state {message:?}, got {repeated:?}"
+        );
+
+        // And the two sibling operations over the same path word the same removed id their own
+        // way, so the three helpers are not one.
+        let read = call(&router, "GET", &path, None).await;
+        let read_message = message_of(&read, &case);
+        assert_eq!(
+            read_message,
+            expected_read_message(&id, true),
+            "case {case:?}: expected the read to state {:?}, got {read_message:?}",
+            expected_read_message(&id, true)
+        );
+        let delete = call(&router, "DELETE", &path, None).await;
+        let delete_message = message_of(&delete, &case);
+        assert_eq!(
+            delete_message,
+            expected_delete_message(&id),
+            "case {case:?}: expected the delete to state {:?}, got {delete_message:?}",
+            expected_delete_message(&id)
+        );
+        for (sibling, stated) in [("the read", &read_message), ("the delete", &delete_message)] {
+            assert_ne!(
+                stated, &message,
+                "case {case:?}: expected {sibling} to state a sentence of its own, got the \
+                 update's {message:?}"
+            );
+        }
     }
 }
