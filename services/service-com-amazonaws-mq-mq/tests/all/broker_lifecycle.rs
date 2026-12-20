@@ -619,9 +619,10 @@ async fn list_brokers_pages_every_broker_exactly_once() {
     }
     all_ids.sort();
 
-    // The published range for MaxResults is 1..100 (`@range` on the member), so
-    // the rows are the minimum, values inside, the stored count, and the maximum.
-    for page_size in [1usize, 2, 3, TOTAL, 100] {
+    // The window the member documents is 5..100 ("This value must be an integer from 5
+    // to 100"), so the rows are its floor, sizes inside it, the stored count and its
+    // ceiling.
+    for page_size in [5usize, 6, TOTAL, 100] {
         let mut seen = Vec::new();
         let mut token: Option<String> = None;
         let mut pages = 0usize;
@@ -720,7 +721,8 @@ async fn list_brokers_refuses_values_outside_the_published_bounds() {
     let mq = Mq::new("us-east-1");
     mq.create_broker(create_body("only-broker")).await;
 
-    // One past each published bound of `@range(min: 1, max: 100)`.
+    // One past each bound of the window the member documents ("an integer from 5 to
+    // 100"), on the side the modelled `@range` also excludes.
     for query in ["maxResults=0", "maxResults=101"] {
         let (status, body) = mq.list_brokers(query).await;
         assert_eq!(

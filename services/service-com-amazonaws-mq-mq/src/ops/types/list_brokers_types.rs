@@ -11,9 +11,9 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mq-mq.json");
 
-// `maxResults` carries the modelled `@range(min: 1, max: 100)`, and this
+// `maxResults` is bounded by the paging window the member documents, and this
 // OPERATION refuses a value outside it rather than letting the framework's
-// boundary validator do it: Amazon MQ names the member at fault in
+// boundary validator refuse the modelled `@range(min: 1, max: 100)`: Amazon MQ names the member at fault in
 // `BadRequestException$errorAttribute`, and a pre-handler refusal is worded
 // through `Refused { code, message }`, which cannot carry a modelled member.
 // See `ops::types::create_broker_types` for the same reasoning on the enums.

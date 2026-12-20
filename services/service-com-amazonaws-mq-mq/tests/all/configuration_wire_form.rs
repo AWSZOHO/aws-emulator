@@ -727,9 +727,10 @@ async fn every_revision_reads_back_through_the_revision_operations() {
         ));
     }
 
-    // Paged at each published bound of `maxResults` and at a size between them: the
-    // pages concatenate to the whole chain, in order, with no revision repeated.
-    for size in [MIN_MAX_RESULTS, 2, MAX_MAX_RESULTS] {
+    // Paged at each bound of the paging window the member documents and at a size
+    // between them: the pages concatenate to the whole chain, in order, with no
+    // revision repeated.
+    for size in [MIN_MAX_RESULTS, MIN_MAX_RESULTS + 1, MAX_MAX_RESULTS] {
         let case = format!("maxResults={size}");
         let mut seen: Vec<i64> = Vec::new();
         let mut token = String::new();

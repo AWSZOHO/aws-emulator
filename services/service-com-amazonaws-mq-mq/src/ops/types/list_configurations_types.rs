@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mq-mq.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mq#ListConfigurationsRequest")]
+// `maxResults` is bounded by the paging window the member documents, and this
+// OPERATION refuses a value outside it rather than letting the framework's
+// boundary validator refuse the modelled `@range`: Amazon MQ names the member at
+// fault in `BadRequestException$errorAttribute`, and a pre-handler refusal is
+// worded through `Refused { code, message }`, which cannot carry a modelled
+// member. Same reasoning as `ops::types::list_brokers_types`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mq#ListConfigurationsRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListConfigurationsInput {
     pub max_results: Option<i32>,

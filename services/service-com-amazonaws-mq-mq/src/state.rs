@@ -1120,17 +1120,54 @@ pub fn validate_enum(attribute: &str, value: &str, allowed: &[&str]) -> Result<(
     ))
 }
 
-/// Refuse an integer outside the `@range` its member declares. As with
-/// [`validate_enum`], the handler owns this refusal so that it can name the
-/// member in `BadRequestException$errorAttribute`.
-pub fn validate_range(attribute: &str, value: i32, min: i32, max: i32) -> Result<(), Invalid> {
-    if (min..=max).contains(&value) {
+/// The input member a `maxResults` refusal names, for
+/// `BadRequestException$errorAttribute` ("The attribute which caused the
+/// error"). Every paginated operation of this service binds the same query
+/// parameter, so the refusal names it the same way.
+pub const MAX_RESULTS_ATTRIBUTE: &str = "maxResults";
+
+/// Refuse a `maxResults` outside Amazon MQ's paging window
+/// ([`MIN_MAX_RESULTS`]..=[`MAX_MAX_RESULTS`]), with the sentence this service
+/// states that refusal in. As with [`validate_enum`], the handler owns this
+/// refusal so that it can name the member in
+/// `BadRequestException$errorAttribute`.
+///
+/// The sentence is fixed text with the rejected value from the request between
+/// the first brackets; the bounds are the service's own constants, so a client
+/// that reads them off the refusal and retries learns the real window.
+pub fn validate_max_results(value: i32) -> Result<(), Invalid> {
+    refuse_max_results_outside_window(value, |value| {
+        format!(
+            "Max results value [{value}] must be between [{MIN_MAX_RESULTS}] and \
+             [{MAX_MAX_RESULTS}]."
+        )
+    })
+}
+
+/// Refuse a `maxResults` outside the same window on the BROKER listing, whose
+/// refusal Amazon MQ words naming what that listing counts. Same window, same
+/// member, same error — only the sentence differs, so the two live together.
+pub fn validate_broker_max_results(value: i32) -> Result<(), Invalid> {
+    refuse_max_results_outside_window(value, |value| {
+        format!(
+            "Invalid max results value [{value}]. Number of broker instances should be \
+             between [{MIN_MAX_RESULTS}] and [{MAX_MAX_RESULTS}]."
+        )
+    })
+}
+
+/// The one bounds check behind both wordings: a value inside the window passes,
+/// anything else is refused naming [`MAX_RESULTS_ATTRIBUTE`]. `message` is taken
+/// as a function pointer rather than a generic, so the check is compiled once
+/// however many sentences this service words it in.
+fn refuse_max_results_outside_window(
+    value: i32,
+    message: fn(i32) -> String,
+) -> Result<(), Invalid> {
+    if (MIN_MAX_RESULTS..=MAX_MAX_RESULTS).contains(&value) {
         return Ok(());
     }
-    Err(Invalid::new(
-        attribute,
-        format!("{attribute} must be between {min} and {max}, got {value}"),
-    ))
+    Err(Invalid::new(MAX_RESULTS_ATTRIBUTE, message(value)))
 }
 
 /// Refuse a `CreateBroker` that names no broker user, and one that names more
@@ -1507,18 +1544,25 @@ pub fn selected_by(value: Option<&str>, filter: Option<&str>) -> bool {
 /// The page size a listing of this service uses when the request omits
 /// `MaxResults`, from the member's own documentation: "The maximum number of
 /// brokers that Amazon MQ can return per page (20 by default)", worded the same
-/// way for every paginated operation of this service. The modelled `@range`
-/// (1..100) bounds an explicit `MaxResults`; it is not the default.
+/// way for every paginated operation of this service. The paging window
+/// ([`MIN_MAX_RESULTS`]..=[`MAX_MAX_RESULTS`]) bounds an explicit `MaxResults`;
+/// it is not the default.
 pub const DEFAULT_MAX_RESULTS: usize = 20;
 
-/// `MaxResults`' modelled `@range`, from
-/// `smithy_query(query="operation", operation="ListBrokers")`:
-/// `MaxResults { range: { min: 1, max: 100 } }` — the same `MaxResults` shape
-/// every paginated operation of this service binds. The handler enforces it (see
-/// [`validate_range`]) so that the refusal names the member.
-pub const MIN_MAX_RESULTS: i32 = 1;
+/// The floor of the paging window Amazon MQ serves, from the `MaxResults`
+/// member's own documentation — "This value must be an integer from 5 to 100",
+/// the sentence every paginated operation of this service carries
+/// (`smithy_query(query="shape", shape="ListBrokersRequest")`) — and from the
+/// output member that reports the page size back, which targets
+/// `__integerMin5Max100` (`@range(min: 5, max: 100)`). It is TIGHTER than the
+/// input member's own `@range(min: 1, max: 100)`: the modelled range is what the
+/// wire type admits, the documented window is what the service serves, so a page
+/// size between the two is refused rather than served. The handler enforces it
+/// (see [`validate_max_results`]) so that the refusal names the member.
+pub const MIN_MAX_RESULTS: i32 = 5;
 
-/// The upper end of `MaxResults`' modelled `@range` — see [`MIN_MAX_RESULTS`].
+/// The ceiling of the paging window — see [`MIN_MAX_RESULTS`]; here the
+/// documented window and the member's modelled `@range` agree.
 pub const MAX_MAX_RESULTS: i32 = 100;
 
 /// Tags a page token as this listing's own, so a token from somewhere else
@@ -1576,11 +1620,11 @@ pub fn invalid_page_token_message(token: &str) -> String {
 /// A token past the end yields an empty page rather than an error, and the last
 /// page carries no `NextToken`, so a paginating client terminates.
 ///
-/// `max_results` is already inside the member's modelled `range` (1..100) by the
-/// time a handler calls this — the handler refuses 0, anything negative and
-/// anything past 100 itself (`validate_range`), so the `filter`/`unwrap_or`
-/// below is a total-function fallback, not a silent clamp of a value a caller
-/// could actually send.
+/// `max_results` is already inside the service's paging window
+/// ([`MIN_MAX_RESULTS`]..=[`MAX_MAX_RESULTS`]) by the time a handler calls this —
+/// the handler refuses anything outside it itself ([`validate_max_results`]), so
+/// the `filter`/`unwrap_or` below is a total-function fallback, not a silent
+/// clamp of a value a caller could actually send.
 pub fn page_of(total: usize, max_results: Option<i32>, offset: usize) -> Page {
     let size = max_results
         .and_then(|m| usize::try_from(m).ok())

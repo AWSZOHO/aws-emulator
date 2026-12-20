@@ -150,17 +150,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `maxResults` carries the modelled `@range(min: 1, max: 100)`, which
+        // `maxResults` is bounded by the paging window the member documents, which
         // this handler enforces rather than the boundary validator, so the
-        // refusal names the member the way Amazon MQ does.
+        // refusal names the member the way Amazon MQ does. The broker listing
+        // words that one refusal naming what it counts
+        // (`state::validate_broker_max_results`).
         if let Some(max_results) = input.max_results {
-            state::validate_range(
-                "maxResults",
-                max_results,
-                state::MIN_MAX_RESULTS,
-                state::MAX_MAX_RESULTS,
-            )
-            .map_err(|invalid| {
+            state::validate_broker_max_results(max_results).map_err(|invalid| {
                 ListBrokersErrorModeled::BadRequestException(BadRequestException {
                     error_attribute: invalid.attribute,
                     message: Some(invalid.message),

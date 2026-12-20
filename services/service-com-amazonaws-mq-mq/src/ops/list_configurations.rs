@@ -154,17 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `maxResults` carries the modelled `@range(min: 1, max: 100)`, which this
-        // handler enforces so the refusal names the member, exactly as every
+        // `maxResults` is bounded by the paging window the member documents, which
+        // this handler enforces so the refusal names the member, exactly as every
         // other listing of this service does.
         if let Some(max_results) = input.max_results {
-            state::validate_range(
-                "maxResults",
-                max_results,
-                state::MIN_MAX_RESULTS,
-                state::MAX_MAX_RESULTS,
-            )
-            .map_err(bad_request)?;
+            state::validate_max_results(max_results).map_err(bad_request)?;
         }
 
         // Only a token this service issued names an offset; anything else is a

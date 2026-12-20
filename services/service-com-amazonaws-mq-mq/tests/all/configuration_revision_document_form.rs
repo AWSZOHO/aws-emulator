@@ -243,11 +243,12 @@ const LISTING_CASES: &[(usize, Option<i32>)] = &[
     (1, Some(MIN_MAX_RESULTS)),
     (1, Some(MAX_MAX_RESULTS)),
     (2, Some(MIN_MAX_RESULTS)),
-    (2, Some(2)),
     (5, Some(MIN_MAX_RESULTS)),
-    (5, Some(2)),
     (5, Some(MAX_MAX_RESULTS)),
     (5, None),
+    // More revisions than the smallest page size the service serves, so the walk
+    // really crosses a page boundary.
+    (7, Some(MIN_MAX_RESULTS)),
 ];
 
 /// RULE 2: every page of the revision listing that carries a revision reports a

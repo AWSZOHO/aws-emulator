@@ -185,9 +185,9 @@ async fn a_configuration_created_without_a_strategy_carries_the_documented_defau
 async fn the_configuration_listing_pages_a_stable_order() {
     let mq = Mq::new("us-east-1");
 
-    // More configurations than the smallest published page size, so every row below
-    // really pages.
-    let total = 5usize;
+    // More configurations than the smallest page size the service serves, so every row
+    // below really pages.
+    let total = usize::try_from(MIN_MAX_RESULTS).unwrap_or_default() + 2;
     let mut created = Vec::new();
     for index in 0..total {
         let (status, _code, answer) = mq
@@ -197,8 +197,8 @@ async fn the_configuration_listing_pages_a_stable_order() {
         created.push(string_at(&answer, "/id"));
     }
 
-    // Each published bound of `maxResults`, and a size between them.
-    for size in [MIN_MAX_RESULTS, 2, MAX_MAX_RESULTS] {
+    // Each bound of the paging window the member documents, and a size between them.
+    for size in [MIN_MAX_RESULTS, MIN_MAX_RESULTS + 1, MAX_MAX_RESULTS] {
         let case = format!("maxResults={size}");
         let mut seen: Vec<String> = Vec::new();
         let mut token = String::new();

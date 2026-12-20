@@ -216,9 +216,10 @@ async fn pagination_walks_every_entry_exactly_once() {
     let mq = Mq::new("eu-west-1");
     let catalog = whole_catalog("unfiltered", &mq).await;
 
-    // The published bounds of `maxResults` (1 and 100) and a size between them, so the
-    // walk is tested where a page is one entry, several entries and the whole catalog.
-    for size in [MIN_MAX_RESULTS, 2, MAX_MAX_RESULTS] {
+    // Each bound of the paging window the member documents (5 and 100) and a size
+    // between them, so the walk is tested where a page is the smallest the service
+    // serves, several entries and the whole catalog.
+    for size in [MIN_MAX_RESULTS, MIN_MAX_RESULTS + 1, MAX_MAX_RESULTS] {
         let case = &format!("maxResults={size}");
         let mut seen: Vec<Value> = Vec::new();
         let mut token: Option<String> = None;
