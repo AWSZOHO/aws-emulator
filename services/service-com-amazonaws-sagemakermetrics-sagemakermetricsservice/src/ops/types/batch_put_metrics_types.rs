@@ -13,11 +13,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemakermetrics-sagema
 
 // `skip_validation` names both members: `ExperimentEntityName`'s `@length 1..120` and
 // `@pattern`, and `RawMetricDataList`'s `@length 1..10`. Neither is judged at the request
-// boundary — a call that names no trial component and one that carries no data point are
-// this service's own envelope refusals (`crate::service::envelope`), the name's own modelled
-// grammar is judged by the handler, which refuses the whole call for a value outside it
-// (`crate::ops::batch_put_metrics`), and everything else about a batch is reported per data
-// point inside a 200 response.
+// boundary, and NEITHER member's modelled grammar refuses a call of this operation at any
+// layer. What a call IS refused for is stating no value for one of them — no trial component
+// to associate the metrics with, or no data point to ingest — which is this service's own
+// envelope refusal (`crate::service::envelope`, which words both). The trial component a
+// batch names is otherwise an OPAQUE KEY: the handler re-asks that same reading of whether a
+// name is stated and ingests every other name exactly as sent, whatever the member's grammar
+// says about the value (`crate::ops::batch_put_metrics`, the layer that owns the trial
+// component and states that rule). Everything else about a batch is reported per data point
+// inside a 200 response.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.sagemakermetrics#BatchPutMetricsRequest",
     skip_validation = ["TrialComponentName", "MetricData"]
