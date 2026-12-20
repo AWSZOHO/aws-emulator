@@ -408,20 +408,52 @@ pub const LIMIT_TRANSIT_GATEWAY_CONNECT_PEER_ASSOCIATIONS_PER_GLOBAL_NETWORK: &s
 /// See [`LIMIT_GLOBAL_NETWORKS_PER_ACCOUNT`]; the quota [`MAX_TAGS_PER_RESOURCE`] bounds.
 pub const LIMIT_TAGS_PER_RESOURCE: &str = "tags-per-resource";
 
-/// The message every `ResourceNotFoundException` this service raises carries.
+/// The message a `ResourceNotFoundException` of this service carries for a resource kind
+/// AWS words no prose of its own for.
 ///
 /// The model declares the member required but states no text. Two independent recordings
 /// of different resources through different operations — `UpdateGlobalNetwork` on a
 /// deleted global-network id and `TagResource` on the ARN of a deleted site — both answer
-/// the identical string, so the message is a fixed, resource-INDEPENDENT constant: the
-/// identifying detail travels in the shape's required `ResourceId` and `ResourceType`,
-/// never in the prose. Every not-found refusal of this service is built by
-/// [`resource_not_found`], so no handler can reintroduce per-request text.
+/// the identical string, so for those kinds the message is a fixed, resource-INDEPENDENT
+/// constant: the identifying detail travels in the shape's required `ResourceId` and
+/// `ResourceType`, never in the prose. Other kinds ARE named in the prose
+/// ([`not_found_subject`]), and every not-found refusal of this service is built by
+/// [`resource_not_found`], so the text a kind carries is decided in one place and no
+/// handler can word its own.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found.";
 
+/// How AWS names a resource of `kind` in the PROSE of a refusal that it could not be
+/// found — "<subject> <id> not found." — or `None` for a kind whose refusals carry the
+/// resource-independent [`RESOURCE_NOT_FOUND_MESSAGE`] instead.
+///
+/// The message is a property of the KIND, not of the operation: whichever operation fails
+/// to resolve a resource — and whichever member carried its id, a path label, a query
+/// parameter or an id parsed out of an ARN in the body — the refusal names the kind the
+/// same way, so a caller fanning one id out over several operations, or several ids over
+/// one, can attribute every answer.
+fn not_found_subject(kind: &str) -> Option<&'static str> {
+    match kind {
+        SSE_CONNECT_KIND => Some(SSE_CONNECT_SUBJECT),
+        SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => {
+            Some(SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_SUBJECT)
+        }
+        _ => None,
+    }
+}
+
+/// The `Message` a not-found refusal of the resource `kind` and `id` carries: the prose
+/// AWS words for that kind with the addressed id in it ([`not_found_subject`]), or the
+/// constant [`RESOURCE_NOT_FOUND_MESSAGE`] for a kind it words none for.
+pub fn resource_not_found_message(kind: &str, id: &str) -> String {
+    match not_found_subject(kind) {
+        Some(subject) => format!("{subject} {id} not found."),
+        None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
 /// The modelled `ResourceNotFoundException` (HTTP 404) for the resource `kind` and `id`
-/// name: the constant [`RESOURCE_NOT_FOUND_MESSAGE`] plus the identifying detail in
-/// `ResourceId` / `ResourceType`.
+/// name: the message that kind carries ([`resource_not_found_message`]) plus the
+/// identifying detail in `ResourceId` / `ResourceType`.
 ///
 /// `kind` is one of the ARN resource types this service mints ([`GLOBAL_NETWORK_KIND`],
 /// [`SITE_KIND`], [`LINK_KIND`]), which is also the `ResourceType` AWS reports.
@@ -434,7 +466,7 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found.";
 /// `ops/execute_core_network_change_set.rs` passes its own fixed prose for.
 pub fn resource_not_found(kind: &str, id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        message: resource_not_found_message(kind, id),
         resource_id: id.to_string(),
         resource_type: kind.to_string(),
         context: None,

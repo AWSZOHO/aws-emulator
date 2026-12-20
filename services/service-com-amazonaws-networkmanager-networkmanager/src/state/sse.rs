@@ -61,6 +61,21 @@ pub const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND: &str = "sse-connect-tgw-a
 /// [`SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND`].
 pub const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_ID_PREFIX: &str = "sse-connect-tgw-attach";
 
+/// How AWS names an SSE CONNECT in the prose of a refusal about one, which
+/// [`resource_not_found_message`] renders as "SSE Connect <id> not found.": the product's
+/// own spelling of the resource, not the ARN resource type [`SSE_CONNECT_KIND`] read back
+/// as prose. The recorded refusals of the operations addressed at a connect — a read, an
+/// update, a delete, a read of its routes, the listing selected by it and the two creates
+/// that attach it — all name it this way.
+pub const SSE_CONNECT_SUBJECT: &str = "SSE Connect";
+
+/// See [`SSE_CONNECT_SUBJECT`]: how AWS names one of a connect's TRANSIT GATEWAY
+/// ATTACHMENTS, rendered as "SSE Connect transit gateway attachment <id> not found." —
+/// the connect's own spelling followed by the rest of the resource's name in lower case,
+/// as the recorded refusals of the read and the delete addressed at one spell it.
+pub const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_SUBJECT: &str =
+    "SSE Connect transit gateway attachment";
+
 /// The TERMINAL state of an SSE connect, and of one of its transit gateway attachments, that
 /// has been deleted: one of `SseConnectState`'s and
 /// `SseConnectTransitGatewayAttachmentState`'s own values (`smithy_query
@@ -193,14 +208,15 @@ pub const FIELD_REGION_NAME: &str = "regionName";
 /// See [`FIELD_SSE_CONNECT_ID`]: the member an update that asks for no change at all names.
 pub const FIELD_DESCRIPTION: &str = "description";
 
-/// The message a `DryRunOperation` (HTTP 412) carries: the operation's own documentation of
-/// that outcome — "You have the required permissions. You specified the DryRun parameter, so
-/// the request didn't run." (`smithy_query shape=DryRunOperation`).
+/// The message a `DryRunOperation` (HTTP 412) carries: "Request would have succeeded, but
+/// DryRun flag is set.", the sentence the recorded dry runs of this service answer — not the
+/// shape's own documentation of the outcome, which words the same thing differently
+/// (`smithy_query shape=DryRunOperation`).
 ///
 /// Fixed and request-INDEPENDENT, like [`RESOURCE_NOT_FOUND_MESSAGE`]: every request that
 /// would have succeeded answers the same sentence, whichever operation it arrived on and
 /// whatever it asked for.
-pub const DRY_RUN_MESSAGE: &str = "You have the required permissions. You specified the DryRun parameter, so the request didn't run.";
+pub const DRY_RUN_MESSAGE: &str = "Request would have succeeded, but DryRun flag is set.";
 
 /// Whether a request asked for a DRY RUN: "Checks whether you have the required permissions
 /// for the action, without actually making the request, and provides an error response"
@@ -215,10 +231,10 @@ pub fn requested_dry_run(dry_run: Option<bool>) -> bool {
 /// DryRunOperation" (`smithy_query query="doc" shape="CreateSseConnectRequest"
 /// member="DryRun"`).
 ///
-/// Every caller refuses the dry run only after the request has been read against stored state
-/// — the references it carries, the states they are in, the conflicts and the quotas — so a
-/// request that would have FAILED answers the failure it would have had, and one that reaches
-/// here has written nothing and writes nothing.
+/// The member probes PERMISSIONS — "checks whether you have the required permissions for the
+/// action, without actually making the request" (same doc) — so an operation addressed at, or
+/// referencing, a resource answers this BEFORE it resolves that resource: a dry run reports
+/// what the caller may do, never what the store holds, and writes nothing either way.
 pub fn dry_run_refusal() -> DryRunOperation {
     DryRunOperation {
         message: DRY_RUN_MESSAGE.to_string(),

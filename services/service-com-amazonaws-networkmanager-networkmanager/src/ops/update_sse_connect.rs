@@ -167,6 +167,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
+
+        // "Specify at least one of Description or SseRegions" (`smithy_query query="doc"
+        // shape="UpdateSseConnect"`): an update that supplies neither asks for nothing at
+        // all, so it is refused on both members rather than answered as a change that
+        // happened. The `Reason` is the catch-all: each member satisfies every modelled
+        // constraint, it is the request as a whole that asks for nothing. This is the
+        // request's OWN members, so it is read before anything stored is.
+        if input.description.is_none() && input.sse_regions.is_none() {
+            let message = format!(
+                "specify at least one of {} or {}",
+                crate::state::FIELD_DESCRIPTION,
+                crate::state::FIELD_SSE_REGIONS
+            );
+            return Err(UpdateSseConnectErrorModeled::ValidationException(
+                ValidationException {
+                    message: message.clone(),
+                    reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
+                    fields: Some(vec![
+                        ValidationExceptionField {
+                            name: crate::state::FIELD_DESCRIPTION.to_string(),
+                            message: message.clone(),
+                        },
+                        ValidationExceptionField {
+                            name: crate::state::FIELD_SSE_REGIONS.to_string(),
+                            message,
+                        },
+                    ]),
+                },
+            )
+            .into());
+        }
+
+        // A dry run "checks whether you have the required permissions for the action, without
+        // actually making the request" (`smithy_query query="doc"
+        // shape="UpdateSseConnectRequest" member="DryRun"`), so it reports the permission
+        // outcome and nothing else: it is answered before the connect the request names is
+        // resolved, and so never reports whether that connect exists.
+        if crate::state::requested_dry_run(input.dry_run) {
+            return Err(
+                UpdateSseConnectErrorModeled::DryRunOperation(crate::state::dry_run_refusal())
+                    .into(),
+            );
+        }
+
         let mut store = state.lock();
 
         // The operation is addressed AT the connect, so an id naming nothing stored is the
@@ -204,37 +249,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let held_arn = held.arn.clone();
         let held_regions: Vec<String> = held.region_names().iter().map(|r| r.to_string()).collect();
-
-        // "Specify at least one of Description or SseRegions" (`smithy_query query="doc"
-        // shape="UpdateSseConnect"`): an update that supplies neither asks for nothing at
-        // all, so it is refused on both members rather than answered as a change that
-        // happened. The `Reason` is the catch-all: each member satisfies every modelled
-        // constraint, it is the request as a whole that asks for nothing.
-        if input.description.is_none() && input.sse_regions.is_none() {
-            let message = format!(
-                "specify at least one of {} or {}",
-                crate::state::FIELD_DESCRIPTION,
-                crate::state::FIELD_SSE_REGIONS
-            );
-            return Err(UpdateSseConnectErrorModeled::ValidationException(
-                ValidationException {
-                    message: message.clone(),
-                    reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
-                    reason_code: None,
-                    fields: Some(vec![
-                        ValidationExceptionField {
-                            name: crate::state::FIELD_DESCRIPTION.to_string(),
-                            message: message.clone(),
-                        },
-                        ValidationExceptionField {
-                            name: crate::state::FIELD_SSE_REGIONS.to_string(),
-                            message,
-                        },
-                    ]),
-                },
-            )
-            .into());
-        }
 
         if let Some(requested) = input.sse_regions.as_deref() {
             // The Regions an update names are read against the catalog `ListSSERegions`
@@ -283,15 +297,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
-        }
-
-        // The request has now been read against everything stored, so a dry run has its
-        // answer: it would have succeeded, and nothing has been written for it.
-        if crate::state::requested_dry_run(input.dry_run) {
-            return Err(
-                UpdateSseConnectErrorModeled::DryRunOperation(crate::state::dry_run_refusal())
-                    .into(),
-            );
         }
 
         // An update that asks for the description and the Regions the connect already carries

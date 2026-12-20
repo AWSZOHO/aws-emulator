@@ -615,7 +615,7 @@ async fn sse_connect_refusals_name_the_member_or_the_stored_fact_at_fault() {
     assert_refusal(&unavailable, status, &body);
 
     // An id nothing is stored under is the missing-resource answer, whichever operation is
-    // addressed at it.
+    // addressed at it, and the refusal names the kind and the id it was addressed by.
     let unknown = "sse-connect-00000000000000999";
     for (operation, (status, body)) in [
         ("GetSseConnect", get(&emulator, unknown).await),
@@ -636,7 +636,7 @@ async fn sse_connect_refusals_name_the_member_or_the_stored_fact_at_fault() {
         );
         assert_eq!(
             body["Message"].as_str(),
-            Some("Resource not found."),
+            Some(format!("SSE Connect {unknown} not found.").as_str()),
             "{operation}: unexpected message in {body}"
         );
     }
@@ -875,6 +875,104 @@ async fn a_dry_run_answers_the_documented_refusal_and_writes_nothing() {
     assert_eq!(
         status, 200,
         "a dry-run delete must remove nothing, got {status} with {still_there}"
+    );
+}
+
+/// One row of the dry-run table: a request that asks for a dry run and addresses, or names,
+/// a resource the store does not hold.
+struct DryRunCase {
+    name: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+}
+
+#[tokio::test]
+async fn a_dry_run_reports_the_permission_outcome_without_resolving_the_resource() {
+    let emulator = Emulator::new();
+
+    // A dry run "checks whether you have the required permissions for the action, without
+    // actually making the request", so every operation that carries the member answers the
+    // one 412 refusal for a caller that is permitted — whether or not the resource it names
+    // exists, and whether the id travels in a path label, a query parameter or a body member.
+    let unknown_connect = "sse-connect-00000000000000999";
+    let unknown_attachment = "sse-connect-tgw-attach-0123456789abcdef0";
+    let rows = vec![
+        DryRunCase {
+            name: "DeleteSseConnect on a connect that never existed",
+            method: "DELETE",
+            uri: format!("/sse-connects/{unknown_connect}?dryRun=true"),
+            body: None,
+        },
+        DryRunCase {
+            name: "UpdateSseConnect on a connect that never existed",
+            method: "PATCH",
+            uri: format!("/sse-connects/{unknown_connect}"),
+            body: Some(json!({ "Description": "not written", "DryRun": true })),
+        },
+        DryRunCase {
+            name: "CreateSseConnectTransitGatewayAttachment naming a connect that never existed",
+            method: "POST",
+            uri: "/sse-connect-tgw-attachments".to_string(),
+            body: Some(json!({
+                "SseConnectId": unknown_connect,
+                "TransitGatewayArn":
+                    "arn:aws:ec2:us-west-2:123456789012:transit-gateway/tgw-0123456789abcdef0",
+                "DryRun": true,
+            })),
+        },
+        DryRunCase {
+            name: "DeleteSseConnectTransitGatewayAttachment on an attachment that never existed",
+            method: "DELETE",
+            uri: format!("/sse-connect-tgw-attachments/{unknown_attachment}?dryRun=true"),
+            body: None,
+        },
+    ];
+
+    for row in &rows {
+        let DryRunCase {
+            name,
+            method,
+            uri,
+            body,
+        } = row;
+        let (status, refused) = emulator.call(method, uri, body.clone()).await;
+        assert_eq!(
+            status, 412,
+            "case {name:?}: expected 412, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "DryRunOperation",
+            "case {name:?}: unexpected error in {refused}"
+        );
+        assert_eq!(
+            refused["Message"].as_str(),
+            Some(DRY_RUN_MESSAGE),
+            "case {name:?}: unexpected message in {refused}"
+        );
+    }
+
+    // Nothing was created, deleted or read into being by any of them.
+    let (status, listed) = list(&emulator, "").await;
+    assert_eq!(
+        status, 200,
+        "ListSseConnects expected 200, got {status} with {listed}"
+    );
+    assert_eq!(
+        listed["SseConnects"].as_array(),
+        Some(&Vec::new()),
+        "a dry run must store nothing, got {listed}"
+    );
+    let (status, attachments) = emulator.get("/sse-connect-tgw-attachments").await;
+    assert_eq!(
+        status, 200,
+        "ListSseConnectTransitGatewayAttachments expected 200, got {status} with {attachments}"
+    );
+    assert_eq!(
+        attachments["SseConnectTransitGatewayAttachments"].as_array(),
+        Some(&Vec::new()),
+        "a dry run must store no attachment, got {attachments}"
     );
 }
 

@@ -28,14 +28,42 @@
 //! merely SELECTS among stored resources is neither: an id it names that matches nothing
 //! is dropped and the page is answered (`describe_global_networks_id_resolution`), so no
 //! row below is such a request.
+//!
+//! The message is a property of the resource KIND. Some kinds ARE named in the prose, with
+//! the addressed id in it — `sse_connect_not_found_refusals_name_the_kind_and_the_id`
+//! below tables the SSE connect family, whose recorded refusals read
+//! "SSE Connect <id> not found." — so what every row asserts is the text ITS kind carries
+//! ([`expected_not_found_message`]), which for the kinds above is the constant.
 
 use serde_json::{json, Value};
 
+use crate::global_network_lifecycle::sse_connects::{
+    await_available, create as create_connect, id_of as connect_id_of,
+};
 use crate::global_network_lifecycle::{error_code, expected_arn, expected_scoped_arn, Emulator};
 use crate::resource_tagging::{tags_uri, untag_uri};
 
-/// The constant text AWS answers, from the two recordings above.
+/// The constant text AWS answers for a kind it names in no prose of its own, from the two
+/// recordings above.
 const NOT_FOUND_MESSAGE: &str = "Resource not found.";
+
+/// The `Message` a not-found refusal of `resource_type` carries, naming `resource_id` where
+/// AWS names the resource in the prose.
+///
+/// The recorded refusals of the SSE connect family name their subject and the id addressed —
+/// "SSE Connect <id> not found." for a connect and "SSE Connect transit gateway attachment
+/// <id> not found." for one of its transit gateway attachments — while every other kind
+/// recorded for this service answers [`NOT_FOUND_MESSAGE`]. Which text a refusal carries is
+/// therefore decided by the KIND alone, never by the operation that refused.
+fn expected_not_found_message(resource_type: &str, resource_id: &str) -> String {
+    match resource_type {
+        SSE_CONNECT => format!("SSE Connect {resource_id} not found."),
+        SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT => {
+            format!("SSE Connect transit gateway attachment {resource_id} not found.")
+        }
+        _ => NOT_FOUND_MESSAGE.to_string(),
+    }
+}
 
 /// The ARN resource types this service holds, which are also the `ResourceType` values a
 /// not-found refusal reports.
@@ -48,6 +76,11 @@ pub(crate) const LINK: &str = "link";
 pub(crate) const DEVICE: &str = "device";
 /// See [`GLOBAL_NETWORK`].
 const CORE_NETWORK: &str = "core-network";
+/// See [`GLOBAL_NETWORK`]: the ARN resource types of the SSE connect family
+/// (`smithy_query shape=SseConnectArn,SseConnectTransitGatewayAttachmentArn`).
+const SSE_CONNECT: &str = "sse-connect";
+/// See [`SSE_CONNECT`].
+const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT: &str = "sse-connect-tgw-attachment";
 
 /// The request member `GetCoreNetwork` addresses a core network through, in the
 /// lowerCamelCase spelling this service names its members in — which is the identifying
@@ -114,10 +147,11 @@ pub(crate) async fn assert_not_found_answer(
         "ResourceNotFoundException",
         "case {case}: wrong error code in {answer}"
     );
+    let expected_message = expected_not_found_message(resource_type, resource_id);
     assert_eq!(
         answer["Message"].as_str(),
-        Some(NOT_FOUND_MESSAGE),
-        "case {case}: expected the constant message {NOT_FOUND_MESSAGE:?}, got {answer}"
+        Some(expected_message.as_str()),
+        "case {case}: expected the message {expected_message:?}, got {answer}"
     );
     assert_eq!(
         answer["ResourceId"].as_str(),
@@ -303,4 +337,164 @@ async fn every_not_found_refusal_carries_the_constant_message_and_identifies_the
     for row in &rows {
         assert_not_found(&emulator, row).await;
     }
+}
+
+/// The ids below satisfy the modelled patterns and name nothing stored: `SseConnectId` is
+/// `^sse-connect-[0-9a-f]{8,17}$` and `SseConnectTransitGatewayAttachmentId` is
+/// `^sse-connect-tgw-attach-[0-9a-f]{17}$` (`smithy_query
+/// shape=SseConnectId,SseConnectTransitGatewayAttachmentId`), so the rows differ in the
+/// WIDTH of the hex the pattern allows as well as in the kind addressed.
+const UNKNOWN_CONNECT_WIDEST: &str = "sse-connect-00000000000000999";
+/// See [`UNKNOWN_CONNECT_WIDEST`]: the narrowest id the pattern allows, eight hex digits.
+const UNKNOWN_CONNECT_NARROWEST: &str = "sse-connect-0a1b2c3d";
+/// See [`UNKNOWN_CONNECT_WIDEST`]: the attachment pattern admits exactly seventeen.
+const UNKNOWN_GATEWAY_ATTACHMENT: &str = "sse-connect-tgw-attach-0123456789abcdef0";
+/// See [`UNKNOWN_GATEWAY_ATTACHMENT`].
+const OTHER_UNKNOWN_GATEWAY_ATTACHMENT: &str = "sse-connect-tgw-attach-fedcba98765432100";
+
+/// A transit gateway for an attachment create to name. `TransitGatewayArn` carries only a
+/// length and a permissive pattern, and the connect is resolved ahead of it, so what this
+/// string names is immaterial to the refusal under test.
+const SOME_TRANSIT_GATEWAY: &str =
+    "arn:aws:ec2:us-west-2:123456789012:transit-gateway/tgw-0123456789abcdef0";
+
+#[tokio::test]
+async fn sse_connect_not_found_refusals_name_the_kind_and_the_id() {
+    let emulator = Emulator::new();
+
+    // Every row addresses an SSE connect, or one of its transit gateway attachments, that
+    // the store does not hold — through a different operation, carrying the id in a
+    // different place: a path label, a query parameter, a body member, and an id inside the
+    // ARN a body carries.
+    let rows = vec![
+        NotFoundCase {
+            case: "GetSseConnect on a connect that never existed",
+            method: "GET",
+            uri: format!("/sse-connects/{UNKNOWN_CONNECT_WIDEST}"),
+            body: None,
+            resource_id: UNKNOWN_CONNECT_WIDEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        NotFoundCase {
+            case: "GetSseConnect on the narrowest id the pattern allows",
+            method: "GET",
+            uri: format!("/sse-connects/{UNKNOWN_CONNECT_NARROWEST}"),
+            body: None,
+            resource_id: UNKNOWN_CONNECT_NARROWEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        NotFoundCase {
+            case: "UpdateSseConnect on a connect that never existed",
+            method: "PATCH",
+            uri: format!("/sse-connects/{UNKNOWN_CONNECT_WIDEST}"),
+            body: Some(json!({ "Description": "post-delete" })),
+            resource_id: UNKNOWN_CONNECT_WIDEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        NotFoundCase {
+            case: "DeleteSseConnect on a connect that never existed",
+            method: "DELETE",
+            uri: format!("/sse-connects/{UNKNOWN_CONNECT_NARROWEST}"),
+            body: None,
+            resource_id: UNKNOWN_CONNECT_NARROWEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        NotFoundCase {
+            case: "GetSseConnectRoutes on a connect that never existed",
+            method: "POST",
+            uri: format!("/sse-connects/{UNKNOWN_CONNECT_WIDEST}/routes"),
+            body: Some(json!({ "RegionName": "us-west-2" })),
+            resource_id: UNKNOWN_CONNECT_WIDEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        NotFoundCase {
+            case: "ListSseConnectTransitGatewayAttachments selected by a connect that never existed",
+            method: "GET",
+            uri: format!("/sse-connect-tgw-attachments?sseConnectId={UNKNOWN_CONNECT_NARROWEST}"),
+            body: None,
+            resource_id: UNKNOWN_CONNECT_NARROWEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        // The id travels inside the ARN this body carries, and the core network it names is
+        // absent too: the refusal still names the CONNECT, which is the resource the call is
+        // about.
+        NotFoundCase {
+            case: "CreateSseConnectAttachment naming a connect that never existed",
+            method: "POST",
+            uri: "/sse-connect-attachments".to_string(),
+            body: Some(json!({
+                "CoreNetworkId": "core-network-00000000000000099",
+                "SseConnectArn": expected_arn(SSE_CONNECT, UNKNOWN_CONNECT_WIDEST),
+            })),
+            resource_id: UNKNOWN_CONNECT_WIDEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        // The id travels in a body member here, and the operation models the field failure
+        // as well — an id naming no connect is still the missing resource, not a malformed
+        // request.
+        NotFoundCase {
+            case: "CreateSseConnectTransitGatewayAttachment naming a connect that never existed",
+            method: "POST",
+            uri: "/sse-connect-tgw-attachments".to_string(),
+            body: Some(json!({
+                "SseConnectId": UNKNOWN_CONNECT_WIDEST,
+                "TransitGatewayArn": SOME_TRANSIT_GATEWAY,
+            })),
+            resource_id: UNKNOWN_CONNECT_WIDEST.to_string(),
+            resource_type: SSE_CONNECT,
+        },
+        // The other kind of the family: the attachment itself.
+        NotFoundCase {
+            case: "GetSseConnectTransitGatewayAttachment on an attachment that never existed",
+            method: "GET",
+            uri: format!("/sse-connect-tgw-attachments/{UNKNOWN_GATEWAY_ATTACHMENT}"),
+            body: None,
+            resource_id: UNKNOWN_GATEWAY_ATTACHMENT.to_string(),
+            resource_type: SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT,
+        },
+        NotFoundCase {
+            case: "DeleteSseConnectTransitGatewayAttachment on an attachment that never existed",
+            method: "DELETE",
+            uri: format!("/sse-connect-tgw-attachments/{OTHER_UNKNOWN_GATEWAY_ATTACHMENT}"),
+            body: None,
+            resource_id: OTHER_UNKNOWN_GATEWAY_ATTACHMENT.to_string(),
+            resource_type: SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT,
+        },
+    ];
+
+    for row in &rows {
+        assert_not_found(&emulator, row).await;
+    }
+
+    // The text belongs to the KIND, not to the operation: the same create, with a connect it
+    // CAN resolve and a core network it cannot, answers for the core network — which is one
+    // of the kinds AWS names in no prose, so that refusal carries the constant message.
+    let case = "CreateSseConnectAttachment naming a core network that never existed";
+    let (status, created) = create_connect(
+        &emulator,
+        json!({ "SseVendor": "not-found-message", "SseRegions": ["us-west-2", "eu-west-1"] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: CreateSseConnect expected 200, got {status} with {created}"
+    );
+    let connect = connect_id_of(case, &created);
+    await_available(&emulator, case, &connect).await;
+    let unknown_core = "core-network-00000000000000099";
+    assert_not_found(
+        &emulator,
+        &NotFoundCase {
+            case,
+            method: "POST",
+            uri: "/sse-connect-attachments".to_string(),
+            body: Some(json!({
+                "CoreNetworkId": unknown_core,
+                "SseConnectArn": expected_arn(SSE_CONNECT, &connect),
+            })),
+            resource_id: unknown_core.to_string(),
+            resource_type: CORE_NETWORK,
+        },
+    )
+    .await;
 }

@@ -159,6 +159,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
+
+        // A dry run "checks whether you have the required permissions for the action, without
+        // actually making the request" (`smithy_query query="doc"
+        // shape="DeleteSseConnectRequest" member="DryRun"`), so it reports the permission
+        // outcome and nothing else: it is answered before the connect the request names is
+        // resolved, and so never reports whether that connect exists.
+        if crate::state::requested_dry_run(input.dry_run) {
+            return Err(
+                DeleteSseConnectErrorModeled::DryRunOperation(crate::state::dry_run_refusal())
+                    .into(),
+            );
+        }
+
         let mut store = state.lock();
 
         // The operation is addressed AT the connect, so an id naming nothing stored is the
@@ -184,15 +197,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::dependents_block_delete(crate::state::SSE_CONNECT_KIND, &dependents)
         {
             return Err(DeleteSseConnectErrorModeled::ValidationException(refusal).into());
-        }
-
-        // The request has now been read against everything stored, so a dry run has its
-        // answer: it would have succeeded, and nothing has been removed for it.
-        if crate::state::requested_dry_run(input.dry_run) {
-            return Err(
-                DeleteSseConnectErrorModeled::DryRunOperation(crate::state::dry_run_refusal())
-                    .into(),
-            );
         }
 
         // Removing the record is what makes a second delete of the same id a 404 and frees

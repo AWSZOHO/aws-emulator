@@ -206,17 +206,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let tags = crate::state::tags_to_store(input.tags.take());
 
-        // The attachment hangs off the SSE connect the request names, so one naming nothing
-        // would leave the record with a dangling back-reference. Like every create of this
-        // service, an unresolvable reference is a FIELD failure on the member that carried it.
+        // A dry run "checks whether you have the required permissions for the action, without
+        // actually making the request" (`smithy_query query="doc"
+        // shape="CreateSseConnectTransitGatewayAttachmentRequest" member="DryRun"`), so it
+        // reports the permission outcome and nothing else: it is answered before the connect
+        // and the gateway the request names are resolved, and so never reports whether they
+        // exist.
+        if crate::state::requested_dry_run(input.dry_run) {
+            return Err(
+                CreateSseConnectTransitGatewayAttachmentErrorModeled::DryRunOperation(
+                    crate::state::dry_run_refusal(),
+                )
+                .into(),
+            );
+        }
+
+        // The attachment hangs off the SSE connect the request names, and that connect is the
+        // resource this call is about rather than one of its values, so an id naming nothing
+        // stored is the missing-resource answer this operation models (HTTP 404
+        // `ResourceNotFoundException`, naming the connect), the same answer every other
+        // operation of this service gives for an SSE connect it cannot resolve.
         let sse_connect = store
             .sse_connects
             .get(&input.sse_connect_id)
             .ok_or_else(|| {
-                CreateSseConnectTransitGatewayAttachmentErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_SSE_CONNECT_ID,
+                CreateSseConnectTransitGatewayAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::SSE_CONNECT_KIND,
+                        &input.sse_connect_id,
                     ),
                 )
             })?;
@@ -350,17 +367,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .to_string(),
                         service_code: crate::state::SERVICE_CODE.to_string(),
                     },
-                )
-                .into(),
-            );
-        }
-
-        // The request has now been read against everything stored, so a dry run has its
-        // answer: it would have succeeded, and nothing has been written for it.
-        if crate::state::requested_dry_run(input.dry_run) {
-            return Err(
-                CreateSseConnectTransitGatewayAttachmentErrorModeled::DryRunOperation(
-                    crate::state::dry_run_refusal(),
                 )
                 .into(),
             );

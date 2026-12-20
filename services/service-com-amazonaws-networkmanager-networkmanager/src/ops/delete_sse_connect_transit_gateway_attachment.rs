@@ -165,6 +165,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // A dry run "checks whether you have the required permissions for the action, without
+        // actually making the request" (`smithy_query query="doc"
+        // shape="DeleteSseConnectTransitGatewayAttachmentRequest" member="DryRun"`), so it
+        // reports the permission outcome and nothing else: it is answered before the
+        // attachment the request names is resolved, and so never reports whether that
+        // attachment exists.
+        if crate::state::requested_dry_run(input.dry_run) {
+            return Err(
+                DeleteSseConnectTransitGatewayAttachmentErrorModeled::DryRunOperation(
+                    crate::state::dry_run_refusal(),
+                )
+                .into(),
+            );
+        }
+
         // The operation is addressed AT the attachment, so an id naming nothing stored is the
         // missing-resource answer this operation models.
         if !store
@@ -177,21 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND,
                         &input.sse_connect_transit_gateway_attachment_id,
                     ),
-                )
-                .into(),
-            );
-        }
-
-        // Nothing of this service is built ON such an attachment — the route tables that
-        // direct traffic to it are the attached gateway's own ("before you delete the
-        // attachment, update the transit gateway route tables that direct traffic to it",
-        // `smithy_query query="doc" shape="DeleteSseConnectTransitGatewayAttachment"`) — so
-        // the request has been read against everything stored and a dry run has its answer:
-        // it would have succeeded, and nothing has been removed for it.
-        if crate::state::requested_dry_run(input.dry_run) {
-            return Err(
-                DeleteSseConnectTransitGatewayAttachmentErrorModeled::DryRunOperation(
-                    crate::state::dry_run_refusal(),
                 )
                 .into(),
             );

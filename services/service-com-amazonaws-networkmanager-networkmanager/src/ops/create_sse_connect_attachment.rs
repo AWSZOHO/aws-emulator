@@ -183,40 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let tags = crate::state::tags_to_store(input.tags.take());
 
-        // The attachment hangs off the core network the request ADDRESSES, so a well-formed
-        // `CoreNetworkId` naming none of the caller's is the missing-resource answer this
-        // operation models (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind
-        // and id), the same answer every attachment create of this service gives for an
-        // unknown core network.
-        let core_network = store
-            .core_networks
-            .get(&input.core_network_id)
-            .ok_or_else(|| {
-                CreateSseConnectAttachmentErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(
-                        crate::state::CORE_NETWORK_KIND,
-                        &input.core_network_id,
-                    ),
-                )
-            })?;
-        // A core network's segments and attachment policies are a function of the policy
-        // version in force on it, so an attachment can be created only once one is
-        // (`crate::state::check_live_policy`), before the connect this attachment would reach
-        // is resolved.
-        crate::state::check_live_policy(core_network)
-            .map_err(CreateSseConnectAttachmentErrorModeled::ValidationException)?;
-        let core_network_arn = core_network.arn.clone();
-
         // The attachment's other end is the SSE connect the ARN names, which this account has
         // to hold: the modelled pattern fixes the FORM of that ARN, so what is judged here is
-        // the connect it names.
+        // the connect it names, and an ARN naming none of this account's is the
+        // missing-resource answer this operation models — the connect is the resource this
+        // call is about rather than one of its values, so it is reported by the id that ARN
+        // carries, the same answer every other operation of this service gives for an SSE
+        // connect it cannot resolve. It is resolved BEFORE the core network the attachment
+        // joins it to, so a request naming neither reports the connect.
         let sse_connect = store
             .sse_connect_by_arn(&input.sse_connect_arn)
             .ok_or_else(|| {
-                CreateSseConnectAttachmentErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_SSE_CONNECT_ARN,
+                CreateSseConnectAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::SSE_CONNECT_KIND,
+                        crate::state::arn_resource_id(&input.sse_connect_arn),
                     ),
                 )
             })?;
@@ -240,6 +221,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // The attachment hangs off the core network the request ADDRESSES, so a well-formed
+        // `CoreNetworkId` naming none of the caller's is the missing-resource answer this
+        // operation models (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind
+        // and id), the same answer every attachment create of this service gives for an
+        // unknown core network.
+        let core_network = store
+            .core_networks
+            .get(&input.core_network_id)
+            .ok_or_else(|| {
+                CreateSseConnectAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::CORE_NETWORK_KIND,
+                        &input.core_network_id,
+                    ),
+                )
+            })?;
+        // A core network's segments and attachment policies are a function of the policy
+        // version in force on it, so an attachment can be created only once one is
+        // (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateSseConnectAttachmentErrorModeled::ValidationException)?;
+        let core_network_arn = core_network.arn.clone();
 
         // What the policy in force on that core network decides about this attachment: the
         // `attachment-policies` rule that claims it, the segment or network function group
