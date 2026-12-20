@@ -701,6 +701,14 @@ pub struct AuditedRefusal<'a> {
 pub struct RecordedAnswer<'a> {
     /// The modelled name of the operation that served the call.
     pub operation: &'a str,
+    /// The parameters the call was DISPATCHED with, as the record carries them
+    /// ([`AuditedService::recorded_parameters`]) — so a service whose answer names a resource
+    /// the call's own parameters identify can resolve it without being handed the request a
+    /// second time.
+    pub request_parameters: &'a serde_json::Value,
+    /// The Region the call was served in ([`AuditedService::served_region`]), which is what
+    /// places a REGIONAL resource those parameters name.
+    pub region: &'a str,
     /// The call's own output rendered against its schema, for a MUTATING call that
     /// succeeded; `None` for a read (whose answer is the state it reported), for a data
     /// event, and for a call that failed.
@@ -1034,6 +1042,8 @@ impl ServedCall<'_> {
             false => None,
             true => self.service.recorded_answer(RecordedAnswer {
                 operation: self.operation,
+                request_parameters,
+                region: &region,
                 answered: answered(),
                 refused_with: refused.map(|_| RecordedFailure {
                     error_code: answered_code.as_deref().unwrap_or_default(),

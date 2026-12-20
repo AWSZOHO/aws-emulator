@@ -152,6 +152,7 @@ mod tests {
             global_service_events: false,
             management_events: false,
             event_class: ManagementEventClass::All,
+            management_event_selectors: Vec::new(),
             data_event_selectors: vec![DataEventSelector {
                 field_selectors: vec![
                     DataEventFieldSelector {

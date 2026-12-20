@@ -99,6 +99,8 @@ use std::sync::Arc;
 /// Which values a constraint clause of this service states for a member of an enumerated
 /// type, and in which order it lists them.
 pub mod enum_value_sets;
+/// Which KMS resources a served call acted on, as this service's audit records name them.
+pub mod acted_on_keys;
 /// Every call this service serves, recorded as a management event of `kms.amazonaws.com`
 /// — and the ONE id each response names its request by.
 pub mod management_events;

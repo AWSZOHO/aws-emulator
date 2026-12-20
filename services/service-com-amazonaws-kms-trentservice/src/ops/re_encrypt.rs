@@ -816,6 +816,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.record_last_usage(&region, &rewrapped.destination_key_id, Self::NAME);
         }
 
+        // The same two keys are the ones this call's audit record names: the source need not
+        // be named by the request at all — a symmetric ciphertext's own metadata names it —
+        // so the handler that opened it states both (`crate::service::acted_on_keys`).
+        let mut acted_on = vec![rewrapped.destination_arn.clone()];
+        if rewrapped.source_arn != rewrapped.destination_arn {
+            acted_on.push(rewrapped.source_arn.clone());
+        }
+        crate::service::acted_on_keys::acting_on_keys(acted_on);
+
         // KMS answers with each key's ARN, not the identifier the request used.
         Ok(ReEncryptResponse {
             modelled: ReEncryptOutput {

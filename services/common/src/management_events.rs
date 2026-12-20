@@ -1679,6 +1679,19 @@ pub struct DeliveringTrail {
     pub management_events: bool,
     /// Which class of management events it logs.
     pub event_class: ManagementEventClass,
+    /// The trail's selectors for MANAGEMENT events, one per selector that admits that
+    /// category — empty for a trail whose selectors narrow the management events it logs by
+    /// nothing beyond [`DeliveringTrail::management_events`] and
+    /// [`DeliveringTrail::event_class`].
+    ///
+    /// A selector states more about a management event than whether it is logged at all and
+    /// which read/write class it falls in: it also states WHICH SERVING SERVICE's calls the
+    /// trail logs — an advanced selector's `eventSource` conditions, and the sources a basic
+    /// one excludes (`EventSelector$ExcludeManagementEventSources`). Those are conditions on
+    /// the record, so they are matched against the rendered record exactly as a data event's
+    /// are ([`crate::data_events::DataEventSelector`], the one projection of an advanced
+    /// event selector), rather than reduced to a flag that cannot carry them.
+    pub management_event_selectors: Vec<crate::data_events::DataEventSelector>,
     /// The trail's selectors for DATA events, one per selector that admits the `Data`
     /// category — empty for a trail that logs no data event, which is what a trail logs
     /// until a selector says otherwise (`EventSelector`: "trails created without specific
@@ -1709,6 +1722,31 @@ impl DeliveringTrail {
     #[must_use]
     pub fn logs(&self, region: &str, read_only: bool) -> bool {
         self.management_events && self.event_class.covers(read_only) && self.covers(region)
+    }
+
+    /// Whether this trail logs the MANAGEMENT event `record` — a rendered CloudTrail event
+    /// document ([`ManagementEvent::to_cloudtrail_event_json`]) — served in `region` of the
+    /// given read/write kind.
+    ///
+    /// Everything [`logs`](Self::logs) decides, and then the conditions the trail's own
+    /// selectors state about the record itself: "if the event matches any event selector, the
+    /// trail processes and logs the event" (`PutEventSelectors`), so one admitting selector is
+    /// enough and a trail whose selectors exclude the record's `eventSource` logs no call of
+    /// that service at all. A trail whose selectors narrow nothing beyond the class logs every
+    /// management event the class covers, which is what a trail carrying no selector does.
+    #[must_use]
+    pub fn logs_management_event(
+        &self,
+        region: &str,
+        read_only: bool,
+        record: &serde_json::Value,
+    ) -> bool {
+        self.logs(region, read_only)
+            && (self.management_event_selectors.is_empty()
+                || self
+                    .management_event_selectors
+                    .iter()
+                    .any(|selector| selector.admits(record)))
     }
 
     /// Whether this trail logs the DATA event `record` — a rendered CloudTrail event
@@ -1841,17 +1879,23 @@ impl ManagementEventLog {
         let account_id = call.account_id.clone();
         let source = crate::api_call_events::event_source_of(&call.event_source);
         self.record_answered(call, at, request_id);
+        // The record just written, which is what each trail's selectors are matched against:
+        // which trails log this call is decided from the RECORD, because a selector states
+        // conditions on the record's own fields (its `eventSource` above all) and not only on
+        // the call's Region and read/write class.
+        let event = self.events.back()?;
+        let record = event.to_cloudtrail_event_json();
+        let event_time = event.event_time;
+        let time_millis = event.event_time_millis();
         let logging: Vec<DeliveringTrail> = self
             .delivering_trails
             .iter()
-            .filter(|trail| trail.logs(&region, read_only))
+            .filter(|trail| trail.logs_management_event(&region, read_only, &record))
             .cloned()
             .collect();
         if logging.is_empty() {
             return None;
         }
-        let event = self.events.back()?;
-        let record = event.to_cloudtrail_event_json();
         // One file per logging trail, each named for the minute the record belongs to and
         // carrying that record — the file's own instant is the CALL's, not the instant the
         // write is made.
@@ -1864,7 +1908,7 @@ impl ManagementEventLog {
                     trail.s3_key_prefix.as_deref(),
                     &account_id,
                     &region,
-                    event.event_time,
+                    event_time,
                     &crate::trail_log_files::unique_field(),
                 ),
                 region: region.clone(),
@@ -1874,7 +1918,7 @@ impl ManagementEventLog {
         Some(crate::api_call_events::DeliveredApiCall {
             source,
             region,
-            time_millis: event.event_time_millis(),
+            time_millis,
             detail: record,
             log_files,
             // The record's own kind, which decides whether the BUS leg is made for a call
@@ -2140,6 +2184,7 @@ mod tests {
             global_service_events: true,
             management_events: true,
             event_class: ManagementEventClass::All,
+            management_event_selectors: Vec::new(),
             data_event_selectors: Vec::new(),
         }
     }

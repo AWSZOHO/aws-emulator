@@ -581,3 +581,191 @@ async fn nothing_is_delivered_unless_the_trail_logs_the_call() {
         "case a ReadOnly trail and a write call: expected the write undelivered, got {names:?}"
     );
 }
+
+/// The `eventSource` of the records this suite's own reads of the bucket carry — the object
+/// store's, whose bucket-level calls are management events of the account like any other.
+const OBJECT_STORE_SOURCE: &str = "s3.amazonaws.com";
+
+/// The `eventSource` of this service's own calls.
+const OWN_SOURCE: &str = "cloudtrail.amazonaws.com";
+
+/// Every `eventSource` the log files in `bucket` carry between them, sorted and deduplicated.
+async fn delivered_event_sources(emulator: &Emulator, case: &str, bucket: &str) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    for key in emulator.keys(bucket).await {
+        assert_log_file_layout(case, &key, None);
+        for record in emulator.records(bucket, &key).await {
+            let source = record
+                .get("eventSource")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
+
+/// One row of the source-selection table: the case, the `eventSource` condition the trail's
+/// advanced selector states (the operator and its operands, or none at all), and the sources
+/// the trail must then deliver records of.
+struct SourceSelection {
+    case: &'static str,
+    condition: Option<(&'static str, &'static [&'static str])>,
+    delivers: &'static [&'static str],
+}
+
+/// One advanced event selector over the management category, narrowed by the `eventSource`
+/// condition `source_condition` names — `None` for a selector that narrows by no source at
+/// all.
+fn management_selector(source_condition: Option<(&str, &[&str])>) -> Value {
+    let mut field_selectors = vec![json!({"Field": "eventCategory", "Equals": ["Management"]})];
+    if let Some((operator, sources)) = source_condition {
+        field_selectors.push(json!({"Field": "eventSource", operator: sources}));
+    }
+    json!([{"FieldSelectors": field_selectors}])
+}
+
+/// RULE: a trail delivers a management event only where its own event selectors admit the
+/// record, its `eventSource` included — so a selector that excludes a service's source
+/// delivers none of that service's calls at all, while the calls of every other source keep
+/// arriving.
+///
+/// The rows differ along what the rule generalises over: the OPERATOR the condition is stated
+/// under, how many sources it names, and whether the source whose calls this suite can
+/// observe is among them — checked against a row whose selector narrows by no source, which
+/// delivers both.
+#[tokio::test]
+async fn a_trail_delivers_only_the_management_events_its_selectors_admit_the_source_of() {
+    // (case, the eventSource condition, the sources the trail must deliver records of)
+    let rows: Vec<SourceSelection> = vec![
+        SourceSelection {
+            case: "no eventSource condition at all",
+            condition: None,
+            delivers: &[OBJECT_STORE_SOURCE, OWN_SOURCE],
+        },
+        SourceSelection {
+            case: "NotEquals the object store's source",
+            condition: Some(("NotEquals", &[OBJECT_STORE_SOURCE])),
+            delivers: &[OWN_SOURCE],
+        },
+        SourceSelection {
+            case: "NotEquals the object store's source and one nothing here serves",
+            condition: Some(("NotEquals", &[OBJECT_STORE_SOURCE, "kms.amazonaws.com"])),
+            delivers: &[OWN_SOURCE],
+        },
+        SourceSelection {
+            case: "Equals this service's own source alone",
+            condition: Some(("Equals", &[OWN_SOURCE])),
+            delivers: &[OWN_SOURCE],
+        },
+        SourceSelection {
+            case: "NotEquals a source no service of this emulator serves",
+            condition: Some(("NotEquals", &["kms.amazonaws.com"])),
+            delivers: &[OBJECT_STORE_SOURCE, OWN_SOURCE],
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let SourceSelection {
+            case,
+            condition,
+            delivers,
+        } = row;
+        let emulator = Emulator::new();
+        let bucket = format!("source-selected-logs-{index}");
+        let trail = format!("source-selected-trail-{index}");
+        emulator.log_bucket(&bucket).await;
+        emulator
+            .served(
+                "CreateTrail",
+                &json!({"Name": trail, "S3BucketName": bucket}),
+            )
+            .await;
+        emulator
+            .served(
+                "PutEventSelectors",
+                &json!({
+                    "TrailName": trail,
+                    "AdvancedEventSelectors": management_selector(condition),
+                }),
+            )
+            .await;
+        emulator.served("StartLogging", &json!({"Name": trail})).await;
+        // One call of this service while the trail is logging, and — through the reads below
+        // — calls of the object store: the two sources whose records this suite can observe.
+        emulator
+            .served("GetTrailStatus", &json!({"Name": trail}))
+            .await;
+        // Read the bucket twice: the first read is itself a call of the object store, so a
+        // trail that admits that source has its record by the second.
+        let _ = delivered_event_sources(&emulator, case, &bucket).await;
+        let sources = delivered_event_sources(&emulator, case, &bucket).await;
+
+        let mut expected: Vec<String> = delivers.iter().map(ToString::to_string).collect();
+        expected.sort();
+        assert_eq!(
+            sources, expected,
+            "case {case:?}: expected records of exactly {expected:?}, got {sources:?}"
+        );
+    }
+}
+
+/// RULE, over the one source a BASIC selector may exclude: `ExcludeManagementEventSources`
+/// states the same condition, so a trail excluding a source delivers nothing of it while its
+/// other management events keep arriving.
+///
+/// The documented values of that member are the two sources CloudTrail lets a basic selector
+/// trim (`state::EXCLUDABLE_MANAGEMENT_EVENT_SOURCES`), and no service of this suite serves
+/// either, so what is observable here is the other half: a trail that excludes them still
+/// delivers every management event it logs. Which calls an excluded source contributes is
+/// pinned per source by the projection's own table (`state::logged_selectors`).
+#[tokio::test]
+async fn a_basic_selector_excluding_a_source_still_delivers_its_other_management_events() {
+    for (index, excluded) in
+        service_com_amazonaws_cloudtrail_cloudtrail_20131101::state::EXCLUDABLE_MANAGEMENT_EVENT_SOURCES
+            .iter()
+            .enumerate()
+    {
+        let case = format!("a trail excluding {excluded}");
+        let emulator = Emulator::new();
+        let bucket = format!("excluded-source-logs-{index}");
+        let trail = format!("excluded-source-trail-{index}");
+        emulator.log_bucket(&bucket).await;
+        emulator
+            .served(
+                "CreateTrail",
+                &json!({"Name": trail, "S3BucketName": bucket}),
+            )
+            .await;
+        emulator
+            .served(
+                "PutEventSelectors",
+                &json!({
+                    "TrailName": trail,
+                    "EventSelectors": [{
+                        "ReadWriteType": "All",
+                        "IncludeManagementEvents": true,
+                        "ExcludeManagementEventSources": [excluded],
+                    }],
+                }),
+            )
+            .await;
+        emulator.served("StartLogging", &json!({"Name": trail})).await;
+        emulator
+            .served("GetTrailStatus", &json!({"Name": trail}))
+            .await;
+        let sources = delivered_event_sources(&emulator, &case, &bucket).await;
+        assert!(
+            sources.contains(&OWN_SOURCE.to_string()),
+            "case {case:?}: expected this service's own calls still delivered, got {sources:?}"
+        );
+        assert!(
+            !sources.contains(&(*excluded).to_string()),
+            "case {case:?}: expected no record of the excluded source, got {sources:?}"
+        );
+    }
+}

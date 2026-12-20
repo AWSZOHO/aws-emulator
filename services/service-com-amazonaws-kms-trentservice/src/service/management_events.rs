@@ -28,6 +28,9 @@
 //! * the session a call's temporary credential belongs to, so a call made with a role
 //!   session is attributed to that session and to the role that issued it;
 //! * which values its records do not carry ([`REDACTED_MEMBERS`], [`OMITTED_MEMBERS`]);
+//! * which KMS keys each call acted on, which is what its record names in `Resources` —
+//!   beside the alias such a call was made on — and, for a mutating call whose modelled output
+//!   declares no member, as its `responseElements.keyId` ([`super::acted_on_keys`]);
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`];
 //! * the id the response names its request by ([`KmsAudit::names_the_request`]), which is
@@ -182,6 +185,38 @@ impl<Eng: Send + Sync + 'static> AuditedService for KmsAudit<Eng> {
         ::engine::emulator_account_id().to_string()
     }
 
+    fn resources(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        region: &str,
+    ) -> Vec<::service_common::management_events::AuditedResource> {
+        // The KMS resources the call acted on — the alias it was made on and the keys it
+        // used, each by its own ARN, the one identifier a reader joins a record to a resource
+        // by, whichever of the four forms the caller addressed a key in
+        // ([`super::acted_on_keys`]). The operation is not read: which member names which
+        // resource is the MEMBER's fact in this model, not the operation's.
+        let _ = operation;
+        super::acted_on_keys::acted_on_resources(&*self.engine, request_parameters, region)
+    }
+
+    fn recorded_answer(
+        &self,
+        answer: ::service_common::audited_operation::RecordedAnswer<'_>,
+    ) -> Option<serde_json::Value> {
+        // A mutating call of this service whose modelled output declares no member answered
+        // its caller nothing, and the record is then the only place the key it acted on
+        // appears: it carries that key's ARN under `keyId` and nothing else
+        // ([`super::acted_on_keys::answered_key_of_an_empty_answer`]). Every other answer is
+        // the shared rule's own.
+        super::acted_on_keys::answered_key_of_an_empty_answer(
+            &*self.engine,
+            answer.answered,
+            answer.request_parameters,
+            answer.region,
+        )
+    }
+
     fn recorded_session(&self, access_key_id: &str) -> Option<RecordedSession> {
         // The account's own session directory, so a call made with a role session is
         // recorded as that session — and as the role that issued it: the shared store the
@@ -275,6 +310,7 @@ impl<O: ErasedOperation> ErasedOperation for ServedCall<O> {
         Box::pin(async move {
             // Whatever this thread may still hold belongs to no call this run serves.
             crate::state::forget_any_unstated_request_id();
+            super::acted_on_keys::forget_keys_of_any_other_call();
             // Nothing is awaited AFTER the framework sequence this delegates to, which is
             // what the shared table's hand-off of the held record rests on.
             self.inner.run(svc, req, ctx).await

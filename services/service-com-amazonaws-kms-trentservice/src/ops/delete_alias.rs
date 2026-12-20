@@ -191,6 +191,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let mut state = state.lock();
 
+        // The key this alias names, read BEFORE the name stops resolving: the record of this
+        // call names the key the deletion touched, and nothing about the request names it
+        // once the alias is gone (`crate::service::acted_on_keys`).
+        let target = state
+            .alias(&region, &input.alias_name)
+            .map(|alias| alias.target_key_id.clone())
+            .and_then(|target_key_id| {
+                state
+                    .key_in(&region, &target_key_id)
+                    .map(|key| key.arn.clone())
+            });
+
         // An alias is identified by its name in one Region of one account, so a name
         // this endpoint holds no alias for — one never created, one already deleted, or
         // one created through another Region's endpoint — is a `NotFoundException`, and
@@ -205,6 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             })
             .into());
+        }
+        if let Some(target) = target {
+            crate::service::acted_on_keys::acting_on_keys(vec![target]);
         }
 
         // No key-state check, and hence no `KMSInvalidStateException`: "because an
