@@ -179,7 +179,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // `libraryFilter.libraryArn` targets the same modelled `DataAutomationLibraryArn`
+        // as every operation that addresses a library, so it takes the same admission
+        // check, decided on the INPUT before anything is looked up: an ARN naming another
+        // Region addresses nothing this endpoint can serve, which is the modelled
+        // `ValidationException` and never a resource that happens to be missing. The rule
+        // and its sentence are single-homed in `crate::state::library_arn`.
+        if let Some(filter) = input.library_filter.as_ref() {
+            if let Some(refusal) =
+                crate::state::library_arn::region_refusal(ctx, &filter.library_arn)
+            {
+                return Err(
+                    ListDataAutomationProjectsErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListDataAutomationProjectsError::Modeled(
                 ListDataAutomationProjectsErrorModeled::InternalServerException(
@@ -233,7 +248,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The lookup goes through `live_library`, the crate's single "does this library
         // exist as of now" question, so a library whose delete has settled resolves to
         // nothing here exactly as it does on every other path, while one whose delete is
-        // still in flight resolves and only narrows.
+        // still in flight resolves and only narrows. The 404 is reached only for an ARN the
+        // admission check above ADMITTED, so it reports the store and never the input.
         let library_filter = input.library_filter.as_ref();
         if let Some(filter) = library_filter {
             if store.live_library(&filter.library_arn, now).is_none() {

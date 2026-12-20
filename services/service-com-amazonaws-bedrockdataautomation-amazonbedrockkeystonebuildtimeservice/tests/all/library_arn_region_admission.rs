@@ -12,8 +12,9 @@
 //! reads as "create it, or treat it as deleted".
 //!
 //! The suites are TABLE-driven along what the rule generalises over: the OPERATION handed
-//! the ARN (the library's own read, update and delete, and the three ingestion-job
-//! operations bound under it), the ARN's Region (a short one, a long one, another
+//! the ARN (the library's own read, update and delete, the three ingestion-job operations
+//! bound under it, and the project listing that takes one in its request BODY, as
+//! `libraryFilter.libraryArn`), the ARN's Region (a short one, a long one, another
 //! partition's), the Region the request is signed for, and whether the library the ARN names
 //! exists at all.
 
@@ -125,7 +126,10 @@ struct Addressed {
 ///
 /// Source: `smithy_query(query="digest")` — the operations whose `@http` URI carries
 /// `{libraryArn}` (`/data-automation-libraries/{libraryArn}/` and the ingestion-job
-/// collection under it). The two entity-reading operations of that URI space are still
+/// collection under it), plus `ListDataAutomationProjects` (`POST /data-automation-projects/`),
+/// whose `libraryFilter` member targets the very same `DataAutomationLibraryArn`
+/// (`smithy_query(query="shape",shape="DataAutomationLibraryFilter")`) in the request body.
+/// The two entity-reading operations of that URI space are still
 /// scaffolded, so they are not listed; they take the same admission check through the same
 /// module when they are implemented.
 fn addressed_operations(arn: &str) -> Vec<Addressed> {
@@ -170,6 +174,12 @@ fn addressed_operations(arn: &str) -> Vec<Addressed> {
             method: "POST",
             uri: format!("{jobs}{}", encode_label(&job_arn(REGION))),
             body: json!({}),
+        },
+        Addressed {
+            operation: "ListDataAutomationProjects",
+            method: "POST",
+            uri: "/data-automation-projects/".to_string(),
+            body: json!({ "libraryFilter": { "libraryArn": arn } }),
         },
     ]
 }
@@ -302,6 +312,49 @@ async fn the_refusal_precedes_the_lookup() {
         "case \"the library's own endpoint\": the refused update must have written nothing, \
          got {library:?}"
     );
+
+    // The same stored library named in the project listing's FILTER: from the other
+    // endpoint the answer is the input refusal, and from its own endpoint the filter is
+    // admitted and resolved, so the listing answers a page.
+    let filter = json!({ "libraryFilter": { "libraryArn": arn } });
+    let (status, payload) = call(
+        &router,
+        REGION,
+        "POST",
+        "/data-automation-projects/",
+        &filter,
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"a stored library filtered from another endpoint\": expected HTTP 400, got \
+         {status} with {payload:?}"
+    );
+    assert_eq!(
+        payload.get("message").and_then(Value::as_str),
+        Some(state::library_arn::WRONG_REGION_MESSAGE),
+        "case \"a stored library filtered from another endpoint\": expected {:?}, got \
+         {payload:?}",
+        state::library_arn::WRONG_REGION_MESSAGE
+    );
+    let (status, payload) = call(
+        &router,
+        "eu-west-1",
+        "POST",
+        "/data-automation-projects/",
+        &filter,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"a stored library filtered from its own endpoint\": expected HTTP 200, got \
+         {status} with {payload:?}"
+    );
+    assert!(
+        payload.get("projects").is_some_and(Value::is_array),
+        "case \"a stored library filtered from its own endpoint\": expected a page of \
+         projects, got {payload:?}"
+    );
 }
 
 /// RULE: conformance, not a fixed Region — an ARN whose Region IS the one the request is
@@ -335,6 +388,28 @@ async fn an_arn_of_the_endpoints_own_region_is_admitted() {
             payload.get("message").and_then(Value::as_str),
             Some(state::LIBRARY_ARN_NOT_FOUND_MESSAGE),
             "case {region:?}: expected {:?}, got {payload:?}",
+            state::LIBRARY_ARN_NOT_FOUND_MESSAGE
+        );
+
+        // The project listing's filter is admitted by the same rule and then resolved by
+        // its own lookup, which answers the same 404 for a library no create minted.
+        let (status, payload) = call(
+            &router,
+            region,
+            "POST",
+            "/data-automation-projects/",
+            &json!({ "libraryFilter": { "libraryArn": arn } }),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {region:?} (ListDataAutomationProjects): an admitted ARN naming no library \
+             is the modelled 404, got {status} with {payload:?}"
+        );
+        assert_eq!(
+            payload.get("message").and_then(Value::as_str),
+            Some(state::LIBRARY_ARN_NOT_FOUND_MESSAGE),
+            "case {region:?} (ListDataAutomationProjects): expected {:?}, got {payload:?}",
             state::LIBRARY_ARN_NOT_FOUND_MESSAGE
         );
     }

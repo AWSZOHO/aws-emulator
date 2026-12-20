@@ -12,10 +12,13 @@
 //! not there, exactly as the sibling `blueprintFilter` of the same operation and the
 //! `projectFilter` of `ListBlueprints` already are.
 //!
-//! The suites are TABLE-driven along what the rule generalises over: the ARN's Region label,
-//! its account field, its partition, the length of its resource id at both published bounds
+//! The suites are TABLE-driven along what the rule generalises over: the ARN's account
+//! field, its partition, the length of its resource id at both published bounds
 //! of the modelled `@pattern`, and how the library the ARN names stands with the store (never
-//! minted, held, its delete in flight, its delete settled). Nothing here asserts on elapsed
+//! minted, held, its delete in flight, its delete settled). An ARN whose Region label is not
+//! the one the request is signed for says nothing about the store: this endpoint does not
+//! admit it at all, so it is refused on the input (`state::library_arn`), which a row below
+//! pins too. Nothing here asserts on elapsed
 //! time: the one case that waits for a settling polls the CONDITION under a deadline far
 //! larger than the span, and the in-flight case is STAGED rather than raced.
 
@@ -172,6 +175,31 @@ fn assert_library_not_found(case: &str, status: u16, payload: &Value) {
     );
 }
 
+/// Assert that one listing was refused the way an ARN of another Region is: on the INPUT,
+/// before any lookup (`state::library_arn`).
+fn assert_wrong_region(case: &str, status: u16, payload: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a filter naming another Region's library must be HTTP 400, got \
+         {status} with {payload:?}"
+    );
+    assert_eq!(
+        error_code(payload),
+        "ValidationException",
+        "case {case:?}: expected a ValidationException, got {payload:?}"
+    );
+    assert_eq!(
+        payload.get("message").and_then(Value::as_str),
+        Some(state::library_arn::WRONG_REGION_MESSAGE),
+        "case {case:?}: expected {:?}, got {payload:?}",
+        state::library_arn::WRONG_REGION_MESSAGE
+    );
+    assert!(
+        payload.get("projects").is_none(),
+        "case {case:?}: the refusal must not carry a page: {payload:?}"
+    );
+}
+
 /// RULE: a `libraryFilter` whose `libraryArn` names no library of this store is refused with
 /// the modelled 404 and the service's fixed sentence — whatever well-formed value it is.
 #[tokio::test]
@@ -186,18 +214,15 @@ async fn a_library_filter_naming_no_library_of_this_store_is_refused() {
 
     // The rows span the modelled `DataAutomationLibraryArn` `@pattern`
     // `^arn:aws(|-cn|-iso|-iso-[a-z]|-us-gov):bedrock:[a-zA-Z0-9-]*:[0-9]{12}:data-automation-library/[a-zA-Z0-9-]{12,36}$`
-    // (source: `smithy_query(shape="DataAutomationLibraryFilter")`): the Region the request
-    // is signed for and another one, this account's field and another account's, two
-    // partitions the pattern admits, and a resource id at each published bound of
-    // `{12,36}` — none of them minted by any create.
+    // (source: `smithy_query(shape="DataAutomationLibraryFilter")`): this account's field and
+    // another account's, two partitions the pattern admits, and a resource id at each
+    // published bound of `{12,36}` — none of them minted by any create. Every row names the
+    // Region the request is signed for, because that is the only ARN whose answer is about
+    // the store at all; one of another Region follows below.
     let unminted = [
         (
             "this-region",
             "arn:aws:bedrock:us-east-1:123456789012:data-automation-library/000000000000",
-        ),
-        (
-            "another-region",
-            "arn:aws:bedrock:eu-west-2:123456789012:data-automation-library/000000000000",
         ),
         (
             "another-account",
@@ -205,7 +230,7 @@ async fn a_library_filter_naming_no_library_of_this_store_is_refused() {
         ),
         (
             "another-partition",
-            "arn:aws-cn:bedrock:cn-north-1:123456789012:data-automation-library/000000000000",
+            "arn:aws-cn:bedrock:us-east-1:123456789012:data-automation-library/000000000000",
         ),
         (
             "shortest-id",
@@ -222,6 +247,26 @@ async fn a_library_filter_naming_no_library_of_this_store_is_refused() {
         let (status, payload) =
             list_projects(&router, &json!({"libraryFilter": {"libraryArn": arn}})).await;
         assert_library_not_found(case, status, &payload);
+    }
+
+    // An ARN the same pattern admits but whose Region label is not the one the request is
+    // signed for addresses nothing this endpoint can serve, which is decided on the INPUT: it
+    // draws the modelled 400 rather than the store's 404, exactly as it does on every other
+    // operation handed a `libraryArn` (`library_arn_region_admission`).
+    let another_region = [
+        (
+            "another-region",
+            "arn:aws:bedrock:eu-west-2:123456789012:data-automation-library/000000000000",
+        ),
+        (
+            "another-region, another partition",
+            "arn:aws-cn:bedrock:cn-north-1:123456789012:data-automation-library/000000000000",
+        ),
+    ];
+    for (case, arn) in another_region {
+        let (status, payload) =
+            list_projects(&router, &json!({"libraryFilter": {"libraryArn": arn}})).await;
+        assert_wrong_region(case, status, &payload);
     }
 
     // The library this store DOES hold is the contrast: the same filter member, resolved,

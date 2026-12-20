@@ -19,9 +19,11 @@
 //! business; nothing else about the value is re-judged here.
 //!
 //! It covers the `libraryArn` of every operation that resolves one — the library's own read,
-//! update and delete, and the ingestion-job surface underneath it
-//! (`/data-automation-libraries/{libraryArn}/…`) — so one input member has one admission
-//! rule wherever it is bound. The other resource families of this service each word their
+//! update and delete, the ingestion-job surface underneath it
+//! (`/data-automation-libraries/{libraryArn}/…`), and the one bound in a request BODY, the
+//! project listing's `libraryFilter` — so one input member has one admission rule wherever it
+//! is bound, whether the model binds it to the URI or to a filter structure. The other
+//! resource families of this service each word their
 //! own refusal for an ARN that resolves to nothing
 //! ([`super::BLUEPRINT_ARN_NOT_FOUND_MESSAGE`], [`super::PROJECT_ARN_NOT_FOUND_MESSAGE`],
 //! the tagging surface's `<Kind> <resourceARN> does not exist`), each as its own recording
