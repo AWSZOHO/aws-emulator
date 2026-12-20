@@ -1674,3 +1674,161 @@ async fn the_trust_state_chain_falls_due_from_the_call_and_not_from_a_read() {
         );
     }
 }
+
+/// The instant a description reports for `member`, as the wire renders a timestamp: seconds
+/// since the epoch, fraction included.
+fn reported_instant(described: &Value, member: &str, case: &str) -> f64 {
+    described[member]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {member} instant, got {described}"))
+}
+
+/// RULE: a client whose only readiness signal is `DescribeDirectories` reaches the SETTLED
+/// stage of a Managed Microsoft AD by polling that read alone — the stage the create answered
+/// in is transient, the walk ends on the serving one, and `StageLastUpdatedDateTime` has moved
+/// past the directory's `LaunchTime` by the time it does — and the configuration behind that
+/// gate keeps the ORDER of the address list it was given: `DnsIpAddrs` is a plain list with no
+/// `@uniqueItems` (`smithy_query(query="shape",shape="ConditionalForwarder")`), so its member
+/// order is part of the stored representation and `DescribeConditionalForwarders` reports it
+/// element for element, neither sorted nor de-duplicated.
+///
+/// The rows differ along what the rule generalises over: how many addresses the list carries,
+/// how its submitted order relates to a sorted one (unsorted, descending, ascending), whether
+/// lexical and numeric order of the addresses disagree, and whether the list repeats an
+/// address — none of which the representation may change.
+#[tokio::test]
+async fn a_polled_directory_serves_forwarders_that_keep_their_submitted_address_order() {
+    let router = service();
+    let case = "a forwarder configured once the polled directory settled";
+    // The whole first half of the rule: the create answers in a transient stage and the poll
+    // reaches the serving one ([`directory_in_service`]).
+    let directory_id = directory_in_service(&router, "forwarderorder.example.com", case).await;
+
+    let settled = describe_one(&router, &directory_id, case).await;
+    assert_eq!(
+        settled["Stage"],
+        json!(STAGE_ACTIVE),
+        "case {case:?}: expected the polled directory to report the serving stage, got {settled}"
+    );
+    let launched_at = reported_instant(&settled, "LaunchTime", case);
+    let stage_reached_at = reported_instant(&settled, "StageLastUpdatedDateTime", case);
+    assert!(
+        stage_reached_at > launched_at,
+        "case {case:?}: expected the stage to have been updated after the directory was \
+         launched, got StageLastUpdatedDateTime {stage_reached_at} and LaunchTime {launched_at}"
+    );
+
+    // Reading again changes neither the stage nor the instant it was reached: the walk is the
+    // clock's, not the reader's.
+    let read_again = describe_one(&router, &directory_id, case).await;
+    assert_eq!(
+        (
+            read_again["Stage"].clone(),
+            reported_instant(&read_again, "StageLastUpdatedDateTime", case)
+        ),
+        (settled["Stage"].clone(), stage_reached_at),
+        "case {case:?}: expected a second read of a settled directory to report the same stage \
+         at the same instant, got {read_again}"
+    );
+
+    // (the row, the remote domain the forwarder points at, the addresses as the request lists
+    // them). Every address is from a documentation range, and no row is sorted the same way as
+    // its neighbour.
+    let rows: [(&str, &str, &[&str]); 6] = [
+        (
+            "a list in no sorted order at all",
+            "unsorted.example.com",
+            &["198.51.100.11", "198.51.100.5", "198.51.100.200"],
+        ),
+        (
+            "a list in descending order",
+            "descending.example.com",
+            &["203.0.113.30", "203.0.113.20", "203.0.113.10"],
+        ),
+        (
+            "a list in ascending order",
+            "ascending.example.com",
+            &["192.0.2.10", "192.0.2.20", "192.0.2.30"],
+        ),
+        (
+            "one address alone",
+            "single.example.com",
+            &["192.0.2.1"],
+        ),
+        (
+            "a list whose lexical and numeric orders disagree",
+            "lexical.example.com",
+            &["192.0.2.9", "192.0.2.10", "192.0.2.100", "192.0.2.1"],
+        ),
+        (
+            "a list that names one address twice",
+            "repeated.example.com",
+            &["192.0.2.7", "192.0.2.8", "192.0.2.7"],
+        ),
+    ];
+
+    for (row, remote_domain_name, addresses) in rows {
+        let row_case = format!("{case}: {row}");
+        let created = ok(
+            &router,
+            "CreateConditionalForwarder",
+            json!({
+                "DirectoryId": &directory_id,
+                "RemoteDomainName": remote_domain_name,
+                "DnsIpAddrs": addresses,
+            }),
+            &row_case,
+        )
+        .await;
+        assert_eq!(
+            created,
+            json!({}),
+            "case {row_case:?}: expected the create to answer an empty result, got {created}"
+        );
+
+        let answer = ok(
+            &router,
+            "DescribeConditionalForwarders",
+            json!({
+                "DirectoryId": &directory_id,
+                "RemoteDomainNames": [remote_domain_name],
+            }),
+            &row_case,
+        )
+        .await;
+        let reported = answer["ConditionalForwarders"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {row_case:?}: expected ConditionalForwarders, got {answer}")
+            })
+            .clone();
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {row_case:?}: expected exactly one forwarder for {remote_domain_name}, got \
+             {reported:?}"
+        );
+        let forwarder = &reported[0];
+        assert_eq!(
+            forwarder["RemoteDomainName"],
+            json!(remote_domain_name),
+            "case {row_case:?}: expected the submitted remote domain to be reported back, got \
+             {forwarder}"
+        );
+        let answered: Vec<String> = forwarder["DnsIpAddrs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {row_case:?}: expected DnsIpAddrs, got {forwarder}"))
+            .iter()
+            .map(|address| address.as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            answered,
+            addresses
+                .iter()
+                .map(|address| (*address).to_string())
+                .collect::<Vec<String>>(),
+            "case {row_case:?}: expected the submitted addresses element for element in the \
+             submitted order, got {answered:?}"
+        );
+    }
+}
