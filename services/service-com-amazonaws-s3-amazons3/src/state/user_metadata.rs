@@ -111,6 +111,34 @@ fn field_text(value: &[u8]) -> String {
     value.iter().copied().map(char::from).collect()
 }
 
+/// How large the user-defined metadata a write SUBMITTED is: the bytes of every `x-amz-meta-`
+/// header FIELD the request carried, summed over the pair's name (the part below the prefix,
+/// which is the name the pair is stored under) and its value — "the sum of the number of bytes in
+/// the UTF-8 encoding of each key and value" (Amazon S3 User Guide, *Working with object
+/// metadata*).
+///
+/// What [`super::MAX_OBJECT_METADATA_BYTES`] bounds. The refusal S3 answers a write past it with
+/// is about the metadata HEADERS the request carried ("Your metadata headers exceed the maximum
+/// allowed metadata size"), and that is what the total is summed over: every field AS SUBMITTED,
+/// so a request that sends one name several times carried each of those fields, where the pairs
+/// the object would hold keep one value per name ([`stored_user_metadata`] collapses them).
+/// Measured off the request rather than off the object, so the total a refusal reports is the
+/// request's own — which is what a caller trims its headers by.
+///
+/// A field whose value no text copy can hold is measured by the text its bytes spell
+/// ([`field_text`]), the same text the object would store for it.
+pub fn submitted_metadata_bytes(parts: &::http::request::Parts) -> usize {
+    parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            name.as_str()
+                .strip_prefix(METADATA_HEADER_PREFIX)
+                .map(|pair| pair.len() + field_text(value.as_bytes()).len())
+        })
+        .sum()
+}
+
 /// The user-defined metadata a READ of the object REPORTS, given the pairs it stores: every
 /// value in the one form a read states it in ([`reported_metadata_value`]).
 ///

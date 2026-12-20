@@ -1412,16 +1412,25 @@ pub(super) fn request_query(uri: &str) -> &str {
 /// client cases it, where refusing the cased spelling answers `InvalidRequest` for a documented
 /// value.
 ///
+/// `x-amz-sdk-checksum-algorithm` names WHICH DIGEST of the request payload the client computed
+/// ("indicates the algorithm used to create the checksum for the object",
+/// `PutObjectRequest$ChecksumAlgorithm`), and the ten spellings that member publishes differ in
+/// more than case, so folding the case cannot turn one algorithm into another. S3 computes the
+/// digest the client named however the client cased it, where refusing the cased spelling
+/// answers `InvalidRequest` for a request AWS serves (recorded behaviour).
+///
 /// No other value is accepted either way: a mode the model does not list is still refused,
 /// because only the CASE is folded here.
 ///
 /// Source: the permitted spellings are the GENERATED value sets the model's own enums produced
-/// ([`crate::ops::types::CHECKSUM_MODE_VALUES`], `["ENABLED"]`, and
-/// [`crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES`]), so a value an enum
-/// gains cannot drift from this fold; each header name is the `@httpHeader` the operations that
-/// bind the member carry (`GetObject`, `HeadObject` and `GetObjectAnnotation` for the first,
-/// `PutBucketLifecycleConfiguration` for the second), and the fold below is applied only where
-/// the operation's own input binds it.
+/// ([`crate::ops::types::CHECKSUM_MODE_VALUES`], `["ENABLED"]`,
+/// [`crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES`] and
+/// [`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`]), so a value an enum gains cannot drift from
+/// this fold; each header name is the `@httpHeader` the operations that bind the member carry
+/// (`GetObject`, `HeadObject` and `GetObjectAnnotation` for the first,
+/// `PutBucketLifecycleConfiguration` for the second, and every operation the model marks
+/// `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` for the third), and the fold below
+/// is applied only where the operation's own input binds it.
 const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
     (
         CHECKSUM_MODE_HEADER,
@@ -1430,6 +1439,10 @@ const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
     (
         "x-amz-transition-default-minimum-object-size",
         crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES,
+    ),
+    (
+        crate::service::request_checksum::SDK_CHECKSUM_ALGORITHM_HEADER,
+        crate::ops::types::CHECKSUM_ALGORITHM_VALUES,
     ),
 ];
 

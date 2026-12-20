@@ -398,6 +398,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             return Err(refusal.scaffolded());
         }
 
+        // And the user-defined metadata it carries, judged on the REQUEST's own headers:
+        // "within the PUT request header, the user-defined metadata is limited to 2 KB in size"
+        // (Amazon S3 User Guide), and the refusal S3 answers a write past it with is about the
+        // metadata HEADERS the request carried — so the total is summed over the
+        // `x-amz-meta-` fields as submitted ([`crate::state::submitted_metadata_bytes`]),
+        // which counts a name the request repeats once per field where the pairs the object
+        // would hold collapse it. Nothing is stored past the ceiling, and the refusal names
+        // the request's own total beside it
+        // ([`crate::scaffolded::Scaffolded::metadata_too_large`]).
+        let submitted_metadata = crate::state::submitted_metadata_bytes(ctx.parts());
+        if crate::state::metadata_is_too_large(submitted_metadata) {
+            return Err(crate::scaffolded::Scaffolded::metadata_too_large(
+                submitted_metadata,
+            ));
+        }
+
         // The canned ACL this write asks the object to be stored with is judged with the other
         // arguments it states, in the order this service judges them in
         // ([`crate::service::object_write`]'s own header) — below, after the tag set.

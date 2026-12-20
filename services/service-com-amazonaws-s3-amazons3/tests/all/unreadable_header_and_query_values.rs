@@ -13,10 +13,10 @@
 //!
 //! The tables span what the rule generalises over rather than the one value that showed it:
 //!
-//! * the boolean-header table over the OPERATIONS that bind one and, per operation, over the
-//!   ways a text fails to be one of the two forms a boolean takes (another word, a differently
-//!   cased spelling of one of them, a number, the empty value) — plus the two forms
-//!   themselves, which are served;
+//! * the boolean-header table over the OPERATIONS that bind one and must CARRY OUT what it
+//!   names and, per operation, over the ways a text fails to be one of the two forms a boolean
+//!   takes (another word, a differently cased spelling of one of them, a number, the empty
+//!   value) — plus the two forms themselves, which are served;
 //! * the precedence rows over a request that breaks BOTH rules at once, one per published
 //!   refusal the readable value earns (an unknown metadata directive, a storage class outside
 //!   the published set);
@@ -159,12 +159,18 @@ struct BooleanHeaderCase {
 
 /// The operations this suite drives a boolean header through, each with the header the model
 /// binds for it (`smithy_query(query="operation",operation="PutObject,CopyObject,DeleteObject,
-/// CreateBucket,PutBucketPolicy")` reports `BucketKeyEnabled:
+/// PutBucketPolicy")` reports `BucketKeyEnabled:
 /// {httpHeader: "x-amz-server-side-encryption-bucket-key-enabled"}`,
-/// `BypassGovernanceRetention: {httpHeader: "x-amz-bypass-governance-retention"}`,
-/// `ObjectLockEnabledForBucket: {httpHeader: "x-amz-bucket-object-lock-enabled"}` and
+/// `BypassGovernanceRetention: {httpHeader: "x-amz-bypass-governance-retention"}` and
 /// `ConfirmRemoveSelfBucketAccess:
 /// {httpHeader: "x-amz-confirm-remove-self-bucket-access"}`).
+///
+/// Each of them names something the call must CARRY OUT, which is why an unreadable value is a
+/// refusal: the bypass a delete acts under, the bucket key a write stores the object with, the
+/// access a policy write confirms it is removing. The one boolean header of `CreateBucket` is
+/// not here — it merely ASKS for Object Lock on the bucket being minted, and such a create is
+/// served whatever the flag states (recorded behaviour, pinned by
+/// [`super::zz_probe`]).
 const BOOLEAN_HEADER_CASES: &[BooleanHeaderCase] = &[
     BooleanHeaderCase {
         call: "PutObject",
@@ -183,11 +189,6 @@ const BOOLEAN_HEADER_CASES: &[BooleanHeaderCase] = &[
     BooleanHeaderCase {
         call: "DeleteObject",
         header: "x-amz-bypass-governance-retention",
-        beside: &[],
-    },
-    BooleanHeaderCase {
-        call: "CreateBucket",
-        header: "x-amz-bucket-object-lock-enabled",
         beside: &[],
     },
     BooleanHeaderCase {

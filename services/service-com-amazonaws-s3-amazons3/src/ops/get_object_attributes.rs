@@ -317,6 +317,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The KEY this request addresses, judged on its bytes alone before anything is looked
+        // up: a name S3 cannot store names no object this call could address, so the request is
+        // refused for the NAME rather than answered as a miss
+        // ([`crate::service::object_write::key_refusal`] holds both published rules and words
+        // the refusal every operation of this service that names a key answers).
+        if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
+            return Err(refusal.scaffolded());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "GetObjectAttributes",
@@ -402,22 +411,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Sets the maximum number of parts to return"
         // (`GetObjectAttributesRequest$MaxParts`), bounded by what one page of parts may
-        // carry — the same 1,000 `ListParts` pages the parts of an upload in by, since this
-        // is the same collection read off the finished object. A negative value is not a
-        // count at all, which is `InvalidArgument` (400), judged by the rule its own message
-        // states and named by the `<ArgumentName>` / `<ArgumentValue>` pair that refusal
-        // carries, exactly as `ListParts` refuses the same count.
+        // carry — the same 1,000 `ListParts` pages the parts of an upload in, since this
+        // is the same collection read off the finished object. A value BELOW zero bounds the
+        // page at no part at all rather than being refused: this reader states the bound it
+        // was given back in `ObjectParts$MaxParts` and reports the page it produced under it,
+        // which for a negative count is a page carrying none of the object's parts (recorded
+        // response: such a request is served, with the container echoing the bound as sent).
         let max_parts = match input.max_parts {
-            Some(requested) if requested < 0 => {
-                return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                    crate::state::MAX_PARTS_ARGUMENT,
-                    Some(&requested.to_string()),
-                    crate::state::integer_argument_bounds_message(
-                        crate::state::MAX_PARTS_ARGUMENT,
-                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
-                    ),
-                ))
-            }
             Some(requested) => requested.min(MAX_PARTS_PER_PAGE),
             None => MAX_PARTS_PER_PAGE,
         };
@@ -552,15 +552,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this page began after, `0` when the request named none — and the position a
             // next page resumes after, "the last part in the list, as well as the value to
             // use for the PartNumberMarker request parameter in a subsequent request"
-            // (`…Parts$NextPartNumberMarker`), which is the last part this page carried, or
-            // the page's own marker when it carried none. The same discipline `ListParts`
-            // reports its page's markers under, so a client paginating the parts of an
-            // object and the parts of an upload reads the same pair either way, with
-            // `IsTruncated` saying whether anything is left over.
+            // (`…Parts$NextPartNumberMarker`), which is the last part this page LISTED. A page
+            // that listed no part has no such part, so nothing resumes after it and the marker
+            // states the position a listing of this collection starts from, `0` — never the
+            // position the page began at, which would send a client that read it back to the
+            // page it already holds (recorded response: a page of this container past the
+            // object's last part reports `0`). `IsTruncated` is what says whether anything is
+            // left over.
             let next_marker = parts
                 .last()
                 .and_then(|part| part.part_number)
-                .unwrap_or(marker)
+                .unwrap_or(0)
                 .to_string();
             GetObjectAttributesParts {
                 // "The total number of parts" — every part the object was assembled from,

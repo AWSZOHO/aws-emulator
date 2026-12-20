@@ -140,9 +140,9 @@ fn calls() -> Vec<Call> {
                    <Expiration>ENABLED</Expiration><Days>7</Days>\
                    </RecordExpiration></JournalTableConfiguration>",
             value_algorithm: "SHA256",
-            // A published name spelled in another case: these headers carry the enum value as
-            // the model spells it.
-            unpublished: "crc32",
+            // A near-miss of a published name: the CASE a client spells such a value in is
+            // folded onto the model's own, so what leaves a value outside the enum is the NAME.
+            unpublished: "crc33",
         },
         Call {
             operation: "UpdateBucketMetadataInventoryTableConfiguration",
@@ -202,7 +202,7 @@ fn hint_judging_calls() -> Vec<Call> {
             body: "<Tagging><TagSet><Tag><Key>owner</Key><Value>ledger</Value></Tag></TagSet>\
                    </Tagging>",
             value_algorithm: "MD5",
-            unpublished: "crc32",
+            unpublished: "sha384",
         },
         Call {
             operation: "PutBucketCors",

@@ -369,6 +369,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &header,
             ));
         }
+        // The KEY this delete addresses, judged on its bytes alone before anything is looked
+        // up: a name S3 cannot store names no object this call could address, so the request is
+        // refused for the NAME rather than answered as a delete of nothing
+        // ([`crate::service::object_write::key_refusal`] holds both published rules and words
+        // the refusal every operation of this service that names a key answers).
+        if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
+            return Err(refusal.scaffolded());
+        }
         // The pair of ids that name this request: the response below carries them in its
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this delete
         // owes names the call it came of by them.

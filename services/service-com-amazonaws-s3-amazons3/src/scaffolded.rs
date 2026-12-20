@@ -2397,8 +2397,10 @@ impl<E> Scaffolded<E> {
     /// the `<Size>` / `<MaxSizeAllowed>` pair — the request's own total and the ceiling it
     /// was judged against, which is what a caller trims its headers by.
     ///
-    /// `size` is measured from the request ([`crate::state::Object::metadata_bytes`], the
-    /// one place this service measures it) and the ceiling is
+    /// `size` is measured from the request — over the metadata HEADERS it submitted
+    /// ([`crate::state::submitted_metadata_bytes`]) or over the pairs the object it stores
+    /// would hold ([`crate::state::Object::metadata_bytes`]), the two places this service
+    /// measures it — and the ceiling is
     /// [`crate::state::MAX_OBJECT_METADATA_BYTES`], so neither number is invented here.
     ///
     /// The ONE place this refusal is built, so every write that carries metadata — the

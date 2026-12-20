@@ -463,6 +463,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The KEY this request addresses, judged on its bytes alone before anything is looked
+        // up: a name S3 cannot store names no object this call could address, so the request is
+        // refused for the NAME rather than answered as a miss
+        // ([`crate::service::object_write::key_refusal`] holds both published rules and words
+        // the refusal every operation of this service that names a key answers).
+        if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
+            return Err(refusal.scaffolded());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // The one modeled error here says "no such object", which would be a false
             // statement about the object. The scaffold's 501 says what is true: this

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SERVER-SIDE ENCRYPTION headers a READ of an object may not carry, and the refusal one
-//! that does earns.
+//! The SERVER-SIDE ENCRYPTION headers an operation that CHOOSES no encryption may not carry,
+//! and the refusal one that does earns.
 //!
 //! The encryption an object is stored under is chosen by the WRITE that stored it: `PutObject`,
 //! the copies and `CreateMultipartUpload` bind `x-amz-server-side-encryption` and the three
@@ -19,7 +19,14 @@
 //! `<ArgumentValue>` pair its document carries — rather than serving the plaintext and
 //! ignoring what the caller asked for.
 //!
-//! ONE catalog and one reading, so every read of this service refuses the same header alike.
+//! A PART of a multipart upload is the same case: `UploadPart` and `UploadPartCopy` bind none of
+//! the four either (the model carries `ServerSideEncryption` on their OUTPUT alone), because the
+//! encryption a part is written under is the one the upload's INITIATION chose — so a part write
+//! that carries one asks for an encryption it is not choosing and earns that same refusal
+//! (recorded behaviour).
+//!
+//! ONE catalog and one reading, so every operation of this service that binds none of them
+//! refuses the same header alike.
 
 /// The `x-amz-server-side-encryption` header a WRITE names the encryption to apply in, which a
 /// read does not bind.

@@ -284,9 +284,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A part copy needs nothing from the request beyond its deserialized input: the
-        // bytes come from an object this emulator already holds rather than from a payload.
-        let _ = ctx;
+        // A part copy takes its bytes from an object this emulator already holds rather than
+        // from a payload, so the only thing it reads off the request itself is the header set
+        // below.
+
+        // The ENCRYPTION a WRITE names the configuration of the object it stores in is not
+        // this operation's input: a part is written into the upload the INITIATION configured
+        // ("the encryption configuration is specified by the CreateMultipartUpload request"),
+        // and `UploadPartCopy` binds none of those four headers
+        // (`smithy_query(query="operation",operation="UploadPartCopy")` reports
+        // `ServerSideEncryption` on its OUTPUT alone). So a request that CARRIES one asks the
+        // service to encrypt something it is not choosing the encryption of, and is refused for
+        // the header — through the one catalog and the one envelope every operation of this
+        // service that binds none of them refuses it with
+        // ([`crate::state::unsupported_read_encryption_header`]) — before the source, the
+        // upload or the keys below are read.
+        if let Some((header, value)) =
+            crate::state::unsupported_read_encryption_header(ctx.parts())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_read_encryption_message(header),
+            ));
+        }
 
         // Every member this copy can carry is served, the same way `UploadPart` serves its
         // own. The SSE-C members, on either side of the copy, carry the customer-provided key

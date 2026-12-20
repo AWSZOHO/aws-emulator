@@ -316,6 +316,18 @@ pub const DEFAULT_PAYER: &str = "BucketOwner";
 /// every byte of it is retained with the object.
 pub const MAX_OBJECT_METADATA_BYTES: usize = 2 * 1024;
 
+/// Whether metadata measuring `bytes` is past what S3 stores with one object — the judgement
+/// every write that carries metadata is made by, so the ceiling is read one way wherever it is
+/// read.
+///
+/// The ceiling is [`MAX_OBJECT_METADATA_BYTES`], and the number a refusal reports as its
+/// `<MaxSizeAllowed>` is that same ceiling
+/// ([`crate::scaffolded::Scaffolded::metadata_too_large`]), which is what a caller trims its
+/// metadata against.
+pub fn metadata_is_too_large(bytes: usize) -> bool {
+    bytes > MAX_OBJECT_METADATA_BYTES
+}
+
 /// What [`ComAmazonawsS3Amazons3State::put_object`] did, so the caller answers each
 /// outcome without re-deriving it — and cannot record an object without having gone
 /// through the key and metadata checks and the store's own memory guard.

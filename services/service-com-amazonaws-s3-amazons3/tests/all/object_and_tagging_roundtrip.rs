@@ -749,9 +749,11 @@ async fn object_writes_are_bounded_only_by_the_published_key_and_metadata_limits
             text(&answer)
         );
         let read_back = get_object(&router, "key-bound-bucket", &key, "", &[]).await;
-        let expected_read = if expected_status == 200 { 200 } else { 404 };
+        // A key the write was refused for is a name no read can address either: such a read is
+        // refused for the NAME with the same status rather than reporting a miss, and a key the
+        // write stored reads back.
         assert_eq!(
-            read_back.status, expected_read,
+            read_back.status, expected_status,
             "case {case:?}: a refused write must store nothing and an accepted one must \
              read back, got GetObject {}",
             read_back.status

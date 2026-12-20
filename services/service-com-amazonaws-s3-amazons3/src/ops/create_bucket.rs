@@ -373,22 +373,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // And every header this create binds a BOOLEAN member from has to carry one of the two
-        // forms a boolean takes — judged HERE for the reason the values above are, through the
-        // one reading of such a value and the one envelope S3 answers it with
-        // ([`crate::service::wire::rejected_boolean_header`] and
-        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
-        // operation of this service judges its boolean headers by). After the published value
-        // sets above: a value outside a set the model declares is judged ahead of one no type
-        // can read.
-        if let Some(header) = crate::service::wire::rejected_boolean_header(
-            ctx.parts(),
-            super::types::CREATE_BUCKET_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
-                &header,
-            ));
-        }
+        // The one header this create binds a BOOLEAN member from — the `ObjectLockEnabledForBucket`
+        // flag — is NOT refused for a value that states neither form. It only ASKS for Object Lock
+        // on the bucket being minted ("specifies whether you want S3 Object Lock to be enabled for
+        // the new bucket", `CreateBucketRequest$ObjectLockEnabledForBucket`), so a value that
+        // states neither state asks for nothing, and the bucket is created with Object Lock not
+        // enabled rather than not created at all (recorded behaviour: such a create is served with
+        // its `Location` and `x-amz-bucket-arn`). The value is withheld from the codec by the same
+        // reading, so the member reaching this handler is the state the request really asked for
+        // (`crate::service::wire`). Every operation that binds a boolean naming something it must
+        // CARRY OUT still refuses an unreadable value
+        // ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]).
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // The store is unreachable only when this service is mounted on an engine

@@ -336,6 +336,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The KEY this request addresses, judged on its bytes alone before anything is looked
+        // up: a name S3 cannot store names no object this call could address, so the request is
+        // refused for the NAME rather than answered as a miss
+        // ([`crate::service::object_write::key_refusal`] holds both published rules and words
+        // the refusal every operation of this service that names a key answers).
+        if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
+            return Err(refusal.scaffolded());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Nothing can be reported about an object the emulator cannot look up, and
             // `NoSuchKey` would be a false statement about it, so the scaffold's 501 says

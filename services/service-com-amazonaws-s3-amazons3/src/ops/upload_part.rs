@@ -325,9 +325,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A part write needs nothing from the request beyond its deserialized input: the
-        // bytes arrive as the `@httpPayload` member `Body`.
+        // A part write takes its bytes from the `@httpPayload` member `Body`; what it reads
+        // off the request itself is the header set below and the trailer its framing declares.
         let _ = ctx;
+
+        // The ENCRYPTION a WRITE names the configuration of the object it stores in is not
+        // this operation's input: a part is written into the upload the INITIATION configured
+        // ("the encryption configuration is specified by the CreateMultipartUpload request"),
+        // and `UploadPart` binds none of those four headers
+        // (`smithy_query(query="operation",operation="UploadPart")` reports
+        // `ServerSideEncryption` on its OUTPUT alone). So a request that CARRIES one asks the
+        // service to encrypt something it is not choosing the encryption of, and is refused for
+        // the header — through the one catalog and the one envelope every operation of this
+        // service that binds none of them refuses it with
+        // ([`crate::state::unsupported_read_encryption_header`]) — before the key, the upload
+        // or the payload below is read.
+        if let Some((header, value)) = crate::state::unsupported_read_encryption_header(ctx.parts())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_read_encryption_message(header),
+            ));
+        }
 
         // Every member this write can carry is served. The checksum members name the
         // algorithm this write computes the PART's own digest under (see below), and a value

@@ -180,10 +180,10 @@ fn calls() -> Vec<Call> {
             target: "/written/payload.txt",
             body: "the body a write carries",
             value_algorithm: "SHA1",
-            // A published name spelled in another case: these headers carry the enum value as
-            // the model spells it, so a lower-case spelling is as much outside the published
-            // set as a name of another digest family is.
-            unpublished: "crc32",
+            // A name no published value matches in ANY case: the CASE a client spells one of
+            // the published names in is folded onto the model's own spelling, so what leaves a
+            // value outside the published set is the NAME it states.
+            unpublished: "crc33",
         },
         Call {
             operation: "PutPublicAccessBlock",

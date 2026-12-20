@@ -366,9 +366,18 @@ fn names_an_algorithm(req: &RtRequest) -> bool {
 ///
 /// A header the request sent EMPTY declares no value at all ([`header`] reads it as absent),
 /// so it names no unpublished algorithm here any more than it names a published one above.
+///
+/// The value is read against the enum CASE-INSENSITIVELY, for the reason the fold ahead of the
+/// codec states (`crate::service::wire`'s `MODE_HEADER_VALUES`): the header names which digest
+/// the client computed rather than a case-sensitive identifier, the ten spellings the enum
+/// publishes differ in more than case, and S3 serves the algorithm the client named however it
+/// cased it — so the value the codec is handed and the value judged here are read one way.
 fn names_an_unpublished_algorithm(req: &RtRequest) -> bool {
-    header(req, SDK_CHECKSUM_ALGORITHM_HEADER)
-        .is_some_and(|named| !crate::ops::types::CHECKSUM_ALGORITHM_VALUES.contains(&named))
+    header(req, SDK_CHECKSUM_ALGORITHM_HEADER).is_some_and(|named| {
+        !crate::ops::types::CHECKSUM_ALGORITHM_VALUES
+            .iter()
+            .any(|published| published.eq_ignore_ascii_case(named))
+    })
 }
 
 /// Whether `req` declares that its checksum travels in the TRAILER of a framed body, which

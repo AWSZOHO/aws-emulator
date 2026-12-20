@@ -2635,7 +2635,7 @@ impl Bucket {
             return ObjectWrite::KeyTooLong { bytes: key.len() };
         }
         let metadata_bytes = object.metadata_bytes();
-        if metadata_bytes > MAX_OBJECT_METADATA_BYTES {
+        if metadata_is_too_large(metadata_bytes) {
             return ObjectWrite::MetadataTooLarge {
                 bytes: metadata_bytes,
             };

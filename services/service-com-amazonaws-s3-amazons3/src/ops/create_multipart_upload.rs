@@ -414,6 +414,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal.scaffolded());
         }
 
+        // And the user-defined metadata this initiation carries for the object it will
+        // assemble, judged on the REQUEST's own headers through the one measure every write
+        // that carries them is judged by ([`crate::state::submitted_metadata_bytes`], whose
+        // own documentation states why the total is the submitted fields' rather than the
+        // stored pairs'): past the published 2 KB nothing is recorded, and the refusal names
+        // the request's own total beside the ceiling.
+        let submitted_metadata = crate::state::submitted_metadata_bytes(ctx.parts());
+        if crate::state::metadata_is_too_large(submitted_metadata) {
+            return Err(crate::scaffolded::Scaffolded::metadata_too_large(
+                submitted_metadata,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the upload cannot be recorded at all, and no modelled
             // error says that, so the documented code for "we could not carry out the
