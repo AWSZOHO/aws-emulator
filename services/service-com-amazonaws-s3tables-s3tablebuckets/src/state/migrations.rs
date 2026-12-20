@@ -749,6 +749,26 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             .any(|migration| migration.has_valid_plan == Some(true))
     }
 
+    /// Whether a migration of the table `table_arn` is still OPEN — a migration
+    /// of this store migrated into that table and `CompleteTableMigration` has
+    /// not been called for it.
+    ///
+    /// A migrated table belongs to its migration until the migration is
+    /// completed: the migration is still filling it, and only completing it hands
+    /// the table over, after which "you can write to and maintain the table as you
+    /// do any other table" (`CompleteTableMigration`). So while this answers true
+    /// the table takes no write of its own — a caller's rows would join a table
+    /// the migration is still committing to, and could race its commit.
+    ///
+    /// A table no migration migrated into is never locked, however it was
+    /// created: there is no migration of it to complete, and its completion stamp
+    /// stays empty for its whole life.
+    pub fn table_migration_is_open(&self, table_arn: &str) -> bool {
+        self.table_by_arn(table_arn)
+            .is_some_and(|table| table.migration_completed_at.is_none())
+            && self.latest_migration_of_table(table_arn).is_some()
+    }
+
     /// Carry out the state changes of every resident migration that the CLOCK has
     /// already made due, as of `at`, and the data commit each migration that has
     /// reached success owes its destination table.
@@ -1016,13 +1036,34 @@ pub const MIGRATION_DESTINATION_TABLE_EXISTS_MESSAGE: &str =
 pub const MIGRATION_HAS_NOT_ENDED_MESSAGE: &str =
     "The most recent migration of the specified table has not ended.";
 
-/// How this service states a call on a table whose migration is already complete:
-/// "You can't undo this operation. Calling it again for the same table returns a
-/// ConflictException" (`CompleteTableMigration`), and a sync is accepted only
-/// "until you call CompleteTableMigration" for the table. FIXED text, as
-/// [`MIGRATION_HAS_NOT_ENDED_MESSAGE`].
-pub const MIGRATION_ALREADY_COMPLETE_MESSAGE: &str =
-    "The migration of the specified table is already complete.";
+/// How this service states a `CompleteTableMigration` for a table whose
+/// migration is already complete: "You can't undo this operation. Calling it
+/// again for the same table returns a ConflictException"
+/// (`CompleteTableMigration`). FIXED text, as
+/// [`MIGRATION_HAS_NOT_ENDED_MESSAGE`]: it names the class and takes neither the
+/// table nor the migration from the request.
+pub const MIGRATION_ALREADY_COMPLETE_MESSAGE: &str = "The table migration is already complete.";
+
+/// How this service states a write to a table whose migration is still open
+/// ([`ComAmazonawsS3tablesS3tablebucketsState::table_migration_is_open`]): the
+/// `AccessDeniedException` (HTTP 403) class, worded with the text the model
+/// documents for that shape in its ENTIRETY
+/// (`smithy_query(query="shape",shape="AccessDeniedException")`). The class is
+/// about the permission the caller lacks, so it names neither the table nor the
+/// migration and takes nothing from the request.
+pub const MIGRATION_LOCKS_WRITES_MESSAGE: &str =
+    "The action cannot be performed because you do not have the required permission.";
+
+/// How this service states a sync of a table there is no migration of to sync:
+/// "The table must have a migration, and you must not have called
+/// `CompleteTableMigration` for it" (`SyncTableMigrationRequest$tableARN`). The
+/// member states ONE requirement on the request, which a table no migration
+/// created and a table whose migration is complete both fail, so one refusal
+/// covers both and names both conditions. FIXED text: it names the class and
+/// takes neither the table nor the migration from the request.
+pub const MIGRATION_CANNOT_BE_SYNCED_MESSAGE: &str =
+    "You can't sync this table, because it wasn't created by a migration or its migration is \
+     already complete.";
 
 /// How this service states a sync asked for while a migration of the table is
 /// still running: "You can't sync a table while a start or sync is in progress

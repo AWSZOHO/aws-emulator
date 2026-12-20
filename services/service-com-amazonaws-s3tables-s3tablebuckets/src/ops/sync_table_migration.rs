@@ -280,17 +280,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let table = store
                 .table_by_arn(&input.table_arn)
                 .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
-            // "you can sync a table until you call CompleteTableMigration for
-            // it": after that "you can't sync the table again".
-            if table.migration_completed_at.is_some() {
-                return Err(conflict(crate::state::MIGRATION_ALREADY_COMPLETE_MESSAGE));
-            }
-            // "The table must have a migration": a table no migration migrated
-            // into has nothing to sync, which is the resource the modeled
-            // not-found names.
-            let latest = store
+            // "The table must have a migration, and you must not have called
+            // CompleteTableMigration for it"
+            // (`SyncTableMigrationRequest$tableARN`): ONE requirement on the
+            // request, which a table no migration created and a table whose
+            // migration is complete both fail — neither is a conflict with a
+            // concurrent write, and no retry settles either, so both are the
+            // model's `BadRequestException`.
+            let completed = table.migration_completed_at.is_some();
+            let Some(latest) = store
                 .latest_migration_of_table(&input.table_arn)
-                .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
+                .filter(|_| !completed)
+            else {
+                return Err(bad_request(
+                    crate::state::MIGRATION_CANNOT_BE_SYNCED_MESSAGE.to_string(),
+                ));
+            };
             // "You can sync after a start or sync that succeeded, failed or was
             // cancelled" — and "You can't sync a table while a start or sync is
             // in progress for it".

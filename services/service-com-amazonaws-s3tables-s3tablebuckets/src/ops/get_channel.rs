@@ -189,15 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Which key the table is encrypted under, read under this service's own
-        // guard; whether KMS can answer for it is asked below with no guard held.
-        let encryption = {
+        // The table the channel belongs to, read under this service's own guard:
+        // a request about a table or a channel that is not there is answered
+        // before anything else is asked.
+        {
             let store = state.lock();
-            let bucket_arn = store
-                .tables_by_arn
-                .get(&input.table_arn)
-                .map(|location| location.table_bucket_arn.clone())
-                .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
             let table = store
                 .table_by_arn(&input.table_arn)
                 .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
@@ -208,31 +204,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if table.channel.is_none() {
                 return Err(not_found(crate::state::CHANNEL_NOT_FOUND_MESSAGE));
             }
-            crate::state::effective_table_encryption(
-                table.encryption.as_ref(),
-                store
-                    .table_buckets
-                    .get(&bucket_arn)
-                    .and_then(|bucket| bucket.encryption.as_ref()),
-            )
-        };
+        }
 
-        // What blocks the channel from committing, which is what decides its
-        // state and the error it reports: every modelled code is about the
-        // table's KMS key, so the answer comes from the KMS store.
+        // The commit the clock has already made due is carried out before the
+        // counts are read, so a read reports the buffer as the clock left it
+        // rather than as the last write did — the commit was owed at that instant
+        // whether or not anybody asked, and the rows it moved are in the table's
+        // data from then on. The same call answers what blocks the channel from
+        // committing, which is what decides its state and the error it reports:
+        // every modelled code is about the table's KMS key, so the answer comes
+        // from the KMS store, asked with no guard of this store held.
         let region = crate::state::request_region(ctx.parts());
-        let blocked = crate::state::channel_failure(&*self.engine, &region, &encryption);
+        let blocked = crate::state::settle_due_channel_commit(
+            &*self.engine,
+            &region,
+            &input.table_arn,
+            ::std::time::SystemTime::now(),
+        );
 
-        // The commit the clock has already made due is applied before the counts
-        // are read, so a read reports the buffer as the clock left it rather than
-        // as the last write did — the commit was owed at that instant whether or
-        // not anybody asked. Nothing else about the channel is written.
-        let mut store = state.lock();
+        let store = state.lock();
         let channel = store
-            .table_by_arn_mut(&input.table_arn)
-            .and_then(|table| table.channel.as_mut())
+            .table_by_arn(&input.table_arn)
+            .and_then(|table| table.channel.as_ref())
             .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
-        channel.settled(::std::time::SystemTime::now(), blocked.is_some());
         let buffered_rows = channel.buffered_rows;
 
         let state_reported = match blocked {

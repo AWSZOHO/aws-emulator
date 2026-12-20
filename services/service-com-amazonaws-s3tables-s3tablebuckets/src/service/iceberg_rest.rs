@@ -246,7 +246,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IcebergCatalog<Eng> {
                 );
             };
             match request.endpoint {
-                TableEndpoint::Load => self.load_table(&request),
+                TableEndpoint::Load => self.load_table(ctx, &request),
                 TableEndpoint::Exists => self.table_exists(&request),
                 TableEndpoint::Commit => self.commit(req, ctx, &request),
                 // The endpoint is served; this METHOD of it is not, so the
@@ -321,27 +321,46 @@ impl<Eng: Send + Sync + 'static> IcebergCatalog<Eng> {
     /// Serve `GET`: the table's metadata document and the location of the file
     /// it is written to.
     ///
-    /// A REPORT — it reads the stored record and writes nothing — so two loads
-    /// in a row answer the same document.
-    /// Serve `GET`: the table's metadata document and the location of the file
-    /// it is written to.
-    ///
     /// A REPORT — it reads the stored record and writes nothing of its own — so
     /// two loads in a row answer the same document. What it DOES materialise
     /// first is what the CLOCK already owed: a migration that reached success
     /// committed its data into the table it created at that instant, whether or
     /// not anybody asked
     /// ([`crate::state::ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]),
-    /// and this is the endpoint a data-plane consumer reads that commit through.
-    fn load_table(&self, request: &CatalogRequest) -> RtResponse {
+    /// and so did the rows a write left in the table's channel once their commit
+    /// fell due ([`crate::state::settle_due_channel_commit`]); this is the
+    /// endpoint a data-plane consumer reads both commits through.
+    fn load_table(&self, ctx: &OperationContext<'_>, request: &CatalogRequest) -> RtResponse {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return error(503, "ServiceUnavailableException", STORE_UNAVAILABLE);
         };
-        let mut store = state.lock();
-        store.advance_migrations_due(::std::time::SystemTime::now());
-        let loaded = match resolve(&store, request) {
-            Err(refusal) => return *refusal,
-            Ok(table) => match &table.iceberg {
+        let now = ::std::time::SystemTime::now();
+        let table_arn = {
+            let mut store = state.lock();
+            store.advance_migrations_due(now);
+            match resolve(&store, request) {
+                Err(refusal) => return *refusal,
+                Ok(table) => table.table_arn.clone(),
+            }
+        };
+        // The guard is released before the channel's commit is materialised:
+        // that reads the AWS KMS store, which this one must not be held across.
+        crate::state::settle_due_channel_commit(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &table_arn,
+            now,
+        );
+        let store = state.lock();
+        let loaded = match store.table_by_arn(&table_arn) {
+            None => {
+                return error(
+                    404,
+                    "NoSuchTableException",
+                    &format!("{NO_TABLE_METADATA}: {}", qualified(request)),
+                )
+            }
+            Some(table) => match &table.iceberg {
                 None => {
                     return error(
                         404,

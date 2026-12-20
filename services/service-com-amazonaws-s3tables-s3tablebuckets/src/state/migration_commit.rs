@@ -219,7 +219,16 @@ fn table_uuid_of(table_arn: &str) -> String {
 /// Where a commit writes the manifest list naming one snapshot's data files:
 /// under the table's own metadata prefix, named for the snapshot it belongs to,
 /// as the Iceberg writers name one.
-fn manifest_list_location(warehouse_location: &str, snapshot_id: i64, manifest_id: &str) -> String {
+///
+/// Held here, where the first commit of a table's data was written, and shared
+/// with the other commit of it ([`super::channel_commit`]): both name the
+/// manifest list of a snapshot the same way.
+#[must_use]
+pub fn manifest_list_location(
+    warehouse_location: &str,
+    snapshot_id: i64,
+    manifest_id: &str,
+) -> String {
     format!("{warehouse_location}/metadata/snap-{snapshot_id}-1-{manifest_id}.avro")
 }
 

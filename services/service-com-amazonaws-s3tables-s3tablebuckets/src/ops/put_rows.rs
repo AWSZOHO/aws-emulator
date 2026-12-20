@@ -356,17 +356,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The table the rows are written to, and the columns its current schema
         // declares: both read under this service's own guard, which is released
         // before the payload is decoded and before KMS is asked anything.
-        let (columns, encryption) = {
+        let columns = {
             let store = state.lock();
-            let bucket_arn = store
-                .tables_by_arn
-                .get(&input.table_arn)
-                .map(|location| location.table_bucket_arn.clone())
-                .ok_or_else(|| {
-                    PutRowsErrorModeled::NotFoundException(NotFoundException {
-                        message: Some(crate::state::TABLE_NOT_FOUND_MESSAGE.to_string()),
-                    })
-                })?;
+            // A table whose migration is still open takes no write of its own:
+            // the migration is filling it until `CompleteTableMigration` hands
+            // it over, so the write is refused as the permission it would need
+            // is not in force. Decided BEFORE the payload is read, the way an
+            // authorization refusal precedes anything the request carries.
+            if store.table_migration_is_open(&input.table_arn) {
+                return Err(PutRowsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::MIGRATION_LOCKS_WRITES_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
             let table = store.table_by_arn(&input.table_arn).ok_or_else(|| {
                 PutRowsErrorModeled::NotFoundException(NotFoundException {
                     message: Some(crate::state::TABLE_NOT_FOUND_MESSAGE.to_string()),
@@ -383,14 +387,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map(|field| field.name.clone())
                         .collect()
                 });
-            let encryption = crate::state::effective_table_encryption(
-                table.encryption.as_ref(),
-                store
-                    .table_buckets
-                    .get(&bucket_arn)
-                    .and_then(|bucket| bucket.encryption.as_ref()),
-            );
-            (columns, encryption)
+            columns
         };
 
         // What the payload holds, read by the decoder of the format it states.
@@ -400,13 +397,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .await
             .map_err(bad_request)?;
 
-        // Whether the channel can commit at all — asked with no guard of this
-        // service's store held — which is what decides whether the buffer the
-        // write joins falls due.
-        let region = crate::state::request_region(ctx.parts());
-        let blocked = crate::state::channel_failure(&*self.engine, &region, &encryption);
-
+        // The commit the clock had already made due is carried out before the
+        // new rows join the buffer, so rows that reached the table are not held
+        // back by a later write, and the table's data describes them from the
+        // instant they were due. The same call answers what blocks the channel
+        // from committing at all — asked with no guard of this service's store
+        // held — which is what decides whether the buffer this write joins falls
+        // due.
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+        crate::state::settle_due_channel_commit(&*self.engine, &region, &input.table_arn, now);
+
         let mut store = state.lock();
         let table = store.table_by_arn_mut(&input.table_arn).ok_or_else(|| {
             PutRowsErrorModeled::NotFoundException(NotFoundException {
@@ -418,10 +419,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = table
             .channel
             .get_or_insert_with(|| Channel::opened(DEFAULT_CHANNEL_ID.to_string(), now));
-        // The commit the clock had already made due is applied before the new
-        // rows join the buffer, so rows that reached the table are not held back
-        // by a later write.
-        channel.settled(now, blocked.is_some());
         channel.record_write(rows, now);
         let buffered_rows = channel.buffered_rows;
         // The lock covers the state change only; everything below is owned.

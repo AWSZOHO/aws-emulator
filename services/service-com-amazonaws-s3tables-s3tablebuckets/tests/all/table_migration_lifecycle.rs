@@ -32,7 +32,9 @@ const DESTINATION_EXISTS: &str = "A table already exists at the specified destin
                                   migration created the table, use SyncTableMigration to add data \
                                   to it. Otherwise, choose a different table name, or delete the \
                                   existing table.";
-const ALREADY_COMPLETE: &str = "The migration of the specified table is already complete.";
+const ALREADY_COMPLETE: &str = "The table migration is already complete.";
+const CANNOT_BE_SYNCED: &str = "You can't sync this table, because it wasn't created by a \
+                                migration or its migration is already complete.";
 const NOT_ENDED: &str = "The most recent migration of the specified table has not ended.";
 const IN_PROGRESS: &str = "A migration of the specified table is already in progress.";
 const ADDRESSING: &str = "Invalid input: Must provide either migrationId alone OR tableARN alone";
@@ -618,7 +620,7 @@ async fn a_migration_runs_to_succeeded_and_is_then_completed_once() {
         .await;
     assert_eq!(
         (synced.status, synced.message()),
-        (409, ALREADY_COMPLETE.to_string()),
+        (400, CANNOT_BE_SYNCED.to_string()),
         "case {case:?}: a completed table cannot be synced again, got {status} {body}",
         status = synced.status,
         body = synced.body
@@ -696,8 +698,8 @@ async fn a_sync_carries_on_from_the_tables_migration() {
         .await;
     assert_eq!(
         (plain_sync.status, plain_sync.message()),
-        (404, NO_MIGRATION.to_string()),
-        "case {case:?}: a table with no migration is the modelled not-found, got {status} {body}",
+        (400, CANNOT_BE_SYNCED.to_string()),
+        "case {case:?}: a table with no migration cannot be synced, got {status} {body}",
         status = plain_sync.status,
         body = plain_sync.body
     );

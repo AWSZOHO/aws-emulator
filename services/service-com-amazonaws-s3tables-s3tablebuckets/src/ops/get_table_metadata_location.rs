@@ -159,7 +159,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetTableMetadataLocationErrorModeled::InternalServerErrorException(
                 InternalServerErrorException {
@@ -174,10 +173,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised first — a migration that reached success committed its
         // data into the table at that instant, whether or not anybody asked
         // ([`crate::state::ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]),
-        // and this operation is what reports where that commit left the table.
+        // and so did the rows a channel buffered once their commit fell due
+        // ([`crate::state::settle_due_channel_commit`]); this operation is what
+        // reports where those commits left the table.
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        store.advance_migrations_due(::std::time::SystemTime::now());
-        let table = store
+        store.advance_migrations_due(now);
+        let table_arn = store
             .table_buckets
             .get(&input.table_bucket_arn)
             .ok_or_else(|| not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE))?
@@ -186,6 +188,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE))?
             .tables
             .get(&input.name)
+            .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?
+            .table_arn
+            .clone();
+        // The guard is released before the channel's commit is materialised: that
+        // reads the AWS KMS store, which this one must not be held across.
+        drop(store);
+        crate::state::settle_due_channel_commit(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &table_arn,
+            now,
+        );
+
+        let store = state.lock();
+        let table = store
+            .table_by_arn(&table_arn)
             .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
 
         Ok(GetTableMetadataLocationOutput {

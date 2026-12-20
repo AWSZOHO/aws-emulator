@@ -87,6 +87,11 @@ pub use migration_report_objects::*;
 mod channels;
 pub use channels::*;
 
+/// The rows a channel commits into its table: the snapshot of the table's data
+/// the commit the clock owed leaves behind.
+mod channel_commit;
+pub use channel_commit::*;
+
 /// The Amazon S3 Storage Lens for Tables configurations of this account: the
 /// record a put persists and the ARN this service mints for one.
 mod storage_lens;

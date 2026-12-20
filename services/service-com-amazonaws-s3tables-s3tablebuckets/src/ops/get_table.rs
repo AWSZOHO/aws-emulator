@@ -198,7 +198,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetTableErrorModeled::InternalServerErrorException(InternalServerErrorException {
                 message: Some("the S3 Tables table bucket store is unavailable".to_string()),
@@ -209,10 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request addresses the table. The states and the data commits the CLOCK
         // has already made due are materialised first: a migration that reached
         // success committed its data into the table it created at that instant,
-        // whether or not anybody asked, and this read is one of the two that
-        // report where that commit left the table.
+        // whether or not anybody asked, and so did the rows a write left in the
+        // table's channel once their commit fell due; this read is one of the two
+        // that report where those commits left the table.
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        store.advance_migrations_due(::std::time::SystemTime::now());
+        store.advance_migrations_due(now);
         // The two addressing modes the model offers: a table's own ARN, which
         // names it on its own, or the bucket, namespace and name that locate it
         // together. Exactly ONE whole mode is an address: the ARN beside any
@@ -220,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to choose which identifier it means, and a PARTIAL triple names no
         // table at all — so both are refused before anything is resolved,
         // rather than answered from whichever member this handler preferred.
-        let table = match (
+        let table_arn = match (
             input.table_arn.as_deref(),
             input.table_bucket_arn.as_deref(),
             input.namespace.as_deref(),
@@ -234,7 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|namespace| namespace.tables.get(name)),
             _ => return Err(invalid_addressing()),
         }
-        .ok_or_else(no_such_table)?;
+        .ok_or_else(no_such_table)?
+        .table_arn
+        .clone();
+        // The guard is released before the channel's commit is materialised:
+        // that reads the AWS KMS store, which this one must not be held across.
+        drop(store);
+        crate::state::settle_due_channel_commit(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &table_arn,
+            now,
+        );
+
+        let store = state.lock();
+        let table = store.table_by_arn(&table_arn).ok_or_else(no_such_table)?;
 
         Ok(GetTableOutput {
             name: table.name.clone(),
