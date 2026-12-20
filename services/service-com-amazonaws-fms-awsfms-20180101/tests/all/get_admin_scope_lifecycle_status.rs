@@ -30,8 +30,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::admin_account_disassociation::wait_out_the_disassociation;
 use crate::admin_account_scopes::{
-    admin_scope, full_admin_scope, normalize_scope, organization_status, put_admin_account,
-    wait_out_the_onboarding,
+    admin_scope, default_administrator_scope, normalize_scope, organization_status,
+    put_admin_account, wait_out_the_onboarding,
 };
 use crate::administrator_gated_operations::associate_admin;
 use crate::policy_lifecycle::{call, emulator, ACCOUNT};
@@ -133,7 +133,7 @@ async fn get_admin_scope_reports_the_lifecycle_phase_the_clock_has_reached() {
         .await;
     }
 
-    let full = normalize_scope(&full_admin_scope());
+    let full = normalize_scope(&default_administrator_scope());
     let stored = |account: &str| normalize_scope(&delegated_scope(account));
 
     // The onboarding each `PutAdminAccount` started is still in flight — the

@@ -3094,9 +3094,10 @@ pub fn require_administrator<'store, E>(
 /// Derived rather than stored, because it follows from the role: the default
 /// administrator "has full administrative scope that allows administration of
 /// all policy types, accounts, organizational units, and Regions"
-/// (`AssociateAdminAccount`), which is exactly every "all … enabled" member of
-/// `AdminScope`'s four scopes set. Nothing can narrow it, so there is no stored
-/// copy that could drift from the role.
+/// (`AssociateAdminAccount`), so each of `AdminScope`'s four scopes grants
+/// everything that scope can grant — stated so that this service's own reading
+/// of the document ([`admin_scope_manages_policy_type`] and its siblings) grants
+/// it all back. Nothing can narrow it, so no stored copy can drift from the role.
 pub fn default_admin_scope() -> AdminScope {
     AdminScope {
         account_scope: Some(AccountScope {
@@ -3114,7 +3115,17 @@ pub fn default_admin_scope() -> AdminScope {
             all_regions_enabled: true,
         }),
         policy_type_scope: Some(PolicyTypeScope {
-            policy_types: None,
+            // Every modelled policy type, the third-party one included: the
+            // flag alone grants all of them "except for third-party policy
+            // types" (`PolicyTypeScope$AllPolicyTypesEnabled`), while this is
+            // the administrator that "can manage third-party firewalls and has
+            // full administrative scope" (`AdminAccountSummary$DefaultAdmin`).
+            policy_types: Some(
+                crate::ops::types::SECURITY_SERVICE_TYPE_VALUES
+                    .iter()
+                    .map(|policy_type| (*policy_type).to_string())
+                    .collect(),
+            ),
             all_policy_types_enabled: true,
         }),
     }
@@ -3177,21 +3188,27 @@ pub const SECURITY_SERVICE_THIRD_PARTY_FIREWALL: &str = "THIRD_PARTY_FIREWALL";
 /// `SecurityServicePolicyData.Type` is `security_service_type`.
 ///
 /// `PolicyTypeScope`'s own documented reading, beside
-/// [`admin_scope_manages_account`] so no reader re-derives it:
+/// [`admin_scope_manages_account`] so no reader re-derives it. Its two members
+/// are INDEPENDENT grants, and a policy type either of them covers is managed:
 /// `AllPolicyTypesEnabled` "allows the specified Firewall Manager administrator
 /// to manage all Firewall Manager policy types, except for third-party policy
 /// types" ([`SECURITY_SERVICE_THIRD_PARTY_FIREWALL`], which "can only be
-/// managed by the Firewall Manager default administrator"); otherwise the
-/// listed `PolicyTypes` are "the list of policy types that the specified
-/// Firewall Manager administrator can manage". A scope that configures no
-/// `PolicyTypeScope` at all has been granted no policy type, so it manages
-/// none.
+/// managed by the Firewall Manager default administrator" — the one
+/// administrator whose scope names it, [`default_admin_scope`]), and the listed
+/// `PolicyTypes` are "the list of policy types that the specified Firewall
+/// Manager administrator can manage". Nothing in the model makes the two
+/// exclusive — unlike `AccountScope` and `OrganizationalUnitScope`, which both
+/// say "you cannot specify both" ([`admin_scope_error`] refuses those) — so
+/// neither member narrows what the other granted. A scope that configures no
+/// `PolicyTypeScope` at all has been granted no policy type, so it manages none.
 pub fn admin_scope_manages_policy_type(scope: &AdminScope, security_service_type: &str) -> bool {
     let Some(policy_type_scope) = scope.policy_type_scope.as_ref() else {
         return false;
     };
-    if policy_type_scope.all_policy_types_enabled {
-        return security_service_type != SECURITY_SERVICE_THIRD_PARTY_FIREWALL;
+    if policy_type_scope.all_policy_types_enabled
+        && security_service_type != SECURITY_SERVICE_THIRD_PARTY_FIREWALL
+    {
+        return true;
     }
     policy_type_scope
         .policy_types

@@ -18,7 +18,11 @@
 //! * a repeated call is idempotent and an absent `AdminScope` leaves the stored
 //!   one unchanged, while a different one replaces it;
 //! * the organization's DEFAULT administrator has the whole organization as its
-//!   scope and this operation cannot narrow it;
+//!   scope and this operation cannot narrow it, and its reported
+//!   `PolicyTypeScope` names every modelled policy type — including the
+//!   third-party one, which only that administrator may manage;
+//! * a `PolicyTypeScope`'s two members are independent grants, so the policy
+//!   types a scope grants are the ones either of them names;
 //! * an `AdminScope` that breaks one of the constraints the model documents is
 //!   refused and writes nothing;
 //! * an administrator manages the calling account exactly when its
@@ -31,7 +35,10 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::{
-    ORGANIZATION_STATUS_VALUES, SECURITY_SERVICE_TYPE_VALUES,
+    AdminScope, PolicyTypeScope, ORGANIZATION_STATUS_VALUES, SECURITY_SERVICE_TYPE_VALUES,
+};
+use service_com_amazonaws_fms_awsfms_20180101::state::{
+    admin_scope_manages_policy_type, default_admin_scope, SECURITY_SERVICE_THIRD_PARTY_FIREWALL,
 };
 
 use crate::administrator_gated_operations::associate_admin;
@@ -186,14 +193,14 @@ pub(crate) async fn admin_scope(
     (status, code, scope, organization_status)
 }
 
-/// The `AdminScope` of the organization's DEFAULT administrator: "full
-/// administrative scope that allows administration of all policy types,
-/// accounts, organizational units, and Regions" (`AssociateAdminAccount`), which
-/// is every "all … enabled" member of `AdminScope`'s four scopes.
+/// The widest `AdminScope` a CLIENT can send: every "all … enabled" member of
+/// `AdminScope`'s four scopes set, and no list named.
 ///
-/// `pub(crate)` so the sibling suite that reads the default administrator's
-/// scope through the administrator lifecycle expects the same full scope here
-/// rather than restating it.
+/// `pub(crate)` so the sibling suites that grant an administrator everything
+/// they can grant send the same document rather than restating it. The scope
+/// the organization's DEFAULT administrator is reported with is
+/// [`default_administrator_scope`], which is wider: only that administrator may
+/// manage third-party policy types.
 pub(crate) fn full_admin_scope() -> Value {
     json!({
         "AccountScope": { "AllAccountsEnabled": true },
@@ -201,6 +208,33 @@ pub(crate) fn full_admin_scope() -> Value {
         "RegionScope": { "AllRegionsEnabled": true },
         "PolicyTypeScope": { "AllPolicyTypesEnabled": true },
     })
+}
+
+/// The `AdminScope` the organization's DEFAULT administrator is REPORTED with:
+/// [`full_admin_scope`], and a `PolicyTypeScope` that names every modelled
+/// policy type as well as setting the flag — "the default administrator can
+/// manage third-party firewalls and has full administrative scope"
+/// (`AdminAccountSummary$DefaultAdmin`), while `AllPolicyTypesEnabled` on its
+/// own allows "all Firewall Manager policy types, except for third-party policy
+/// types" (`PolicyTypeScope$AllPolicyTypesEnabled`). The list is the model's own
+/// `SecurityServiceType` catalog in the order the service reports it, so the
+/// expectation is not a hand-written one.
+///
+/// It is NOT a scope a client may send, which is why it is not
+/// [`full_admin_scope`]: a delegated administrator's `PolicyTypes` may not name
+/// the third-party type.
+///
+/// `pub(crate)` so every suite reading the default administrator's reported
+/// scope expects the same document.
+pub(crate) fn default_administrator_scope() -> Value {
+    let mut scope = full_admin_scope();
+    scope["PolicyTypeScope"]["PolicyTypes"] = Value::Array(
+        SECURITY_SERVICE_TYPE_VALUES
+            .iter()
+            .map(|name| Value::String(policy_type(name).to_string()))
+            .collect(),
+    );
+    scope
 }
 
 /// One row of the scope table: a name for the assertion messages, and the
@@ -516,7 +550,9 @@ async fn a_second_put_admin_account_updates_the_scope_in_place() {
 /// reads as the full one.
 #[tokio::test]
 async fn the_default_administrator_has_full_scope_and_cannot_be_rescoped() {
-    let full = full_admin_scope();
+    let full = default_administrator_scope();
+    // The widest scope a client can SEND, for the rescoping attempt below.
+    let sendable = full_admin_scope();
 
     for region in [REGION, OTHER_REGION] {
         let router = emulator();
@@ -546,7 +582,7 @@ async fn the_default_administrator_has_full_scope_and_cannot_be_rescoped() {
         // administrator, so there is nothing this operation can do to it.
         let rows = [
             ("a narrower scope", Some(json!({ "AccountScope": { "Accounts": ["7"] } }))),
-            ("the full scope again", Some(full.clone())),
+            ("the full scope again", Some(sendable.clone())),
             ("no scope at all", None),
         ];
         for (case, sent) in rows {
@@ -1020,6 +1056,161 @@ async fn both_operations_are_refused_without_an_administrator_association() {
                 (400, "ResourceNotFoundException"),
                 "region {region}: a refused PutAdminAccount must write nothing, but \
                  GetAdminScope({account}) answers {status} / {code:?}"
+            );
+        }
+    }
+}
+
+/// The DEFAULT administrator's reported `PolicyTypeScope` names every modelled
+/// policy type, the third-party one included.
+///
+/// `AllPolicyTypesEnabled` on its own allows "all Firewall Manager policy types,
+/// except for third-party policy types. Third-party policy types can only be
+/// managed by the Firewall Manager default administrator"
+/// (`PolicyTypeScope$AllPolicyTypesEnabled`), while this is the administrator
+/// that "can manage third-party firewalls and has full administrative scope"
+/// (`AdminAccountSummary$DefaultAdmin`) — so the flag alone would report this
+/// administrator as barred from the one policy type only it may manage, and the
+/// `PolicyTypes` list beside it is what states that type.
+#[tokio::test]
+async fn the_default_administrators_reported_scope_names_every_policy_type() {
+    let router = emulator();
+    associate_admin(&router).await;
+
+    let (status, code, scope, organization) = admin_scope(&router, ACCOUNT).await;
+    assert_eq!(
+        (status, code.as_str(), organization.as_str()),
+        (200, "", organization_status("ONBOARDING_COMPLETE")),
+        "expected GetAdminScope of the default administrator to be served, got {status} / \
+         {code:?} / {organization:?}"
+    );
+    assert_eq!(
+        scope,
+        normalize_scope(&default_administrator_scope()),
+        "the default administrator's whole reported scope must grant everything each of its \
+         four scopes can grant, got {scope:?}"
+    );
+
+    let reported = list(&scope["PolicyTypeScope"], "PolicyTypes");
+    let reported = reported.as_array().cloned().unwrap_or_default();
+    // Asserted over the model's own `SecurityServiceType` catalog, so no policy
+    // type of it is left out of the expectation — `NETWORK_ACL_COMMON` and
+    // `IMPORT_NETWORK_FIREWALL`, which the issue did not cite, among them.
+    for name in SECURITY_SERVICE_TYPE_VALUES {
+        assert!(
+            reported.contains(&json!(policy_type(name))),
+            "case {name:?}: the default administrator's reported PolicyTypes must name every \
+             modelled policy type, got {reported:?}"
+        );
+    }
+    assert!(
+        flag(&scope["PolicyTypeScope"], "AllPolicyTypesEnabled"),
+        "the default administrator's scope allows all policy types, got {scope:?}"
+    );
+}
+
+/// One row of the policy-type table: a name for the assertion messages, the
+/// scope an administrator holds, and which policy types that scope grants.
+struct PolicyTypeCase {
+    name: &'static str,
+    scope: AdminScope,
+    manages: fn(&str) -> bool,
+}
+
+/// An `AdminScope` whose only configured scope is a `PolicyTypeScope` with
+/// these members — the member pair the rule below is asserted over. Each named
+/// policy type is checked against the model's own catalog by [`policy_type`].
+fn policy_type_scope(policy_types: Option<&[&str]>, all_policy_types_enabled: bool) -> AdminScope {
+    AdminScope {
+        policy_type_scope: Some(PolicyTypeScope {
+            policy_types: policy_types.map(|named| {
+                named
+                    .iter()
+                    .map(|name| policy_type(name).to_string())
+                    .collect()
+            }),
+            all_policy_types_enabled,
+        }),
+        ..AdminScope::default()
+    }
+}
+
+/// A `PolicyTypeScope`'s two members are INDEPENDENT grants, and the policy
+/// types an administrator may manage are the ones either of them covers: the
+/// listed `PolicyTypes` — "the list of policy types that the specified Firewall
+/// Manager administrator can manage" — plus, when `AllPolicyTypesEnabled` is
+/// set, every policy type "except for third-party policy types".
+///
+/// The rule is read through the service's OWN resolution of a scope document,
+/// the one every status and refusal it derives from a scope goes through, so the
+/// document `GetAdminScope` reports above and the policy types it grants cannot
+/// disagree: the default administrator's derived scope is the first row.
+#[test]
+fn a_policy_type_scope_grants_what_either_of_its_members_names() {
+    assert!(
+        SECURITY_SERVICE_TYPE_VALUES.contains(&SECURITY_SERVICE_THIRD_PARTY_FIREWALL),
+        "the model's SecurityServiceType catalog must carry the third-party policy type, got \
+         {SECURITY_SERVICE_TYPE_VALUES:?}"
+    );
+
+    // The rows differ along what a PolicyTypeScope can vary in: whether the
+    // flag is set, whether a list is named at all, the COUNT of entries in it
+    // (none, one, several), and whether it names the third-party type that only
+    // the default administrator may manage.
+    let cases = vec![
+        PolicyTypeCase {
+            name: "the default administrator's derived scope",
+            scope: default_admin_scope(),
+            manages: |_| true,
+        },
+        PolicyTypeCase {
+            name: "all policy types enabled, none listed",
+            scope: policy_type_scope(None, true),
+            manages: |policy_type| policy_type != SECURITY_SERVICE_THIRD_PARTY_FIREWALL,
+        },
+        PolicyTypeCase {
+            name: "all policy types enabled and the third-party type listed",
+            scope: policy_type_scope(Some(&[SECURITY_SERVICE_THIRD_PARTY_FIREWALL]), true),
+            manages: |_| true,
+        },
+        PolicyTypeCase {
+            name: "two listed policy types",
+            scope: policy_type_scope(
+                Some(&["NETWORK_ACL_COMMON", "IMPORT_NETWORK_FIREWALL"]),
+                false,
+            ),
+            manages: |policy_type| {
+                policy_type == "NETWORK_ACL_COMMON" || policy_type == "IMPORT_NETWORK_FIREWALL"
+            },
+        },
+        PolicyTypeCase {
+            name: "one listed policy type",
+            scope: policy_type_scope(Some(&["SHIELD_ADVANCED"]), false),
+            manages: |policy_type| policy_type == "SHIELD_ADVANCED",
+        },
+        PolicyTypeCase {
+            name: "an empty list",
+            scope: policy_type_scope(Some(&[]), false),
+            manages: |_| false,
+        },
+        PolicyTypeCase {
+            name: "no policy type scope at all",
+            scope: AdminScope::default(),
+            manages: |_| false,
+        },
+    ];
+
+    for case in cases {
+        let name = case.name;
+        for policy_type in SECURITY_SERVICE_TYPE_VALUES {
+            let granted = admin_scope_manages_policy_type(&case.scope, policy_type);
+            assert_eq!(
+                granted,
+                (case.manages)(policy_type),
+                "case {name:?} / {policy_type:?}: expected the scope to grant it = {}, got \
+                 {granted} for {:?}",
+                (case.manages)(policy_type),
+                case.scope
             );
         }
     }
