@@ -738,7 +738,7 @@ impl ComAmazonawsSsmAmazonssmState {
     fn open_due_maintenance_window_runs(&mut self, now: SystemTime) {
         let windows: Vec<(String, String)> = self.maintenance_windows.keys().cloned().collect();
         for (region, window_id) in windows {
-            let (occurrences, tasks) = {
+            let (occurrences, tasks, created_date) = {
                 let Some(window) = self.maintenance_window(&region, &window_id) else {
                     continue;
                 };
@@ -766,10 +766,15 @@ impl ComAmazonawsSsmAmazonssmState {
                 // for, so one occurrence opens one run however often this is materialised; the
                 // window's own ACTIVATION is read by the series itself
                 // ([`super::maintenance_windows::MaintenanceWindowRecord::scheduled_executions`]),
-                // which names no instant before it.
+                // which names no instant before it. A window no run has been opened of searches
+                // from its own creation — to the MINUTE where its schedule states its
+                // occurrences to the minute, so a window created inside an occurrence of its own
+                // schedule runs at that occurrence rather than sitting out the rest of the
+                // minute
+                // ([`super::maintenance_windows::MaintenanceWindowRecord::first_run_searches_after`]).
                 let searches_after = self
                     .last_opened_maintenance_window_occurrence(&region, &window_id)
-                    .unwrap_or(created_date);
+                    .unwrap_or_else(|| window.first_run_searches_after());
                 let occurrences: Vec<SystemTime> = window
                     .scheduled_executions(searches_after, None, MAX_RUNS_OPENED_PER_PASS)
                     .into_iter()
@@ -780,13 +785,19 @@ impl ComAmazonawsSsmAmazonssmState {
                 if occurrences.is_empty() {
                     continue;
                 }
-                (occurrences, tasks)
+                (occurrences, tasks, created_date)
             };
             for occurrence in occurrences {
                 // A run opens AT the occurrence that owed it, so what the clock owes it from
                 // there is counted from there and two callers read the same run whenever
                 // either of them first asked.
-                self.open_maintenance_window_run(&region, &window_id, &tasks, occurrence);
+                self.open_maintenance_window_run(
+                    &region,
+                    &window_id,
+                    &tasks,
+                    occurrence,
+                    created_date,
+                );
             }
             self.retain_recent_maintenance_window_runs(&region, &window_id);
         }
@@ -841,14 +852,19 @@ impl ComAmazonawsSsmAmazonssmState {
     /// invocation per target that dispatch reached ([`invocation_targets`]). A run stands at the
     /// occurrence that owed it, so the statuses are the ones it held THERE; how far it has got
     /// from there is settled by the clock ([`Self::settle_maintenance_window_runs`]).
+    ///
+    /// A run never stands before the window it is a run of existed: an occurrence the window was
+    /// created INSIDE opens its run at that creation, so the spans the clock gives the run are
+    /// counted from there and a caller reading right after the create still sees it `PENDING`.
     fn open_maintenance_window_run(
         &mut self,
         region: &str,
         window_id: &str,
         tasks: &[MaintenanceWindowTaskRecord],
         occurrence: SystemTime,
+        created_date: SystemTime,
     ) {
-        let opened_at = occurrence;
+        let opened_at = occurrence.max(created_date);
         let phases = RunPhases::of(opened_at, priority_groups(tasks.iter().map(|task| task.priority)));
         let window_execution_id =
             self.mint_maintenance_window_run_id(super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION);

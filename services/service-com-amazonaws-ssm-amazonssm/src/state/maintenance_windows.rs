@@ -221,6 +221,15 @@ const DEFAULT_ZONE: ::chrono_tz::Tz = ::chrono_tz::Tz::UTC;
 /// maintenance window" (`CreateMaintenanceWindow$ScheduleOffset`).
 const ONE_DAY: Duration = Duration::from_secs(86_400);
 
+/// How many seconds a minute holds, which is the unit a `cron(...)` body states its finest field
+/// in ([`INSTANT_MINUTE_FORMAT`] is the same resolution every instant a window reports is written
+/// to).
+const MINUTE_SECONDS: u64 = 60;
+
+/// The resolution this service holds an instant at ([`INSTANT_MILLISECONDS_FORMAT`]), which is how
+/// far the EXCLUSIVE bound of a series stands from the first instant that series admits.
+const INSTANT_RESOLUTION: Duration = Duration::from_millis(1);
+
 /// The filter keys a describe of the account's maintenance windows may narrow by:
 /// "Supported filter keys are Name and Enabled"
 /// (`DescribeMaintenanceWindowsRequest$Filters`). What a refusal of another key lists, and
@@ -777,6 +786,32 @@ fn cron_body_fields(body: &str) -> Option<(&str, Vec<&str>)> {
     (documented.len() == CRON_FIELDS).then(|| (*seconds, documented.to_vec()))
 }
 
+/// Whether `schedule` states its occurrences to the MINUTE rather than to an instant inside
+/// one: a `cron(...)` body whose seconds are the whole minute — the six documented fields, whose
+/// finest field is minutes and whose seconds the service supplies ([`SUPPLIED_SECONDS`]), or a
+/// seconds-first body stating that same second itself.
+///
+/// A body stating any other second fires inside the minute it names, and the other two forms name
+/// an instant of their own — a one-time `at(...)` down to the second it states, a `rate(...)`
+/// series anchored at the window's creation — so neither of those states its occurrences to the
+/// minute.
+#[must_use]
+pub fn states_its_occurrences_to_the_minute(schedule: &str) -> bool {
+    match form_of(schedule) {
+        Some((ScheduleForm::Cron, body)) => {
+            cron_body_fields(body).is_some_and(|(seconds, _)| seconds.trim() == SUPPLIED_SECONDS)
+        }
+        _ => false,
+    }
+}
+
+/// The start of the minute `at` falls in, or `None` for an instant standing before the epoch the
+/// clock is read from.
+fn start_of_the_minute(at: SystemTime) -> Option<SystemTime> {
+    let seconds = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds - seconds % MINUTE_SECONDS))
+}
+
 /// The series `seconds` and the six documented `fields` name, read through the `cron` crate's
 /// own seven-field form, or `None` when that grammar cannot read them as one expression.
 ///
@@ -1225,6 +1260,31 @@ impl MaintenanceWindowRecord {
         self.scheduled_execution_times(now, None, 1)
             .into_iter()
             .next()
+    }
+
+    /// The instant a search for the occurrences this window still OWES a run starts after, for a
+    /// window no run has been opened of yet.
+    ///
+    /// Both bounds of the series are EXCLUSIVE ([`Self::scheduled_executions`]), so this is the
+    /// instant the first occurrence a run may be opened for stands after: the window's own
+    /// creation, or the millisecond before the start of the MINUTE it was created in when its
+    /// schedule states its occurrences to the minute
+    /// ([`states_its_occurrences_to_the_minute`]). Such a schedule names a MINUTE rather than an
+    /// instant inside one — minutes is the finest field a `cron(...)` body states and the seconds
+    /// are the one the service supplies ([`SUPPLIED_SECONDS`]), which is also the resolution every
+    /// instant this service reports a window at is written to ([`INSTANT_MINUTE_FORMAT`]) — so a
+    /// window created inside a minute its own schedule names was created inside that occurrence
+    /// and runs at it, rather than sitting out the rest of that minute to wait for the next one.
+    /// A schedule naming an instant of its own is read to the second exactly as it states it, so
+    /// an occurrence it named before the window existed is one the window never ran at.
+    #[must_use]
+    pub fn first_run_searches_after(&self) -> SystemTime {
+        if !states_its_occurrences_to_the_minute(&self.schedule) {
+            return self.created_date;
+        }
+        start_of_the_minute(self.created_date)
+            .and_then(|minute| minute.checked_sub(INSTANT_RESOLUTION))
+            .unwrap_or(self.created_date)
     }
 
     /// The instants this window is scheduled to OPEN at that fall after `after` and before
@@ -1810,6 +1870,63 @@ mod tests {
             created_sequence: 1,
             modified_date: epoch(1_893_456_000),
             version: FIRST_VERSION,
+        }
+    }
+
+    /// RULE: which occurrence a window that has run nothing may open its first run at — the
+    /// series searches after the window's own creation, to the MINUTE where the schedule states
+    /// its occurrences to the minute, so a window created inside a minute its schedule names runs
+    /// at that occurrence instead of waiting out the rest of the minute.
+    ///
+    /// The rows span the forms a schedule states: a `cron(...)` body stating the six documented
+    /// fields (whose seconds the service supplies), one stating those seconds itself, one stating
+    /// another second of its own, a `rate(...)` period and a one-time `at(...)` instant.
+    #[test]
+    fn a_window_that_has_run_nothing_searches_from_the_minute_it_was_created_in() {
+        // Half past a minute, so a row can tell a search from the create from one from the start
+        // of the minute the create fell in.
+        let created = epoch(1_893_456_030);
+        // (case, schedule, the instant the search for the first run stands after)
+        let rows: [(&str, &str, SystemTime); 8] = [
+            (
+                "a cron naming every minute",
+                "cron(0/1 * * * ? *)",
+                epoch(1_893_456_000) - INSTANT_RESOLUTION,
+            ),
+            (
+                "a cron naming one time of day",
+                "cron(0 8 * * ? *)",
+                epoch(1_893_456_000) - INSTANT_RESOLUTION,
+            ),
+            (
+                "a cron in this service's own dialect",
+                "cron(30 23 ? * TUE#3 *)",
+                epoch(1_893_456_000) - INSTANT_RESOLUTION,
+            ),
+            (
+                "a cron stating the whole minute as its own seconds",
+                "cron(0 0 8 ? * MON *)",
+                epoch(1_893_456_000) - INSTANT_RESOLUTION,
+            ),
+            (
+                "a cron stating a second of its own inside the minute",
+                "cron(45 0 8 ? * MON *)",
+                created,
+            ),
+            ("a rate in minutes", "rate(5 minutes)", created),
+            ("a one-time instant", "at(2030-01-01T08:00:00)", created),
+            ("text stating no schedule at all", "every minute", created),
+        ];
+
+        for (case, schedule, expected) in rows {
+            let mut record = window(schedule);
+            record.created_date = created;
+            let searches_after = record.first_run_searches_after();
+            assert_eq!(
+                searches_after, expected,
+                "case {case:?}: expected the first run to be searched for after {expected:?}, got \
+                 {searches_after:?}"
+            );
         }
     }
 

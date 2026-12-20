@@ -34,7 +34,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_instance_managed_nodes::Emulator;
 use crate::maintenance_window_first_run_lead::{
-    opened_runs, runs, upcoming, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
+    fifth_minute_phase, fifth_minute_schedule, opened_runs, runs, upcoming, window_on, DEADLINE,
+    LOOKS, NON_TERMINAL, POLL_PAUSE,
 };
 use crate::maintenance_window_waits_for_the_work_it_started::{
     automation_task, given_runbook, is_terminal, reported_actions, run_until, ssm, status_of,
@@ -176,10 +177,13 @@ async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
             Duration::ZERO,
         ),
         (
-            // Occurrences at every fifth minute of the hour, so the next one stands at most five
-            // minutes ahead of the clock however the row is timed.
+            // Occurrences at every fifth minute of the hour, phased so that the minute the window
+            // is created in is not one of them: the next occurrence then stands at most five
+            // minutes ahead of the clock however the row is timed, while a window created INSIDE
+            // a minute its own schedule names runs at that occurrence rather than waiting
+            // (`maintenance_window_first_run_lead::fifth_minute_phase`).
             "a cron naming every fifth minute, whose next occurrence is still ahead",
-            "cron(0/5 * * * ? *)".to_string(),
+            fifth_minute_schedule(fifth_minute_phase()),
             Duration::ZERO,
         ),
     ];

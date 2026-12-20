@@ -217,15 +217,34 @@ async fn a_window_that_has_run_waits_for_its_next_occurrence() {
 
 /// How often the schedule the series rows use names an occurrence: every fifth minute of the
 /// hour, so each occurrence stands on a whole minute a multiple of this many seconds after the
-/// epoch — which is what lets a row name the instants of the series exactly.
-const EVERY_FIFTH_MINUTE: i64 = 5 * 60;
+/// epoch once the series' own phase is taken off it — which is what lets a row name the instants
+/// of the series exactly.
+pub(crate) const EVERY_FIFTH_MINUTE: i64 = 5 * 60;
 
-/// The schedule naming those occurrences.
-const FIFTH_MINUTE_SCHEDULE: &str = "cron(0/5 * * * ? *)";
+/// WHICH of every five minutes the schedule below names, read off the clock: the minute two past
+/// the one this is read in, so neither the minute a window is created in nor the one after it —
+/// for a create that straddles the boundary — is a minute the series names.
+///
+/// A window created INSIDE a minute its own schedule names is created inside that occurrence and
+/// opens its run at it rather than waiting for the next one
+/// (`MaintenanceWindowRecord::first_run_searches_after`), so a suite about the occurrence a
+/// window is still WAITING for takes the phase of its series off the clock instead of writing one
+/// into the row.
+pub(crate) fn fifth_minute_phase() -> i64 {
+    (i64::from(::chrono::Timelike::minute(&::chrono::Utc::now())) + 2) % 5
+}
+
+/// The schedule naming every fifth minute from `phase` minutes past the hour.
+pub(crate) fn fifth_minute_schedule(phase: i64) -> String {
+    format!("cron({phase}/5 * * * ? *)")
+}
 
 /// The first occurrence of that series standing strictly after `secs`, as a clock reading.
-fn next_occurrence_after(secs: i64) -> i64 {
-    secs / EVERY_FIFTH_MINUTE * EVERY_FIFTH_MINUTE + EVERY_FIFTH_MINUTE
+fn next_occurrence_after(secs: i64, phase: i64) -> i64 {
+    let phase_seconds = phase * 60;
+    (secs - phase_seconds).div_euclid(EVERY_FIFTH_MINUTE) * EVERY_FIFTH_MINUTE
+        + EVERY_FIFTH_MINUTE
+        + phase_seconds
 }
 
 /// The instant `secs` after the epoch, as this service renders an instant that stands on a whole
@@ -295,12 +314,13 @@ async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
 
     for (ordinal, (case, with_task)) in rows.into_iter().enumerate() {
         let (router, engine) = router_with_engine();
+        let phase = fifth_minute_phase();
         let window_id = window_on(
             &router,
             &engine,
             case,
             &format!("series-window-{ordinal}"),
-            FIFTH_MINUTE_SCHEDULE,
+            &fifth_minute_schedule(phase),
             // One period back, so exactly one occurrence of the series has come round and the
             // next one is still ahead of the clock.
             Duration::from_secs(EVERY_FIFTH_MINUTE.unsigned_abs()),
@@ -334,12 +354,12 @@ async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
         // first occurrence still ahead of the clock.
         let wanted: Vec<String> = if with_task {
             vec![whole_minute(
-                next_occurrence_after(created) + EVERY_FIFTH_MINUTE,
+                next_occurrence_after(created, phase) + EVERY_FIFTH_MINUTE,
             )]
         } else {
             [before, after]
                 .into_iter()
-                .map(|at| whole_minute(next_occurrence_after(created.max(at))))
+                .map(|at| whole_minute(next_occurrence_after(created.max(at), phase)))
                 .collect()
         };
 
