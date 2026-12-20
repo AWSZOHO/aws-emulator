@@ -200,7 +200,11 @@ const ROWS: &[Row] = &[
 ///
 /// The core's own reading of that question, which this test target already calls elsewhere
 /// (`emulator_server::is_loopback_host`), so the predicate is not written a third time here.
-fn names_an_own_host(host: &str) -> bool {
+///
+/// `pub(crate)` because every suite of this target that asks whose host a published Amazon MSK
+/// address carries shares this one reading of it (`cloudformation_provisions_msk_clusters` is
+/// the other).
+pub(crate) fn names_an_own_host(host: &str) -> bool {
     ::emulator_server::is_loopback_host(host.trim_end_matches('.'))
 }
 

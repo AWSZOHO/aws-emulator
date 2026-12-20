@@ -25,8 +25,14 @@
 //! what is checked about it is that ONE value appears everywhere the stack reports the
 //! resource's identity, that it has the form Amazon MSK publishes, and that that service's
 //! own read resolves it.
+//!
+//! Beside that, for a provisioned cluster, the half a client acts on next: a stack that reports
+//! CREATE_COMPLETE for a cluster is a stack whose cluster is really stood up, so every
+//! `host:port` its bootstrap strings publish is an address this emulator ACCEPTS connections at
+//! ([`assert_published_brokers_are_dialable`]) rather than a per-broker name only this process
+//! resolves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,6 +44,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
 // The same encoder escapes an ARN for a non-greedy URI label, which is what an SDK sends.
 use super::query_wire::{elements, form_encode, opt_element};
+// Whose host a published address carries, read the way the core reads it — the one statement of
+// that question this test target holds.
+use crate::kafka_broker_names_resolve_in_the_client_vpc::names_an_own_host;
 
 /// How long a poll in this suite waits for a value the clock owes a resource before
 /// it calls the run a failure: far longer than any span this emulator owes a
@@ -206,6 +215,191 @@ async fn kafka(
     let status = response.status().as_u16();
     let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     (status, payload)
+}
+
+/// The prefix every bootstrap-broker member of `GetBootstrapBrokers` carries
+/// (`bootstrapBrokerString`, and its Tls / SaslScram / SaslIam / Public* / VpcConnectivity* /
+/// *Ipv6 siblings). Source: the operation's output members in
+/// `services/service-com-amazonaws-kafka-kafka/smithy-model/com-amazonaws-kafka-kafka.json`.
+const BOOTSTRAP_MEMBER_PREFIX: &str = "bootstrapBrokerString";
+
+/// How long a connection to a published broker address may take before the run is called a
+/// failure: a generous bound that only keeps a lost connect from hanging the suite, and says
+/// nothing about how fast the host runs.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Assert the brokers Amazon MSK publishes for `cluster_arn` can be reached AS PUBLISHED, which
+/// is the only documented way a client reaches a cluster's brokers.
+///
+/// RULE: every `host:port` pair of every `bootstrapBrokerString*` member names a socket this
+/// emulator ACCEPTS connections at — the interface the core bound the access method's listener
+/// on, at that listener's port — so a client that hands the pair to its own resolver and then to
+/// its socket reaches a broker. A per-broker DNS name announced BENEATH a zone is a node's
+/// IDENTITY and not a publishable address: a resolver answers the single label a zone reserves,
+/// not labels prepended to it, so such a pair is one no client outside this process can dial.
+/// Each member carries one pair per broker node the cluster holds, all of them on the one port
+/// that access method is answered on.
+///
+/// The identity half is asserted beside it: the per-broker `b-<index>` name is not lost, it is
+/// simply not what is published — `ListNodes` reports one for every broker node.
+async fn assert_published_brokers_are_dialable(
+    router: &MultiServiceRouter,
+    region: &str,
+    cluster_arn: &str,
+    brokers: usize,
+    case: &str,
+) {
+    let (status, answer) = kafka(
+        router,
+        region,
+        "GET",
+        &format!("/v1/clusters/{}/bootstrap-brokers", form_encode(cluster_arn)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from GetBootstrapBrokers on the ARN the stack \
+         reported, got {status} with body {answer}"
+    );
+    let published: BTreeMap<String, String> = answer
+        .as_object()
+        .map(|members| {
+            members
+                .iter()
+                .filter(|(member, _)| member.starts_with(BOOTSTRAP_MEMBER_PREFIX))
+                .filter_map(|(member, value)| {
+                    value.as_str().map(|string| (member.clone(), string.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !published.is_empty(),
+        "case {case:?}: expected at least one bootstrapBrokerString* member, got {answer}"
+    );
+
+    for (member, string) in &published {
+        let probe = format!("{case} / {member}");
+        let pairs: Vec<&str> = string.split(',').collect();
+        assert_eq!(
+            pairs.len(),
+            brokers,
+            "case {probe:?}: expected one hostname:port pair per broker node, got {string:?}"
+        );
+        let mut ports: BTreeSet<u16> = BTreeSet::new();
+        for pair in &pairs {
+            let (host, port) = pair.rsplit_once(':').unwrap_or_else(|| {
+                panic!(
+                    "case {probe:?}: a published broker address is a hostname:port pair, got \
+                     {pair:?}"
+                )
+            });
+            let port: u16 = port.parse().unwrap_or_else(|error| {
+                panic!(
+                    "case {probe:?}: {pair:?} must carry the port the core bound, got {error}"
+                )
+            });
+            ports.insert(port);
+            // WHOSE host the pair carries: an OWN host of this emulator — the interface the core
+            // binds its listeners on, by address literal or by the single reserved label — and
+            // not a name composed BENEATH that zone, which is what a per-broker DNS name is and
+            // which only this process answers. The one reading of that question this test target
+            // holds, the core's own.
+            let bare = host.trim_start_matches('[').trim_end_matches(']');
+            assert!(
+                names_an_own_host(host),
+                "case {probe:?}: expected an address this emulator is reached at rather than a \
+                 per-broker name announced beneath a zone, got {pair:?}"
+            );
+            // And the pair is one a client RESOLVES and then dials: the resolver this process has
+            // taught nothing answers it with the interface the core bound its listeners on, and
+            // that interface accepts a connection on the port the pair carries.
+            let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare, port))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {probe:?}: {pair:?} must resolve, got {error}")
+                })
+                .collect();
+            assert!(
+                !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+                "case {probe:?}: expected {pair:?} to resolve to the interface this emulator \
+                 answers the cluster's brokers on, got {resolved:?}"
+            );
+            // The address the pair resolves to is the one dialled below, named there as the
+            // literal it is: so what accepts the connection is the published pair itself.
+            assert!(
+                resolved
+                    .iter()
+                    .any(|address| address.ip() == std::net::Ipv4Addr::LOCALHOST),
+                "case {probe:?}: expected {pair:?} to resolve to the loopback literal this \
+                 emulator binds its broker sockets on, got {resolved:?}"
+            );
+            let accepted = tokio::time::timeout(
+                CONNECT_DEADLINE,
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+            )
+            .await;
+            assert!(
+                accepted.is_ok_and(|connecting| connecting.is_ok()),
+                "case {probe:?}: {pair:?} must accept a connection as published, on the \
+                 interface it resolved to ({resolved:?})"
+            );
+        }
+        assert_eq!(
+            ports.len(),
+            1,
+            "case {probe:?}: every pair of one access method shares that method's one port, got \
+             {string:?}"
+        );
+    }
+
+    // The identity half: every broker node still carries a name of its own, under the one
+    // cluster DNS name the cluster's nodes share.
+    let (status, nodes) = kafka(
+        router,
+        region,
+        "GET",
+        &format!("/v1/clusters/{}/nodes", form_encode(cluster_arn)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from ListNodes, got {status} with body {nodes}"
+    );
+    let reported: BTreeSet<String> = nodes
+        .get("nodeInfoList")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|node| {
+                    node.pointer("/brokerNodeInfo/endpoints")
+                        .and_then(Value::as_array)
+                })
+                .flatten()
+                .filter_map(|endpoint| endpoint.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        reported.len(),
+        brokers,
+        "case {case:?}: expected a name of its own for every broker node, got {nodes}"
+    );
+    for name in &reported {
+        let (label, shared) = name.split_once('.').unwrap_or_else(|| {
+            panic!("case {case:?}: expected a broker node's own b-<index> name, got {name:?}")
+        });
+        assert!(
+            label
+                .strip_prefix("b-")
+                .is_some_and(|index| index.parse::<u32>().is_ok()),
+            "case {case:?}: expected a broker node's own b-<index> label, got {name:?}"
+        );
+        assert!(
+            !shared.is_empty(),
+            "case {case:?}: a node's name sits under the cluster's own DNS name, got {name:?}"
+        );
+    }
 }
 
 /// A `DescribeStacks` answer's `Outputs`, as the key/value map a client reads it as. Each
@@ -719,32 +913,17 @@ async fn a_stack_provisions_the_msk_cluster_its_template_declares() {
         );
 
         // A provisioned cluster the stack created is reachable the way a client reaches
-        // one: its bootstrap brokers.
+        // one: every pair of its bootstrap strings is an address this emulator accepts
+        // connections at, on the access method's one port.
         if row.kind == Kind::Provisioned {
-            let (status, brokers) = kafka(
-                &router,
-                region,
-                "GET",
-                &format!(
-                    "/v1/clusters/{}/bootstrap-brokers",
-                    form_encode(&cluster_arn)
-                ),
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected HTTP 200 from GetBootstrapBrokers on the ARN the \
-                 stack reported, got {status} with body {brokers}"
-            );
-            assert!(
-                brokers
-                    .as_object()
-                    .is_some_and(|strings| strings.values().any(|value| value
-                        .as_str()
-                        .is_some_and(|hosts| hosts.contains(":")))),
-                "case {case:?}: expected at least one host:port bootstrap string, got \
-                 {brokers}"
-            );
+            let brokers = row
+                .expected_brokers
+                .and_then(|count| usize::try_from(count).ok())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a provisioned row declares its broker count")
+                });
+            assert_published_brokers_are_dialable(&router, region, &cluster_arn, brokers, case)
+                .await;
         }
 
         // Beside what the template declared, CloudFormation records three tags of its own on
