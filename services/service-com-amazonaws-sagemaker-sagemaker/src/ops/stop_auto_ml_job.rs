@@ -8,9 +8,13 @@
 //! `DescribeAutoMLJobV2` for the terminal status observes `Stopping` and then `Stopped`
 //! rather than the result the job's own run had produced.
 //!
-//! The V1 `CreateAutoMLJob` is still a scaffold here, so the one AutoML job store this
-//! operation reaches holds every job that can exist — the same store
-//! `DescribeAutoMLJobV2` reports from.
+//! Both creates of this resource — `CreateAutoMLJob` and `CreateAutoMLJobV2` — accept a job
+//! into the ONE AutoML job store ([`crate::state::accept_auto_ml_job`]), the same store
+//! `DescribeAutoMLJobV2` reports from, so a stop resolves a job whichever of them started
+//! it. A job that is no longer running — one that has reached a status nothing leaves on its
+//! own, or one whose stop is already in flight — is refused
+//! ([`crate::state::auto_ml_job_not_stoppable`]); only a name that names no job at all is
+//! the modelled `ResourceNotFound`.
 //!
 //! ## Shape of an operation
 //!
@@ -184,11 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let settled = job.settle_status(now);
         let arn = job.arn.clone();
         if !job.is_stoppable() {
-            // There is no running work to force down, and the stored status stands untouched.
-            // This operation models only `ResourceNotFound` and the job IS found, so the
-            // refusal is a 400 `ValidationException`.
+            // There is no running work to force down — the job has either reached a status
+            // nothing leaves on its own, or had its end settled by a stop already in flight —
+            // and the stored status stands untouched. This operation models only
+            // `ResourceNotFound` and the job IS found, so the refusal is a 400
+            // `ValidationException` carrying the service's own sentence for a stop of a job
+            // that is already over, over the name the request sent.
             let refusal = crate::scaffolded::Scaffolded::validation(
-                crate::state::auto_ml_job_not_running(&job.name, &job.status),
+                crate::state::auto_ml_job_not_stoppable(&input.auto_ml_job_name),
             );
             drop(store);
             if settled {

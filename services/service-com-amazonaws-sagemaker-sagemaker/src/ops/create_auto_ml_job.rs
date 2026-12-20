@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAutoMLJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAutoMLJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates an Autopilot job through the FIRST version of this API, and persists it in the
+//! one AutoML job store ([`crate::state::accept_auto_ml_job`]) — the same store
+//! `DescribeAutoMLJobV2` reports from and `StopAutoMLJob` resolves, because AWS documents
+//! one `AutoMLJobName` space per account across both versions and `DescribeAutoMLJobV2` as
+//! reporting "an AutoML job created by calling CreateAutoMLJobV2 or CreateAutoMLJob".
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAutoMLJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A V1 job is a TABULAR AutoML job: this handler maps the request onto the V2 request that
+//! states the same job ([`auto_ml_job_v2_request`], AWS's own "Migrate a CreateAutoMLJob to
+//! CreateAutoMLJobV2" mapping) and hands it to the shared acceptance path, so the record,
+//! the clock that moves its status and the run that performs its work are the ones every
+//! AutoML job here gets rather than a second copy of them.
 //!
 //! ## Shape of an operation
 //!
@@ -120,6 +122,69 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The V2 request that states the same AutoML job as this V1 `request`.
+///
+/// AWS's documented migration from `CreateAutoMLJob` to `CreateAutoMLJobV2`: a V1 job is a
+/// tabular job, so its `ProblemType`, the target and sample-weight columns its channels name
+/// and the settings of its `AutoMLJobConfig` are what `AutoMLProblemTypeConfig.TabularJobConfig`
+/// carries, while the channels themselves, the output location, the objective, the role, the
+/// tags and the deployment configuration are the same members under the same names
+/// (`smithy_query` operation=CreateAutoMLJob,CreateAutoMLJobV2).
+///
+/// "Channels for training and validation must share the same `ContentType` and
+/// `TargetAttributeName`" (`AutoMLChannel$ChannelType`), so the job's target column is the one
+/// its channels agree on and is read off the first of them.
+fn auto_ml_job_v2_request(request: &CreateAutoMLJobInput) -> CreateAutoMLJobV2Input {
+    let config = request.auto_ml_job_config.clone().unwrap_or_default();
+    let first_channel = request.input_data_config.first();
+    CreateAutoMLJobV2Input {
+        auto_ml_job_name: request.auto_ml_job_name.clone(),
+        auto_ml_job_input_data_config: request
+            .input_data_config
+            .iter()
+            .map(|channel| AutoMLJobChannel {
+                channel_type: channel.channel_type.clone(),
+                content_type: channel.content_type.clone(),
+                compression_type: channel.compression_type.clone(),
+                data_source: channel.data_source.clone(),
+            })
+            .collect(),
+        output_data_config: request.output_data_config.clone(),
+        auto_ml_problem_type_config: AutoMLProblemTypeConfig::TabularJobConfig(TabularJobConfig {
+            // `AutoMLJobConfig.CandidateGenerationConfig` splits in two on the V2 side: the
+            // feature specification is a member of the tabular configuration itself, the
+            // algorithm selection stays in a `CandidateGenerationConfig`.
+            candidate_generation_config: config.candidate_generation_config.as_ref().map(
+                |generation| CandidateGenerationConfig {
+                    algorithms_config: generation.algorithms_config.clone(),
+                },
+            ),
+            completion_criteria: config.completion_criteria.clone(),
+            feature_specification_s3_uri: config
+                .candidate_generation_config
+                .as_ref()
+                .and_then(|generation| generation.feature_specification_s3_uri.clone()),
+            mode: config.mode.clone(),
+            generate_candidate_definitions_only: request.generate_candidate_definitions_only,
+            problem_type: request.problem_type.clone(),
+            target_attribute_name: first_channel
+                .map(|channel| channel.target_attribute_name.clone())
+                .unwrap_or_default(),
+            sample_weight_attribute_name: first_channel
+                .and_then(|channel| channel.sample_weight_attribute_name.clone()),
+        }),
+        role_arn: request.role_arn.clone(),
+        tags: request.tags.clone(),
+        security_config: config.security_config.clone(),
+        auto_ml_job_objective: request.auto_ml_job_objective.clone(),
+        model_deploy_config: request.model_deploy_config.clone(),
+        data_split_config: config.data_split_config.clone(),
+        // V1 carries no compute configuration: `AutoMLComputeConfig` is a V2-only member
+        // (`smithy_query` operation=CreateAutoMLJob).
+        auto_ml_compute_config: None,
+    }
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -189,18 +254,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAutoMLJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAutoMLJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAutoMLJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let arn = crate::state::accept_auto_ml_job(
+            &*self.engine,
+            ctx,
+            &state,
+            Self::NAME,
+            &auto_ml_job_v2_request(&input),
+        )
+        .await
+        .map_err(|refusal| match refusal {
+            crate::state::AutoMLJobRefusal::NameTaken(message) => {
+                CreateAutoMLJobErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(message),
+                })
+                .into()
+            }
+            crate::state::AutoMLJobRefusal::QuotaExceeded(message) => {
+                CreateAutoMLJobErrorModeled::ResourceLimitExceeded(ResourceLimitExceeded {
+                    message: Some(message),
+                })
+                .into()
+            }
+            // A refusal this operation models no error for: a 400 `ValidationException`,
+            // never a 501.
+            crate::state::AutoMLJobRefusal::Invalid(message) => {
+                crate::scaffolded::Scaffolded::validation(message)
+            }
+        })?;
+
+        Ok(CreateAutoMLJobOutput {
+            auto_ml_job_arn: arn,
+        })
     }
 }

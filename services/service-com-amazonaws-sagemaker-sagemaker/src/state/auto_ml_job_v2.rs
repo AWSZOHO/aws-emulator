@@ -131,17 +131,20 @@ pub const AUTO_ML_SECONDARY_STATUS_STOPPING: &str = "Stopping";
 /// [`AUTO_ML_STATUS_STOPPED`].
 pub const AUTO_ML_SECONDARY_STATUS_STOPPED: &str = "Stopped";
 
-/// Why stopping an AutoML job whose work is already over is refused, naming the job and the
-/// status it had already reached.
+/// How SageMaker states that an AutoML job has no run left to stop: the name AS THE CALLER
+/// SENT IT, in the sentence recorded for this resource.
 ///
-/// A job in a status nothing leaves on its own has no work left to stop. `StopAutoMLJob`
-/// models only `ResourceNotFound` and the job IS found, so the refusal is a 400
-/// `ValidationException` carrying this sentence — the form this crate's other stops use
-/// (see [`super::processing_job_not_running`]).
+/// A job the service is already stopping and a job that has reached a status nothing leaves on
+/// its own are the same answer — there is no running job for this call to act on — so the
+/// sentence names neither the status the job is in nor which of the two conditions held, the
+/// way this service's other stop words that fact ([`super::tuning_job_not_stoppable`]).
+/// `StopAutoMLJob` models only `ResourceNotFound` and the job IS found, so the refusal is a
+/// 400 `ValidationException` carrying this sentence, whose only variable part is the
+/// `AutoMLJobName` the request sent.
 #[must_use]
-pub fn auto_ml_job_not_running(name: &str, status: &str) -> String {
+pub fn auto_ml_job_not_stoppable(name: &str) -> String {
     format!(
-        "The AutoML job \"{name}\" is {status} and is not running, so there is nothing to stop."
+        "You can't stop the {name} AutoML job because it has already reached a terminal state."
     )
 }
 
@@ -351,8 +354,10 @@ impl AutoMLJobV2 {
     /// Whether `StopAutoMLJob` has work to shut down, i.e. the job is still running.
     ///
     /// "A method for forcing a running job to shut down" (`StopAutoMLJob`'s own doc): from a
-    /// terminal status there is no work left, and a job already `Stopping` is being shut down
-    /// by the stop that is in flight.
+    /// status nothing leaves on its own there is no work left, and a job already `Stopping`
+    /// has had its end settled by the stop in flight — the clock owes it `Stopped` and no
+    /// further call changes that — so neither is running and neither has anything left to
+    /// force down (`smithy_query` shape=AutoMLJobStatus).
     #[must_use]
     pub fn is_stoppable(&self) -> bool {
         self.status == AUTO_ML_STATUS_IN_PROGRESS

@@ -61,6 +61,11 @@ use std::time::{Duration, SystemTime};
 pub mod auto_ml_job_v2;
 pub use auto_ml_job_v2::*;
 
+/// Accepting an AutoML job into that one store, which BOTH creates of this resource
+/// (`CreateAutoMLJob`, `CreateAutoMLJobV2`) share. See `state/auto_ml_job_admission.rs`.
+pub mod auto_ml_job_admission;
+pub use auto_ml_job_admission::*;
+
 /// The AutoML job V2's own RUN: the dataset it analyses, the candidates it fits and
 /// measures, the artifacts it writes. See `state/auto_ml_run.rs`.
 pub mod auto_ml_run;

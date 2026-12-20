@@ -10,14 +10,22 @@
 //! forces a running job to shut down — `Stopping` at once, `Stopped` as soon as the clock
 //! owes it, and `Stopped` from then on, whatever its own run had produced — for every
 //! problem type, Region and name casing; a stopped job reports no result of a run that was
-//! shut down; a job whose work is over has nothing to stop; and a name nothing created
+//! shut down; a stop that arrives when there is no run left to force down is refused with
+//! ONE sentence for every status it can arrive too late in; and a name nothing created
 //! resolves to no job at all.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_sagemaker_sagemaker::state::{
+    self as sm, ComAmazonawsSagemakerSagemakerState,
+};
 
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator};
+
+/// How far past a seeded row the clock's next transition is pushed, so no row races one.
+/// Generous rather than tight: such a row asserts a refusal, not how fast the host runs.
+const HELD_FOR: Duration = Duration::from_secs(3_600);
 
 /// How long a poll below gives the clock to settle a job, and how often it looks again.
 ///
@@ -88,7 +96,7 @@ fn image_classification() -> Value {
 }
 
 /// Describe `name` in `region` as the raw (status, body) pair.
-async fn describe(emulator: &Emulator, region: &str, name: &str) -> (u16, Value) {
+pub(crate) async fn describe(emulator: &Emulator, region: &str, name: &str) -> (u16, Value) {
     emulator
         .call_in(
             region,
@@ -100,7 +108,7 @@ async fn describe(emulator: &Emulator, region: &str, name: &str) -> (u16, Value)
 
 /// Describe `name` again until its `AutoMLJobStatus` is `wanted`, answering the read that
 /// saw it.
-async fn poll_until_status(
+pub(crate) async fn poll_until_status(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -257,9 +265,10 @@ async fn a_stopped_auto_ml_job_never_reaches_the_status_its_run_produced() {
     }
 }
 
-/// RULE: "a method for forcing a running job to shut down" — a job whose work is already
-/// over has nothing to stop, so the call is refused with HTTP 400 `ValidationException`
-/// naming the job and the status it had already reached, and the stored status stands.
+/// RULE: "a method for forcing a running job to shut down" — a job that has already reached
+/// a status nothing leaves on its own has nothing to stop, so the call is refused with HTTP
+/// 400 `ValidationException` naming the job the request asked to stop, and the stored status
+/// stands.
 #[tokio::test]
 async fn stopping_an_auto_ml_job_whose_work_is_over_is_refused() {
     let emulator = Emulator::new();
@@ -300,10 +309,10 @@ async fn stopping_an_auto_ml_job_whose_work_is_over_is_refused() {
         assert_eq!(
             message(&refused),
             format!(
-                "The AutoML job \"{job}\" is {status_in_the_way} and is not running, so there \
-                 is nothing to stop."
+                "You can't stop the {job} AutoML job because it has already reached a terminal \
+                 state."
             ),
-            "case {case:?}: expected the family's not-running sentence, got {:?}",
+            "case {case:?}: expected the terminal-state sentence, got {:?}",
             message(&refused)
         );
 
@@ -317,6 +326,102 @@ async fn stopping_an_auto_ml_job_whose_work_is_over_is_refused() {
             str_field(&read, "AutoMLJobStatus"),
             status_in_the_way,
             "case {case:?}: the stored status must stand, got {read:?}"
+        );
+    }
+}
+
+/// RULE: a stop that arrives when there is no run left to force down is refused with ONE
+/// sentence, whichever way it arrived too late — the job is already being stopped, or it has
+/// reached a status nothing leaves on its own — and that sentence names the job as the
+/// REQUEST addressed it and neither the condition that held nor the status the job is in. The
+/// refused stop moves nothing.
+#[tokio::test]
+async fn a_stop_that_arrives_too_late_words_one_sentence_for_every_status() {
+    let emulator = Emulator::new();
+
+    // Rows: every `AutoMLJobStatus` member a RUNNING job is not in (`smithy_query`
+    // shape=AutoMLJobStatus: Completed | InProgress | Failed | Stopped | Stopping), each
+    // seeded in the store with whatever the clock would owe it next pushed well past the row,
+    // and each addressed in a different casing and name shape (the name "is case
+    // insensitive", `AutoMLJobName` len 1..32).
+    let longest = format!("a{}", "b".repeat(31));
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            sm::AUTO_ML_STATUS_STOPPING,
+            "being-stopped".to_string(),
+            "BEING-STOPPED".to_string(),
+        ),
+        (
+            sm::AUTO_ML_STATUS_STOPPED,
+            "s".to_string(),
+            "S".to_string(),
+        ),
+        (
+            sm::AUTO_ML_STATUS_FAILED,
+            longest.clone(),
+            longest.to_ascii_uppercase(),
+        ),
+        (
+            sm::AUTO_ML_STATUS_COMPLETED,
+            "Mixed-Case-9".to_string(),
+            "mIXED-case-9".to_string(),
+        ),
+    ];
+
+    for (status_held, name, addressed) in rows {
+        emulator
+            .ok("CreateAutoMLJobV2", &create_body(&name, &tabular()))
+            .await;
+        {
+            let state = emulator
+                .engine
+                .state::<ComAmazonawsSagemakerSagemakerState>();
+            let mut guard = state.lock();
+            let job = guard
+                .auto_ml_jobs_v2
+                .get_mut(&sm::entity_key(&name))
+                .expect("the created AutoML job is in the store");
+            job.status = status_held.to_string();
+            // Whatever the clock would owe this status next is pushed well past this row.
+            let held_until = SystemTime::now() + HELD_FOR;
+            job.terminal_at = held_until;
+            job.stopped_at = Some(held_until);
+        }
+
+        let (status, refused) = emulator
+            .call("StopAutoMLJob", &json!({ "AutoMLJobName": &addressed }))
+            .await;
+        let case = format!("{status_held}/{name} addressed as {addressed}");
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected 400 ValidationException, got {status} with {refused}"
+        );
+        let expected = format!(
+            "You can't stop the {addressed} AutoML job because it has already reached a \
+             terminal state."
+        );
+        let reported = message(&refused);
+        assert_eq!(
+            reported, expected,
+            "case {case}: expected {expected:?}, got {reported:?}"
+        );
+        // The one sentence names neither which condition held nor the status the job is in.
+        assert!(
+            !reported.contains(status_held),
+            "case {case}: the sentence names no status, got {reported:?}"
+        );
+
+        // The refused stop changed nothing: the job is still in the status it was in.
+        let (status, described) = describe(&emulator, "us-east-1", &name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the job must still describe, got {status} with {described:?}"
+        );
+        assert_eq!(
+            str_field(&described, "AutoMLJobStatus"),
+            status_held,
+            "case {case}: a refused stop moves nothing, got {described:?}"
         );
     }
 }

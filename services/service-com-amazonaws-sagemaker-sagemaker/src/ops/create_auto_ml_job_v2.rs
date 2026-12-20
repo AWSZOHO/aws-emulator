@@ -14,6 +14,10 @@
 //! candidate. The terminal status is the RUN's — `Completed` with what it produced, or
 //! `Failed` with the condition that stopped it — never a status for work nothing performed.
 //!
+//! Accepting the job into the ONE AutoML job store — the account-level `AutoMLJobName` space
+//! this version shares with `CreateAutoMLJob` — is [`crate::state::accept_auto_ml_job`], so
+//! both creates store one record and every reader of the family resolves it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -268,18 +272,6 @@ fn member_combination_violation(input: &CreateAutoMLJobV2Input) -> Option<&'stat
     None
 }
 
-/// The `Tags` key a request takes twice, if any.
-///
-/// `Tags`' doc for this operation ends "Tag keys must be unique per resource", a rule
-/// the model cannot express (it carries only the list's `len 0..50`), so the boundary
-/// validator passes a list that repeats a key and the handler is where it is refused.
-fn duplicate_tag_key(tags: &[Tag]) -> Option<&str> {
-    let mut seen = ::std::collections::BTreeSet::new();
-    tags.iter()
-        .map(|tag| tag.key.as_str())
-        .find(|key| !seen.insert(*key))
-}
-
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateAutoMLJobV2<Eng>
 {
@@ -305,178 +297,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(violation) = member_combination_violation(&input) {
             return Err(crate::scaffolded::Scaffolded::validation(violation));
         }
-        if let Some(duplicate) = input.tags.as_deref().and_then(duplicate_tag_key) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Tag keys must be unique per resource: Tags takes the key {duplicate} twice"
-            )));
-        }
 
-        let region = crate::state::request_region(ctx);
-        // The job RUNS AS the role the request names, so the role is settled before
-        // anything is stored and before the store is locked: only what the emulator's OWN
-        // IAM ANSWERED is refused (see `crate::state::admission`).
-        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role_arn).await {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::could_not_assume_role(&input.role_arn),
-            ));
-        }
-        let arn = crate::state::resource_arn(&region, "automl-job", &input.auto_ml_job_name);
-        let key = crate::state::entity_key(&input.auto_ml_job_name);
-
-        let now = ::std::time::SystemTime::now();
-        {
-            let mut store = state.lock();
-            // `AutoMLJobName`'s doc: "The name must be unique to your account and is case
-            // insensitive" — so a name differing only in case names the SAME job, and a
-            // second create is the modelled `ResourceInUse` rather than a second job.
-            //
-            // Identity is resolved BEFORE the store bound: a create that collides with a job
-            // already held asks for no new capacity, so the name is what refuses it however
-            // full the store is.
-            //
-            // The V1 `CreateAutoMLJob` shares that account-level name space on AWS; it is
-            // still a scaffold answering 501 here (its own stub issue), so this one store
-            // holds every AutoML job that can exist and is the whole name space to check.
-            if store.auto_ml_jobs_v2.contains_key(&key) {
-                return Err(CreateAutoMLJobV2ErrorModeled::ResourceInUse(ResourceInUse {
-                    // Recorded wire behaviour: the fixed text, with the `AutoMLJobName` the
-                    // request presented as its only variable part.
-                    message: Some(format!(
-                        "An AutoML job with the name {} already exists. Choose a different \
-                         name.",
-                        input.auto_ml_job_name
-                    )),
-                })
-                .into());
-            }
-            // The store is bounded, so a caller varying `AutoMLJobName` cannot grow it
-            // without end. `ResourceLimitExceeded` is the limit failure this operation
-            // models.
-            if !store.auto_ml_jobs_v2_below_quota() {
-                return Err(CreateAutoMLJobV2ErrorModeled::ResourceLimitExceeded(
-                    ResourceLimitExceeded {
-                        message: Some(format!(
-                            "The account-level service limit for AutoML jobs is {}, with current \
-                             utilization of {} and a request delta of 1.",
-                            crate::state::AUTO_ML_JOB_QUOTA,
-                            store.auto_ml_jobs_v2.len()
-                        )),
-                    },
-                )
-                .into());
-            }
-
-            store.auto_ml_jobs_v2.insert(
-                key.clone(),
-                crate::state::AutoMLJobV2 {
-                    name: input.auto_ml_job_name.clone(),
-                    arn: arn.clone(),
-                    input_data_config: input.auto_ml_job_input_data_config.clone(),
-                    output_data_config: input.output_data_config.clone(),
-                    // The configuration the job RUNS under: the request's, with the one
-                    // member the service resolves a value for resolved, so every later read
-                    // replays what was stored rather than re-deriving it.
-                    problem_type_config: crate::state::resolved_problem_type_config(
-                        input.auto_ml_problem_type_config.clone(),
-                    ),
-                    role_arn: input.role_arn.clone(),
-                    objective: input.auto_ml_job_objective.clone(),
-                    model_deploy_config: input.model_deploy_config.clone(),
-                    data_split_config: input.data_split_config.clone(),
-                    security_config: input.security_config.clone(),
-                    compute_config: input.auto_ml_compute_config.clone(),
-                    tags: input.tags.clone().unwrap_or_default(),
-                    status: crate::state::AUTO_ML_STATUS_IN_PROGRESS.to_string(),
-                    secondary_status: crate::state::AUTO_ML_SECONDARY_STATUS_STARTING.to_string(),
-                    failure_reason: None,
-                    creation_time: now,
-                    last_modified_time: now,
-                    end_time: None,
-                    terminal_at: now + crate::state::AUTO_ML_JOB_TERMINAL_AFTER,
-                    // Nothing has asked a job that has just been accepted to stop.
-                    stopped_at: None,
-                    // Filled in by the run below, once it has reported.
-                    run: None,
-                    // The job is accepted in `Starting` and enters the stages of its work as
-                    // its run reports them (`crate::state::AutoMLJobV2::record_run`).
-                    phases: vec![crate::state::AutoMLPhase {
-                        status: crate::state::AUTO_ML_SECONDARY_STATUS_STARTING.to_string(),
-                        starts_at: now,
-                    }],
-                    entered: 1,
-                },
-            );
-        }
-
-        // From here on the job exists, so whatever its run does — including this handler
-        // never getting to report it — is recorded against the record by the recorder's
-        // `Drop`. The outcome is RECORDED, not revealed: the terminal status is owed by the
-        // clock, which `AutoMLJobV2::settle_status` materialises once the run has reported one
-        // and the span is over.
-        let mut recorder = RunOutcomeRecorder {
-            store: state.clone(),
-            job_key: key,
-            reported: false,
-        };
-        let outcome = crate::state::run_auto_ml_job_v2(
-            &*self.engine,
-            ctx,
-            &region,
-            &input.auto_ml_job_name,
-            &input,
-        )
-        .await;
-        recorder.report(outcome);
-        drop(recorder);
-
-        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        // The job is accepted into the ONE AutoML job store, the store `DescribeAutoMLJobV2`
+        // reports from and `StopAutoMLJob` resolves, through the path both creates of this
+        // resource share ([`crate::state::accept_auto_ml_job`]); this handler states only what
+        // is version-specific — the request shape above and the error channel below.
+        let arn =
+            crate::state::accept_auto_ml_job(&*self.engine, ctx, &state, Self::NAME, &input)
+                .await
+                .map_err(auto_ml_job_refusal)?;
         Ok(CreateAutoMLJobV2Output {
             auto_ml_job_arn: arn,
         })
     }
 }
 
-/// Records what the job's RUN reported onto the stored job, whatever happens to the request
-/// that started it.
-///
-/// The run belongs to the JOB, not to the create: once the record exists, the outcome has to
-/// reach it even if this handler is dropped mid-run (a cancelled request, a panic), because a
-/// job whose run never reported has no terminal status for the clock to materialise at all
-/// (`crate::state::AutoMLJobV2::settle_status`) and would stay `InProgress` for the life of
-/// the process. A run nothing reported for is the server's own failure
-/// (`crate::state::AUTO_ML_INTERNAL_FAILURE_REASON`), written through this guard's `Drop`
-/// rather than by a line the unwinding path could skip.
-struct RunOutcomeRecorder {
-    store: ::engine::ServiceState<crate::state::ComAmazonawsSagemakerSagemakerState>,
-    job_key: String,
-    reported: bool,
-}
-
-impl RunOutcomeRecorder {
-    /// Write `outcome` onto the stored job, and remember that it has been written.
-    fn report(&mut self, outcome: crate::state::AutoMLRunOutcome) {
-        self.reported = true;
-        self.record(outcome);
-    }
-
-    /// Write one outcome onto the stored job, at the instant it is reported, so the clock owes
-    /// the job's terminal status no earlier than the end of its own work.
-    fn record(&self, outcome: crate::state::AutoMLRunOutcome) {
-        if let Some(job) = self.store.lock().auto_ml_jobs_v2.get_mut(&self.job_key) {
-            job.record_run(outcome, ::std::time::SystemTime::now());
+/// This operation's channel for a refusal of the shared acceptance path: the two failures
+/// `CreateAutoMLJobV2` models, and the 400 `ValidationException` everything else travels as.
+fn auto_ml_job_refusal(refusal: crate::state::AutoMLJobRefusal) -> CreateAutoMLJobV2Error {
+    match refusal {
+        crate::state::AutoMLJobRefusal::NameTaken(message) => {
+            CreateAutoMLJobV2ErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(message),
+            })
+            .into()
         }
-    }
-}
-
-impl ::std::ops::Drop for RunOutcomeRecorder {
-    fn drop(&mut self) {
-        if self.reported {
-            return;
+        crate::state::AutoMLJobRefusal::QuotaExceeded(message) => {
+            CreateAutoMLJobV2ErrorModeled::ResourceLimitExceeded(ResourceLimitExceeded {
+                message: Some(message),
+            })
+            .into()
         }
-        self.record(crate::state::AutoMLRunOutcome::failed_in(
-            Vec::new(),
-            crate::state::AUTO_ML_INTERNAL_FAILURE_REASON,
-        ));
+        crate::state::AutoMLJobRefusal::Invalid(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
     }
 }
 
