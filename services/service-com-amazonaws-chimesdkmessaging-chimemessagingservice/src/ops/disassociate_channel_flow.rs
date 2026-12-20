@@ -220,8 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let administers = directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
-        if !administers && !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
         // The association is the sub-resource this request addresses, so a channel that
         // carries none — or carries a DIFFERENT channel flow's — holds nothing for it to

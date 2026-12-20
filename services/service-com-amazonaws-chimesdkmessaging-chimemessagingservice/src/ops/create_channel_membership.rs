@@ -275,7 +275,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the rule the model states on `CreateChannelRequest`'s `Mode`, decided by the ONE
         // gate the batch add reaches too. The promotion is read under this service's store,
         // keeping the lock order the handler's other shared read already follows.
-        let caller_moderates = channel.moderates(&input.chime_bearer);
         let administers = admin_directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
@@ -283,9 +282,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(forbidden(refusal));
         }
         // A HIDDEN membership is the moderators' own tool, as the model's `Type`
-        // documentation states.
-        if input.r#type == "HIDDEN" && !caller_moderates {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        // documentation states, and an administrator of the channel's app instance holds a
+        // moderator's actions over the channels of the instance it administers
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
+        if input.r#type == "HIDDEN" {
+            if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+                return Err(forbidden(refusal));
+            }
         }
         // A member that names no registered app instance identity is refused before the
         // membership write: there is no identity to make a member of the channel, so

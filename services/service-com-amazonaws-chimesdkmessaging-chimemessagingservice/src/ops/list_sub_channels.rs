@@ -226,12 +226,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(forbidden(crate::state::NON_ELASTIC_CHANNEL_ARN_MESSAGE));
         }
         // Only a moderator of the channel or an administrator of its app instance lists
-        // its sub-channels, which is what the model reserves the operation to.
+        // its sub-channels, which is what the model reserves the operation to
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
         let administers = directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
-        if !administers && !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
 
         // One stable ordered view: the channel's sub-channels in the order they were

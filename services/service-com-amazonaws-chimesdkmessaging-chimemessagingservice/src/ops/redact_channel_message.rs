@@ -175,6 +175,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
+        // Redacting a message is one of the actions this service reserves to the channel's
+        // moderators — the model lists it among a `ChannelModerator`'s capabilities — and an
+        // administrator of the channel's app instance holds every such action over the
+        // channels of the instance it administers
+        // ([`crate::state::ChannelRecord::moderation_refusal`]). An `AppInstanceAdmin` is the
+        // Chime SDK Identity service's resource, so the role is read from the family's shared
+        // directory rather than from a copy of this service's own. Resolved before the store
+        // is locked, so the lock order (this service's store first, the shared directory
+        // second) cannot invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            RedactChannelMessageErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
 
         let now = crate::state::now_millis();
         // Every ARN this request carries must name the KIND of resource its member
@@ -207,17 +222,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
             .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
         let channel_arn = channel.arn.clone();
-        // Redacting a message is a write to the CHANNEL's messages, so the caller has to
-        // still belong to the channel at all: an identity BANNED from it is out of it
-        // whatever it left behind there, and one that neither belongs to the channel nor
-        // moderates it holds no capability on its messages
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        // Redacting a message is a write to the CHANNEL's messages, so a caller whose
+        // standing comes from the channel has to still belong to the channel at all: an
+        // identity BANNED from it is out of it whatever it left behind there, and one that
+        // neither belongs to the channel nor moderates it holds no capability on its messages
         // ([`crate::state::ChannelRecord::message_write_refusal`], which a send and an edit
         // pass too). The channel-level verdict is reached before the message is looked up,
-        // the way a read of one reaches it.
-        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
-            return Err(forbidden(refusal));
+        // the way a read of one reaches it. An ADMINISTRATOR of the channel's app instance
+        // holds the redaction over the channels of the instance it administers whether or not
+        // the channel holds any role for it, so its authority is weighed here rather than
+        // against the channel's roster.
+        if !administers {
+            if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
+                return Err(forbidden(refusal));
+            }
         }
-        let caller_moderates = channel.moderates(&input.chime_bearer);
+        // Whether the caller holds the MODERATOR capability this redaction of another
+        // identity's message takes — from the channel's own moderator role or from
+        // administering the channel's app instance.
+        let caller_holds_moderation = channel
+            .moderation_refusal(&input.chime_bearer, administers)
+            .is_none();
         let caller = input.chime_bearer.clone();
         let message = channel
             .message_mut_in(sub_channel_id.as_deref(), &input.message_id)
@@ -236,8 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
             })?;
 
-        if !caller_moderates && message.sender_arn != input.chime_bearer {
-            // Only the message's sender or a moderator of the channel redacts it.
+        if !caller_holds_moderation && message.sender_arn != input.chime_bearer {
+            // Only the message's sender, a moderator of the channel or an administrator of
+            // the channel's app instance redacts it.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         // Redacting a message already redacted leaves it exactly as it is: the content is

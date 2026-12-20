@@ -185,6 +185,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
+        // Removing somebody else's membership is one of the actions this service reserves to
+        // the channel's moderators, and an administrator of the channel's app instance holds
+        // every such action over the channels of the instance it administers
+        // ([`crate::state::ChannelRecord::moderation_refusal`]). An `AppInstanceAdmin` is the
+        // Chime SDK Identity service's resource, so the role is read from the family's shared
+        // directory rather than from a copy of this service's own. Resolved before the store
+        // is locked, so the lock order (this service's store first, the shared directory
+        // second) cannot invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            DeleteChannelMembershipErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
 
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
@@ -214,10 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A member leaves on their own account; anyone else removing a member has to
-        // moderate the channel — which a caller the channel bans does not
-        // ([`crate::state::ChannelRecord::moderates`]).
-        if input.member_arn != input.chime_bearer && !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        // moderate the channel — which a caller the channel bans does not — or administer the
+        // channel's app instance
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
+        if input.member_arn != input.chime_bearer {
+            let administers = admin_directory
+                .lock()
+                .administers(&channel.app_instance_arn, &input.chime_bearer);
+            if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+                return Err(forbidden(refusal));
+            }
         }
         if !channel.remove_membership(&input.member_arn) {
             // Nor is a membership this channel does not hold a resource this operation can

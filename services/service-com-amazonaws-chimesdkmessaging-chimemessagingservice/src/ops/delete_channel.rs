@@ -231,14 +231,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a moderator's action exactly as renaming it (`UpdateChannel`), setting its
         // expiry or lifting one of its bans is — and an administrator of the channel's app
         // instance holds every such action over the channels of the instance it
-        // administers. Any other bearer — a plain member, a banned member, an identity with
-        // no role on the channel, an identity of another app instance — is refused the
-        // modelled 403, and the channel and its messages stay exactly as they were.
+        // administers ([`crate::state::ChannelRecord::moderation_refusal`]). Any other bearer
+        // — a plain member, a banned member, an identity with no role on the channel, an
+        // identity of another app instance — is refused the modelled 403, and the channel and
+        // its messages stay exactly as they were.
         let administers = admin_directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
-        if !administers && !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
         // The channel owns its messages, so removing the record removes them with it.
         // The `CreateChannel` idempotency records are deliberately left alone: each one

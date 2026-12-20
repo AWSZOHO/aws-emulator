@@ -229,12 +229,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(forbidden)?;
         // Only a moderator of the channel or an administrator of its app instance
         // associates a channel flow: the flow rewrites how every message to the channel is
-        // processed, which is not a plain member's action.
+        // processed, which is not a plain member's action
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
         let administers = directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
-        if !administers && !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
         // The channel flow has to be one this service holds UNDER THE CHANNEL'S APP
         // INSTANCE: a channel flow processes the messages of channels in its own app

@@ -2187,6 +2187,29 @@ impl ChannelRecord {
         !self.is_banned(caller) && self.is_moderator(caller)
     }
 
+    /// The `Message` an action this service reserves to the channel's MODERATORS is refused
+    /// with, or `None` when `caller`'s role carries that action.
+    ///
+    /// TWO roles carry such an action. The channel's own moderators hold it
+    /// ([`Self::moderates`]), and so does an ADMINISTRATOR of the app instance the channel
+    /// belongs to: the identity model states on `CreateAppInstanceAdmin` that a promoted
+    /// identity performs "`ChannelModerator` actions across all channels in the
+    /// `AppInstance`". An `AppInstanceAdmin` is the Chime SDK Identity service's resource, so
+    /// whether the caller administers THIS channel's app instance is read from the family's
+    /// shared directory ([`app_instance_admins`]) by the handler and passed in as
+    /// `administers`; this record keeps no copy of it. That authority comes from the app
+    /// instance rather than from the channel, so it stands whatever role — or ban — the
+    /// channel holds for the caller, while a caller the channel BANS holds none of the
+    /// capabilities the channel itself confers ([`Self::ban_out`]).
+    ///
+    /// One function, so every action the moderator role carries — editing the channel,
+    /// setting its expiry, deleting it, adding and removing members, moderators and bans,
+    /// redacting a message, associating a channel flow, listing the sub-channels — admits
+    /// exactly the same callers and words the refusal the one way this service words it.
+    pub fn moderation_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
+        (!administers && !self.moderates(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
     /// The `Message` a send whose `Target` this channel cannot address is refused with, or
     /// `None` when the channel holds a membership for every identity it names.
     ///

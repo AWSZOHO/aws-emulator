@@ -11,6 +11,12 @@
 //! not an input, which is the model's way of stating the documented restriction that an
 //! update cannot change it.
 //!
+//! Editing the channel is one of the actions this service reserves to the channel's
+//! moderators, so the caller named by `x-amz-chime-bearer` must MODERATE the channel or
+//! ADMINISTER the app instance the channel belongs to
+//! ([`crate::state::ChannelRecord::moderation_refusal`]); every other bearer is refused the
+//! modelled `ForbiddenException` and the stored channel is left exactly as it was.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -171,6 +177,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
+        // Editing the channel is one of the actions this service reserves to the channel's
+        // moderators, and an administrator of the channel's app instance holds every such
+        // action over the channels of the instance it administers
+        // ([`crate::state::ChannelRecord::moderation_refusal`]). An `AppInstanceAdmin` is the
+        // Chime SDK Identity service's resource, so the role is read from the family's shared
+        // directory rather than from a copy of this service's own. Resolved before the store
+        // is locked, so the lock order (this service's store first, the shared directory
+        // second) cannot invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            UpdateChannelErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
 
         // `Mode` outside the `ChannelMode` catalog, and a `Name` or `Metadata` outside
         // its modelled length, are refused by the boundary validator before this handler
@@ -194,10 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(forbidden)?;
         // Editing the channel itself is a moderator's action, as creating a ban or
         // promoting a moderator is: the channel's own configuration is not a plain
-        // member's to rewrite, nor a caller's the channel bans
-        // ([`crate::state::ChannelRecord::moderates`]).
-        if !channel.moderates(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        // member's to rewrite, nor a caller's the channel bans — and an administrator of the
+        // channel's app instance holds it as a moderator of the channel does
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
 
         // Each member the request SUPPLIES replaces the stored value; an omitted member

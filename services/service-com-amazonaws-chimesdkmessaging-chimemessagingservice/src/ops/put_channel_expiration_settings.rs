@@ -185,6 +185,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // Setting when the channel expires is one of the actions this service reserves to the
+        // channel's moderators, and an administrator of the channel's app instance holds
+        // every such action over the channels of the instance it administers
+        // ([`crate::state::ChannelRecord::moderation_refusal`]). An `AppInstanceAdmin` is the
+        // Chime SDK Identity service's resource, so the role is read from the family's shared
+        // directory rather than from a copy of this service's own. Resolved before the store
+        // is locked, so the lock order (this service's store first, the shared directory
+        // second) cannot invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            PutChannelExpirationSettingsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+                },
+            )
+        })?;
 
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before the channel is resolved: the `ChannelArn` has to name a
@@ -210,10 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(forbidden)?;
         // When a channel expires is part of the channel's own configuration, so it is a
         // moderator's to set, exactly as `UpdateChannel`'s members are — and no caller the
-        // channel bans holds that capability
-        // ([`crate::state::ChannelRecord::moderates`]).
-        if !channel.moderates(bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        // channel bans holds that capability, while an administrator of the channel's app
+        // instance holds it as a moderator does
+        // ([`crate::state::ChannelRecord::moderation_refusal`]).
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, bearer);
+        if let Some(refusal) = channel.moderation_refusal(bearer, administers) {
+            return Err(forbidden(refusal));
         }
 
         // An ELASTIC channel keeps its messages in its sub-channels, so it has no
