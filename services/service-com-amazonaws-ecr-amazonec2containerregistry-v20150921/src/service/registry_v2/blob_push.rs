@@ -81,7 +81,8 @@ type Store = ::engine::ServiceState<
 /// `path_name` is the repository as the REQUEST spelled it, which is what the session's
 /// address is published under: a client appends to the location it was handed, so that
 /// location has to resolve back to this same repository.
-pub(super) fn open_upload_session(
+pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     state: &Store,
     req: &RtRequest,
     repository: &AddressedRepository<'_>,
@@ -93,7 +94,7 @@ pub(super) fn open_upload_session(
         let Some(content) = req.body().bytes() else {
             return unreadable_push();
         };
-        return store_pushed_blob(state, repository, path_name, &claimed, content);
+        return store_pushed_blob(engine, state, repository, path_name, &claimed, content);
     }
     let mut store = state.lock();
     if store
@@ -181,7 +182,8 @@ pub(super) fn append_chunk(
 /// The digest is what makes the blob: the registry digests the bytes it assembled and
 /// stores them only when the claim is that digest, so a mismatch leaves the session open
 /// with its bytes in place for a client to close again.
-pub(super) fn finish_upload(
+pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     state: &Store,
     req: &RtRequest,
     repository: &AddressedRepository<'_>,
@@ -240,6 +242,7 @@ pub(super) fn finish_upload(
     // accounted for, so its id addresses nothing afterwards.
     store.uploads.remove(upload_id);
     drop(store);
+    wrap_stored_object(engine, state, registered, repository, &digest);
     answered_registration(registered, repository, path_name, &digest)
 }
 
@@ -248,7 +251,8 @@ pub(super) fn finish_upload(
 /// The digest is taken over the bytes BEFORE the store is reached, so the hashing of a whole
 /// blob happens outside the lock every other request of this service waits on, and the bytes
 /// are copied into the store only once the registry has decided to keep them.
-fn store_pushed_blob(
+fn store_pushed_blob<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     state: &Store,
     repository: &AddressedRepository<'_>,
     path_name: &str,
@@ -276,7 +280,37 @@ fn store_pushed_blob(
         Err(_fault) => return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE),
     };
     drop(store);
+    wrap_stored_object(engine, state, registered, repository, &digest);
     answered_registration(registered, repository, path_name, &digest)
+}
+
+/// Wrap the object a push of this plane stored under a data key drawn from the key its
+/// repository's contents are encrypted under, exactly as the control plane's completion does
+/// (`crate::state::layer_data_key`): one data key per object STORED, so a blob the repository
+/// already held draws none.
+///
+/// The call leaves no record in the account's event history, because this plane records none
+/// of its requests there: a push arriving here is authenticated by a registry credential
+/// rather than signed as an API call, so there is no caller identity for such a record to
+/// name. The control plane's completion, which is a signed API call, is where the call this
+/// service made for a caller is recorded.
+fn wrap_stored_object<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &Store,
+    registered: crate::state::BlobRegistration,
+    repository: &AddressedRepository<'_>,
+    digest: &str,
+) {
+    if registered != crate::state::BlobRegistration::Registered {
+        return;
+    }
+    crate::state::layer_data_key::wrap_stored_object(
+        engine,
+        state,
+        repository.region,
+        repository.name,
+        digest,
+    );
 }
 
 /// What a client is answered once the registry has taken its blob.

@@ -379,6 +379,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::BlobRegistration::Registered => {}
         }
         store.uploads.remove(&input.upload_id);
+        // The registry's own guard is released before the KEY SERVICE is asked for anything:
+        // that store is another service's, reached with no guard of this one held.
+        drop(store);
+
+        // The object this push stored is wrapped under a data key drawn from the key the
+        // repository's contents are encrypted under, under the repository's own ARN as the
+        // encryption context — one data key per object stored, and none for a repository
+        // encrypted under no KMS key of the account's
+        // (`crate::state::layer_data_key`). The call is one this service made FOR this
+        // caller, so the account's event history carries it as such.
+        if let Some(data_key) = crate::state::layer_data_key::wrap_stored_object(
+            &*self.engine,
+            &state,
+            &region,
+            &input.repository_name,
+            &digest,
+        ) {
+            crate::state::layer_data_key::record_generated(
+                &*self.engine,
+                ctx.parts(),
+                &data_key,
+                ::std::time::SystemTime::now(),
+            );
+        }
 
         // Audit record for a state-changing operation: who asked, what changed, how it
         // ended. Only wire metadata, server-held counts and the upload's own id.

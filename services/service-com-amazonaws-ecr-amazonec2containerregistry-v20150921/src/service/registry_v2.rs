@@ -456,6 +456,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             RegistryV2Target::BlobUploads { repository_name } => {
                 let (region, name) = addressed_repository(region, repository_name);
                 blob_push::open_upload_session(
+                    &*self.engine,
                     &state,
                     req,
                     &AddressedRepository {
@@ -477,7 +478,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 if req.method() == "PATCH" {
                     blob_push::append_chunk(&state, req, &repository, repository_name, upload_id)
                 } else {
-                    blob_push::finish_upload(&state, req, &repository, repository_name, upload_id)
+                    blob_push::finish_upload(
+                        &*self.engine,
+                        &state,
+                        req,
+                        &repository,
+                        repository_name,
+                        upload_id,
+                    )
                 }
             }
             RegistryV2Target::Unserved => registry_unsupported(REGISTRY_READ_METHODS),

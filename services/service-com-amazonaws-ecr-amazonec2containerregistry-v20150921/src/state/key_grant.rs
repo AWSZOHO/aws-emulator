@@ -110,17 +110,17 @@ pub const GRANT_OPERATIONS: [&str; 2] = ["Decrypt", "GenerateDataKey"];
 /// encryption context in the request … includes (EncryptionContextSubset) the encryption
 /// context specified in the constraint"
 /// (`smithy_query(query="doc",shape="CreateGrantRequest",member="Constraints",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
-const REPOSITORY_ENCRYPTION_CONTEXT_KEY: &str = "aws:ecr:arn";
+pub const REPOSITORY_ENCRYPTION_CONTEXT_KEY: &str = "aws:ecr:arn";
 
 /// The `eventSource` of the service these calls are made TO, in CloudTrail's
 /// `<endpoint-prefix>.amazonaws.com` form.
-const KMS_EVENT_SOURCE: &str = "kms.amazonaws.com";
+pub const KMS_EVENT_SOURCE: &str = "kms.amazonaws.com";
 
 /// The service that MADE these calls, as the record's `userIdentity.invokedBy` names it: this
 /// service's own `eventSource` ([`crate::service::management_events::EVENT_SOURCE`]), which is
 /// the GLOBAL form — `invokedBy` names the service, and the regional spelling belongs to the
 /// grantee principal the grant itself carries ([`service_principal`]).
-const AUDITED_AS: &str = crate::service::management_events::EVENT_SOURCE;
+pub const AUDITED_AS: &str = crate::service::management_events::EVENT_SOURCE;
 
 /// The KMS operation that resolves the key, as KMS's model names it.
 const DESCRIBE_KEY_OPERATION: &str = "DescribeKey";

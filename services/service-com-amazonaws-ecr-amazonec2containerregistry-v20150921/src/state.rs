@@ -2283,6 +2283,17 @@ pub struct Repo {
     /// The one lifecycle policy preview this repository carries; a later start replaces
     /// it.
     pub lifecycle_preview: Option<LifecyclePreview>,
+    /// The data key each object this repository holds is wrapped under, by the object's
+    /// digest: one entry per object this registry drew a data key for from the key the
+    /// repository's contents are encrypted under ([`layer_data_key`]).
+    ///
+    /// EMPTY for every repository that draws none — one encrypted with an Amazon S3-managed
+    /// key, and one whose key the key service establishes nothing about — and for every object
+    /// stored before this repository was encrypted under a key. Keyed by digest beside
+    /// [`Self::layer_blobs`] rather than carried on the blob record itself, because a
+    /// [`LayerBlob`] is also how a DESCRIPTOR read out of a manifest document is reported, and
+    /// a descriptor is no stored object and has no data key.
+    pub object_data_keys: BTreeMap<String, layer_data_key::SealedLayerKey>,
     /// The grants this repository holds on the customer managed key its contents are
     /// encrypted under, as KMS minted them ([`key_grant`]).
     ///
@@ -2336,6 +2347,9 @@ impl Repo {
             // A new repository carries no lifecycle policy, and no preview of one.
             lifecycle_policy: None,
             lifecycle_preview: None,
+            // A new repository holds nothing, so there is no object for a data key to be
+            // drawn for yet.
+            object_data_keys: BTreeMap::new(),
             // A repository encrypted with an Amazon S3-managed key ([`DEFAULT_ENCRYPTION_TYPE`])
             // needs no authorization on a key of the account's, so a new record holds none
             // until the create that names a key takes it.
@@ -4878,6 +4892,11 @@ pub mod key_grant;
 /// Declared (and not glob re-exported, so a handler names the KMS hop it makes) here, so it is
 /// reached as `crate::state::encryption_key::…` like every other part of this store.
 pub mod encryption_key;
+/// The data key an object stored into a KMS-encrypted repository is wrapped under, drawn from
+/// that repository's own key, in `state/layer_data_key.rs`. Declared (and not glob
+/// re-exported, so a caller names the KMS hop it makes) here, so it is reached as
+/// `crate::state::layer_data_key::…` like every other part of this store.
+pub mod layer_data_key;
 mod image_scan;
 mod layer_download;
 /// The two refusals of a rule ACROSS members this registry raises, worded in the clause
