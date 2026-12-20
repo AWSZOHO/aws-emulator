@@ -21,6 +21,10 @@
 //! 4. A request that addresses no single snapshot, or names a snapshot, an owner or a
 //!    workgroup that resolves to nothing, or a namespace with a change already in flight,
 //!    is refused with the operation's own modelled error and restores nothing.
+//! 5. A restored database is the engine's own: a restore copies PAGES into a connection
+//!    the engine opened, so every bound that connection carries — its storage bound and
+//!    the limits on one value, one expression and one compound statement — still holds on
+//!    the restored database.
 //!
 //! The control-plane harness (the signed call, the error-code reader, the create helpers)
 //! is shared with `namespace_workgroup_lifecycle`, which owns it; only the two-service
@@ -29,12 +33,17 @@
 //! Every statement's outcome here is the ENGINE's verdict, polled for through
 //! `DescribeStatement` ([`wait_for_statement`]): the `WaitTimeSeconds` a submit carries
 //! bounds that submit's response alone, so a verdict read out of the submit's own body
-//! would be a verdict about how much work the host got through inside that wait.
+//! would be a verdict about how much work the host got through inside that wait. For the
+//! same reason the poll's own give-up deadline is the bound the emulator holds an
+//! execution to ([`TERMINAL_STATUS_BUDGET`]) rather than a span this suite picked: a
+//! statement that stops only once the engine has written its storage bound full takes as
+//! long as the host needs to write it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_redshiftdata_redshiftdata::state::MAX_ENGINE_DEADLINE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::namespace_workgroup_lifecycle::{
@@ -82,14 +91,28 @@ const RUNNING_STATUSES: [&str; 3] = ["SUBMITTED", "PICKED", "STARTED"];
 const STATEMENT_POLL: Duration = Duration::from_millis(20);
 
 /// How long [`wait_for_statement`] gives a submitted statement to reach a terminal
-/// status.
+/// status: as long as the emulator itself may run one execution for, and room to spare.
 ///
 /// An execution runs independently of the request that submitted it, and what ends it is
 /// one of the engine's own bounds — its storage bound, its deadline, its step budget —
-/// which it reaches after however much work the host can do in the meantime. Generous, so
-/// a poll gives up because a statement never settled and never because the machine
-/// running the test was slow.
-const TERMINAL_STATUS_BUDGET: Duration = Duration::from_secs(60);
+/// which it reaches after however much work the host got through in the meantime. A span
+/// shorter than the longest an execution may legitimately run for is therefore a bet on
+/// the host's throughput: a case whose statement stops only once the engine has written
+/// as many pages as its storage bound admits takes as long as that host needs to write
+/// them. Derived from the bound the emulator holds an execution to, so this poll gives up
+/// only when a statement never settled at all.
+const TERMINAL_STATUS_BUDGET: Duration =
+    MAX_ENGINE_DEADLINE.saturating_add(Duration::from_secs(30));
+
+/// A poll no longer than the emulator's own execution bound can give up on a statement
+/// that emulator is still legitimately running, and which of the two ran out first would
+/// then depend on the instruction rate the host sustains — so the suite would pass on one
+/// machine and fail on another. Checked here so the two cannot drift back together
+/// unnoticed.
+const _: () = assert!(
+    TERMINAL_STATUS_BUDGET.as_secs() > MAX_ENGINE_DEADLINE.as_secs(),
+    "the poll for a statement's verdict must outlast the engine's own execution bound"
+);
 
 /// The `DbUser` every statement authenticates as. Any name does: the Data API's engine
 /// addresses a database by workgroup and database name.
@@ -754,6 +777,125 @@ async fn a_restored_database_is_still_bounded_by_the_engines_storage_limit() {
         json!([[{"longValue": 1}]]),
         "the restored rows must survive a statement that hit the bound, got {records}"
     );
+}
+
+/// One row of the engine-bounds table: a statement submitted against a restored
+/// workgroup, and the bound of the engine's own confinement it runs into.
+#[derive(Debug, Clone)]
+struct BoundCase {
+    /// What this row varies, named in every assertion.
+    label: &'static str,
+    /// The statement, sized past the bound this row is about, which the engine has to
+    /// stop rather than serve.
+    sql: String,
+}
+
+#[tokio::test]
+async fn a_restored_database_keeps_every_bound_the_engine_opens_a_database_with() {
+    // A bound is a property of the CONNECTION a database is opened on, and a restore
+    // copies pages into a connection the engine opened itself — so a restored database is
+    // held to every bound that connection carries and not only to the storage bound. The
+    // rows differ along WHICH bound the statement reaches: the widest value the engine
+    // will produce, the depth of a parsed expression, and how many compound terms one
+    // statement may chain. The three come from the limits the Data API's engine installs
+    // on every database it opens — `SQLITE_LIMIT_LENGTH` (1 MiB), `SQLITE_LIMIT_EXPR_DEPTH`
+    // (100) and `SQLITE_LIMIT_COMPOUND_SELECT` (50), named in
+    // `services/service-com-amazonaws-redshiftdata-redshiftdata/src/state.rs` — and each
+    // statement here is sized past the one it is about. None of them writes anything, so
+    // what each row observes is the bound and never how much work the host got through.
+    let cases = [
+        BoundCase {
+            label: "a value wider than the engine will produce",
+            sql: "SELECT randomblob(4000000)".to_string(),
+        },
+        BoundCase {
+            label: "an expression nested past the depth bound",
+            sql: format!("SELECT {}1{}", "(1 + ".repeat(300), ")".repeat(300)),
+        },
+        BoundCase {
+            label: "a compound select past the chaining bound",
+            sql: (0..80)
+                .map(|_| "SELECT 1")
+                .collect::<Vec<&str>>()
+                .join(" UNION ALL "),
+        },
+    ];
+
+    let router = emulator();
+    create_namespace(&router, "limits-src-ns").await;
+    create_workgroup(&router, "limits-src-wg", "limits-src-ns").await;
+    run_sql(
+        &router,
+        "limits-src-wg",
+        PROVISIONED_DATABASE,
+        "CREATE TABLE small (n INTEGER)",
+    )
+    .await;
+    run_sql(
+        &router,
+        "limits-src-wg",
+        PROVISIONED_DATABASE,
+        "INSERT INTO small (n) VALUES (1)",
+    )
+    .await;
+    create_snapshot(&router, "limits-src-ns", "limits-snap").await;
+
+    create_namespace(&router, "limits-dst-ns").await;
+    create_workgroup(&router, "limits-dst-wg", "limits-dst-ns").await;
+    let (status, body) = call(
+        &router,
+        "RestoreFromSnapshot",
+        json!({
+            "namespaceName": "limits-dst-ns",
+            "workgroupName": "limits-dst-wg",
+            "snapshotName": "limits-snap",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "RestoreFromSnapshot expected 200, got {status} with {body}"
+    );
+
+    for case in &cases {
+        let stopped = try_sql(
+            &router,
+            "limits-dst-wg",
+            PROVISIONED_DATABASE,
+            &case.sql,
+        )
+        .await;
+        assert_eq!(
+            stopped["Status"],
+            json!("FAILED"),
+            "case {label:?}: a restored database must hold a statement to the engine's own \
+             bound, got {stopped}",
+            label = case.label
+        );
+        assert!(
+            stopped["Error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()),
+            "case {label:?}: the engine's own reason for stopping the statement must say \
+             why, got {stopped}",
+            label = case.label
+        );
+        // And the statement the bound stopped left the restored rows where they were.
+        let records = query(
+            &router,
+            "limits-dst-wg",
+            PROVISIONED_DATABASE,
+            "SELECT n FROM small",
+        )
+        .await;
+        assert_eq!(
+            records,
+            json!([[{"longValue": 1}]]),
+            "case {label:?}: the restored rows must survive a statement the engine stopped, \
+             got {records}",
+            label = case.label
+        );
+    }
 }
 
 /// One row of the verdict table: a statement submitted against a restored workgroup, and
