@@ -8,10 +8,11 @@
 //! own phrase for the position the parse stopped at
 //! (`smithy_query(query="doc",shape="ExecuteStatement")` documents the surface; the sentence is
 //! the one every parse defect of it carries). Which phrase that is follows the POSITION rather
-//! than the text: a position that needs a NAME — a source path, a projection, a SET clause's
-//! attribute, an alias — reports the name it required, `Expected identifier for simple path`,
-//! whether the token standing there is no name or the text ran out before it, while a position
-//! that admits a TERM reports `Unexpected term`.
+//! than the text: a position that needs a NAME — a source path's qualifier, a projection, a SET
+//! clause's attribute, an alias — reports the name it required, `Expected identifier for simple
+//! path`, whether the token standing there is no name or the text ran out before it, while a
+//! position that admits a TERM reports `Unexpected term`. The SOURCE a `FROM` clause names is a
+//! term position of its own, read back by `partiql_from_source_is_a_term_position`.
 //!
 //! The rows differ along what the rule generalises over: WHERE the text stops (after a source
 //! path's `.`, after a `FROM`, after an `INTO`, after a verb, after a `SET`, after a `WHERE`,
@@ -24,24 +25,19 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, emulator, error_code, message, ok};
+use crate::probe::statement_parse_failure as parse_failure;
 use crate::table_items::create_active_table;
 
 /// The table every statement below addresses, named in lower case so a statement can address
 /// it unquoted as well as quoted.
 const TABLE: &str = "stoppedstatements";
 
-/// The fixed sentence every parse defect of this surface is refused with, over the parser's
-/// phrase for the position the parse stopped at.
-fn parse_failure(phrase: &str) -> String {
-    format!("Statement wasn't well formed, can't be processed: {phrase}")
-}
-
 /// The phrase a position that needs a NAME earns — a token that is no name, and the position
 /// the text runs out at before one.
 const EXPECTED_IDENTIFIER: &str = "Expected identifier for simple path";
 
 /// The phrase the position that admits a TERM earns where the text runs out: there is nothing
-/// there to be the wrong kind of thing.
+/// there to be the wrong kind of thing — the predicate a `WHERE` introduces.
 const UNEXPECTED_TERM: &str = "Unexpected term";
 
 /// The emulator holding that table with one item in it, so the controls can be served and the
@@ -93,13 +89,18 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
             EXPECTED_IDENTIFIER,
         ),
         (
-            "a SELECT that stops after its FROM",
-            "SELECT * FROM".to_string(),
+            "a SELECT that stops before its predicate",
+            format!("SELECT * FROM \"{TABLE}\" WHERE"),
+            UNEXPECTED_TERM,
+        ),
+        (
+            "a SELECT that stops after its ORDER BY",
+            format!("SELECT * FROM \"{TABLE}\" ORDER BY"),
             EXPECTED_IDENTIFIER,
         ),
         (
-            "a DELETE that stops after its FROM",
-            "DELETE FROM".to_string(),
+            "a projection that stops after a step into a path",
+            "SELECT note.".to_string(),
             EXPECTED_IDENTIFIER,
         ),
         (
@@ -118,21 +119,6 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
             EXPECTED_IDENTIFIER,
         ),
         (
-            "a SELECT that stops before its predicate",
-            format!("SELECT * FROM \"{TABLE}\" WHERE"),
-            UNEXPECTED_TERM,
-        ),
-        (
-            "a SELECT that stops after its ORDER BY",
-            format!("SELECT * FROM \"{TABLE}\" ORDER BY"),
-            EXPECTED_IDENTIFIER,
-        ),
-        (
-            "a projection that stops after a step into a path",
-            "SELECT note.".to_string(),
-            EXPECTED_IDENTIFIER,
-        ),
-        (
             "a projection that stops after its AS",
             "SELECT note AS".to_string(),
             EXPECTED_IDENTIFIER,
@@ -148,6 +134,8 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
     }
 }
 
+/// The position a `FROM` clause states its SOURCE at is a term position of its own, read back
+/// by `partiql_from_source_is_a_term_position`.
 #[tokio::test]
 async fn a_token_that_is_there_and_is_no_name_keeps_the_identifier_phrase() {
     let router = seeded().await;
@@ -202,6 +190,10 @@ async fn the_refused_statements_change_nothing_and_their_completions_are_served(
         (
             "the SELECT its source names a table in",
             format!("SELECT * FROM \"{TABLE}\" WHERE pk = 'seed'"),
+        ),
+        (
+            "the SELECT naming an attribute in its projection",
+            format!("SELECT note FROM \"{TABLE}\" WHERE pk = 'seed'"),
         ),
         (
             "the SELECT with an ORDER BY on the key it names",

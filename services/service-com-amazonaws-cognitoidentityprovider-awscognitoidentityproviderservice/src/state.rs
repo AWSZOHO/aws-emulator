@@ -2223,9 +2223,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 
     /// The passkey registration `challenge` resolves as of `now`, or `None` when
-    /// this emulator handed out no such challenge, a completion has already
-    /// CONSUMED it ([`Self::consume_web_authn_registration`]), or the clock has
-    /// taken it past [`WebAuthnRegistration::expires_at`].
+    /// this emulator handed out no such challenge, or the clock has taken it past
+    /// [`WebAuthnRegistration::expires_at`].
+    ///
+    /// Those two are the whole of what makes a challenge unanswerable:
+    /// `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
+    /// StartWebAuthn registration has expired" (this service's model), so a
+    /// registration a completing response has already answered stays answerable for
+    /// the window it was handed out with, and it is the CLOCK that retires it.
     ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
@@ -2237,19 +2242,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
-    }
-
-    /// Retire the passkey registration `challenge` names: a completion that
-    /// registered a credential has CONSUMED it.
-    ///
-    /// A WebAuthn challenge answers one ceremony: the authenticator signs over
-    /// the challenge the relying party minted for that one registration, so once
-    /// a response carrying it has registered a credential the challenge names no
-    /// registration any later response can answer — which is what
-    /// `WebAuthnChallengeNotFoundException` then reports for it, as it does for
-    /// one the clock has taken past its window.
-    pub fn consume_web_authn_registration(&mut self, challenge: &str) {
-        self.web_authn_registrations.remove(challenge);
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.

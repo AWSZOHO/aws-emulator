@@ -517,10 +517,10 @@ const UNANSWERABLE: [(&str, ChallengeCase); 3] = [
 ];
 
 /// Every challenge that names no answerable registration is refused with the
-/// same sentence, so the refusal tells an expired challenge from an unknown one,
-/// from one held for somebody else and from one a completed registration already
-/// CONSUMED in neither its code nor its message — the last of which the final
-/// step of this test presents again.
+/// same sentence, so the refusal tells an expired challenge from an unknown one and
+/// from one held for somebody else in neither its code nor its message — while a
+/// challenge an answered registration still stands under, which the final step of this
+/// test presents again, is no such challenge at all.
 #[tokio::test]
 async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     let Emulator { engine, router } = emulator();
@@ -554,13 +554,11 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
         );
     }
 
-    // A challenge the emulator DID hand out to this very user, and which a
-    // completed registration already answered, is one of them too: a WebAuthn
-    // challenge answers ONE ceremony, so the completion that registered a
-    // credential consumed it and the challenge now names no registration any
-    // later response can answer — reported with the same code and the same
-    // sentence as a challenge the clock retired.
-    let case = "a challenge a completed registration already consumed";
+    // A challenge the emulator DID hand out to this very user, and which an answered
+    // registration still stands under, is NOT one of them: the modelled refusal is for a
+    // challenge that has expired, so a later response presenting it registers the
+    // credential it carries just as the first one did.
+    let case = "a challenge an answered registration still stands under";
     let challenge = register(&router, &mine, CREDENTIAL_ID, case).await;
     let second_credential_id = "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA";
     let (status, payload) = complete(
@@ -570,20 +568,14 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&payload), error_message(&payload)),
-        (
-            400,
-            "WebAuthnChallengeNotFoundException",
-            CHALLENGE_NOT_FOUND_MESSAGE
-        ),
-        "case {case:?}: the consumed challenge answers nothing, got {status} with {payload}"
+        status, 200,
+        "case {case:?}: the still-standing challenge is answered, got {status} with {payload}"
     );
     let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
     assert_eq!(
         stored,
-        vec![CREDENTIAL_ID.to_string()],
-        "case {case:?}: the user still holds just the credential the first completion \
-         registered, got {stored:?}"
+        vec![CREDENTIAL_ID.to_string(), second_credential_id.to_string()],
+        "case {case:?}: the user holds the credential each response registered, got {stored:?}"
     );
 }
 

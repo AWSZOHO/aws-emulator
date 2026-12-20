@@ -228,11 +228,13 @@ that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
 (`state::transition_message`) — including a seal asking for the status the trajectory
 already holds, and a reward submission under a new `ClientToken` for a trajectory whose
 scores are already recorded. Both operations are `@idempotent` and bind a
-`@idempotencyToken` `ClientToken`, which is recorded with the transition it took and
-compared with the one a later call carries (`state::Trajectory::is_seal_retry`,
-`state::Trajectory::is_reward_retry`): a call repeating that identifier for what the
+`@idempotencyToken` `ClientToken`, which is recorded with the transition it took. For the
+REWARD submission that identifier is also compared with the one a later call carries
+(`state::Trajectory::is_reward_retry`): a submission repeating it for the scores the
 trajectory already holds is the SAME call arriving again, so it is answered the way it
-was answered then and writes nothing. A seal
+was answered then and writes nothing. A repeat SEAL is refused whichever identifier it
+repeats — the mark is a transition of the trajectory, so a later one asks for a
+transition already taken. A seal
 that would make a trajectory the platform already FAILED eligible for reward submission
 again is answered by naming that termination instead
 (`state::platform_termination_message`, chosen between the two by

@@ -18,10 +18,10 @@
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
-//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]) — unless
-//! the call is a RETRY of the very call that took the transition, which is re-answered
-//! rather than refused ([`Trajectory::is_seal_retry`],
-//! [`Trajectory::is_reward_retry`]). A
+//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]) — a SEAL
+//! whichever identifier it carries, while a reward submission repeating the very call
+//! that took its transition is re-answered rather than refused
+//! ([`Trajectory::is_reward_retry`]). A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
 //! establishes the trajectory and its terminal status, under the same lock that applies
@@ -163,9 +163,11 @@ impl TrajectoryStatus {
     /// admitted by this one predicate ([`transition_message`] words the refusal), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
-    /// A RETRY of the call that took a transition asks for no further transition at all,
-    /// so it is answered before this predicate is reached rather than refused by it
-    /// ([`Trajectory::is_seal_retry`], [`Trajectory::is_reward_retry`]).
+    /// A repeated reward submission asks for no further transition at all, so it is
+    /// answered before this predicate is reached rather than refused by it
+    /// ([`Trajectory::is_reward_retry`]). A repeated SEAL is not: the seal of a
+    /// trajectory already in a terminal status is refused by this predicate whichever
+    /// identifier the call carries.
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -348,9 +350,8 @@ pub struct Trajectory {
     pub completion_status: Option<CompletionStatus>,
     /// The reward scores `UpdateReward` recorded, once recorded.
     pub rewards: Option<Vec<f64>>,
-    /// The `ClientToken` of the `CompleteRollout` call that sealed it, which is what a
-    /// later call of that operation is recognised as a RETRY of the seal by
-    /// ([`Self::is_seal_retry`]).
+    /// The `ClientToken` of the `CompleteRollout` call that sealed it, recorded with the
+    /// seal as the identifier that mark was made under.
     pub complete_rollout_token: Option<String>,
     /// The `ClientToken` of the `UpdateReward` call that rewarded it, which is what a
     /// later call of that operation is recognised as a RETRY of the submission by
@@ -363,20 +364,6 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// Whether a `CompleteRollout` sealing with `status` under `client_token` is a RETRY
-    /// of the seal this trajectory already carries, rather than a new one.
-    ///
-    /// The retry is the whole point of the identifier the call carries: the trajectory
-    /// still holds exactly what that seal wrote — the terminal status it asked for and
-    /// the identifier it was made under — so answering it again states the same fact
-    /// about the same rollout ([`is_retry_of`]).
-    #[must_use]
-    pub fn is_seal_retry(&self, status: CompletionStatus, client_token: Option<&str>) -> bool {
-        self.status == status.lifecycle_status()
-            && self.completion_status == Some(status)
-            && is_retry_of(self.complete_rollout_token.as_deref(), client_token)
-    }
-
     /// Whether an `UpdateReward` submitting `rewards` under `client_token` is a RETRY of
     /// the submission this trajectory already carries, rather than a new one.
     ///
@@ -2301,22 +2288,19 @@ mod tests {
         let now = SystemTime::now();
         let mut trajectory =
             super::Trajectory::new(&job_arn(ACCOUNT, ROLLOUT_CATEGORY, "run-1"), "traj-1", now);
-        assert!(
-            !trajectory.is_seal_retry(CompletionStatus::Ready, Some("tok-1")),
-            "case \"an unsealed trajectory\": expected no seal to be a retry, got {trajectory:?}"
-        );
         trajectory.status = TrajectoryStatus::Ready;
         trajectory.completion_status = Some(CompletionStatus::Ready);
         trajectory.complete_rollout_token = Some("tok-1".to_string());
-        for (case, status, token, retry) in [
-            ("the recorded seal", CompletionStatus::Ready, Some("tok-1"), true),
-            ("the other terminal status", CompletionStatus::Failed, Some("tok-1"), false),
-            ("another identifier", CompletionStatus::Ready, Some("tok-2"), false),
+        // A SEAL the trajectory already carries is no transition the lifecycle admits,
+        // whichever identifier a later one repeats: the identifier is recorded with the
+        // seal and reads nothing back out of this predicate.
+        for (case, target) in [
+            ("the status it already holds", TrajectoryStatus::Ready),
+            ("the other terminal status", TrajectoryStatus::Failed),
         ] {
-            assert_eq!(
-                trajectory.is_seal_retry(status, token),
-                retry,
-                "case {case:?}: expected is_seal_retry({status:?}, {token:?}) to be {retry}, got \
+            assert!(
+                !trajectory.status.admits(target),
+                "case {case:?}: expected a sealed trajectory to admit no further seal, got \
                  {trajectory:?}"
             );
         }

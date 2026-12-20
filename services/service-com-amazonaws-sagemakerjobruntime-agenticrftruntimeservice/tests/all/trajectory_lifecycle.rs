@@ -699,12 +699,10 @@ fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> St
 
 /// RULE: `CompleteRollout` seals the trajectory with its terminal status; that seal is
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
-/// every later seal of it made as a NEW call — one carrying an identifier the recorded
-/// seal was not made under — is refused `400 ValidationException` with the transition
+/// every later seal of it is refused `400 ValidationException` with the transition
 /// sentence, including one asking for the status it already holds, and no further turn
-/// can be appended either. (A later call repeating the recorded seal's own identifier is
-/// a RETRY of it rather than a later seal; see
-/// `a_retried_seal_is_answered_as_the_call_it_repeats`.)
+/// can be appended either. (The identifier a later seal carries changes nothing about
+/// that; see `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`.)
 #[tokio::test]
 async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
     // Rows: the status the first call asks for (including the omitted form,
@@ -2128,12 +2126,12 @@ async fn one_store_bound_admits_or_refuses_every_creator_of_a_trajectory_alike()
 // The RETRY of a lifecycle call
 // ---------------------------------------------------------------------------
 
-/// The identifier the recorded lifecycle call of a row is made under, which its retry is
-/// the call that repeats.
+/// The identifier the recorded lifecycle call of a row is made under, which a later call
+/// of the same operation can repeat.
 const RECORDED_TOKEN: &str = "tok-recorded";
 
 /// An identifier no recorded call was made under, which is what makes a later call a NEW
-/// one rather than a retry.
+/// one rather than one repeating an identifier already recorded.
 const FRESH_TOKEN: &str = "tok-fresh";
 
 /// What the stored trajectory holds, as the NEXT request would read it: its lifecycle
@@ -2172,13 +2170,14 @@ fn recorded(engine: &engine::InMemoryEngine, arn: &str, trajectory_id: &str) -> 
 }
 
 /// How often a later call is driven, so what a row pins is the answer to the call rather
-/// than the answer to the FIRST later call: a retry is re-answered however often it
+/// than the answer to the FIRST later call: a repeated reward submission is re-answered
+/// however often it
 /// arrives, and a new call that is refused is refused however often it arrives.
 const LATER_ATTEMPTS: usize = 3;
 
-/// One row of the retried-seal table: a trajectory sealed once, and ONE later
+/// One row of the later-seal table: a trajectory sealed once, and ONE later
 /// `CompleteRollout` driven against it.
-struct SealRetry {
+struct LaterSeal {
     case: &'static str,
     trajectory_id: String,
     /// Turns captured before the seal — a seal claiming the rollout completed
@@ -2193,57 +2192,55 @@ struct SealRetry {
     asks_for: Option<&'static str>,
     /// The `ClientToken` the later call carries, omitted when `None`.
     token: Option<&'static str>,
-    /// `None` when the later call is the retry of the recorded seal, so it is answered the
-    /// way that seal was answered; otherwise the `(target, current)` statuses the seal
-    /// refusal is worded from.
-    refused: Option<(&'static str, &'static str)>,
+    /// The `(target, current)` statuses the seal refusal is worded from.
+    refused: (&'static str, &'static str),
 }
 
-fn seal_retry_rows() -> Vec<SealRetry> {
+fn later_seal_rows() -> Vec<LaterSeal> {
     // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
     let at_max_id = "s".repeat(256);
     vec![
-        SealRetry {
-            case: "a failed mark retried under its own identifier",
+        LaterSeal {
+            case: "a failed mark repeated under its own identifier",
             trajectory_id: "traj-failed".to_string(),
             turns: 0,
             sealed_with: Some("failed"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: None,
+            refused: ("failed", "failed"),
         },
-        SealRetry {
-            case: "a ready seal retried under its own identifier",
+        LaterSeal {
+            case: "a ready seal repeated under its own identifier",
             trajectory_id: at_max_id,
             turns: 2,
             sealed_with: Some("ready"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: None,
+            refused: ("ready", "ready"),
         },
-        SealRetry {
-            case: "a retry that omits the Status the recorded seal spelled",
+        LaterSeal {
+            case: "a repeat that omits the Status the recorded seal spelled",
             trajectory_id: "t".to_string(),
             turns: 1,
             sealed_with: Some("ready"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: None,
             token: Some(RECORDED_TOKEN),
-            refused: None,
+            refused: ("ready", "ready"),
         },
-        SealRetry {
-            case: "a retry that spells the Status the recorded seal omitted",
+        LaterSeal {
+            case: "a repeat that spells the Status the recorded seal omitted",
             trajectory_id: "traj-default".to_string(),
             turns: 3,
             sealed_with: None,
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: None,
+            refused: ("ready", "ready"),
         },
-        SealRetry {
+        LaterSeal {
             case: "a seal under a fresh identifier",
             trajectory_id: "traj-fresh".to_string(),
             turns: 1,
@@ -2251,9 +2248,9 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(FRESH_TOKEN),
-            refused: Some(("ready", "ready")),
+            refused: ("ready", "ready"),
         },
-        SealRetry {
+        LaterSeal {
             case: "a seal whose identifier differs only in case",
             trajectory_id: "traj-case".to_string(),
             turns: 1,
@@ -2261,9 +2258,9 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: Some("tok-recorded"),
             asks_for: Some("ready"),
             token: Some("TOK-RECORDED"),
-            refused: Some(("ready", "ready")),
+            refused: ("ready", "ready"),
         },
-        SealRetry {
+        LaterSeal {
             case: "a seal carrying no identifier at all",
             trajectory_id: "traj-tokenless".to_string(),
             turns: 1,
@@ -2271,9 +2268,9 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: None,
-            refused: Some(("failed", "failed")),
+            refused: ("failed", "failed"),
         },
-        SealRetry {
+        LaterSeal {
             case: "a repeat of a seal that carried no identifier either",
             trajectory_id: "traj-neither".to_string(),
             turns: 1,
@@ -2281,9 +2278,9 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: None,
             asks_for: Some("failed"),
             token: None,
-            refused: Some(("failed", "failed")),
+            refused: ("failed", "failed"),
         },
-        SealRetry {
+        LaterSeal {
             case: "the recorded identifier asking for the other terminal status",
             trajectory_id: "traj-other".to_string(),
             turns: 2,
@@ -2291,9 +2288,9 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: Some(("failed", "ready")),
+            refused: ("failed", "ready"),
         },
-        SealRetry {
+        LaterSeal {
             case: "the recorded identifier asking to revive a platform-failed rollout",
             trajectory_id: "traj-revive".to_string(),
             turns: 1,
@@ -2301,28 +2298,28 @@ fn seal_retry_rows() -> Vec<SealRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: Some(("ready", "failed")),
+            refused: ("ready", "failed"),
         },
     ]
 }
 
-/// RULE: `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`,
-/// "a unique, case-sensitive identifier that you provide to ensure the idempotency of the
-/// request", so the identifier a call carries is what says whether it is a NEW seal or the
-/// same one arriving again: a call repeating the identifier the recorded seal was made
-/// under, for the terminal status it sealed, is that call and is answered the way it was
-/// answered then, writing nothing; every other later call is a new seal, refused by the
-/// transition the recorded one took.
+/// RULE: sealing a rollout is ONE transition of the stored trajectory, so a trajectory
+/// already in a terminal status admits no further seal and every later `CompleteRollout`
+/// against it is refused `400 ValidationException` with the sentence the lifecycle words
+/// such a refusal with — including one asking for the status the trajectory already holds,
+/// and one repeating the `ClientToken` the recorded seal was made under: the identifier is
+/// recorded with the seal and does not convert a later mark into a replay of the answer the
+/// first one got.
 ///
-/// Rows span what the rule generalises over: the terminal status sealed with (both
-/// modelled values and the omitted form), whether the rollout was sampled and how many
-/// turns it captured, the trajectory id's length (both modelled bounds), whether each call
-/// carries an identifier at all, and how the later call's identifier and `Status` relate to
-/// the recorded ones — equal, equal but for case, fresh, absent, or asking for the other
+/// Rows span what the rule generalises over: the terminal status sealed with (both modelled
+/// values and the omitted form), whether the rollout was sampled and how many turns it
+/// captured, the trajectory id's length (both modelled bounds), whether each call carries an
+/// identifier at all, and how the later call's identifier and `Status` relate to the
+/// recorded ones — equal, equal but for case, fresh, absent, or asking for the other
 /// terminal status.
 #[tokio::test]
-async fn a_retried_seal_is_answered_as_the_call_it_repeats() {
-    for row in seal_retry_rows() {
+async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
+    for row in later_seal_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
         let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "retry-run");
@@ -2359,14 +2356,12 @@ async fn a_retried_seal_is_answered_as_the_call_it_repeats() {
             let reply =
                 complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
                     .await;
-            let expected = match row.refused {
-                None => (200, "", String::new()),
-                Some((target, current)) => (
-                    400,
-                    "ValidationException",
-                    seal_refusal_sentence(&row.trajectory_id, target, current),
-                ),
-            };
+            let (target, current) = row.refused;
+            let expected = (
+                400,
+                "ValidationException",
+                seal_refusal_sentence(&row.trajectory_id, target, current),
+            );
             assert_eq!(
                 (
                     reply.status,
@@ -2383,7 +2378,7 @@ async fn a_retried_seal_is_answered_as_the_call_it_repeats() {
                 reply.text()
             );
 
-            // Neither the retry nor the refused seal wrote anything: the trajectory the
+            // The refused seal wrote nothing: the trajectory the
             // next caller reads is the one the recorded seal left.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
@@ -2698,20 +2693,18 @@ fn shared_token_store(
         .collect()
 }
 
-/// RULE: the identifier a `CompleteRollout` carries is compared with the one RECORDED on
-/// the trajectory that call names and with no other, so it answers the retry of THAT seal
-/// — a repeat of the identifier for the status it sealed is the same call arriving again,
-/// answered as it was answered then and writing nothing — while the same identifier
-/// presented for any other trajectory names no earlier seal of it and is therefore a NEW
-/// seal, served on its own record, and a later seal under an identifier the trajectory was
-/// not sealed under is refused by the transition the recorded seal took.
+/// RULE: the identifier a `CompleteRollout` carries is RECORDED on the trajectory that call
+/// names and on no other, so presenting it for another trajectory names no earlier seal of
+/// one and is a NEW seal, served on its own record — while a later seal of a trajectory that
+/// is already sealed is refused by the transition the recorded seal took, whether it repeats
+/// that trajectory's own identifier or carries another.
 ///
 /// Rows span WHICH record of one store an identifier is matched against (a sibling
 /// trajectory of one job, the same trajectory id under another job, another job category,
 /// another account's ARN), the terminal status sealed with (both modelled values and the
 /// omitted form) and how many turns the rollout captured.
 #[tokio::test]
-async fn one_identifier_answers_only_the_seal_it_was_made_with() {
+async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
     let rows = shared_token_rollouts();
     let (engine, router) = mounted_service();
     for row in &rows {
@@ -2770,75 +2763,43 @@ async fn one_identifier_answers_only_the_seal_it_was_made_with() {
 
     let before = shared_token_store(&engine, &rows);
 
-    // Each rollout's own retry is answered the way its seal was answered, and writes
-    // nothing — not to the trajectory it names, and not to any of the others holding that
-    // same identifier.
-    for row in &rows {
-        let case = row.case;
-        for attempt in 1..=LATER_ATTEMPTS {
-            let reply = complete_rollout_with(
-                &router,
-                &row.arn,
-                row.trajectory_id,
-                row.asks_for,
-                Some(RECORDED_TOKEN),
-            )
-            .await;
-            assert_eq!(
-                (
-                    reply.status,
-                    reply.error_code().as_str(),
-                    reply.message().as_str()
-                ),
-                (200, "", ""),
-                "case {case:?} (attempt {attempt}): expected the retry to answer 200 with no \
-                 error, got {} {:?} / {}",
-                reply.status,
-                reply.error_type,
-                reply.text()
-            );
-            let after = shared_token_store(&engine, &rows);
-            assert_eq!(
-                after, before,
-                "case {case:?} (attempt {attempt}): expected the retry to have written nothing, \
-                 got {after:?}"
-            );
-        }
-    }
-
-    // And a seal under an identifier the trajectory was not sealed under is a NEW seal,
-    // refused by the transition the recorded one took.
+    // Every later seal of each rollout is refused by the transition the recorded one took,
+    // and writes nothing — not to the trajectory it names, and not to any of the others
+    // holding that same identifier. The rows differ in the identifier the later call
+    // carries: the trajectory's own, and one no seal of it was made under.
     for row in &rows {
         let case = row.case;
         let sentence = seal_refusal_sentence(row.trajectory_id, row.sealed_with, row.sealed_with);
-        for attempt in 1..=LATER_ATTEMPTS {
-            let reply = complete_rollout_with(
-                &router,
-                &row.arn,
-                row.trajectory_id,
-                row.asks_for,
-                Some(FRESH_TOKEN),
-            )
-            .await;
-            assert_eq!(
-                (
+        for token in [RECORDED_TOKEN, FRESH_TOKEN] {
+            for attempt in 1..=LATER_ATTEMPTS {
+                let reply = complete_rollout_with(
+                    &router,
+                    &row.arn,
+                    row.trajectory_id,
+                    row.asks_for,
+                    Some(token),
+                )
+                .await;
+                assert_eq!(
+                    (
+                        reply.status,
+                        reply.error_code().as_str(),
+                        reply.message().as_str()
+                    ),
+                    (400, "ValidationException", sentence.as_str()),
+                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected 400 \
+                     ValidationException {sentence:?}, got {} {:?} / {}",
                     reply.status,
-                    reply.error_code().as_str(),
-                    reply.message().as_str()
-                ),
-                (400, "ValidationException", sentence.as_str()),
-                "case {case:?} (attempt {attempt}): expected 400 ValidationException {sentence:?} \
-                 for a seal under a fresh identifier, got {} {:?} / {}",
-                reply.status,
-                reply.error_type,
-                reply.text()
-            );
-            let after = shared_token_store(&engine, &rows);
-            assert_eq!(
-                after, before,
-                "case {case:?} (attempt {attempt}): expected the refused seal to have written \
-                 nothing, got {after:?}"
-            );
+                    reply.error_type,
+                    reply.text()
+                );
+                let after = shared_token_store(&engine, &rows);
+                assert_eq!(
+                    after, before,
+                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected the \
+                     refused seal to have written nothing, got {after:?}"
+                );
+            }
         }
     }
 }

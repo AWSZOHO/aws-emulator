@@ -607,10 +607,9 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
             &arn,
             "traj-1",
             target,
-            // A LATER seal, not a retry of the recorded one: the recorded seal was made
-            // under the identifier `call` carries, and a call repeating that identifier
-            // for the status it sealed is answered as that seal rather than refused
-            // (`trajectory_lifecycle::a_retried_seal_is_answered_as_the_call_it_repeats`).
+            // A LATER seal: whichever identifier it carries, a trajectory already in a
+            // terminal status admits no further seal (see
+            // `trajectory_lifecycle::every_later_seal_is_refused_by_the_transition_the_recorded_one_took`).
             "tok-later",
         )
         .await;

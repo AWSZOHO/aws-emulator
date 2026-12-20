@@ -59,8 +59,17 @@ pub(crate) async fn probe_table(router: &MultiServiceRouter, name: &str) -> Valu
     create_active_table(router, name, &[("pk", "HASH", "S")]).await
 }
 
-/// The clause a value outside an enumerated member's set earns in the form that NAMES the
-/// member and ECHOES the value it refused: the member path the request validator reports it
+/// The whole sentence a statement this dialect cannot parse is refused with: the fixed text
+/// every parse defect of the statement surface carries, over the parser's own phrase for the
+/// position the parse stopped at — which is EMPTY for a defect it reports no phrase for.
+///
+/// Here rather than in one suite because several of them read that sentence back on different
+/// positions: the fixed half is one, and what differs between them is the phrase.
+pub(crate) fn statement_parse_failure(phrase: &str) -> String {
+    format!("Statement wasn't well formed, can't be processed: {phrase}")
+}
+
+/// The clause a value outside an enumerated member's set earns in the form that NAMES the/// member and ECHOES the value it refused: the member path the request validator reports it
 /// under, that value, and the admissible set as the refusal states it.
 ///
 /// Here rather than in one suite because several of them read that clause back on different

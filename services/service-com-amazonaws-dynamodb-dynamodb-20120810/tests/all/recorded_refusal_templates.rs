@@ -332,7 +332,7 @@ async fn a_table_declaration_states_its_members_in_one_order() {
 }
 
 #[tokio::test]
-async fn a_keyed_delete_states_its_returned_values_member_first() {
+async fn a_keyed_delete_states_its_capacity_member_first() {
     let router = seeded().await;
 
     // The returned-values member of a keyed delete is one this service checks itself, so its
@@ -352,18 +352,25 @@ async fn a_keyed_delete_states_its_returned_values_member_first() {
         "Member must satisfy enum value set: [SIZE, NONE]",
     );
 
-    // The rows span WHICH report members the delete breaks: all three, and each pair of them.
+    // The rows span WHICH report members the delete breaks, and in which order the REQUEST
+    // spells them: the order the clauses are stated in is the operation's own and not the
+    // request's. All three, and each pair of them.
     let rows: Vec<(&str, Value, Vec<String>)> = vec![
         (
             "all three report members",
             json!({"ReturnValues": "BOGUS_RV", "ReturnConsumedCapacity": "BOGUS_RCC",
                    "ReturnItemCollectionMetrics": "BOGUS_RICM"}),
-            vec![returned.clone(), capacity.clone(), metrics.clone()],
+            vec![capacity.clone(), returned.clone(), metrics.clone()],
         ),
         (
             "the returned-values and capacity members",
             json!({"ReturnConsumedCapacity": "BOGUS_RCC", "ReturnValues": "BOGUS_RV"}),
-            vec![returned.clone(), capacity.clone()],
+            vec![capacity.clone(), returned.clone()],
+        ),
+        (
+            "the same two spelled the other way round",
+            json!({"ReturnValues": "BOGUS_RV", "ReturnConsumedCapacity": "BOGUS_RCC"}),
+            vec![capacity.clone(), returned.clone()],
         ),
         (
             "the capacity and item-collection members",

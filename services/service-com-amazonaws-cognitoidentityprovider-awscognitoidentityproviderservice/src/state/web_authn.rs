@@ -22,9 +22,13 @@
 //!   and publishes it in the credential request options the `WEB_AUTHN`
 //!   challenge carries.
 //!
-//! A challenge answers that ONE ceremony: the response that completes it
+//! A SIGN-IN challenge answers that ONE ceremony: the response that completes it
 //! consumes the challenge, so a second response carrying the same challenge
-//! resolves nothing. Both stores are bounded and swept against the clock, like
+//! resolves nothing. A REGISTRATION challenge is retired by the CLOCK alone —
+//! `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
+//! StartWebAuthn registration has expired" — so a response that registers a
+//! credential leaves the registration answerable for the window it was handed out
+//! with. Both stores are bounded and swept against the clock, like
 //! every other store a caller can grow.
 //!
 //! One concern of [`super`]'s store, in its own file: the registration half and

@@ -2684,8 +2684,10 @@ impl StatementParser<'_> {
     /// otherwise for the name the term is not ([`Self::source_defect`]). So a statement
     /// whose source is a literal with a name after it — which is how the language reads a
     /// name spelled unquoted that may not stand unquoted — states a binding, and that is
-    /// what it is told.
+    /// what it is told. Text that spells NOTHING at all where that term belongs is the other
+    /// side of the same fact about the position ([`Self::states_a_from_source`]).
     fn read_source(&mut self) -> Result<StatementSource, RequestError> {
+        self.states_a_from_source()?;
         let opens_at = self.at;
         let table = match self.source_table_component() {
             Ok(component) => component,
@@ -2752,6 +2754,20 @@ impl StatementParser<'_> {
             return Err(empty_path_component());
         }
         Ok(component)
+    }
+
+    /// Where the source a `FROM` clause names BELONGS, which is a position the statement
+    /// states a TERM at: text that RUNS OUT there spells no term at all — there is nothing
+    /// standing at the position to be the wrong kind of thing — so the clause reports the
+    /// term the grammar has none of ([`ParseDefect::UnexpectedTerm`]), exactly as the
+    /// predicate position a `WHERE` introduces does. A token that IS there and is no NAME is
+    /// the other case: the source is read whole and refused for the name it is not
+    /// ([`Self::source_defect`], [`Self::path_component`]).
+    fn states_a_from_source(&mut self) -> Result<(), RequestError> {
+        if self.at_end() {
+            return Err(statement_parse_error(ParseDefect::UnexpectedTerm));
+        }
+        Ok(())
     }
 
     /// The TABLE component of a `FROM` clause's source path: the first component the clause

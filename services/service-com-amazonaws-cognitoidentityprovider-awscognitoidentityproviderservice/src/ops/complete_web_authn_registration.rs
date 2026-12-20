@@ -7,9 +7,10 @@
 //! collected client data carries, and a response that verifies registers one passkey
 //! credential to the STORED user — its credential id, the transports and attachment the
 //! authenticator reported, and the relying party the registration was started under.
-//! The challenge a registration was started with is answered ONCE: the response that
-//! registers a credential consumes it, and a later response resolving that same
-//! challenge is refused as the challenge that no longer exists.
+//! The challenge a registration was started with stays answerable for the window it was
+//! handed out with: a response that registers a credential retires nothing, and the
+//! modelled challenge-not-found refusal is what a challenge this emulator handed out for no
+//! registration of this caller, or the clock has taken past that window, earns.
 //!
 //! ## Shape of an operation
 //!
@@ -356,18 +357,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?
             .register_web_authn_credential(credential);
 
-        // A WebAuthn challenge answers ONE ceremony, so the registration this
-        // response completed is CONSUMED by it: the authenticator signed over
-        // the challenge this registration was started with, and now that a
-        // response carrying that challenge has REGISTERED a credential the
-        // challenge names no registration a later response can answer — which is
-        // what `WebAuthnChallengeNotFoundException` then reports for it, exactly
-        // as for one the clock has taken past its window
-        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::consume_web_authn_registration`]).
-        // Consumed AFTER the credential is stored, and under the same lock hold,
-        // so a response that registered nothing consumes nothing: a refused one
-        // leaves the registration answerable while its window lasts.
-        guard.consume_web_authn_registration(&presented.challenge);
+        // The registration stays answerable for the window it was handed out
+        // with: `WebAuthnChallengeNotFoundException` is "thrown when the
+        // challenge from StartWebAuthn registration has expired" (this service's
+        // model), so a registration this response has just answered is retired by
+        // the CLOCK and not by having been answered — a later response carrying
+        // the same challenge registers against the same started registration
+        // while that window lasts, and a credential the user already holds is
+        // re-registered rather than added
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]).
 
         Ok(CompleteWebAuthnRegistrationOutput {})
     }

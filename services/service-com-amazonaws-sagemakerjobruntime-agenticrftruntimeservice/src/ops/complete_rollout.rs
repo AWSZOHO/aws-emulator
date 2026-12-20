@@ -96,15 +96,13 @@
 //! later seal is refused with the one sentence the lifecycle words such a refusal with
 //! ([`crate::state::seal_refusal_message`]) — including a seal asking for the status the
 //! trajectory already holds, and a seal that would make a trajectory the platform already
-//! failed eligible again, which is answered by naming that termination. The one later call
-//! that is NOT a further seal is a RETRY of the seal the trajectory already carries: this
-//! operation is `@idempotent` and binds `ClientToken`, "a unique, case-sensitive identifier
-//! that you provide to ensure the idempotency of the request", which is recorded with the
-//! seal and compared with the one a later call carries
-//! ([`crate::state::Trajectory::is_seal_retry`]) — a call repeating that identifier for the
-//! status it sealed is the SAME call arriving again, so it is answered the way it was
-//! answered then and writes nothing, while every seal under another identifier is refused by
-//! the transition the first one took. Nothing in this lifecycle answers the modelled
+//! failed eligible again, which is answered by naming that termination. The `ClientToken`
+//! this operation binds — "a unique, case-sensitive identifier that you provide to ensure
+//! the idempotency of the request" — is RECORDED with the seal it was made under and does
+//! not suppress that refusal: a later call repeating it asks for a transition the
+//! trajectory has already taken, and is refused as one, because the mark is a transition of
+//! the trajectory rather than an answer held per identifier. Nothing in this lifecycle
+//! answers the modelled
 //! `ConflictException`; the 409 this operation's error set declares is unreachable, and a
 //! conflicting re-seal is a refused TRANSITION rather than a conflict.
 //!
@@ -332,19 +330,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || None,
             |trajectory, now| {
                 // One lifecycle, one predicate: a trajectory already in a terminal status
-                // cannot be sealed again, not even with the status it already holds.
+                // cannot be sealed again, not even with the status it already holds and not
+                // under the identifier the recorded seal was made with — the mark is a
+                // TRANSITION of the trajectory, so a later one asks for a transition already
+                // taken and is refused as one.
                 let target = requested.lifecycle_status();
-
-                // "A unique, case-sensitive identifier that you provide to ensure the
-                // idempotency of the request": a mark arriving again under the identifier
-                // the recorded seal carried, for the status it sealed, is that same mark —
-                // the case the identifier exists for, a retry after a timeout or a retried
-                // server error — so it is answered as it was answered then instead of being
-                // refused as a transition already taken, and writes nothing, the trajectory
-                // already holding what it asks for.
-                if trajectory.is_seal_retry(requested, input.client_token.as_deref()) {
-                    return Ok(CompleteRolloutOutput {});
-                }
 
                 if !trajectory.status.admits(target) {
                     return Err(validation(crate::state::seal_refusal_message(
