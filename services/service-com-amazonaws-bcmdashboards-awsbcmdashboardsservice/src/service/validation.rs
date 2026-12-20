@@ -10,17 +10,28 @@
 //! the model wraps it in, which is the shared wording layer's default; the CHECK is unchanged,
 //! it still runs the model's pattern as written, so only the rendering drops the pair.
 //!
-//! Every SCALAR constraint class states the standard AWS clause IN FULL, the value half
-//! included: `Value '<the value the request submitted>' at '<member path>' failed to satisfy
-//! constraint: <requirement>`. A string outside a `@length` or outside a `@pattern` quotes
-//! itself; a NUMBER outside its member's declared `@range` quotes the number the request wrote
-//! there, at either end of the range, for any magnitude or sign, and for every `@range` member
-//! of this service's surface at whatever depth it sits; and a member absent from the request
-//! states the `null` it was.
+//! The STRING classes state the standard AWS clause IN FULL, the value half included:
+//! `Value '<the value the request submitted>' at '<member path>' failed to satisfy constraint:
+//! <requirement>`. A string outside a `@length` or outside a `@pattern` quotes itself, and a
+//! member absent from the request states the `null` it was.
 //!
-//! One class states NO value: a COLLECTION over its `@length`, which has no scalar rendering
-//! to quote. That one is the shared layer's own rule, and this service asks for nothing beyond
-//! it.
+//! Two classes state NO value. A COLLECTION over its `@length` has no scalar rendering to
+//! quote, which is the shared layer's own rule. A NUMBER outside its member's declared
+//! `@range` is the one this service chooses: its clause names the member path and the bound
+//! alone — `Value at '<member path>' failed to satisfy constraint: Member must have value
+//! {less,greater} than or equal to <bound>` — with the number the request submitted nowhere in
+//! the sentence, at either end of the range, for any magnitude or sign, and for every `@range`
+//! member of this service's surface at whatever depth it sits.
+//!
+//! WHY that class withholds it, stated here so the choice is not made again from scratch: the
+//! two accounts this project holds of this one sentence disagree. A CAPTURED response of the
+//! service — the transcript of a page-size refusal — states the clause without a value half,
+//! while a hand-written check asserts the value-echoing form of the same refusal. A capture is
+//! evidence of what the service said; an assertion is a claim about it, so this seam follows
+//! the capture, and the sentence has been flipped between the two forms more than once by
+//! reading only the other one. A reader asked to put the value half back for this class should
+//! replay the captured refusal first: unless that transcript changes, the clause stays as it is
+//! below, and the clause another class states is a separate question.
 //!
 //! The envelope, its error count, the clause, the member paths, the value half and every
 //! constraint class's requirement sentence belong to
@@ -32,8 +43,8 @@
 //! `tests/all/refused_value_echo.rs` pins it over the whole numeric domain a declared range
 //! refuses.
 
-use service_common::validation_message::aws_validation_refusal;
-use smithy_server_runtime::{Refusal, Refused};
+use service_common::validation_message::aws_validation_refusal_withholding_violations;
+use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 /// How this service states `refusal`, or `None` to keep the framework's own wording.
 ///
@@ -42,13 +53,24 @@ use smithy_server_runtime::{Refusal, Refused};
 /// to word. The code travels with the message and stays the modelled `ValidationException`
 /// (HTTP 400) a client branches on.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
-    aws_validation_refusal(refusal)
+    aws_validation_refusal_withholding_violations(refusal, withholds_value)
+}
+
+/// Whether the clause stating `violation` leaves its value half out.
+///
+/// Keyed on the constraint CLASS and not on the member, because that is what the choice is
+/// about: a value outside a declared `@range` is stated at every `@range` member of this
+/// service's surface with the member path and the broken bound alone, while the same member
+/// keeps its value half for every other requirement it can break.
+fn withholds_value(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use smithy_server_runtime::{Violation, ViolationKind};
-
     use super::*;
 
     /// One violation of `kind` at `path`, for the value a request sent.
@@ -61,12 +83,12 @@ mod tests {
         }
     }
 
-    /// Either end of a declared range is stated with the number the request submitted, the
-    /// member that number sat at and the bound it broke — whatever the magnitude or sign of
-    /// what was submitted and at whatever depth the member sits. The wire-level counterpart,
-    /// over real operations and real members, is `tests/all/range_refusal_wording.rs`.
+    /// Either end of a declared range is stated with the member the number sat at and the
+    /// bound it broke, and with no value half at all — whatever the magnitude or sign of what
+    /// was submitted and at whatever depth the member sits. The wire-level counterpart, over
+    /// real operations and real members, is `tests/all/range_refusal_wording.rs`.
     #[test]
-    fn a_range_clause_quotes_its_number_and_names_its_member_and_bound() {
+    fn a_range_clause_names_its_member_and_bound_and_states_no_value() {
         for (path, kind, submitted, requirement) in [
             (
                 "maxResults",
@@ -106,8 +128,8 @@ mod tests {
             )]))
             .expect("an input-constraint refusal is this service's to state");
             let expected = format!(
-                "1 validation error detected: Value '{submitted}' at '{path}' failed to satisfy \
-                 constraint: {requirement}"
+                "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+                 {requirement}"
             );
             assert_eq!(
                 stated.message, expected,
@@ -186,7 +208,8 @@ mod tests {
     }
 
     /// One request breaking a range AND another class states each clause under one envelope,
-    /// each quoting the value it was handed there.
+    /// each as its own class is stated: the range names its member and bound alone, the
+    /// string quotes the value it was handed there.
     #[test]
     fn each_class_states_its_clause_under_one_envelope() {
         let stated = refused(&Refusal::Invalid(vec![
@@ -196,7 +219,7 @@ mod tests {
         .expect("an input-constraint refusal is this service's to state");
         assert_eq!(
             stated.message,
-            "2 validation errors detected: Value '101' at 'maxResults' failed to satisfy \
+            "2 validation errors detected: Value at 'maxResults' failed to satisfy \
              constraint: Member must have value less than or equal to 100; Value '' at \
              'nextToken' failed to satisfy constraint: Member must have length greater than \
              or equal to 1",

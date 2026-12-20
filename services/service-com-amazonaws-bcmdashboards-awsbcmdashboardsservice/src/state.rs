@@ -2373,8 +2373,8 @@ impl ListingRefusal {
             ),
             // A page size is a NUMBER outside the range its member declares, which is one
             // constraint class with one sentence for the whole service — stated here the way
-            // the boundary states it, the submitted number included, rather than in a second
-            // wording of its own.
+            // the boundary states it, member and bound alone, rather than in a second wording
+            // of its own.
             Self::NonPositivePageSize(max_results) => numeric_range_message(
                 PAGE_SIZE_MEMBER,
                 ViolationKind::MinValue(MIN_PAGE_SIZE.to_string()),
@@ -2399,9 +2399,8 @@ const MIN_PAGE_SIZE: i32 = 1;
 /// Worded through [`crate::service::validation::refused`], the one seam this service words a
 /// boundary constraint refusal with, so a declared range applied HERE reads exactly as the
 /// same range applied by the boundary walk: the counted envelope, the clause, the member path,
-/// the requirement sentence and the value half quoting the number submitted stay single-homed
-/// and cannot drift between the two layers. A caller therefore cannot tell which layer applied
-/// the range.
+/// the requirement sentence and the choice to state no value half stay single-homed and cannot
+/// drift between the two layers. A caller therefore cannot tell which layer applied the range.
 fn numeric_range_message(path: &str, kind: ViolationKind, submitted: i32) -> String {
     let violation = Violation {
         path: path.to_string(),

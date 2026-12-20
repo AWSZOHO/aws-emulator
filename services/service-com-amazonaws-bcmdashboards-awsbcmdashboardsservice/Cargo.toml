@@ -56,6 +56,10 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# `proptest`: the generator behind the drawn numbers of the `@range` value-half invariant in
+# `tests/all/range_refusal_wording.rs`, which draws what a declared range refuses from the
+# whole domain an `integer` member admits.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # EventBridge is mounted beside this service on one engine in the integration tests,
 # because an execution of a scheduled report delivers its notification onto the
 # account's default event bus: with no EventBridge mounted there is nothing to deliver
