@@ -200,6 +200,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Updates the name, or endpoint type for an inbound or an outbound Resolver
+        // endpoint": the settings belong to an endpoint that has to EXIST, so the endpoint
+        // the request addresses is resolved before any cap this service applies to the
+        // request's own members — the order the rule update already follows
+        // (`crate::ops::update_resolver_rule` resolves the rule before judging its
+        // `TargetIps`). The read takes the lock for itself and releases it, so the caps
+        // below are still judged with nothing held.
+        let addresses_a_stored_endpoint = {
+            let store = state.lock();
+            store
+                .resolver_endpoints
+                .contains_key(&input.resolver_endpoint_id)
+        };
+        if !addresses_a_stored_endpoint {
+            return Err(UpdateResolverEndpointErrorModeled::ResourceNotFoundException(
+                crate::state::resolver_endpoint_not_found(&input.resolver_endpoint_id),
+            )
+            .into());
+        }
+
         // `UpdateIpAddresses` changes addresses ONE endpoint holds, and an
         // endpoint holds at most [`crate::state::MAX_ENDPOINT_IP_ADDRESSES`] of
         // them, so a longer list names addresses no endpoint could hold. The

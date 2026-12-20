@@ -589,6 +589,33 @@ pub fn refusing_violations_with_echoes_over<O: Operation>(
     echoed(refusing)
 }
 
+/// As [`refusing_violations_with_echoes`], quoting one LEAF value up to the ceiling the
+/// SERVICE states instead of [`MAX_RESTORED_ECHO`].
+///
+/// The knob [`refusing_violations_quoting_up_to`] takes, on the mode that pairs each
+/// violation with how a clause can state its value, and it exists for the same reason: the
+/// flat bound is sized for the members most models declare, and a model that declares a
+/// `@length` maximum ABOVE it — a policy document, a template — has refusals whose value
+/// could never be quoted in full, the one thing an AWS constraint clause always does. A
+/// service whose model declares such a member states its own ceiling here, from that
+/// member's declared maximum, so the ceiling is a MODEL constant and no response is sized by
+/// the request.
+///
+/// The ceiling is the one a LEAF value is quoted up to, and with it the bytes one message
+/// may restore. A COMPOSITE's rendering keeps this module's own ceiling
+/// ([`MAX_RESTORED_ECHO`]). Everything else is [`refusing_violations_with_echoes`]'s: the
+/// same collecting walk, the same violations, the same position count, the same structure
+/// and map forms.
+#[must_use]
+pub fn refusing_violations_with_echoes_quoting_up_to<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_echo: usize,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let refusing = walked!(O, protocol, req, Echoes::RenderingsQuotingUpTo(max_echo));
+    echoed(refusing)
+}
+
 /// As [`refusing_violations_with_echoes`], with a MAP rendered as the entries it holds
 /// ([`rendered_map`]) instead of reported [`SubmittedEcho::Unrendered`] — and with every
 /// LIST of scalars the request carried, keyed by the member path the walk reports that list
@@ -1161,6 +1188,10 @@ pub(crate) enum Echoes {
     /// As [`Self::Renderings`], over as many member positions as the SERVICE states
     /// ([`with_submitted_echoes_over`]) instead of [`MAX_RECORDED_LEAVES`].
     RenderingsOver(usize),
+    /// As [`Self::Renderings`], quoting one LEAF value up to the ceiling the SERVICE states
+    /// ([`refusing_violations_with_echoes_quoting_up_to`]) instead of
+    /// [`MAX_RESTORED_ECHO`].
+    RenderingsQuotingUpTo(usize),
     /// As [`Self::Renderings`], with a MAP rendered as the entries it holds
     /// ([`refusing_violations_with_mapped_echoes`]).
     MappedRenderings,
@@ -1654,6 +1685,27 @@ fn refusing_of_built_input(
                         input,
                         schema,
                         max_positions,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists: HashMap::new(),
+                        echoes,
+                    }
+                }
+                Echoes::RenderingsQuotingUpTo(max_echo) => {
+                    // The same one walk as `Renderings`, quoting one leaf value up to the
+                    // ceiling the service states: every other form is that mode's.
+                    let (violations, echoes) = echoed_over(
+                        violations,
+                        input,
+                        schema,
+                        MAX_RECORDED_LEAVES,
+                        StructureForm::MembersSet,
+                        MapForm::Unrendered,
+                        max_echo,
+                        None,
                     )
                     .into_iter()
                     .unzip();
