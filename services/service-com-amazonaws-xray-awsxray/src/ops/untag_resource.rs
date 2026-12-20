@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Err(rejection) = crate::state::validate_tag_key(key) {
                 return Err(UntagResourceErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(rejection.message()),
+                        message: Some(rejection.message().to_string()),
                     },
                 )
                 .into());

@@ -25,7 +25,7 @@
 //!   using the reserved `aws:` prefix, is refused with
 //!   `InvalidRequestException` (400) and stores nothing;
 //! * the published maximum of 50 user-applied tags per resource is reported with
-//!   `TooManyTagsException` (400), never silently exceeded;
+//!   `InvalidRequestException` (400), never silently exceeded;
 //! * the listing answers the resource's WHOLE tag set in one page: a page
 //!   carries up to the modelled `TagList` bound, which is above the
 //!   per-resource ceiling, so no `NextToken` is handed out, and a token this
@@ -710,13 +710,8 @@ async fn the_published_per_resource_tag_cap_is_reported_never_exceeded() {
     let overflow = apply_tags(&xray, &arn, &tag_list(&[("overflow", "x")])).await;
     assert_eq!(
         (overflow.status, overflow.error_type.as_deref()),
-        (400, Some("TooManyTagsException")),
+        (400, Some("InvalidRequestException")),
         "one tag past the cap must be refused, got {overflow:?}"
-    );
-    assert_eq!(
-        overflow.get("ResourceName").as_str(),
-        Some(arn.as_str()),
-        "the refusal must name the resource it was about, got {overflow:?}"
     );
     let got = all_tags(&xray, &arn).await;
     assert!(
@@ -734,7 +729,7 @@ async fn the_published_per_resource_tag_cap_is_reported_never_exceeded() {
     let refused = apply_tags(&xray, &fresh, &tag_list(&too_many)).await;
     assert_eq!(
         (refused.status, refused.error_type.as_deref()),
-        (400, Some("TooManyTagsException")),
+        (400, Some("InvalidRequestException")),
         "{} tags in one call must be refused, got {refused:?}",
         too_many.len()
     );

@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && configuration.insights_enabled != Some(true)
             {
                 return Err(refuse(
-                    "InsightsConfiguration.NotificationsEnabled can only be true on a group whose InsightsEnabled is true".to_string(),
+                    crate::state::NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE.to_string(),
                 ));
             }
         }

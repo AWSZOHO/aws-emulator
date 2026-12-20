@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateGroupErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(
-                            "InsightsConfiguration.NotificationsEnabled can only be true on a group whose InsightsEnabled is true".to_string(),
+                            crate::state::NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE.to_string(),
                         ),
                     },
                 )
@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Err(rejection) = crate::state::validate_tag(&tag.key, &tag.value) {
                 return Err(CreateGroupErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(rejection.message()),
+                        message: Some(rejection.message().to_string()),
                     },
                 )
                 .into());

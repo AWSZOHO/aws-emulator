@@ -29,7 +29,9 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran, for the refusals that do not reach
 //!   [`request_layer`]'s pre-dispatch answer (an absent `@required` member is
-//!   found while READING the body, so it arrives here). Edited here: a value that violates a MODELLED
+//!   found while READING the body, so it arrives here — stated for EVERY member
+//!   the request omitted, because each operation is served behind the shared
+//!   wrapper that re-reads the request to find the ones behind the first). Edited here: a value that violates a MODELLED
 //!   constraint (a `@length`, a `@range`, an absent `@required` member, a value
 //!   outside an enum) is refused by the request layer, and AWS answers that
 //!   class with the protocol-level `ValidationException` envelope — HTTP 400,
@@ -81,11 +83,12 @@ pub mod authorization;
 pub mod request_layer;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+use service_common::unstated_members::StatingEveryAbsence;
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    Refusal, Refused, Service,
 };
 use std::collections::HashMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// `refusal` with every enumerated value set stated in the order THIS service states
@@ -206,9 +209,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The generated entry is built FIRST: its routing table holds the one
+        // instance of each generated operation, which is what each wrapper below
+        // delegates to and reads the auth schemes of the operation it fronts
+        // from.
+        let entry = crate::ServiceDefinition::new(Arc::clone(&engine));
         Self {
-            gated: gated_table::<Eng>(&engine),
-            entry: crate::ServiceDefinition::new(engine),
+            gated: gated_table::<Eng>(&engine, &entry),
+            entry,
             unreadable_body: request_layer::UnreadableBody::new(),
             constraint_refusal: request_layer::ConstraintRefusal::new(),
             unconvertible_time: request_layer::UnconvertibleTime::new(),
@@ -365,16 +373,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// ([`authorization`]). Every request it does not refuse is delegated to the one
 /// operation instance the generated routing table built from that same engine, so
 /// there is no second instance of any operation and no second store.
-struct Gated<Op, Eng> {
-    operation: PhantomData<fn() -> Op>,
+///
+/// The delegation goes through one more door first: an absent `@required` member
+/// is found while the request is READ, so the generated read stops at the first
+/// one and the refusal it produces states ONE clause however many members the
+/// request omitted. The shared wrapper that states a clause for EACH of them
+/// ([`StatingEveryAbsence`]) needs the request, which the refusal-wording seam is
+/// not handed, so it stands here — behind the authorization decision, which AWS
+/// takes in front of everything a handler does, and in front of the generated
+/// operation it delegates to.
+struct Gated<Op: Operation, Eng> {
     engine: Arc<Eng>,
+    /// The shared wrapper for this operation: it either refuses the request with
+    /// every `@required` member it omitted, or hands it to the one generated
+    /// instance of `Op` in the routing table.
+    stating_absences: StatingEveryAbsence<Op>,
 }
 
-impl<Op, Eng> Gated<Op, Eng> {
-    fn new(engine: Arc<Eng>) -> Self {
+impl<Op: Operation, Eng> Gated<Op, Eng> {
+    fn new(engine: Arc<Eng>, served: &dyn ErasedServiceDefinition) -> Self {
         Self {
-            operation: PhantomData,
             engine,
+            stating_absences: StatingEveryAbsence::new(served),
         }
     }
 }
@@ -401,13 +421,10 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             if let Some(denial) = denial {
                 return authorization::refusal_response(&denial);
             }
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under
-                // the key the generated table registered. Answer the framework's
-                // own no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
+            // Then the request itself: every `@required` member it omitted, or
+            // the generated operation, which owns deserialize -> validate ->
+            // handle -> serialize and every modelled error.
+            self.stating_absences.run(svc, req, ctx).await
         })
     }
 
@@ -415,7 +432,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         // The wrapper is not an operation of its own: the request is signed (or
         // not) as the MODEL says for the operation it names, so authentication is
         // decided by the modelled operation this wrapper stands in front of.
-        None
+        self.stating_absences.auth_schemes()
     }
 }
 
@@ -424,9 +441,12 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
 ///
 /// Every operation is listed, because IAM takes the decision for every one of
 /// them: authorization is a property of the request rather than of the operation's
-/// own error set, so no operation is left unjudged.
+/// own error set, so no operation is left unjudged. Which members an input
+/// requires is a property of the INPUT SHAPE, so the wrapper behind each of them
+/// is in front of every operation for the same reason.
 fn gated_table<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
+    served: &dyn ErasedServiceDefinition,
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut wrappers: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
     macro_rules! gate {
@@ -434,7 +454,7 @@ fn gated_table<Eng: Send + Sync + 'static>(
             $(
                 wrappers.insert(
                     <$operation as Operation>::NAME,
-                    Box::new(Gated::<$operation, Eng>::new(Arc::clone(engine)))
+                    Box::new(Gated::<$operation, Eng>::new(Arc::clone(engine), served))
                         as Box<dyn ErasedOperation>,
                 );
             )*

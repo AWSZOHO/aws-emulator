@@ -640,11 +640,13 @@ async fn the_service_graph_is_derived_from_the_stored_segments() {
 }
 
 #[tokio::test]
-async fn the_service_graph_pages_and_resumes_exactly_once() {
+async fn the_service_graph_is_answered_whole_and_any_token_is_refused() {
     use service_com_amazonaws_xray_awsxray::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE;
+    use service_com_amazonaws_xray_awsxray::state::PAGINATION_UNSUPPORTED_MESSAGE;
 
-    // Counts either side of one page, so a row exists where no token is due and
-    // one where it is.
+    // Counts either side of the size a paginating graph read of this crate would
+    // cut a map at, so one row's map is smaller than that and one is larger:
+    // this read serves either whole.
     for count in [SERVICE_GRAPH_PAGE_SIZE - 1, SERVICE_GRAPH_PAGE_SIZE + 2] {
         let xray = Xray::new();
         let base = now() - 1_800.0;
@@ -679,44 +681,50 @@ async fn the_service_graph_pages_and_resumes_exactly_once() {
             "count {count}: seeding must succeed, got {ingested:?}"
         );
 
-        let mut seen: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        loop {
-            let mut body = json!({"StartTime": base - 60.0, "EndTime": base + 60.0});
-            if let Some(token) = token.as_deref() {
-                body["NextToken"] = json!(token);
-            }
-            let page = xray.call("/ServiceGraph", &body).await;
-            assert_eq!(
-                page.status, 200,
-                "count {count}: a page must succeed, got {page:?}"
-            );
-            let names = service_names(array(&page.body, "Services"));
-            assert!(
-                names.len() <= SERVICE_GRAPH_PAGE_SIZE,
-                "count {count}: a page carries at most {SERVICE_GRAPH_PAGE_SIZE} services, got {names:?}"
-            );
-            seen.extend(names);
-            token = page
-                .get("NextToken")
-                .as_str()
-                .map(str::to_string);
-            if token.is_none() {
-                break;
-            }
-        }
+        let body = json!({"StartTime": base - 60.0, "EndTime": base + 60.0});
+        let answered = xray.call("/ServiceGraph", &body).await;
+        assert_eq!(
+            answered.status, 200,
+            "count {count}: the map must be answered, got {answered:?}"
+        );
+        let seen = service_names(array(&answered.body, "Services"));
         // Zero-padded to the width of the largest index a row seeds, so the
-        // name order the graph answers in IS the index order asserted here
-        // however many services a page carries.
+        // name order the graph answers in IS the index order asserted here.
         let expected: Vec<String> = std::iter::once("svc-000".to_string())
             // The root service's `client` node carries the root's own name, so
-            // it pages beside it.
+            // it is answered beside it.
             .chain((0..count).map(|index| format!("svc-{index:03}")))
             .collect();
         assert_eq!(
             seen, expected,
-            "count {count}: paging must yield every service exactly once, got {seen:?}"
+            "count {count}: one answer must carry every service exactly once, got {seen:?}"
         );
+        assert!(
+            answered.get("NextToken").is_null(),
+            "count {count}: a read that serves the whole map hands out no cursor, got {answered:?}"
+        );
+
+        // And a token — any token, this map's own size notwithstanding — is
+        // refused for being a token at all.
+        for token in ["1", "100", "c2VydmljZS1tYXAtY3Vyc29yLW5ldmVyLWhhbmRlZC1vdXQ="] {
+            let mut resumed = body.clone();
+            resumed["NextToken"] = json!(token);
+            let refused = xray.call("/ServiceGraph", &resumed).await;
+            assert_eq!(
+                (
+                    refused.status,
+                    refused.error_type.as_deref(),
+                    refused.message()
+                ),
+                (
+                    400,
+                    Some("InvalidRequestException"),
+                    Some(PAGINATION_UNSUPPORTED_MESSAGE)
+                ),
+                "count {count}, token {token:?}: a token must be refused as unsupported paging, \
+                 got {refused:?}"
+            );
+        }
     }
 }
 

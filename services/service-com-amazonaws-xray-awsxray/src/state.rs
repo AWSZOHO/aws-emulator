@@ -1732,6 +1732,56 @@ pub const INVALID_GROUP_ARN_MESSAGE: &str = "Invalid GroupARN";
 /// distinction and not this emulator's.
 pub const GROUP_NOT_FOUND_MESSAGE: &str = "Group not found.";
 
+/// The refusal X-Ray answers when an insight read that is SCOPED to a group is
+/// given a group that does not exist: the fixed text `Group not found: `
+/// followed by the group the request named.
+///
+/// The insight summaries read states its own sentence for this mistake — a third
+/// wording beside the group resource's ([`GroupLookupError::message`]) and the
+/// derivations' ([`GROUP_NOT_FOUND_MESSAGE`]) — and it is the one that NAMES the
+/// group, so a caller that addressed the group by ARN learns which group the
+/// service failed to resolve. The variable part is the group name taken from the
+/// request ([`group_selector_name`]), never anything about how this emulator
+/// stores a group.
+#[must_use]
+pub fn named_group_not_found_message(group_name: &str) -> String {
+    format!("Group not found: {group_name}")
+}
+
+/// The group NAME a `(GroupName, GroupARN)` selector names, as a refusal that
+/// names the group states it.
+///
+/// `GroupName` is the name outright. A `GroupARN` carries the name in its
+/// resource half, `group/<GroupName>/<id>` ([`group_arn`] writes it), so the
+/// name is read back out of the ARN the caller sent rather than invented or
+/// looked up — which is what lets a read refuse an ARN naming no group by that
+/// group's name. A value in neither form names nothing.
+#[must_use]
+pub fn group_selector_name<'a>(
+    group_name: Option<&'a str>,
+    group_arn: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(name) = group_name {
+        return Some(name);
+    }
+    group_arn
+        .and_then(|arn| arn.splitn(6, ':').nth(5))
+        .and_then(|resource| resource.strip_prefix(GROUP_ARN_RESOURCE))
+        .map(|named| named.split('/').next().unwrap_or(named))
+}
+
+/// What X-Ray tells a caller that asks for notifications on a group whose
+/// insights are not enabled.
+///
+/// Fixed text, with nothing of the request in it: `InsightsConfiguration`
+/// documents that "notifications can only be enabled on a group with
+/// InsightsEnabled set to true", and both operations that write a group's
+/// configuration — `CreateGroup` and `UpdateGroup` — refuse that state with this
+/// one sentence, so a group can be created in no state an update refuses and the
+/// two cannot word one rule two ways.
+pub const NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE: &str =
+    "Notifications can be enabled for Insights enabled group only";
+
 /// The reserved [`DEFAULT_GROUP_NAME`] group `resource_arn` names, when it names
 /// that group's derived ARN.
 ///
@@ -1787,44 +1837,49 @@ impl GroupLookupError {
     }
 }
 
+/// What X-Ray tells a caller that names a tag key carrying
+/// [`RESERVED_TAG_KEY_PREFIX`].
+///
+/// Entirely FIXED text: the sentence states the caller's standing rather than
+/// the key, so nothing of the request reaches it — the offending key is
+/// deliberately not disclosed, and the same words answer the same mistake
+/// whichever tagging operation carried it and however many keys it carried.
+pub const SYSTEM_TAG_KEY_MESSAGE: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
+/// What X-Ray tells a caller whose tag key or tag value carries a character
+/// outside the documented set.
+///
+/// The published character set, stated as the service states it and as a whole:
+/// the clause names the classes a tag may carry and no part of the request, so
+/// neither the offending text nor the character it carried reaches the caller.
+pub const TAG_CHARACTER_SET_MESSAGE: &str = "Tags can only contain letters, numbers, spaces, and the following special characters: _ . : / = + - @";
+
 /// Why a tag a request carries cannot be applied to, or removed from, a
 /// resource. Becomes the `InvalidRequestException` message of whichever tagging
-/// operation carried it, so `CreateGroup`, `TagResource` and `UntagResource`
-/// cannot drift into three readings of one documented restriction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// operation carried it, so `CreateGroup`, `CreateSamplingRule`, `TagResource`
+/// and `UntagResource` cannot drift into four readings of one documented
+/// restriction.
+///
+/// Each variant carries no payload, because neither sentence has a variable
+/// part: a refusal of this class names the RULE the request broke and nothing
+/// the request supplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagRejection {
-    /// The key carries [`RESERVED_TAG_KEY_PREFIX`].
-    ReservedKeyPrefix {
-        /// The refused key.
-        key: String,
-    },
+    /// The key carries [`RESERVED_TAG_KEY_PREFIX`], so it names a system tag
+    /// only the service itself may write.
+    ReservedKeyPrefix,
     /// A key or a value carries a character outside the documented set.
-    InvalidCharacter {
-        /// `"key"` or `"value"` — which half of the tag is at fault.
-        member: &'static str,
-        /// The refused text.
-        text: String,
-        /// The first character of it that is not allowed.
-        character: char,
-    },
+    InvalidCharacter,
 }
 
 impl TagRejection {
-    /// What to tell the caller: the member at fault and the restriction it broke.
-    pub fn message(&self) -> String {
+    /// What to tell the caller: the service's fixed sentence for this class.
+    #[must_use]
+    pub fn message(self) -> &'static str {
         match self {
-            Self::ReservedKeyPrefix { key } => format!(
-                "tag key `{key}` uses the `{RESERVED_TAG_KEY_PREFIX}` prefix, which is reserved \
-                 for Amazon Web Services use"
-            ),
-            Self::InvalidCharacter {
-                member,
-                text,
-                character,
-            } => format!(
-                "tag {member} `{text}` carries {character:?}, which is not one of the letters, \
-                 numbers, space and `_ . : / = + - @` a tag {member} may use"
-            ),
+            Self::ReservedKeyPrefix => SYSTEM_TAG_KEY_MESSAGE,
+            Self::InvalidCharacter => TAG_CHARACTER_SET_MESSAGE,
         }
     }
 }
@@ -1845,17 +1900,11 @@ fn is_tag_character(c: char) -> bool {
 /// request boundary refuses an empty or over-long key before any handler runs;
 /// what is left is the character set and the reserved prefix.
 pub fn validate_tag_key(key: &str) -> Result<(), TagRejection> {
-    if let Some(character) = key.chars().find(|c| !is_tag_character(*c)) {
-        return Err(TagRejection::InvalidCharacter {
-            member: "key",
-            text: key.to_string(),
-            character,
-        });
+    if key.chars().any(|c| !is_tag_character(c)) {
+        return Err(TagRejection::InvalidCharacter);
     }
     if key.starts_with(RESERVED_TAG_KEY_PREFIX) {
-        return Err(TagRejection::ReservedKeyPrefix {
-            key: key.to_string(),
-        });
+        return Err(TagRejection::ReservedKeyPrefix);
     }
     Ok(())
 }
@@ -1863,12 +1912,8 @@ pub fn validate_tag_key(key: &str) -> Result<(), TagRejection> {
 /// Refuse a whole tag whose key or value is outside what the model documents.
 pub fn validate_tag(key: &str, value: &str) -> Result<(), TagRejection> {
     validate_tag_key(key)?;
-    if let Some(character) = value.chars().find(|c| !is_tag_character(*c)) {
-        return Err(TagRejection::InvalidCharacter {
-            member: "value",
-            text: value.to_string(),
-            character,
-        });
+    if value.chars().any(|c| !is_tag_character(c)) {
+        return Err(TagRejection::InvalidCharacter);
     }
     Ok(())
 }
@@ -3951,6 +3996,45 @@ pub fn validate_window(start: f64, end: f64, now: f64) -> Result<(), WindowError
     validate_window_order(start, end)?;
     if start > now + MAX_WINDOW_FUTURE_SKEW_SECONDS || end > now + MAX_WINDOW_FUTURE_SKEW_SECONDS {
         return Err(WindowError::Future);
+    }
+    Ok(())
+}
+
+/// How far back an insight read's window may begin, in days.
+///
+/// Published by the service on the members themselves:
+/// `GetInsightSummariesRequest$StartTime` is documented "the start time can't be
+/// more than 30 days old"
+/// (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`), so a
+/// window beginning further back than this names an interval the service does
+/// not report insights over and is refused rather than answered empty.
+pub const MAX_INSIGHT_LOOKBACK_DAYS: u32 = 30;
+
+/// [`MAX_INSIGHT_LOOKBACK_DAYS`] as the seconds every window bound is counted in.
+pub const MAX_INSIGHT_LOOKBACK_SECONDS: f64 = (MAX_INSIGHT_LOOKBACK_DAYS * 86_400) as f64;
+
+/// What X-Ray tells a caller whose insight window begins further back than
+/// [`MAX_INSIGHT_LOOKBACK_DAYS`].
+///
+/// FIXED text naming the member and the published horizon — the horizon being
+/// the service's own limit and not a value of the request, so neither bound the
+/// request asked about appears in it and the same words answer the same mistake
+/// whatever window was sent.
+#[must_use]
+pub fn insight_lookback_message() -> String {
+    format!("StartTime parameter cannot be earlier than {MAX_INSIGHT_LOOKBACK_DAYS} days ago")
+}
+
+/// Refuse an insight window that begins further back than the service reports
+/// insights over.
+///
+/// Only the START is judged: `EndTime` is never before `StartTime` on a window
+/// that passed [`validate_window_order`], so a window whose start is inside the
+/// horizon has its end inside it too. `Ok` is a window the read may answer over,
+/// empty or not.
+pub fn validate_insight_lookback(start: f64, now: f64) -> Result<(), String> {
+    if start < now - MAX_INSIGHT_LOOKBACK_SECONDS {
+        return Err(insight_lookback_message());
     }
     Ok(())
 }

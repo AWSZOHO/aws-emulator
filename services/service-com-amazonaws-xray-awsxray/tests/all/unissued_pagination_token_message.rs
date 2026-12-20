@@ -28,11 +28,11 @@
 //! query, so what it gets back would depend on how much time passed between two
 //! calls rather than on the rule.
 //!
-//! `BatchGetTraces`, `GetTraceGraph` and `GetGroups` are not rows: each serves
-//! everything one call asks for, so none hands out a cursor, and each refuses
-//! ANY token for being a token at all rather than for not being one it issued
-//! (see `trace_id_list_reads.rs`, `trace_graph.rs` and
-//! `client_error_surface.rs`).
+//! `BatchGetTraces`, `GetTraceGraph`, `GetGroups` and `GetServiceGraph` are not
+//! rows: each serves everything one call asks for, so none hands out a cursor,
+//! and each refuses ANY token for being a token at all rather than for not being
+//! one it issued (see `trace_id_list_reads.rs`, `trace_graph.rs`,
+//! `client_error_surface.rs` and `service_graph.rs`).
 
 use serde_json::{json, Value};
 
@@ -191,13 +191,6 @@ fn paginated_reads() -> Vec<(&'static str, &'static str, Box<dyn Fn(&str) -> Val
             }),
         ),
         (
-            "GetServiceGraph",
-            "/ServiceGraph",
-            Box::new(|token: &str| {
-                json!({"StartTime": now() - 3_600.0, "EndTime": now(), "NextToken": token})
-            }),
-        ),
-        (
             "GetInsightSummaries",
             "/InsightSummaries",
             Box::new(|token: &str| {
@@ -274,21 +267,10 @@ async fn a_tag_listing_refuses_an_uninterpretable_token_the_same_way() {
 async fn a_cursor_shaped_token_outside_the_query_is_worded_the_same_way() {
     let xray = seeded().await;
 
-    // Rows: a number too large for the cursor's own type, a number that is not
-    // whole, a trace id past every stored one, and the empty string — which is a
-    // token no response ever hands out, and whose message is therefore the fixed
-    // text and nothing more.
+    // Rows: a number that is not whole, a trace id past every stored one, and
+    // the empty string — which is a token no response ever hands out, and whose
+    // message is therefore the fixed text and nothing more.
     let rows: Vec<(&str, &str, Value, &str)> = vec![
-        (
-            "GetServiceGraph resumed past the widest ReferenceId",
-            "/ServiceGraph",
-            json!({
-                "StartTime": now() - 3_600.0,
-                "EndTime": now(),
-                "NextToken": "2147483648",
-            }),
-            "2147483648",
-        ),
         (
             "GetTimeSeriesServiceStatistics resumed at a fractional second",
             "/TimeSeriesServiceStatistics",

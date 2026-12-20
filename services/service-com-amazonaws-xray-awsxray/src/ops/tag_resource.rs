@@ -12,11 +12,17 @@
 //! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region that
 //! names no stored resource is refused with
 //! `ResourceNotFoundException`; a call that would carry the resource past
-//! [`crate::state::MAX_TAGS_PER_RESOURCE`] with `TooManyTagsException`; and a
+//! [`crate::state::MAX_TAGS_PER_RESOURCE`] with `InvalidRequestException`; and a
 //! key or value outside the documented character set, or a key using the
-//! reserved `aws:` prefix, with `InvalidRequestException`. Every tag in the
+//! reserved `aws:` prefix, with `InvalidRequestException` too. Every tag in the
 //! request is checked BEFORE any of them is stored, so a refused call changes
 //! nothing.
+//!
+//! The tag-count overflow is the request being invalid rather than the
+//! modelled `TooManyTagsException`: X-Ray answers a resultant tag set past the
+//! published maximum as an invalid request, which is also the only 400
+//! `CreateGroup` and `CreateSamplingRule` model for the same overflow, so one
+//! ceiling is reported by one error code however the tags arrived.
 //!
 //! ## Shape of an operation
 //!
@@ -197,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Err(rejection) = crate::state::validate_tag(&tag.key, &tag.value) {
                 return Err(TagResourceErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(rejection.message()),
+                        message: Some(rejection.message().to_string()),
                     },
                 )
                 .into());
@@ -227,13 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let resulting = tags.len() + added.len();
         if resulting > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::TooManyTagsException(
-                TooManyTagsException {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
                     // The one sentence every operation that applies tags states
                     // for this class: the ceiling the RESULTANT tag set broke,
                     // with nothing of the request in it.
                     message: Some(crate::state::too_many_user_tags_message()),
-                    resource_name: Some(resource_arn),
                 },
             )
             .into());

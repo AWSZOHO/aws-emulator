@@ -31,6 +31,16 @@
 //!   filtered request with the UNFILTERED graph under HTTP 200 would be a wrong
 //!   answer rather than a missing one.
 //!
+//! The modelled pagination is not served: the map of a window is answered WHOLE,
+//! so this read hands out no cursor and can resume from none, and ANY
+//! `NextToken` is refused with the service's fixed sentence for a read whose
+//! paging it does not serve
+//! ([`crate::state::PAGINATION_UNSUPPORTED_MESSAGE`]) — for being a token at all
+//! rather than for not being one this read issued. A map is only useful
+//! complete: every `Edge` names its downstream node by a `ReferenceId` that must
+//! resolve inside the same answer, and a client reads the map to discover what it
+//! is talking to.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -195,6 +205,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(window.message(start, end)));
         }
 
+        // This read serves the map of a window WHOLE, so it hands out no cursor
+        // and can resume from none: any token is refused for being a token at
+        // all, before the store is read, because the request asks for paging
+        // this read does not serve whatever the store holds.
+        if input.next_token.is_some() {
+            return Err(refuse(
+                crate::state::PAGINATION_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+
         // How WIDE a window this read serves is the read's own published bound,
         // and it is not the bound of the trace-summaries read: the service map
         // is derived over a narrower window than the summaries are
@@ -258,13 +278,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let page = crate::state::page_service_graph(
-            &services,
-            input.next_token.as_deref(),
-            SERVICE_GRAPH_PAGE_SIZE,
-        )
-        .map_err(refuse)?;
-
         Ok(GetServiceGraphOutput {
             // "The start of the time frame for which THE GRAPH WAS GENERATED"
             // and its end: both describe the graph this call produced, not the
@@ -276,29 +289,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // member IS the request's value.)
             start_time: (!services.is_empty()).then_some(input.start_time),
             end_time: (!services.is_empty()).then_some(input.end_time),
-            services: Some(page.services),
+            services: Some(services),
             // The graph is derived from the stored segments at read time, never
             // from a cached older version of a group's filter expression.
             contains_old_group_versions: false,
-            next_token: page.next_token,
+            // No cursor is handed out, which is what makes the refusal above the
+            // whole of this read's pagination.
+            next_token: None,
         })
     }
 }
 
-/// How many `Service` values one page carries.
+/// How many `Service` values a graph read of this crate that DOES page cuts a
+/// map at.
 ///
-/// The model declares no page size for `GetServiceGraph`, so this is the
-/// emulator's — and it is sized for the WHOLE map of a window rather than a
-/// handful of its nodes. The service map has no selector but the window, every
-/// `Edge` names its downstream node by a `ReferenceId` that may land on any
-/// page, and a client reads the map to discover what it is talking to, so the
-/// map is only useful complete: a client walks pages until the token runs out,
-/// and whatever page size this read publishes is therefore the number of nodes
-/// such a walk reaches per request it makes. A page of a few nodes puts the
-/// nodes of an account with many services past any walk a client makes, which
-/// reports a map that is silently missing services rather than a map. So a
-/// `NextToken` is emitted only for a map larger than a page this size, and
-/// resuming from that token returns the remainder.
+/// `GetServiceGraph` itself serves the map of a window whole and hands out no
+/// cursor, so nothing of this read is bounded by it; the model declares no page
+/// size for any of the graph reads, so this is the emulator's, and it is sized
+/// for the WHOLE map of a window rather than a handful of its nodes. A service
+/// map has no selector but the window, every `Edge` names its downstream node by
+/// a `ReferenceId` that must resolve inside the map, and a client reads the map
+/// to discover what it is talking to, so a page of a few nodes would put the
+/// nodes of an account with many services past any walk a client makes — which
+/// reports a map that is silently missing services rather than a map.
 pub const SERVICE_GRAPH_PAGE_SIZE: usize = 100;
 
 /// Refuse the request with the error this operation models for an invalid one.

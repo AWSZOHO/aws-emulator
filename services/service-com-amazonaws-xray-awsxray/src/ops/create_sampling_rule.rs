@@ -235,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let submitted = input.tags.unwrap_or_default();
         for tag in &submitted {
             if let Err(rejection) = crate::state::validate_tag(&tag.key, &tag.value) {
-                return Err(invalid(rejection.message()));
+                return Err(invalid(rejection.message().to_string()));
             }
         }
         // Deduplicated by tag key, so a key the request repeats ends at its last

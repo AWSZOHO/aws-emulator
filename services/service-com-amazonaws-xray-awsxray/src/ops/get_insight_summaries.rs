@@ -14,7 +14,10 @@
 //! request naming neither selector is refused with the operation's
 //! `InvalidRequestException` through the crate's one group lookup
 //! ([`crate::state::ComAmazonawsXrayAwsxrayState::find_group`]) rather than
-//! answered with an account-wide listing nothing asked for.
+//! answered with an account-wide listing nothing asked for. A selector that
+//! resolves no group is refused with this read's own sentence for that, which
+//! NAMES the group it could not resolve
+//! ([`crate::state::named_group_not_found_message`]).
 //! Every member of every `InsightSummary` is the stored insight's, so an id
 //! this operation lists is an id `GetInsight` resolves, and one it does not
 //! hold is listed by neither.
@@ -29,7 +32,10 @@
 //! The window itself goes through the crate's one check
 //! ([`crate::state::validate_window`]), so this operation refuses the same
 //! windows, with the same wording, as every other operation taking a required
-//! `[StartTime, EndTime]`.
+//! `[StartTime, EndTime]` — plus the horizon this read publishes on its own
+//! bounds, "the start time can't be more than 30 days old"
+//! ([`crate::state::validate_insight_lookback`]), which is refused rather than
+//! answered with an empty listing.
 //!
 //! ## Shape of an operation
 //!
@@ -219,12 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let window_end = crate::state::epoch_seconds(&input.end_time);
         // The crate's ONE window check, so every operation taking a required
         // `[StartTime, EndTime]` refuses the same windows with the same wording.
-        if let Err(window) = crate::state::validate_window(
-            window_start,
-            window_end,
-            crate::state::now_epoch_seconds(),
-        ) {
+        let now = crate::state::now_epoch_seconds();
+        if let Err(window) = crate::state::validate_window(window_start, window_end, now) {
             return Err(refuse(window.message(window_start, window_end)));
+        }
+        // And the horizon this read publishes on its own bounds: insights are
+        // reported over the last [`crate::state::MAX_INSIGHT_LOOKBACK_DAYS`]
+        // days, so a window beginning before that is refused rather than
+        // answered with an empty listing — which a caller could not tell from a
+        // window the service holds no insight in.
+        if let Err(message) = crate::state::validate_insight_lookback(window_start, now) {
+            return Err(refuse(message));
         }
 
         let store = state.lock();
@@ -244,7 +255,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.group_name.as_deref(),
                 input.group_arn.as_deref(),
             )
-            .map_err(|failure| refuse(failure.message().to_string()))?;
+            .map_err(|failure| match failure {
+                // This read's own sentence for a selector that resolved
+                // nothing: it NAMES the group asked for — the `GroupName`, or
+                // the name the submitted `GroupARN` carries — so a caller that
+                // addressed the group by ARN is told which group the service
+                // could not resolve. Every other way a selector fails to name
+                // one group is the crate's one wording for it.
+                crate::state::GroupLookupError::NotFound => {
+                    match crate::state::group_selector_name(
+                        input.group_name.as_deref(),
+                        input.group_arn.as_deref(),
+                    ) {
+                        Some(named) => refuse(crate::state::named_group_not_found_message(named)),
+                        None => refuse(failure.message().to_string()),
+                    }
+                }
+                other => refuse(other.message().to_string()),
+            })?;
 
         // A token this service issued names the insight the next page starts
         // at. One still inside the keyspace being walked is honoured even if
