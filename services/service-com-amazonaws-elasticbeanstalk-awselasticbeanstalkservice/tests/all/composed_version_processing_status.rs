@@ -12,7 +12,10 @@
 //! `ConfigurationValidationException`, with the label the REQUEST carried and the
 //! status the STORED version is in quoted back
 //! (`eb::state::unprocessed_version_refusal`). Only a successfully pre-processed
-//! version composes.
+//! version is accepted at all — and what the accepted call then composes is
+//! nothing (`crate::composed_environments`): the composition is withdrawn, so the
+//! difference the status makes is between a `400` refusal and a served `200` that
+//! writes no environment.
 //!
 //! The table spans the statuses an application version can be in, taken from the
 //! service's own `ApplicationVersionStatus` constants rather than written out
@@ -31,7 +34,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::composed_environments::{compose_for, given_application, manifest, APPLICATION};
-use crate::harness::{wait_for_status, wait_for_version_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_version_status, Answer, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -239,12 +242,11 @@ async fn a_version_that_is_not_successfully_processed_is_refused() {
 }
 
 /// The CONTROL the rows above are measured against: the one status that says the
-/// manifest and the configuration files in the bundle were read and passed
-/// composes the environment that manifest names, and the environment is REAL —
-/// a read reports it and it settles in the status every launch of this service
-/// settles in.
+/// manifest and the configuration files in the bundle were read and passed is
+/// SERVED rather than refused — and, the composition being withdrawn, it composes
+/// no environment either, so the account holds none afterwards.
 #[tokio::test]
-async fn a_successfully_processed_version_composes_its_environment() {
+async fn a_successfully_processed_version_is_served_and_composes_nothing() {
     let case = "a successfully pre-processed version";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -278,27 +280,32 @@ async fn a_successfully_processed_version_composes_its_environment() {
     );
     assert_eq!(
         composed.value("Environments/member/EnvironmentName"),
-        Some(environment_name),
-        "case {case:?}: expected the manifest's environment to be composed, got body {}",
+        None,
+        "case {case:?}: expected no composed environment, got body {}",
         composed.body
     );
-    wait_for_status(&emulator, case, environment_name, eb::state::STATUS_READY).await;
     let (environments, described) = held_environments(&emulator, case).await;
-    let held: Vec<String> = environments
-        .iter()
-        .map(|environment| {
-            environment
-                .value("EnvironmentName")
-                .unwrap_or_default()
-                .to_string()
-        })
-        .collect();
-    assert_eq!(
-        held,
-        vec![environment_name.to_string()],
-        "case {case:?}: expected the account to hold the composed environment, got {held:?} and \
-         body {}",
+    assert!(
+        environments.is_empty(),
+        "case {case:?}: expected the account to hold no environment, got body {}",
         described.body
+    );
+    // The environment the manifest named is not there under its own name either.
+    let named = emulator
+        .call(
+            "DescribeEnvironments",
+            &[
+                ("EnvironmentNames.member.1", environment_name),
+                ("IncludeDeleted", "true"),
+            ],
+        )
+        .await;
+    assert!(
+        named
+            .values_at("Environments/member/EnvironmentName")
+            .is_empty(),
+        "case {case:?}: expected no environment under {environment_name:?}, got body {}",
+        named.body
     );
 }
 
