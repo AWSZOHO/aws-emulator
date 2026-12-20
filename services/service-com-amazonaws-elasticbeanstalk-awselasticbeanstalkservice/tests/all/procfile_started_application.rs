@@ -47,7 +47,9 @@ const BUNDLE_KEY: &str = "bundles/app.zip";
 /// body a client reads is one the program computed rather than one this emulator
 /// could have written.
 const PROPERTY_NAME: &str = "GREETING";
-const PROPERTY_VALUE: &str = "hello from the environment";
+/// See [`PROPERTY_NAME`]. `pub(crate)` so a suite deploying a program of its own
+/// into an environment this module launches asserts on the same configured value.
+pub(crate) const PROPERTY_VALUE: &str = "hello from the environment";
 
 /// The line every program below writes to its own standard output while starting,
 /// which is what an instance's `/var/log/web.stdout.log` carries.
@@ -395,7 +397,10 @@ async fn ok(emulator: &Emulator, case: &str, action: &str, params: &[(&str, &str
 /// `settings` as `(namespace, option, value)` triples.
 ///
 /// The environment's name and its CNAME prefix are both `prefix`.
-async fn launched(
+/// `pub(crate)` so another suite of this one binary launches an environment on a
+/// bundle of its own through the same path rather than spelling the upload, the
+/// application, the version and the launch a second time.
+pub(crate) async fn launched(
     emulator: &Emulator,
     case: &str,
     prefix: &str,
@@ -480,7 +485,9 @@ async fn launched(
 /// application has ANSWERED — a request this emulator had no run slot for is
 /// answered as an address with nothing behind it, which is not an answer of the
 /// application's.
-async fn answered(emulator: &Emulator, case: &str, prefix: &str, path: &str) -> Answer {
+///
+/// `pub(crate)` for the same reason as [`launched`].
+pub(crate) async fn answered(emulator: &Emulator, case: &str, prefix: &str, path: &str) -> Answer {
     let url = dialled(emulator, prefix, path);
     let deadline = Instant::now() + SERVED_DEADLINE;
     loop {
@@ -619,7 +626,13 @@ async fn the_start_command_decides_what_the_platform_starts() {
 
 /// Every log group under `prefix` CloudWatch Logs holds, as
 /// `(name, retentionInDays)`.
-async fn log_groups(emulator: &Emulator, case: &str, prefix: &str) -> Vec<(String, Option<i64>)> {
+///
+/// `pub(crate)` for the same reason as [`launched`].
+pub(crate) async fn log_groups(
+    emulator: &Emulator,
+    case: &str,
+    prefix: &str,
+) -> Vec<(String, Option<i64>)> {
     let answered = logs(
         emulator,
         case,
@@ -832,7 +845,9 @@ async fn the_output_one_request_produces_reaches_the_same_group() {
 /// Every message the log group `log_group` carries once it carries `expected` —
 /// looking again until it does, the way a client reading streamed logs waits for
 /// them.
-async fn once_carrying(
+///
+/// `pub(crate)` for the same reason as [`launched`].
+pub(crate) async fn once_carrying(
     emulator: &Emulator,
     case: &str,
     log_group: &str,
