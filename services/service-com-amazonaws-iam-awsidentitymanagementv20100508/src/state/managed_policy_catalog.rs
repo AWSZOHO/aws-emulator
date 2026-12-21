@@ -10,11 +10,15 @@
 //! resolution every `PolicyArn` in that namespace is read through.
 
 use super::*;
+mod published_descriptions;
+mod published_document_layout;
 mod published_policies;
 mod published_service_role_policies;
 // Crate-visible, not public: [`AWS_MANAGED_POLICIES`] is the one catalog a caller outside this
 // crate reads, because a single table is only ever PART of it.
 pub(crate) use published_policies::*;
+pub use published_descriptions::{described_policy_names, published_description};
+pub use published_document_layout::published_document_layout;
 
 /// AWS's own catalog of managed policies as this emulator carries it, ordered by ARN.
 ///
@@ -128,10 +132,11 @@ const fn arn_byte(entry: &AwsManagedPolicy, at: usize) -> Option<u8> {
 ///
 /// The content carried for a policy is the ONE version a reader can serve: the
 /// version [`Self::default_version_id`] names, which is what
-/// `GetPolicy`'s `DefaultVersionId` reports and `GetPolicyVersion` serves. AWS's
-/// friendly `Description` prose is not carried — the catalog holds a policy's
-/// identity and document, so `Description` is reported only for a policy this
-/// ACCOUNT created with one.
+/// `GetPolicy`'s `DefaultVersionId` reports and `GetPolicyVersion` serves. The
+/// `Description` AWS publishes for the policy is carried beside the entry, keyed by
+/// the friendly name that identifies it ([`published_description`]), because it is a
+/// separate fact from the policy's membership: a policy is in AWS's catalog whether or
+/// not this project has read the sentence AWS describes it by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AwsManagedPolicy {
     /// The policy's path, beginning and ending with `/`: `/` for a policy at the
@@ -232,6 +237,27 @@ impl AwsManagedPolicy {
         is_service_linked_role_path(self.path)
     }
 
+    /// The description AWS publishes for this policy — `Policy$Description`, "a friendly
+    /// description of the policy", which `GetPolicy` reports ("this element is included in
+    /// the response to the GetPolicy operation") — or `None` for a policy whose description
+    /// this project has not read.
+    ///
+    /// Carried beside the catalog rather than on the entry ([`published_description`]), and
+    /// read through the friendly name that identifies the policy, so a description is a fact
+    /// about the POLICY and not about the row an entry sits in.
+    pub fn description(&self) -> Option<&'static str> {
+        published_description(self.policy_name)
+    }
+
+    /// The document of the version [`Self::default_version_id`] names, as AWS STORES it:
+    /// the policy laid out the way the catalog publishes it ([`published_document_layout`]),
+    /// which is the text every reader of this policy's version serves.
+    ///
+    /// `None` for an entry whose text this project has not read ([`Self::document`]).
+    pub fn stored_document(&self) -> Option<String> {
+        self.document.map(published_document_layout)
+    }
+
     /// This entry as a managed policy record: the `Policy` metadata every reader
     /// reports, plus the single version `GetPolicyVersion` serves.
     ///
@@ -243,7 +269,7 @@ impl AwsManagedPolicy {
         let published = published_instant(self.published);
         let revised = published_instant(self.revised);
         let version = PolicyVersion {
-            document: self.document.map(ToString::to_string),
+            document: self.stored_document(),
             version_id: Some(self.default_version_id.to_string()),
             is_default_version: true,
             // The version in force came into being when the policy was last revised,
@@ -263,8 +289,11 @@ impl AwsManagedPolicy {
                 // group, or role" (`Policy$IsAttachable`): the flag AWS publishes for
                 // this policy, carried per entry.
                 is_attachable: self.is_attachable,
-                // See the type's documentation: AWS's prose is not carried.
-                description: None,
+                // "A friendly description of the policy. This element is included in the
+                // response to the GetPolicy operation" (`Policy$Description`): the sentence
+                // AWS publishes for this policy ([`published_description`]), absent for one
+                // whose description this project has not read.
+                description: self.description().map(ToString::to_string),
                 create_date: published,
                 update_date: revised,
                 // An AWS-managed policy carries no tags: tagging is an account

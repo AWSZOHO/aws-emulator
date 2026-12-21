@@ -321,12 +321,25 @@ async fn the_attached_policy_is_the_published_full_access_grant() {
         "case \"GetPolicyVersion\": expected 200, got {status}: {body}"
     );
     // The document is reported URL-encoded, as every IAM policy document is, so the
-    // assertion is made on the decoded text.
+    // assertion is made on the decoded text — and on what that text SAYS rather than on
+    // the layout it is stored in, which a published policy carries AWS's own
+    // (`state::AwsManagedPolicy::stored_document`).
     let document = crate::user_lifecycle::document_element(&body, "Document");
-    for required in ["\"Effect\":\"Allow\"", "\"Action\":\"*\"", "\"Resource\":\"*\""] {
-        assert!(
-            document.contains(required),
-            "case {required:?}: the administrator policy must allow every action on every \
+    let parsed: ::serde_json::Value = ::serde_json::from_str(&document).unwrap_or_else(|error| {
+        panic!("case \"GetPolicyVersion\": the document must be JSON: {error}: {document}")
+    });
+    let statement = parsed
+        .get("Statement")
+        .and_then(|statements| statements.get(0))
+        .unwrap_or_else(|| {
+            panic!("case \"GetPolicyVersion\": the policy must carry a statement: {document}")
+        });
+    for (element, required) in [("Effect", "Allow"), ("Action", "*"), ("Resource", "*")] {
+        let value = statement.get(element).and_then(::serde_json::Value::as_str);
+        assert_eq!(
+            value,
+            Some(required),
+            "case {element:?}: the administrator policy must allow every action on every \
              resource, got {document}"
         );
     }

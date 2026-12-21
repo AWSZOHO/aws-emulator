@@ -255,10 +255,16 @@ async fn every_catalog_policy_is_readable_and_serves_its_default_version() {
             !element(&body, "UpdateDate").is_empty(),
             "case {case:?}: GetPolicy must report an UpdateDate: {body}"
         );
+        // SOURCE: `Policy$Description` is "a friendly description of the policy" and "this
+        // element is included in the response to the GetPolicy operation", so the
+        // expectation is the description AWS publishes for this policy
+        // (`state::published_description`) — absent only for a policy whose description this
+        // project has not read.
         assert_eq!(
-            optional(&body, "Description"),
-            None,
-            "case {case:?}: the catalog carries no AWS description prose: {body}"
+            optional(&body, "Description").as_deref(),
+            entry.description(),
+            "case {case:?}: a read must report the description AWS publishes for this policy: \
+             {body}"
         );
 
         let default_version = element(&body, "DefaultVersionId");
@@ -289,17 +295,19 @@ async fn every_catalog_policy_is_readable_and_serves_its_default_version() {
             "true",
             "case {case:?}: the version GetPolicy named is the default one: {body}"
         );
-        // The version served carries the catalog's own text for the policy. An entry AWS
-        // publishes whose document this project has not read carries none
+        // The version served carries the catalog's own text for the policy, in the layout
+        // AWS stores a published document in (`state::AwsManagedPolicy::stored_document`).
+        // An entry AWS publishes whose document this project has not read carries none
         // (`state::AwsManagedPolicy::document`), and a read of it reports no document
         // rather than one invented for it — the same absence a reader of what an identity
         // carrying that grant may do sees.
-        match entry.document {
-            Some(carried) => {
+        match entry.stored_document() {
+            Some(stored) => {
                 let document = crate::user_lifecycle::document_element(&body, "Document");
                 assert_eq!(
-                    document, carried,
-                    "case {case:?}: GetPolicyVersion must serve the catalog's document"
+                    document, stored,
+                    "case {case:?}: GetPolicyVersion must serve the catalog's document as it is \
+                     stored"
                 );
                 assert!(
                     state::is_policy_document(&document),

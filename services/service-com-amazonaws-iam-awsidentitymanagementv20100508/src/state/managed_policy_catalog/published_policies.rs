@@ -755,7 +755,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AdministratorAccess",
-        policy_id: "ANPAKD6NWQJZT4YPMLRVC",
+        policy_id: "ANPAIWMBCKSKIEE64ZLYK",
         default_version_id: "v1",
         published: "2015-02-06T18:39:46Z",
         revised: "2015-02-06T18:39:46Z",
@@ -817,6 +817,21 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v1",
         published: "2023-11-27T18:06:11Z",
         revised: "2023-11-27T18:06:11Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The execution-role policy AWS publishes for Amazon Bedrock AgentCore Memory's model
+    // inference: the grant the service's own execution role carries so a memory strategy can
+    // invoke the model it is configured with. Its document is a grant this project has not
+    // read, so the entry carries none, and its id, version number and instants stand for the
+    // FORM AWS publishes them in.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonBedrockAgentCoreMemoryBedrockModelInferenceExecutionRolePolicy",
+        policy_id: "ANPABACMBMIEXRPQ12345",
+        default_version_id: "v1",
+        published: "2025-07-16T18:40:12Z",
+        revised: "2025-07-16T18:40:12Z",
         is_attachable: true,
         document: None,
     },
@@ -989,10 +1004,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonEC2ContainerRegistryReadOnly",
-        policy_id: "ANPAJ4ZMKQWT7VPNHLRDB",
+        policy_id: "ANPAIFYZPA37OOHVIH7KQ",
         default_version_id: "v3",
-        published: "2015-12-21T17:06:46Z",
-        revised: "2019-12-10T20:51:32Z",
+        published: "2015-12-21T17:04:15Z",
+        revised: "2019-12-10T20:56:32Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ecr:GetAuthorizationToken","ecr:BatchCheckLayerAvailability","ecr:GetDownloadUrlForLayer","ecr:GetRepositoryPolicy","ecr:DescribeRepositories","ecr:ListImages","ecr:DescribeImages","ecr:BatchGetImage","ecr:GetLifecyclePolicy","ecr:GetLifecyclePolicyPreview","ecr:ListTagsForResource","ecr:DescribeImageScanFindings"],"Resource":"*"}]}"#),
     },
@@ -1170,6 +1185,22 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v1",
         published: "2024-11-26T18:19:02Z",
         revised: "2024-11-26T18:19:02Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The policy AWS publishes for the VPC resource controller of an Amazon EKS cluster
+    // ("Amazon EKS cluster IAM role", Amazon EKS User Guide), which the cluster role carries
+    // beside the cluster policy so the controller can manage the branch network interfaces a
+    // pod with its own security group is given. Its document is a grant this project has not
+    // read, so the entry carries none, and its id, version number and instants stand for the
+    // FORM AWS publishes them in.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSVPCResourceController",
+        policy_id: "ANPAEKSVRCQJMWT3VPNL8",
+        default_version_id: "v1",
+        published: "2020-08-12T17:51:50Z",
+        revised: "2020-08-12T17:51:50Z",
         is_attachable: true,
         document: None,
     },
@@ -1477,10 +1508,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonS3FullAccess",
-        policy_id: "ANPAPL7VQZKMW3TJNHBDY",
+        policy_id: "ANPAIFIR6V6BVTRAHWINE",
         default_version_id: "v2",
         published: "2015-02-06T18:40:58Z",
-        revised: "2021-08-16T18:14:00Z",
+        revised: "2021-09-27T20:16:37Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*","s3-object-lambda:*"],"Resource":"*"}]}"#),
     },
@@ -1603,10 +1634,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonSSMManagedInstanceCore",
-        policy_id: "ANPAWT3JQZMKV5PNHLRBD",
-        default_version_id: "v1",
-        published: "2017-08-14T19:32:43Z",
-        revised: "2017-08-14T19:32:43Z",
+        policy_id: "ANPAIXSHM2BNB2D3AXXRU",
+        default_version_id: "v2",
+        published: "2019-03-15T17:22:12Z",
+        revised: "2019-05-23T16:54:21Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ssm:DescribeAssociation","ssm:GetDeployablePatchSnapshotForInstance","ssm:GetDocument","ssm:DescribeDocument","ssm:GetManifest","ssm:ListAssociations","ssm:ListInstanceAssociations","ssm:PutInventory","ssm:PutComplianceItems","ssm:PutConfigurePackageResult","ssm:UpdateAssociationStatus","ssm:UpdateInstanceAssociationStatus","ssm:UpdateInstanceInformation"],"Resource":"*"},{"Effect":"Allow","Action":["ssmmessages:CreateControlChannel","ssmmessages:CreateDataChannel","ssmmessages:OpenControlChannel","ssmmessages:OpenDataChannel"],"Resource":"*"},{"Effect":"Allow","Action":["ec2messages:AcknowledgeMessage","ec2messages:DeleteMessage","ec2messages:FailMessage","ec2messages:GetEndpoint","ec2messages:GetMessages","ec2messages:SendReply"],"Resource":"*"}]}"#),
     },
@@ -1840,6 +1871,23 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The grant AWS publishes for the Lambda Insights extension, which a function's
+    // execution role carries so the extension can write the telemetry it collects ("Using
+    // Lambda Insights", Amazon CloudWatch User Guide): the log stream it opens under the
+    // extension's own log group and the events it puts there, and nothing else, which is why
+    // a function whose role lacks it reports no Lambda Insights telemetry at all. Its id,
+    // version number and instants stand for the FORM AWS publishes them in, as the rule on
+    // this table has it, so nothing should pin them.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "CloudWatchLambdaInsightsExecutionRolePolicy",
+        policy_id: "ANPACW5LIQZJMWT3VPNLR",
+        default_version_id: "v1",
+        published: "2020-10-20T17:28:53Z",
+        revised: "2020-10-20T17:28:53Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"logs:CreateLogStream","Resource":"arn:aws:logs:*:*:log-group:/aws/lambda-insights:*"},{"Effect":"Allow","Action":"logs:PutLogEvents","Resource":"arn:aws:logs:*:*:log-group:/aws/lambda-insights:*"}]}"#),
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "CloudWatchLogsFullAccess",
@@ -2011,10 +2059,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "ReadOnlyAccess",
-        policy_id: "ANPAMT7QZJWKP4VNHLYRB",
-        default_version_id: "v116",
+        policy_id: "ANPAILL3HVNFSB6DCOWYQ",
+        default_version_id: "v193",
         published: "2015-02-06T18:39:48Z",
-        revised: "2025-11-03T18:12:44Z",
+        revised: "2026-12-09T14:47:06Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["*:BatchGet*","*:Describe*","*:Get*","*:List*","*:Lookup*","*:Query*","*:Scan*","*:Search*","*:View*"],"Resource":"*"},{"Effect":"Allow","Action":["iam:SimulateCustomPolicy","iam:SimulatePrincipalPolicy"],"Resource":"*"}]}"#),
     },

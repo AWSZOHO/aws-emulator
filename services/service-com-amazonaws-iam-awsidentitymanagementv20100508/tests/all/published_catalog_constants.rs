@@ -107,6 +107,64 @@ const SERVICE_ROLE_FAMILY: &[&str] = &[
 /// kinds of member.
 const PUBLISHED_MEMBERS: &[(&str, &str, &str, &str)] = &[
     (
+        "/",
+        "AdministratorAccess",
+        "PolicyId",
+        "ANPAIWMBCKSKIEE64ZLYK",
+    ),
+    ("/", "ReadOnlyAccess", "PolicyId", "ANPAILL3HVNFSB6DCOWYQ"),
+    ("/", "ReadOnlyAccess", "DefaultVersionId", "v193"),
+    ("/", "ReadOnlyAccess", "UpdateDate", "2026-12-09T14:47:06Z"),
+    (
+        "/",
+        "AmazonS3FullAccess",
+        "PolicyId",
+        "ANPAIFIR6V6BVTRAHWINE",
+    ),
+    (
+        "/",
+        "AmazonS3FullAccess",
+        "UpdateDate",
+        "2021-09-27T20:16:37Z",
+    ),
+    (
+        "/",
+        "AmazonSSMManagedInstanceCore",
+        "PolicyId",
+        "ANPAIXSHM2BNB2D3AXXRU",
+    ),
+    ("/", "AmazonSSMManagedInstanceCore", "DefaultVersionId", "v2"),
+    (
+        "/",
+        "AmazonSSMManagedInstanceCore",
+        "CreateDate",
+        "2019-03-15T17:22:12Z",
+    ),
+    (
+        "/",
+        "AmazonSSMManagedInstanceCore",
+        "UpdateDate",
+        "2019-05-23T16:54:21Z",
+    ),
+    (
+        "/",
+        "AmazonEC2ContainerRegistryReadOnly",
+        "PolicyId",
+        "ANPAIFYZPA37OOHVIH7KQ",
+    ),
+    (
+        "/",
+        "AmazonEC2ContainerRegistryReadOnly",
+        "CreateDate",
+        "2015-12-21T17:04:15Z",
+    ),
+    (
+        "/",
+        "AmazonEC2ContainerRegistryReadOnly",
+        "UpdateDate",
+        "2019-12-10T20:56:32Z",
+    ),
+    (
         "/root-task/",
         "IAMAuditRootUserCredentials",
         "PolicyId",
