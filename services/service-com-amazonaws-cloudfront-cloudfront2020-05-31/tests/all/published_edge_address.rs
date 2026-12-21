@@ -620,6 +620,22 @@ pub(crate) async fn dial_with(
     host: &str,
     headers: &[(&str, &str)],
 ) -> String {
+    let stated = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
+    let request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{stated}Connection: close\r\n\r\n");
+    dial_bytes(authority, request.as_bytes()).await
+}
+
+/// [`dial_as`] writing `request` onto the connection AS GIVEN, for a suite whose viewer sends
+/// bytes no HTTP client would compose — a request line or a field line that is no readable HTTP
+/// request message at all.
+///
+/// `pub(crate)` so every suite that dials a published address uses this one client, whatever it
+/// writes on the connection.
+pub(crate) async fn dial_bytes(authority: &str, request: &[u8]) -> String {
     let port = authority
         .parse::<std::net::SocketAddr>()
         .unwrap_or_else(|error| panic!("the published address {authority} is no address: {error}"))
@@ -631,14 +647,8 @@ pub(crate) async fn dial_with(
     .await
     .unwrap_or_else(|_| panic!("the published address {authority} did not accept a connection"))
     .unwrap_or_else(|error| panic!("the published address {authority} refused a connection: {error}"));
-    let stated = headers
-        .iter()
-        .map(|(name, value)| format!("{name}: {value}\r\n"))
-        .collect::<String>();
-    let request =
-        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{stated}Connection: close\r\n\r\n");
     stream
-        .write_all(request.as_bytes())
+        .write_all(request)
         .await
         .unwrap_or_else(|error| panic!("the request to {authority} was not sent: {error}"));
     let mut answer = Vec::new();

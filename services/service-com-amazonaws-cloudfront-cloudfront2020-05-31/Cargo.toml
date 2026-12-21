@@ -19,7 +19,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 # Speaks HTTP/1.1 on the raw connection the core hands a distribution's EDGE listener, which
@@ -35,6 +35,11 @@ tracing = { workspace = true }
 # by the crate that owns the three formats HTTP defines for that field rather than by scanning
 # text (`service::edge::conditional`).
 httpdate = "1"
+# Reads the HEAD of a viewer's request off a distribution's edge connection before the HTTP
+# server speaks on it, so a message that is no readable HTTP request is answered by the EDGE
+# itself (`service::edge::viewer_framing`). The HTTP/1.x head parser the server behind that
+# address is itself built on, so the two read a head the same way.
+httparse = "1"
 # `iam_authorization`: the ONE evaluation of the resource policy an origin states its grant
 # to the CloudFront service principal in; `in_process_sigv4`: the ONE signature an
 # in-process call to another emulated service carries; `s3_bucket_name`: whether a host

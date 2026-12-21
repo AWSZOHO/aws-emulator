@@ -132,14 +132,18 @@ use ::bytes::Bytes;
 use ::emulator_server::{listener_caps, ListenerConn, TlsUpgrader};
 use ::http_body_util::{BodyExt as _, Full, Limited};
 use ::service_common::acm_certificate_key_material::CertificateKeyMaterialDirectory;
-use ::service_common::in_band_tls::AnsweredBy;
+use ::service_common::in_band_tls::{AnsweredBy, Prefixed};
 use ::smithy_server_runtime::EmbeddedEmulator;
+use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use aws_smithy_runtime_api::client::http::HttpConnector;
 use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_types::body::SdkBody;
 
 use super::SERVICE_ENDPOINT;
+// The one reading of whether the bytes a viewer sent are an HTTP request message at all, and of
+// what the edge answers bytes that are not.
+use crate::service::edge::viewer_framing;
 
 /// How many viewer request BODIES this service reads at once, across every distribution's
 /// edge listener: the core's own HTTP in-flight cap, one permit per request, taken before a
@@ -802,6 +806,13 @@ async fn serve_connection(
     else {
         return;
     };
+    // The MESSAGE before the request: a viewer that wrote no readable HTTP request is answered
+    // by the EDGE here, so its refusal carries the edge's own headers rather than the HTTP
+    // server's canned reply, and everything readable is handed to that server with every byte
+    // read here replayed.
+    let Some(conn) = framed(conn).await else {
+        return;
+    };
     let io = ::hyper_util::rt::TokioIo::new(conn);
     let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
         let target = Arc::clone(&target);
@@ -839,6 +850,157 @@ async fn serve_connection(
         // A connection the viewer dropped, or a request this emulator could not frame, ends
         // here and takes nothing else with it: the next connection is served normally.
         ::tracing::debug!(%error, "a connection to an address of this service ended before its response");
+    }
+}
+
+/// The first request head on `conn`, read before the HTTP server speaks on the connection, so
+/// a viewer MESSAGE this address cannot read as an HTTP request is answered by the EDGE itself
+/// — and the connection is handed on with every byte read here replayed
+/// ([`Prefixed`]), so the server reads the stream exactly as the viewer wrote it.
+///
+/// WHY this is read here at all: the answer an HTTP server makes for a request it could not
+/// parse is the server's own canned reply, carrying none of the headers this edge puts on an
+/// answer it generated — and a client cannot then tell an EDGE refusal from an origin's. So the
+/// bytes are read, judged by the one reading of what a viewer message is
+/// ([`crate::service::edge::viewer_framing`]), and bytes that are no request message at all are
+/// answered here with this address's own answer ([`generated`], which names the edge).
+///
+/// Everything else is handed to the server: a readable head, a head past the bytes this reading
+/// accumulates, and a client that sent no whole head at all — in the last case the server reads
+/// the same end of stream this did and ends the connection as it did before.
+///
+/// `None` where the connection carries nothing more to serve: the viewer was answered here, the
+/// read failed, or no head arrived within one request deadline — the bound the server's own
+/// header read applies to the same connection, applied once rather than twice.
+async fn framed(mut conn: ListenerConn) -> Option<ListenerConn> {
+    let mut read: Vec<u8> = Vec::new();
+    let mut taken = [0u8; HEAD_READ_CHUNK];
+    let deadline = ::tokio::time::Instant::now() + request_deadline();
+    while read.len() < viewer_framing::MAX_HEAD_BYTES {
+        match viewer_framing::read(&read) {
+            viewer_framing::Head::Unreadable => {
+                answered(
+                    &mut conn,
+                    viewer_framing::UNREADABLE_STATUS,
+                    viewer_framing::UNREADABLE_MESSAGE,
+                )
+                .await;
+                return None;
+            }
+            viewer_framing::Head::Served => break,
+            viewer_framing::Head::Partial => {}
+        }
+        match ::tokio::time::timeout_at(deadline, conn.read(&mut taken)).await {
+            // The viewer has nothing more to say: the server behind this address reads the same
+            // end of stream and ends the connection.
+            Ok(Ok(0)) => break,
+            Ok(Ok(count)) => read.extend_from_slice(&taken[..count]),
+            // The connection failed, or no whole head arrived within the request deadline:
+            // there is nothing to serve on it either way.
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+    Some(Box::new(Prefixed::new(read, conn)))
+}
+
+/// How many bytes of a viewer's request head are taken off the connection at a time while it is
+/// being read.
+const HEAD_READ_CHUNK: usize = 4_096;
+
+/// Write one answer of this address's own straight onto `conn` and end the connection with it.
+///
+/// For an answer made BEFORE any request has been framed on the connection, where no HTTP server
+/// is speaking on it yet: the status line, the fields the answer carries ([`generated`], so the
+/// headers are the same ones every other answer of this address carries), the length of its body
+/// and the `close` "a server that does not support persistent connections MUST send ... in every
+/// response" (RFC 9112 §9.6) — this connection carries nothing after this answer.
+///
+/// Then the close is STATED and what the viewer still has to say is CONSUMED
+/// ([`stated_and_drained`]): a socket closed over bytes the peer sent and this end never read is
+/// RESET, and a reset discards the answer that was already written to the peer.
+async fn answered(conn: &mut ListenerConn, status: u16, message: &str) {
+    let answer = generated(status, message);
+    let reason = ::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|status| status.canonical_reason())
+        .unwrap_or_default();
+    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    for (name, value) in answer.headers() {
+        // A field value that is not readable text is no field line a viewer can read, so it is
+        // left out rather than written as bytes that would end the head early.
+        if let Ok(value) = value.to_str() {
+            head.push_str(&field_name(name.as_str()));
+            head.push_str(": ");
+            head.push_str(value);
+            head.push_str("\r\n");
+        }
+    }
+    head.push_str(&format!(
+        "{}: {}\r\n{}: {}\r\n\r\n",
+        field_name(CONTENT_LENGTH),
+        message.len(),
+        field_name(CONNECTION),
+        CLOSE
+    ));
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(message.as_bytes());
+    if let Err(error) = conn.write_all(&bytes).await {
+        ::tracing::debug!(%error, "a viewer connection ended before its answer could be written");
+    }
+    stated_and_drained(conn).await;
+}
+
+/// The field whose value frames the body of an answer written here.
+const CONTENT_LENGTH: &str = "content-length";
+
+/// The field a server states it will not go on with the connection in, and the option it states
+/// there (RFC 9112 §9.6).
+const CONNECTION: &str = "connection";
+const CLOSE: &str = "close";
+
+/// One response field name in the CANONICAL HTTP form — `Content-Type`, `Server`,
+/// `Content-Length` — which is the form a viewer reads off the wire from CloudFront itself and
+/// the form the HTTP server behind this address writes on every other answer
+/// (`title_case_headers`). A name is case-insensitive (RFC 9110), so this changes no field's
+/// meaning; what it changes is the bytes a client that reads the names AS SENT sees.
+fn field_name(name: &str) -> String {
+    let mut cased = String::with_capacity(name.len());
+    let mut at_start = true;
+    for character in name.chars() {
+        cased.push(if at_start {
+            character.to_ascii_uppercase()
+        } else {
+            character
+        });
+        at_start = character == '-';
+    }
+    cased
+}
+
+/// STATE the close on a connection this address has answered and then CONSUME what the viewer
+/// still writes on it, so the socket is finally closed with nothing unread in it.
+///
+/// Both halves matter: the write half is shut down, which is the end of stream the viewer reads
+/// behind its answer; and the bytes the viewer had already sent — the body behind a head that was
+/// no request, the next request it pipelined — are read and discarded until the viewer closes its
+/// own half, because closing a socket over unread bytes RESETS the connection and a reset
+/// discards the answer already written to the peer.
+///
+/// The wait is bounded by the longest the TRANSPORT keeps a connection at all, which is the bound
+/// this address is already held to rather than one chosen here.
+async fn stated_and_drained(conn: &mut ListenerConn) {
+    let _ = conn.flush().await;
+    let _ = conn.shutdown().await;
+    let mut discarded = [0u8; HEAD_READ_CHUNK];
+    let deadline = ::tokio::time::Instant::now()
+        + Duration::from_secs(listener_caps::IDLE_TIMEOUT_SECS);
+    loop {
+        match ::tokio::time::timeout_at(deadline, conn.read(&mut discarded)).await {
+            // The viewer closed its own half, the connection failed, or the transport's own
+            // bound passed: there is nothing more to read on it either way.
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(_)) => {}
+        }
     }
 }
 
@@ -1183,13 +1345,25 @@ const HOST_REQUIRED: &str = "This address requires the host it is addressed by.\
 /// The body of an answer for a WebSocket upgrade, which no distribution's edge serves.
 const NO_WEBSOCKETS: &str = "This address does not serve WebSocket connections.\n";
 
+/// The `Server` every answer this address generates NAMES the edge in: the value the data plane
+/// behind it states on every answer CloudFront produced itself
+/// ([`crate::service::edge::SERVER`]), stated once there so an answer made before the data plane
+/// saw the request and one made inside it name the same edge.
+const SERVER: &str = crate::service::edge::SERVER;
+
 /// One answer of this address's own, for a viewer request the data plane never saw. Plain
 /// text, as the edge's own generated answers are.
+///
+/// Every one of them NAMES the edge in its `Server` ([`SERVER`]): a refusal this address made —
+/// a host it does not serve, a viewer a browser sent from another site, a message it could not
+/// read as a request at all — is CloudFront's own answer and not an origin's, and the `Server`
+/// is what tells the client which of the two refused it.
 fn generated(status: u16, message: &str) -> ::http::Response<Full<Bytes>> {
     let body = Bytes::from(message.to_string());
     ::http::Response::builder()
         .status(status)
         .header("content-type", "text/plain; charset=utf-8")
+        .header("server", SERVER)
         .body(Full::new(body.clone()))
         // Every argument is this function's own, so the builder cannot fail; answer a bare
         // status rather than panicking if it ever does.

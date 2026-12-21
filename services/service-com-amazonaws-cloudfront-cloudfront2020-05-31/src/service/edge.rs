@@ -238,6 +238,9 @@ pub mod signed_access;
 pub mod standard_logs;
 /// WHICH viewers an address of this plane is served to — the one reading its addresses take.
 pub mod viewer_admission;
+/// WHETHER the bytes a viewer sent are an HTTP request message at all — the reading an address
+/// of this plane takes before there is a request to serve.
+pub mod viewer_framing;
 
 use aws_smithy_runtime_api::client::http::HttpConnector;
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
@@ -321,7 +324,11 @@ const AGE: &str = "age";
 /// The `Server` of a response CloudFront generated itself, and the name its `Via` carries
 /// on an origin request — which is also how a request that has already been through an
 /// edge is recognised ([`carries_cloudfront_via`]).
-const SERVER: &str = "CloudFront";
+///
+/// `pub(crate)` because the ADDRESS a distribution publishes names the edge in the same value on
+/// the answers it generates before this data plane sees the request
+/// ([`crate::state::edge_endpoint`]): one edge names itself once.
+pub(crate) const SERVER: &str = "CloudFront";
 
 /// The name CloudFront's own `Via` carries.
 const VIA_CLOUDFRONT: &str = SERVER;
@@ -2065,6 +2072,10 @@ fn refused_signed_access(refusal: signed_access::Refusal, cf_id: &str) -> RtResp
 /// The answer the edge serves for a viewer request the distribution's web ACL did not let
 /// through: the status, headers and body WAF decided, under the edge's own request id and
 /// reported as an answer CloudFront produced itself rather than one an origin did.
+///
+/// It NAMES the edge in its `Server` for that same reason ([`SERVER`]): no origin was asked, so
+/// the refusal is CloudFront's own answer and a client reads which layer refused it off that
+/// header — stated after the refusal's own headers, so one answer names one server.
 fn refused_by_web_acl(refusal: super::web_acl::Refusal, cf_id: &str) -> RtResponse {
     let mut response = served(
         refusal.status,
@@ -2080,6 +2091,9 @@ fn refused_by_web_acl(refusal: super::web_acl::Refusal, cf_id: &str) -> RtRespon
     for (name, value) in refusal.headers {
         let _ = response.headers_mut().try_append(name, value);
     }
+    let _ = response
+        .headers_mut()
+        .try_insert("server", SERVER.to_string());
     response
 }
 

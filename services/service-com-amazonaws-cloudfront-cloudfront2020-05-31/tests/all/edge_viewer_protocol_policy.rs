@@ -159,7 +159,11 @@ pub(crate) struct Answered {
 
 impl Answered {
     /// One answer as it came off the connection.
-    fn read(case: &str, raw: String) -> Self {
+    ///
+    /// `pub(crate)` so a suite whose viewer writes bytes no HTTP client would compose
+    /// ([`crate::edge_unreadable_viewer_message`]) reads the answer with this one reader rather
+    /// than parsing a second HTTP response of its own.
+    pub(crate) fn read(case: &str, raw: String) -> Self {
         let status = raw
             .split_whitespace()
             .nth(1)
@@ -190,6 +194,20 @@ impl Answered {
             .iter()
             .find(|(held, _)| held == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// The status the answer's own status line states.
+    ///
+    /// `pub(crate)` for the reason [`Answered::read`] is.
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// The answer as it came off the connection, for a case that reports what it read.
+    ///
+    /// `pub(crate)` for the reason [`Answered::read`] is.
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
     }
 }
 
