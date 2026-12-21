@@ -15,6 +15,8 @@
 //!   clock, so a job the caller stopped never reports the terminal status of a job that ran
 //!   to the end of its own work;
 //! * a stopped job reports WHY it ended: the error information of a user stop;
+//! * a stop acts on exactly the one job its ids name, so no other job of that threat model,
+//!   of that agent space, or of any other is moved off the outcome its own start owed it;
 //! * a stop a job's current status leaves nothing to do conflicts with that status, and a
 //!   stop that resolves no agent space or no job of it is refused as a missing resource —
 //!   either way the stored job is left exactly as it was.
@@ -234,6 +236,118 @@ async fn a_stopped_job_lands_in_stopped_and_says_why() {
             again, settled,
             "case {case:?}: expected a stopped job to read back unchanged, got {again}"
         );
+    }
+}
+
+/// RULE: a stop acts on exactly the ONE job its two ids name — every other job keeps the
+/// outcome its own start owed it, whether it runs the same threat model, another threat model
+/// of that agent space, or a threat model of another agent space.
+#[tokio::test]
+async fn a_stop_moves_only_the_job_it_names() {
+    let router = crate::support::emulator();
+    let here = create_agent_space(&router, "threat-model-job-stop-scope").await;
+    let elsewhere = create_agent_space(&router, "threat-model-job-stop-scope-elsewhere").await;
+    let one_model = create_threat_model(&router, &here, "scoped-stop").await;
+    let other_model = create_threat_model(&router, &here, "scoped-stop-sibling").await;
+    let far_model = create_threat_model(&router, &elsewhere, "scoped-stop-far").await;
+
+    // One row per job this case starts, and whether the stop names it. The rows differ along
+    // the threat model and the agent space the job belongs to, and along where in the set the
+    // stopped job sits — none of which is what a stop is scoped by.
+    let fleet: Vec<(&str, &String, &String, bool)> = vec![
+        (
+            "a job of the stopped job's threat model started before it",
+            &here,
+            &one_model,
+            false,
+        ),
+        ("the job the stop names", &here, &one_model, true),
+        (
+            "a job of the stopped job's threat model started after it",
+            &here,
+            &one_model,
+            false,
+        ),
+        (
+            "a job of another threat model of the same agent space",
+            &here,
+            &other_model,
+            false,
+        ),
+        (
+            "a job of a threat model of another agent space",
+            &elsewhere,
+            &far_model,
+            false,
+        ),
+    ];
+
+    // The stop is asked for straight after the start of the job it names, so the job is still
+    // running when it is asked for whatever else the set does around it.
+    let mut started: Vec<(&str, String, String, bool)> = Vec::new();
+    for (case, agent_space_id, threat_model_id, stop_it) in fleet {
+        let job_id = start_job(&router, agent_space_id, threat_model_id).await;
+        if stop_it {
+            let answer = call(
+                &router,
+                "StopThreatModelJob",
+                &json!({"agentSpaceId": agent_space_id, "threatModelJobId": job_id}),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected 200 from StopThreatModelJob, got {} ({}) with {}",
+                answer.status, answer.error_code, answer.body
+            );
+            // `StopThreatModelJobOutput` declares no members
+            // (`smithy_query(query="operation",operation="StopThreatModelJob")`), so the
+            // answer carries nothing beyond the success: what the stop did is read back off
+            // the stored job.
+            let empty = answer.body.is_null()
+                || answer
+                    .body
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty);
+            assert!(
+                empty,
+                "case {case:?}: expected a member-less body from StopThreatModelJob, got {}",
+                answer.body
+            );
+        }
+        started.push((case, agent_space_id.clone(), job_id, stop_it));
+    }
+
+    for (case, agent_space_id, job_id, stopped) in &started {
+        // The stop replaces the terminal status the start owed ONE job; every other job is
+        // still owed the status its own run ends in.
+        let expected_status = if *stopped {
+            JOB_STATUS_STOPPED
+        } else {
+            JOB_STATUS_COMPLETED
+        };
+        let settled = poll_until_status(&router, agent_space_id, job_id, expected_status, case)
+            .await;
+        // And only a job something ended for a reason reports one: a run that reached the end
+        // of its own work ended for no reason to report.
+        let reason = settled.get("errorInformation");
+        assert_eq!(
+            reason.is_some(),
+            *stopped,
+            "case {case:?}: expected errorInformation to be reported only on the stopped job, \
+             got {settled}"
+        );
+        if let Some(reason) = reason {
+            assert_eq!(
+                member(reason, "code").as_deref(),
+                Some(STOPPED_BY_USER),
+                "case {case:?}: expected the user-stop error code, got {settled}"
+            );
+            assert_eq!(
+                member(reason, "message").as_deref(),
+                Some(STOPPED_MESSAGE),
+                "case {case:?}: expected the user-stop message, got {settled}"
+            );
+        }
     }
 }
 
