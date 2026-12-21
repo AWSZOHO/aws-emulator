@@ -150,21 +150,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_due_transitions();
 
         // "Displays the specified connection or all connections in this Region."
-        let selected: Vec<&crate::state::Connection> = match &input.connection_id {
-            Some(connection_id) => match store.connections.get(connection_id) {
-                Some(connection) => vec![connection],
-                // An id that names nothing is a bad parameter, not an empty page.
-                None => {
-                    return Err(DescribeConnectionsErrorModeled::DirectConnectClientException(
-                        DirectConnectClientException {
-                            message: Some(format!("Connection ID {connection_id} does not exist")),
-                        },
-                    )
-                    .into())
-                }
-            },
-            None => store.connections.values().collect(),
-        };
+        //
+        // `connectionId` NARROWS that listing, so it SELECTS and is not a lookup
+        // that has to resolve: a listing states "nothing matched" the one way a
+        // listing can — an empty page. A well-formed id selecting no connection
+        // therefore falls through to the normal 200 path, exactly as the gateway,
+        // association, attachment and proposal listings of this service already do.
+        //
+        // That an id selecting nothing is SERVED rather than refused is RECORDED
+        // behaviour: in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `directconnect__iam.describe-connections-arn-scoped-grant-unscoped-call-\
+        // denied` calls this operation with a connection id the caller generates
+        // itself — the id is not taken from any listing or create, so it names no
+        // connection of the account — and the recorded answer is a 200, while the
+        // same check's ARN-scoped leg is what the authorization refusal belongs to.
+        let selected: Vec<&crate::state::Connection> = store
+            .connections
+            .values()
+            .filter(|connection| {
+                input
+                    .connection_id
+                    .as_deref()
+                    .is_none_or(|id| connection.connection_id == id)
+            })
+            .collect();
 
         let Some(page) = crate::state::paginate(
             selected,

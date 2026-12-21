@@ -168,24 +168,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Materialise only what the clock already made due.
         store.settle_due_transitions();
 
-        if let Some(virtual_interface_id) = &input.virtual_interface_id {
-            if !store.virtual_interfaces.contains_key(virtual_interface_id) {
-                return Err(client_error(format!(
-                    "Virtual interface ID {virtual_interface_id} does not exist"
-                )));
-            }
-        }
-        if let Some(connection_id) = &input.connection_id {
-            if !store.connections.contains_key(connection_id) {
-                return Err(client_error(format!(
-                    "Connection ID {connection_id} does not exist"
-                )));
-            }
-        }
-
-        // Both filters narrow the stored set, so naming a connection returns its
+        // Both filters NARROW the stored set, so naming a connection returns its
         // interfaces, naming an interface returns that one, and naming both
-        // returns it only when it is attached to that connection.
+        // returns it only when it is attached to that connection. Each id SELECTS
+        // and is not a lookup that has to resolve: a listing states "nothing
+        // matched" the one way a listing can — an empty page, as the connection,
+        // gateway, association, attachment and proposal listings of this service
+        // all do (see `describe_connections.rs` for the recorded behaviour the
+        // family's rule rests on).
         let selected: Vec<&crate::state::VirtualInterface> = store
             .virtual_interfaces
             .values()

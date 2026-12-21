@@ -1095,17 +1095,15 @@ async fn deleting_moves_the_resource_through_deleting_to_deleted() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_names_nothing_is_refused_not_answered_with_an_empty_page() {
+async fn an_identifier_an_operation_acts_on_is_refused_when_it_names_nothing() {
     let dx = Emulator::new();
     let live = connection(&dx, "a-real-connection", "EqDC2", "1Gbps").await;
 
+    // Every row names ONE resource the call acts on — it deletes it, provisions on
+    // it, or hangs a new resource off it — so an id that names nothing is a
+    // parameter the service cannot act on, not a selection that came up empty.
     // (case, target, body)
     let rows: Vec<(&str, &str, Value)> = vec![
-        (
-            "DescribeConnections with an unknown connection",
-            "DescribeConnections",
-            json!({"connectionId": "dxcon-ffffffff"}),
-        ),
         (
             "DeleteConnection with an unknown connection",
             "DeleteConnection",
@@ -1115,16 +1113,6 @@ async fn an_identifier_that_names_nothing_is_refused_not_answered_with_an_empty_
             "DeleteVirtualInterface with an unknown interface",
             "DeleteVirtualInterface",
             json!({"virtualInterfaceId": "dxvif-ffffffff"}),
-        ),
-        (
-            "DescribeVirtualInterfaces with an unknown interface",
-            "DescribeVirtualInterfaces",
-            json!({"virtualInterfaceId": "dxvif-ffffffff"}),
-        ),
-        (
-            "DescribeVirtualInterfaces with an unknown connection",
-            "DescribeVirtualInterfaces",
-            json!({"connectionId": "dxcon-ffffffff"}),
         ),
         (
             "CreatePrivateVirtualInterface on an unknown connection",
@@ -1142,6 +1130,9 @@ async fn an_identifier_that_names_nothing_is_refused_not_answered_with_an_empty_
             }),
         ),
         (
+            // A pagination token is not a selector either: it names the item the
+            // previous page ended on, so a token naming no item in this result set
+            // is a token the service cannot resume from.
             "DescribeConnections with a pagination token naming nothing",
             "DescribeConnections",
             json!({"nextToken": "dxcon-ffffffff"}),
@@ -1168,6 +1159,170 @@ async fn an_identifier_that_names_nothing_is_refused_not_answered_with_an_empty_
     assert_eq!(
         status, 200,
         "case the live connection still reads: expected 200, got {status} with {described}"
+    );
+}
+
+/// One row of the listing-selector table: case, target, request body, the output
+/// member the listing answers under, the member each element of that list is
+/// identified by, and the ids expected on the page.
+///
+/// The identifying member is carried per row rather than derived from the listing
+/// inside the loop: a virtual-interface element also carries the connection it is
+/// provisioned on, so a row that named the wrong member would otherwise compare a
+/// neighbouring id instead of failing.
+type SelectorRow<'a> = (&'a str, &'a str, Value, &'a str, &'a str, Vec<String>);
+
+#[tokio::test]
+async fn a_listing_selector_that_matches_nothing_answers_an_empty_page() {
+    let dx = Emulator::new();
+    let first = connection(&dx, "first-port", "EqDC2", "1Gbps").await;
+    let second = connection(&dx, "second-port", "CSOW", "10Gbps").await;
+    let (status, created) = dx
+        .call(
+            "CreatePrivateVirtualInterface",
+            create_vif_body(&first, "listed-vif", 601, &[("asn", json!(65_000))]),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected the virtual interface to be created, got {status} with {created}"
+    );
+    let interface = created["virtualInterfaceId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (status, gateway) = dx
+        .call(
+            "CreateDirectConnectGateway",
+            json!({"directConnectGatewayName": "listed-gateway"}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected the gateway to be created, got {status} with {gateway}"
+    );
+    let gateway_id = gateway["directConnectGateway"]["directConnectGatewayId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // The rows differ along what the rule generalises over: which listing carries
+    // the selector, which id member it is, whether the id is unminted, belongs to
+    // another resource family, or names a live resource that the OTHER selector
+    // excludes — and, as the positive control of each listing, a selector that
+    // does match.
+    let rows: Vec<SelectorRow<'_>> = vec![
+        (
+            "DescribeConnections: a connection id this account never minted",
+            "DescribeConnections",
+            json!({"connectionId": "dxcon-ffffffff"}),
+            "connections",
+            "connectionId",
+            vec![],
+        ),
+        (
+            "DescribeConnections: an id from another resource family",
+            "DescribeConnections",
+            json!({"connectionId": interface.clone()}),
+            "connections",
+            "connectionId",
+            vec![],
+        ),
+        (
+            "DescribeConnections: the selector that does match",
+            "DescribeConnections",
+            json!({"connectionId": second.clone()}),
+            "connections",
+            "connectionId",
+            vec![second.clone()],
+        ),
+        (
+            "DescribeVirtualInterfaces: an interface id this account never minted",
+            "DescribeVirtualInterfaces",
+            json!({"virtualInterfaceId": "dxvif-ffffffff"}),
+            "virtualInterfaces",
+            "virtualInterfaceId",
+            vec![],
+        ),
+        (
+            "DescribeVirtualInterfaces: a connection id this account never minted",
+            "DescribeVirtualInterfaces",
+            json!({"connectionId": "dxcon-ffffffff"}),
+            "virtualInterfaces",
+            "virtualInterfaceId",
+            vec![],
+        ),
+        (
+            "DescribeVirtualInterfaces: a live interface under the wrong connection",
+            "DescribeVirtualInterfaces",
+            json!({"connectionId": second.clone(), "virtualInterfaceId": interface.clone()}),
+            "virtualInterfaces",
+            "virtualInterfaceId",
+            vec![],
+        ),
+        (
+            "DescribeVirtualInterfaces: the selector that does match",
+            "DescribeVirtualInterfaces",
+            json!({"connectionId": first.clone(), "virtualInterfaceId": interface.clone()}),
+            "virtualInterfaces",
+            "virtualInterfaceId",
+            vec![interface.clone()],
+        ),
+        (
+            "DescribeDirectConnectGateways: a gateway id this account never minted",
+            "DescribeDirectConnectGateways",
+            json!({"directConnectGatewayId": "11111111-2222-4333-8444-555555555555"}),
+            "directConnectGateways",
+            "directConnectGatewayId",
+            vec![],
+        ),
+        (
+            "DescribeDirectConnectGateways: the selector that does match",
+            "DescribeDirectConnectGateways",
+            json!({"directConnectGatewayId": gateway_id.clone()}),
+            "directConnectGateways",
+            "directConnectGatewayId",
+            vec![gateway_id.clone()],
+        ),
+    ];
+
+    for (case, target, body, member, id_member, expected) in rows {
+        let (status, response) = dx.call(target, body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a selector is not a lookup, expected 200, got {status} with {response}"
+        );
+        let listed: Vec<String> = response[member]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item[id_member].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected {expected:?}, got {listed:?} in {response}"
+        );
+    }
+
+    // A selector that matched nothing changed nothing: both ports and the
+    // interface are still listed by the unselected call.
+    let (status, all) = dx.call("DescribeConnections", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case the whole listing still reads: expected 200, got {status} with {all}"
+    );
+    let listed: Vec<String> = all["connections"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["connectionId"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        listed,
+        vec![first.clone(), second.clone()],
+        "case the whole listing still reads: expected both ports, got {listed:?}"
     );
 }
 
