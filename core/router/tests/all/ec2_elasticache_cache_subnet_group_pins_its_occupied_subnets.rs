@@ -375,6 +375,9 @@ async fn a_subnet_a_cache_node_occupies_cannot_be_modified_out_of_its_group() {
                 ("ReplicationGroupId", replication_group.as_str()),
                 ("ReplicationGroupDescription", "a cache pinning its subnets"),
                 ("Engine", "valkey"),
+                // The Valkey engine line publishes no default for in-transit encryption, so
+                // every create that names that line states the choice.
+                ("TransitEncryptionEnabled", "false"),
                 ("CacheNodeType", NODE_TYPE),
                 ("NumCacheClusters", members.as_str()),
                 ("CacheSubnetGroupName", group.as_str()),

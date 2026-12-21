@@ -28,6 +28,24 @@ pub const NETWORK_TYPE_IPV6: &str = "ipv6";
 /// [`NETWORK_TYPE_IPV4`].
 pub const NETWORK_TYPE_DUAL_STACK: &str = "dual_stack";
 
+/// How ElastiCache NAMES a `NetworkType` in a sentence, rather than on the wire.
+///
+/// The wire values are the modelled enum's tokens (`ipv4 | ipv6 | dual_stack`),
+/// but a refusal that mentions the network type a cache runs on names the
+/// address family the way the API's own prose writes it — "IPv6 is supported for
+/// workloads using Valkey 7.2 and above" (`CacheCluster$NetworkType`) — so a
+/// client reading the sentence is handed the family's name rather than an enum
+/// token. A value that is none of the three is named as it stands, there being
+/// no prose spelling for it.
+pub fn network_type_prose(network_type: &str) -> &str {
+    match network_type {
+        NETWORK_TYPE_IPV4 => "IPv4",
+        NETWORK_TYPE_IPV6 => "IPv6",
+        NETWORK_TYPE_DUAL_STACK => "Dual Stack",
+        other => other,
+    }
+}
+
 /// The network types a subnet addressed in these families supports, in the order the
 /// modelled `NetworkType` enum declares them.
 ///

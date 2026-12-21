@@ -645,6 +645,7 @@ async fn a_replication_group_is_scaled_from_its_own_stored_node_type() {
             "group-at-the-ceiling",
             &[
                 ("Engine", "valkey"),
+                ("TransitEncryptionEnabled", "false"),
                 ("CacheNodeType", "cache.r5.24xlarge"),
             ],
             &[],

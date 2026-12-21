@@ -2053,9 +2053,12 @@ fn page_size_bounded(
     if !(min..=max).contains(&requested) {
         // The wording ElastiCache itself answers a page size outside the bounds
         // its member documents with: the member's own constraint, stated in the
-        // service's words, with the operation's own maximum. `MaxRecords` keeps
-        // the recorded wording exactly; another member names itself.
-        return Err(if member == "MaxRecords" {
+        // service's words, with the operation's own maximum. The `MaxRecords`
+        // members carry that sentence, and so does a member bounded below by the
+        // window this service publishes ([`MAX_RECORDS_MIN`]) whatever it is
+        // called — it is the page-size window speaking, not the member; a member
+        // whose own documentation states a smaller floor of its own names itself.
+        return Err(if member == "MaxRecords" || min == MAX_RECORDS_MIN {
             format!("Invalid value for max records. Must be between {min} and {max}")
         } else {
             format!(
@@ -2135,26 +2138,6 @@ pub fn capped_page_size(max_records: Option<i32>) -> Result<usize, String> {
         MAX_RECORDS_FLOOR,
         MAX_RECORDS_MAX,
     )
-}
-
-/// The page size a describe whose `MaxResults` documents its own default page
-/// and no window at all serves (`DescribeServerlessCaches`: "The default is
-/// 50."), or the reason the requested one is refused.
-///
-/// A different member from the `MaxRecords` the describes above page with, and
-/// one whose documentation publishes neither a minimum nor a maximum, so the
-/// only count refused here is one that could be no page at all.
-pub fn unbounded_page_size_with_default(
-    max_records: Option<i32>,
-    default: i32,
-) -> Result<usize, String> {
-    let requested = max_records.unwrap_or(default);
-    match usize::try_from(requested) {
-        Ok(size) if size > 0 => Ok(size),
-        _ => Err(format!(
-            "Invalid value {requested} for MaxRecords: must be at least 1."
-        )),
-    }
 }
 
 /// `engine` lowercased, or the reason it names no cache engine.

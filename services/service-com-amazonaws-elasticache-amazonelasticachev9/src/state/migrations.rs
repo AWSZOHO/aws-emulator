@@ -62,14 +62,19 @@ pub const MIGRATION_TARGET_NETWORK_TYPE: &str = NETWORK_TYPE_IPV4;
 /// `NetworkType` is not [`MIGRATION_TARGET_NETWORK_TYPE`], or `None` when the
 /// cache is one a migration can read into.
 ///
-/// Worded the way this service words the other precondition a migration target
-/// either meets or does not ([`MIGRATION_NEEDS_AUTO_FAILOVER_MESSAGE`]): the
-/// unsupported-for sentence, with the network type the target is on as its one
-/// variable part — the value as `NetworkType` spells it, read off the stored
-/// cache, because that is the value the request chose the cache's network with.
+/// Worded the way ElastiCache words this precondition: the unsupported-for
+/// sentence over the CLASS of cache a migration cannot read into — a serverless
+/// cache on that network type — with the network type as its one variable part,
+/// named the way the API's own prose names an address family
+/// ([`network_type_prose`]) and read off the stored cache, because that is the
+/// value the request chose the cache's network with.
 pub fn migration_target_network_refusal(network_type: &str) -> Option<String> {
-    (network_type != MIGRATION_TARGET_NETWORK_TYPE)
-        .then(|| format!("Migration is not supported for {network_type} serverless cache."))
+    (network_type != MIGRATION_TARGET_NETWORK_TYPE).then(|| {
+        format!(
+            "Migration is not supported for serverless caches with {} network type.",
+            network_type_prose(network_type)
+        )
+    })
 }
 
 /// How ElastiCache refuses a `CompleteMigration` on a target whose data

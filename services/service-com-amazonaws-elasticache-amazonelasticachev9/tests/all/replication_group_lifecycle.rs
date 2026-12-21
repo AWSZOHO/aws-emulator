@@ -145,7 +145,11 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
             id: "Mixed-Case-RG",
             // `ReplicationGroupId` "is stored as a lowercase string", and so is
             // the engine name.
-            extra: &[("Engine", "VALKEY"), ("ReplicasPerNodeGroup", "0")],
+            extra: &[
+                ("Engine", "VALKEY"),
+                ("TransitEncryptionEnabled", "false"),
+                ("ReplicasPerNodeGroup", "0"),
+            ],
             stored_id: "mixed-case-rg",
             engine: "valkey",
             cluster_enabled: false,
@@ -655,7 +659,12 @@ async fn a_group_built_on_an_existing_primary_cluster_adopts_it() {
     let created = create_group(
         &emulator,
         "adopting-rg",
-        &[("PrimaryClusterId", "legacy-primary")],
+        &[
+            ("PrimaryClusterId", "legacy-primary"),
+            // The group would run the primary's engine, the Valkey line, which makes no
+            // in-transit encryption choice for the caller; this case is about the adoption.
+            ("TransitEncryptionEnabled", "false"),
+        ],
     )
     .await;
     assert_eq!(
@@ -877,7 +886,7 @@ async fn a_create_this_service_cannot_satisfy_is_refused_with_its_modelled_error
             "an engine a replication group cannot run",
             &[("Engine", "memcached")],
             400,
-            "InvalidParameterValue",
+            "InvalidParameterCombination",
         ),
         (
             "a Global datastore that does not exist",
@@ -1155,7 +1164,13 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
     // the mode the request named, or the one the service resolves for it.
     let cases: [EncryptionCase; 5] = [
         ("enc-default-rg", &[], "false", "false", None),
-        ("enc-valkey-rg", &[("Engine", "valkey")], "true", "false", None),
+        (
+            "enc-valkey-rg",
+            &[("Engine", "valkey"), ("TransitEncryptionEnabled", "false")],
+            "true",
+            "false",
+            None,
+        ),
         (
             "enc-transit-default-rg",
             &[("TransitEncryptionEnabled", "true")],

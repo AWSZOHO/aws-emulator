@@ -160,12 +160,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // This operation's `MaxRecords` documents no minimum — only "the maximum
-        // number of records to include in the response", unlike the cluster and
-        // parameter-group describes, which publish "minimum 20; maximum 100" —
-        // so the smallest page it serves is ONE record
-        // (`crate::state::capped_page_size`).
-        let page_size = match crate::state::capped_page_size(input.max_records) {
+        // This operation's `MaxRecords` restates no window of its own — only
+        // "the maximum number of records to include in the response", unlike the
+        // cluster and parameter-group describes, which publish "minimum 20;
+        // maximum 100" — but the window a page of this service is served within
+        // is the service's rather than the member's, so this listing is bounded
+        // to the same records the describes that DO publish it serve
+        // (`crate::state::page_size`), and a count outside it is refused before
+        // anything is listed.
+        let page_size = match crate::state::page_size(input.max_records) {
             Ok(size) => size,
             Err(message) => {
                 return Err(

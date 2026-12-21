@@ -6,9 +6,8 @@
 //! as the bad parameter value it is — HTTP 400, `InvalidParameterValue` — with the sentence
 //! ElastiCache words for a page size, naming THAT operation's two bounds; a count inside the
 //! window is served, and the page it answers with holds at most that many records. The window
-//! is per operation: its minimum is the one the member documents, twenty where it documents
-//! one and a single record where it documents none, and its maximum is the hundred records a
-//! page of this service carries, which no member widens.
+//! is per operation: its minimum is twenty where the member documents one, and its maximum is
+//! the hundred records a page of this service carries, which no member widens.
 //!
 //! The bounds below are written out rather than read from the service's own constants — a test
 //! that built them from the constant the handler reads would pass whatever that constant said —
@@ -16,9 +15,12 @@
 //! maximum 100." for the cluster, engine-version and subnet-group describes
 //! (`smithy_query(query="doc", shape="DescribeCacheClustersMessage", member="MaxRecords")`),
 //! and "The maximum number of records to include in the response" alone for the service-update,
-//! update-action, user, user-group and Global-datastore describes (`smithy_query(query="doc",
+//! update-action, user and user-group describes (`smithy_query(query="doc",
 //! shape="DescribeServiceUpdatesMessage", member="MaxRecords")`, `smithy_query(query="doc",
-//! shape="DescribeUserGroupsMessage", member="MaxRecords")`).
+//! shape="DescribeUserGroupsMessage", member="MaxRecords")`). The Global-datastore listing's
+//! member restates no window either, and the window it is served in is the service's own
+//! twenty-to-a-hundred — see `crate::published_page_size_window`, which judges that listing
+//! beside the serverless one.
 //!
 //! The table is two-dimensional: one axis is the describe asked, the other is where the count
 //! falls relative to that describe's bounds — each bound, one past each bound, no records at
@@ -76,7 +78,7 @@ const WINDOWS: &[Window] = &[
     Window {
         action: "DescribeGlobalReplicationGroups",
         record: "GlobalReplicationGroupId",
-        min: 1,
+        min: 20,
         max: 100,
     },
     Window {

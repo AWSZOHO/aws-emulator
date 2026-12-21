@@ -231,16 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A cache is deletable only from its settled, usable status: one still
         // `CREATING`, or already `DELETING` from an earlier call, is refused with
-        // the modelled state fault rather than deleted twice.
+        // the modelled state fault rather than deleted twice — in the words that
+        // fault carries wherever this service states it
+        // (`crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE`).
         if cache.status != crate::state::SERVERLESS_STATUS_AVAILABLE {
             return Err(
                 DeleteServerlessCacheErrorModeled::InvalidServerlessCacheStateFault(
                     InvalidServerlessCacheStateFault {
-                        message: Some(format!(
-                            "Serverless cache {name} is in {} state, not {}.",
-                            cache.status,
-                            crate::state::SERVERLESS_STATUS_AVAILABLE
-                        )),
+                        message: Some(
+                            crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

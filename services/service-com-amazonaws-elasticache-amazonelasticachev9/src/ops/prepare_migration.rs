@@ -239,17 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Setting the migration resources up is a change to the cache, so the cache has
         // to be provisioned and idle: one still being created, busy with a change of
-        // its own or on its way out is refused with the modelled state fault, reporting
-        // the status it IS in.
+        // its own or on its way out is refused with the modelled state fault, in the
+        // words that fault carries wherever this service states it
+        // (`crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE`).
         let status = cache.status.clone();
         if status != crate::state::SERVERLESS_STATUS_AVAILABLE {
             return Err(
                 PrepareMigrationErrorModeled::InvalidServerlessCacheStateFault(
                     InvalidServerlessCacheStateFault {
-                        message: Some(format!(
-                            "Serverless cache {name} is in {status} state, not {}.",
-                            crate::state::SERVERLESS_STATUS_AVAILABLE
-                        )),
+                        message: Some(
+                            crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

@@ -377,10 +377,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         StartMigrationErrorModeled::InvalidServerlessCacheStateFault(
                             InvalidServerlessCacheStateFault {
-                                message: Some(format!(
-                                    "Serverless cache {name} is in {status} state, not {}.",
-                                    crate::state::SERVERLESS_STATUS_AVAILABLE
-                                )),
+                                message: Some(
+                                    crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE
+                                        .to_string(),
+                                ),
                             },
                         )
                         .into(),

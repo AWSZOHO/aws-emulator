@@ -414,7 +414,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A cache has to be provisioned before it can be reconfigured: one still
-        // `CREATING` or on its way out is refused with the modelled state fault.
+        // `CREATING` or on its way out is refused with the modelled state fault,
+        // in the words that fault carries wherever this service states it
+        // (`crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE`).
         // One already `MODIFYING` is not — a change arriving while the previous
         // one is still being worked through supersedes it, which is the shape of
         // every converge loop that reapplies its desired configuration.
@@ -424,10 +426,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ModifyServerlessCacheErrorModeled::InvalidServerlessCacheStateFault(
                     InvalidServerlessCacheStateFault {
-                        message: Some(format!(
-                            "Serverless cache {name} is in {status} state, not {}.",
-                            crate::state::SERVERLESS_STATUS_AVAILABLE
-                        )),
+                        message: Some(
+                            crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

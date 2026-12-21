@@ -67,6 +67,15 @@ async fn create_group(
         ("Engine", engine),
         ("CacheNodeType", NODE_TYPE),
     ]);
+    // The Valkey engine line makes no in-transit encryption choice for the caller, and
+    // these rows are about the cluster mode a parameter group carries, so every row states
+    // the choice unless it names one of its own.
+    if !extra
+        .iter()
+        .any(|(member, _)| *member == "TransitEncryptionEnabled")
+    {
+        pairs.extend(params(&[("TransitEncryptionEnabled", "false")]));
+    }
     pairs.extend(params(extra));
     emulator.call("CreateReplicationGroup", &pairs).await
 }

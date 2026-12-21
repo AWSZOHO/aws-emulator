@@ -144,6 +144,9 @@ async fn a_create_naming_a_parameter_group_of_another_engine_is_refused() {
                         ("ReplicationGroupId", &replication_group),
                         ("ReplicationGroupDescription", "the parameter-group engine"),
                         ("Engine", engine),
+                        // The Valkey line makes no in-transit encryption choice for the
+                        // caller; this table is about the parameter group's engine.
+                        ("TransitEncryptionEnabled", "false"),
                         ("CacheParameterGroupName", group),
                     ]),
                 )

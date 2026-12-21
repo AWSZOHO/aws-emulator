@@ -965,8 +965,11 @@ async fn a_conflicting_name_is_refused_and_leaves_the_stored_cache_alone() {
 #[tokio::test]
 async fn describe_pages_are_bounded_resumable_and_complete() {
     let emulator = Emulator::new();
-    let names = ["cache-a", "cache-b", "cache-c", "cache-d", "cache-e"];
-    for name in names {
+    // More caches than the smallest page the listing serves, so a walk at that page size
+    // really resumes: `MaxResults` is served within the window this service pages in
+    // (twenty to a hundred records), so a page below twenty is refused rather than served.
+    let names: Vec<String> = (1..=25).map(|index| format!("cache-{index:02}")).collect();
+    for name in &names {
         let created = create_cache(&emulator, name, &[("Engine", "redis")]).await;
         assert_eq!(
             created.status, 200,
@@ -975,10 +978,10 @@ async fn describe_pages_are_bounded_resumable_and_complete() {
         );
     }
 
-    // The axis: the page size, from one record per page to more than the store
-    // holds, plus the request that names no `MaxResults` at all (the documented
-    // default of 50).
-    for page_size in [Some(1usize), Some(2), Some(5), Some(9), None] {
+    // The axis: the page size, from the smallest the window serves to more than the store
+    // holds, plus the request that names no `MaxResults` at all (the documented default of
+    // 50).
+    for page_size in [Some(20usize), Some(21), Some(24), Some(100), None] {
         let mut seen: Vec<String> = Vec::new();
         let mut next_token: Option<String> = None;
         let mut pages = 0;
@@ -1013,8 +1016,7 @@ async fn describe_pages_are_bounded_resumable_and_complete() {
             );
         }
         assert_eq!(
-            seen,
-            names.to_vec(),
+            seen, names,
             "case {page_size:?}: every cache must be reported exactly once, in order, got {seen:?}"
         );
     }

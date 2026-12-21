@@ -283,6 +283,7 @@ async fn a_snapshot_records_the_source_it_was_taken_of_and_one_node_snapshot_per
             source_id: "projected-shards",
             source: Source::ReplicationGroup(&[
                 ("Engine", "valkey"),
+                ("TransitEncryptionEnabled", "false"),
                 ("CacheNodeType", "cache.m7g.large"),
                 ("NumNodeGroups", "3"),
                 ("ReplicasPerNodeGroup", "1"),

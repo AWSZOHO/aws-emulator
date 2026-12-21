@@ -398,6 +398,10 @@ async fn a_cluster_mode_on_default_group_can_be_named_when_creating_a_replicatio
                     ("ReplicationGroupId", &id),
                     ("ReplicationGroupDescription", "cluster mode enabled"),
                     ("Engine", &engine),
+                    // The Valkey line makes no in-transit encryption choice for the
+                    // caller, so every row states one; the rule under test is the
+                    // parameter group's.
+                    ("TransitEncryptionEnabled", "false"),
                     ("CacheParameterGroupName", &group),
                     ("CacheNodeType", "cache.m5.large"),
                     ("NumNodeGroups", "2"),

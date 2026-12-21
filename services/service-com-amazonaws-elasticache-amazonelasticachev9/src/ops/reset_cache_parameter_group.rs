@@ -199,12 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ResetAllParameters` is false, you must specify the name of at least
         // one parameter to reset": exactly one of the two members says what is
         // reset, so a request where both do, or neither does, is the
-        // combination `InvalidParameterCombinationException` refuses.
+        // combination `InvalidParameterCombinationException` refuses. The
+        // sentence for a request where BOTH do is wholly fixed text, naming the
+        // two members that cannot be sent together and nothing of the list that
+        // came with the flag.
         let requested = input.parameter_name_values.unwrap_or_default();
         let reset_all = input.reset_all_parameters.unwrap_or(false);
         if reset_all && !requested.is_empty() {
             return Err(invalid_parameter_combination(
-                "ParameterNameValues must not be supplied when ResetAllParameters is true."
+                "May not specify both ResetAllParameters and a list of parameters to reset."
                     .to_string(),
             ));
         }

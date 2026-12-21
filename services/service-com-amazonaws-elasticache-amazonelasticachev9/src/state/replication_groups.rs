@@ -284,19 +284,80 @@ pub fn replication_group_arn(region: &str, replication_group_id: &str) -> String
     )
 }
 
+/// Why a value `Engine` carried names no engine a replication group may run; see
+/// [`normalize_replication_group_engine`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplicationGroupEngineRefusal {
+    /// The value names a cache engine this service DOES run ([`ENGINES`]) which
+    /// has no replication: the engine and the operation are each valid, and it
+    /// is the pair of them that cannot hold, so it is refused as the parameter
+    /// COMBINATION it is, with [`ENGINE_WITHOUT_REPLICATION_MESSAGE`].
+    WithoutReplication,
+    /// The value names no cache engine at all: a bad parameter VALUE, carrying
+    /// the sentence.
+    NotAnEngine(String),
+}
+
+/// How ElastiCache refuses a replication group asked to run an engine that has
+/// no replication.
+///
+/// A replication group is "a collection of nodes, where one of the nodes is a
+/// read/write primary and the others are read-only replicas", and
+/// `CreateReplicationGroup` "is valid for Valkey and Redis OSS only": an engine
+/// outside [`REPLICATION_GROUP_ENGINES`] does not replicate, which is what the
+/// sentence states — wholly fixed text, with nothing of the engine the request
+/// named in it.
+pub const ENGINE_WITHOUT_REPLICATION_MESSAGE: &str =
+    "Specified engine does not support replication.";
+
 /// `engine` lowercased when it names an engine a replication group may run,
-/// else the reason it is refused. See [`REPLICATION_GROUP_ENGINES`].
-pub fn normalize_replication_group_engine(engine: &str) -> Result<String, String> {
+/// else the reason it is refused. See [`REPLICATION_GROUP_ENGINES`] and
+/// [`ReplicationGroupEngineRefusal`].
+pub fn normalize_replication_group_engine(
+    engine: &str,
+) -> Result<String, ReplicationGroupEngineRefusal> {
     let lowered = engine.to_ascii_lowercase();
     if REPLICATION_GROUP_ENGINES.contains(&lowered.as_str()) {
         Ok(lowered)
+    } else if ENGINES.contains(&lowered.as_str()) {
+        Err(ReplicationGroupEngineRefusal::WithoutReplication)
     } else {
-        Err(format!(
+        Err(ReplicationGroupEngineRefusal::NotAnEngine(format!(
             "Invalid value {engine} for Engine: a replication group must run one of {}.",
             REPLICATION_GROUP_ENGINES.join(" | ")
-        ))
+        )))
     }
 }
+
+/// Whether a replication group running `engine` has to be told, explicitly,
+/// whether its connections are encrypted in transit.
+///
+/// `TransitEncryptionEnabled` is a `BooleanOptional` with no modelled `@default`,
+/// and the default its documentation publishes is scoped to ONE engine line:
+/// "This parameter is valid only if the Engine parameter is redis, the
+/// EngineVersion parameter is 3.2.6, 4.x or later … Default: false". Valkey is
+/// not that line — the member publishes no default for it, the way
+/// `AtRestEncryptionEnabled` publishes a different one for it ("Default: true
+/// when using Valkey, false when using Redis OSS") — so a create that names
+/// that engine without stating the choice is refused rather than served with a
+/// choice the service made for it, which is what
+/// [`must_specify_value_message`] states over
+/// [`TRANSIT_ENCRYPTION_ENABLED_MEMBER`].
+pub fn engine_requires_transit_encryption_choice(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(ENGINE_VALKEY)
+}
+
+/// How ElastiCache refuses a create that leaves a choice it will not make for
+/// the caller unmade: fixed text whose one variable part is the MEMBER the
+/// request left out.
+pub fn must_specify_value_message(member: &str) -> String {
+    format!("You must specify a value (true or false) for the parameter {member}.")
+}
+
+/// The member [`must_specify_value_message`] names on a create whose engine
+/// line requires the in-transit encryption choice; see
+/// [`engine_requires_transit_encryption_choice`].
+pub const TRANSIT_ENCRYPTION_ENABLED_MEMBER: &str = "TransitEncryptionEnabled";
 
 /// `None` when `token` satisfies every documented `AuthToken` constraint, else
 /// the sentence the request is refused with: a password is "only printable ASCII

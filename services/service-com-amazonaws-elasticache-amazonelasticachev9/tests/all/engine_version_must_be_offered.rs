@@ -96,10 +96,14 @@ async fn create_cluster(emulator: &Emulator, id: &str, pairs: &[(&str, &str)]) -
 }
 
 /// Create one replication group.
+///
+/// The Valkey engine line makes no in-transit encryption choice for the caller, and these
+/// rows are about the engine-version catalogue, so every create states the choice.
 async fn create_group(emulator: &Emulator, id: &str, pairs: &[(&str, &str)]) -> Reply {
     let mut request = params(&[
         ("ReplicationGroupId", id),
         ("ReplicationGroupDescription", "the engine-version catalogue"),
+        ("TransitEncryptionEnabled", "false"),
     ]);
     request.extend(params(pairs));
     emulator.call("CreateReplicationGroup", &request).await

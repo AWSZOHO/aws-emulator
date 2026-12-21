@@ -162,12 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `MaxResults` is "the maximum number of records in the response … The
-        // default is 50", with no documented bounds, so any page it can serve is
-        // served and only a count that cannot be one is refused.
-        let page_size = match crate::state::unbounded_page_size_with_default(
-            input.max_results,
-            crate::state::SERVERLESS_MAX_RESULTS_DEFAULT,
-        ) {
+        // default is 50", and the page it is served within is the window this
+        // service publishes for a page-size member
+        // (`crate::state::serverless_cache_page_size`): a count outside that
+        // window is refused before anything is listed.
+        let page_size = match crate::state::serverless_cache_page_size(input.max_results) {
             Ok(size) => size,
             Err(message) => {
                 return Err(

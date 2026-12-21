@@ -133,6 +133,7 @@ const GROUP_ROWS: &[GroupRow] = &[
         id: "protection-group-sharded",
         extra: &[
             ("Engine", "valkey"),
+            ("TransitEncryptionEnabled", "false"),
             ("ClusterMode", "enabled"),
             ("NumNodeGroups", "2"),
             ("ReplicasPerNodeGroup", "0"),

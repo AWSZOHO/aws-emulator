@@ -377,12 +377,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The engine the request named, refused here when it is not one a
-        // replication group can run. Omitted, it is resolved below from the
-        // primary cluster, or from the service default.
+        // replication group can run: an engine this service runs that has no
+        // replication is the parameter COMBINATION it is, and a value naming no
+        // engine at all is a bad parameter value. Omitted, the engine is
+        // resolved below from the primary cluster, or from the service default.
         let requested_engine = match input.engine.as_deref() {
             Some(engine) => match crate::state::normalize_replication_group_engine(engine) {
                 Ok(engine) => Some(engine),
-                Err(message) => return Err(invalid_value(message)),
+                Err(crate::state::ReplicationGroupEngineRefusal::WithoutReplication) => {
+                    return Err(invalid_combination(
+                        crate::state::ENGINE_WITHOUT_REPLICATION_MESSAGE.to_string(),
+                    ))
+                }
+                Err(crate::state::ReplicationGroupEngineRefusal::NotAnEngine(message)) => {
+                    return Err(invalid_value(message))
+                }
             },
             None => None,
         };
@@ -1083,10 +1092,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_else(|| crate::state::DEFAULT_ENGINE.to_string());
                 match crate::state::normalize_replication_group_engine(&inherited) {
                     Ok(engine) => engine,
-                    Err(message) => return Err(invalid_value(message)),
+                    Err(crate::state::ReplicationGroupEngineRefusal::WithoutReplication) => {
+                        return Err(invalid_combination(
+                            crate::state::ENGINE_WITHOUT_REPLICATION_MESSAGE.to_string(),
+                        ))
+                    }
+                    Err(crate::state::ReplicationGroupEngineRefusal::NotAnEngine(message)) => {
+                        return Err(invalid_value(message))
+                    }
                 }
             }
         };
+        // The in-transit encryption choice is the caller's to make on the engine
+        // lines ElastiCache publishes no default for
+        // (`crate::state::engine_requires_transit_encryption_choice`): a create
+        // that leaves `TransitEncryptionEnabled` out on one of them is refused
+        // with the member it left out, BEFORE anything of the group is stored,
+        // so no group exists under the identifier a refused create named.
+        if input.transit_encryption_enabled.is_none()
+            && crate::state::engine_requires_transit_encryption_choice(&engine)
+        {
+            return Err(invalid_value(crate::state::must_specify_value_message(
+                crate::state::TRANSIT_ENCRYPTION_ENABLED_MEMBER,
+            )));
+        }
         let requested_engine_version = input.engine_version.clone();
         let engine_version = input
             .engine_version

@@ -368,11 +368,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The engine the group would end up running: a replication group runs
         // Valkey or Redis OSS ("This operation is valid for Valkey or Redis OSS
-        // only"), which is what the one helper enforces.
+        // only"), which is what the one helper enforces — an engine this service
+        // runs that has no replication being the parameter combination it is.
         let requested_engine = match input.engine.as_deref() {
             Some(engine) => match crate::state::normalize_replication_group_engine(engine) {
                 Ok(engine) => Some(engine),
-                Err(message) => return Err(invalid_value(message)),
+                Err(crate::state::ReplicationGroupEngineRefusal::WithoutReplication) => {
+                    return Err(invalid_combination(
+                        crate::state::ENGINE_WITHOUT_REPLICATION_MESSAGE.to_string(),
+                    ))
+                }
+                Err(crate::state::ReplicationGroupEngineRefusal::NotAnEngine(message)) => {
+                    return Err(invalid_value(message))
+                }
             },
             None => None,
         };

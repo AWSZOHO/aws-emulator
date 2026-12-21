@@ -97,7 +97,11 @@ const ROWS: &[Row] = &[
     Row {
         case: "one unpartitioned group outside any VPC",
         id: "teardown-unpartitioned",
-        extra: &[("Engine", "valkey"), ("NumCacheClusters", "2")],
+        extra: &[
+            ("Engine", "valkey"),
+            ("TransitEncryptionEnabled", "false"),
+            ("NumCacheClusters", "2"),
+        ],
         placed: false,
         members: 2,
         delete_extra: &[],

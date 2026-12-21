@@ -429,12 +429,16 @@ const ROWS: &[Row] = &[
         group_id: "",
         group_properties: concat!(
             r#","Engine":"valkey","CacheNodeType":"cache.t4g.small","NumCacheClusters":2"#,
+            // The Valkey engine line publishes no default for in-transit encryption, so a
+            // template that declares that line states the choice.
+            r#","TransitEncryptionEnabled":false"#,
             r#","AutomaticFailoverEnabled":true"#,
             r#","PreferredMaintenanceWindow":"sun:23:00-mon:01:30""#
         ),
         reported: &[
             ("Engine", "valkey"),
             ("CacheNodeType", "cache.t4g.small"),
+            ("TransitEncryptionEnabled", "false"),
             ("AutomaticFailover", "enabled"),
             ("ClusterEnabled", "false"),
         ],

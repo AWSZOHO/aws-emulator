@@ -407,9 +407,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         name: &str,
     ) -> Option<ServerlessSnapshotRefusal> {
         if self.serverless_cache_snapshots.contains_key(name) {
-            return Some(ServerlessSnapshotRefusal::AlreadyExists(format!(
-                "Serverless cache snapshot {name} already exists."
-            )));
+            return Some(ServerlessSnapshotRefusal::AlreadyExists(
+                SERVERLESS_CACHE_SNAPSHOT_ALREADY_EXISTS_MESSAGE.to_string(),
+            ));
         }
         if self.serverless_cache_snapshots.len() >= SERVERLESS_CACHE_SNAPSHOT_QUOTA {
             return Some(ServerlessSnapshotRefusal::QuotaExceeded(format!(

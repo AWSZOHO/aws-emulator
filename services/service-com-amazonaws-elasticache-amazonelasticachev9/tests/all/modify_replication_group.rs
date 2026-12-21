@@ -978,7 +978,7 @@ async fn a_request_this_service_cannot_satisfy_is_refused_with_its_modelled_erro
             "plain-rg",
             &[("Engine", "memcached")],
             400,
-            "InvalidParameterValue",
+            "InvalidParameterCombination",
         ),
         (
             "an engine version downgrade",

@@ -129,6 +129,9 @@ async fn available_group(emulator: &Emulator, row: &Row, security_group: &str) -
         ("ReplicationGroupDescription", "a cache of this suite"),
         ("CacheNodeType", TEST_NODE_TYPE),
         ("Engine", row.engine),
+        // The Valkey line makes no in-transit encryption choice for the caller, and this
+        // suite is about the port a published endpoint carries.
+        ("TransitEncryptionEnabled", "false"),
     ]);
     if let Some(port) = row.port {
         pairs.extend(params(&[("Port", &port.to_string())]));

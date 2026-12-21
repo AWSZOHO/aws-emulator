@@ -283,16 +283,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A cache can only be copied from its settled, usable status: one still
         // `CREATING`, one `MODIFYING` or one already on its way out has no
         // settled data set to copy, which is what the modelled state fault
-        // refuses.
+        // refuses, in the words that fault carries wherever this service states
+        // it (`crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE`).
         if cache.status != crate::state::SERVERLESS_STATUS_AVAILABLE {
             return Err(
                 CreateServerlessCacheSnapshotErrorModeled::InvalidServerlessCacheStateFault(
                     InvalidServerlessCacheStateFault {
-                        message: Some(format!(
-                            "Serverless cache {cache_name} is in {} state, not {}.",
-                            cache.status,
-                            crate::state::SERVERLESS_STATUS_AVAILABLE
-                        )),
+                        message: Some(
+                            crate::state::SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

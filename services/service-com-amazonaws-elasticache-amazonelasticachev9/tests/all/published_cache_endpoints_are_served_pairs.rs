@@ -106,7 +106,13 @@ const ROWS: &[Row] = &[
         kind: Kind::Group,
         engine: "valkey",
         port: None,
-        extra: &[("NumCacheClusters", "2"), ("AutomaticFailoverEnabled", "true")],
+        extra: &[
+            ("NumCacheClusters", "2"),
+            ("AutomaticFailoverEnabled", "true"),
+            // The Valkey line makes no in-transit encryption choice for the caller, and
+            // this suite is about the endpoints a cache publishes.
+            ("TransitEncryptionEnabled", "false"),
+        ],
         placed: false,
         clusters: &["served-pair-vpc-less-001", "served-pair-vpc-less-002"],
     },

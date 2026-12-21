@@ -369,6 +369,50 @@ pub const DEFAULT_SUBNETS: usize = 3;
 /// member="MaxResults")`).
 pub const SERVERLESS_MAX_RESULTS_DEFAULT: i32 = 50;
 
+/// The page size a `DescribeServerlessCaches` serves, or the reason the
+/// requested one is refused.
+///
+/// The member's own documentation states a default and no window, but the
+/// window a page of this service is served within is the service's, not the
+/// member's: ElastiCache bounds this listing to the same
+/// [`MAX_RECORDS_MIN`]..=[`MAX_RECORDS_MAX`] records every page-size member of
+/// this service that publishes a window states, and answers a count outside it
+/// with that window's own sentence (see [`page_size_bounded`]).
+pub fn serverless_cache_page_size(max_results: Option<i32>) -> Result<usize, String> {
+    page_size_bounded(
+        max_results,
+        "MaxResults",
+        SERVERLESS_MAX_RESULTS_DEFAULT,
+        MAX_RECORDS_MIN,
+        MAX_RECORDS_MAX,
+    )
+}
+
+/// How ElastiCache refuses a serverless cache snapshot whose name is one the
+/// account already holds.
+///
+/// `ServerlessCacheSnapshotAlreadyExistsFault` is about the name being taken
+/// rather than about the colliding snapshot, and the sentence states just that,
+/// with the remedy: the whole text is fixed, and the name the request sent is
+/// NOT echoed — so every operation of this service that mints a serverless
+/// cache snapshot (`CreateServerlessCacheSnapshot`,
+/// `CopyServerlessCacheSnapshot` and a `DeleteServerlessCache`'s
+/// `FinalSnapshotName`) is refused in the same words.
+pub const SERVERLESS_CACHE_SNAPSHOT_ALREADY_EXISTS_MESSAGE: &str =
+    "A serverless cache snapshot with the specified name already exists. Please choose a \
+     different name.";
+
+/// How ElastiCache refuses an operation on a serverless cache whose status is
+/// not [`SERVERLESS_STATUS_AVAILABLE`].
+///
+/// `InvalidServerlessCacheStateFault` is about the cache's PHASE rather than
+/// about anything the request carried, and the sentence states just that: the
+/// whole text is fixed, naming neither the cache nor the status it is in, so
+/// every operation of this service that holds a cache to its settled, usable
+/// status is refused in the same words.
+pub const SERVERLESS_CACHE_NOT_AVAILABLE_MESSAGE: &str =
+    "Serverless cache is not in an available state to perform the requested action.";
+
 /// The ARN of a serverless cache:
 /// `arn:aws:elasticache:<region>:<account>:serverlesscache:<name>`.
 pub fn serverless_cache_arn(region: &str, name: &str) -> String {

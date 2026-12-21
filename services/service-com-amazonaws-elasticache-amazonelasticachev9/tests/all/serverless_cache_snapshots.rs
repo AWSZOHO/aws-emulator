@@ -643,10 +643,10 @@ async fn a_snapshot_this_service_cannot_take_is_refused_and_stores_nothing() {
         assert_refused(case, &refused, *status, code);
     }
 
-    // The refusal messages are built from the request and from what the store
-    // holds: the already-taken name names the snapshot it resolves to (in the
-    // stored, lowercase form), and the state fault names the cache and the
-    // status it is in.
+    // The refusal messages are the ones ElastiCache words for each class, and
+    // neither carries anything of the request: the already-taken name states
+    // that the name is taken and what to do about it, and the state fault states
+    // that the cache is not available, naming neither the cache nor its status.
     let taken_again = create_snapshot(
         &emulator,
         &[
@@ -657,8 +657,9 @@ async fn a_snapshot_this_service_cannot_take_is_refused_and_stores_nothing() {
     .await;
     assert_eq!(
         taken_again.error_message(),
-        "Serverless cache snapshot taken-name already exists.",
-        "the already-exists fault must name the snapshot the name resolves to, got {:?}",
+        "A serverless cache snapshot with the specified name already exists. Please choose a \
+         different name.",
+        "the already-exists fault must state the class's own sentence, got {:?}",
         taken_again.error_message()
     );
     let of_creating = create_snapshot(
@@ -669,15 +670,11 @@ async fn a_snapshot_this_service_cannot_take_is_refused_and_stores_nothing() {
         ],
     )
     .await;
-    let expected = format!(
-        "Serverless cache creating-cache is in {} state, not {}.",
-        state::SERVERLESS_STATUS_CREATING,
-        state::SERVERLESS_STATUS_AVAILABLE
-    );
+    let expected = "Serverless cache is not in an available state to perform the requested action.";
     assert_eq!(
         of_creating.error_message(),
         expected,
-        "the state fault must name the cache and the status it is in, got {:?}",
+        "the state fault must state the class's own sentence, got {:?}",
         of_creating.error_message()
     );
 

@@ -254,22 +254,25 @@ async fn a_preparation_records_the_migration_the_cache_then_carries() {
 
 /// Every value the modelled `NetworkType` takes (`smithy_query(query="shape",
 /// shape="NetworkType")`: `ipv4 | ipv6 | dual_stack`), beside whether a
-/// serverless cache created on it can be the target of a data migration: the
-/// migration reads into the cache over IPv4, so that is the one network type it
-/// is prepared on.
-const NETWORK_TYPES: &[(&str, bool)] = &[
-    ("ipv4", true),
-    ("ipv6", false),
-    ("dual_stack", false),
+/// serverless cache created on it can be the target of a data migration, and the
+/// way ElastiCache NAMES that address family in the refusal — written out here
+/// rather than read from the service's own helper, so the spelling is pinned
+/// instead of being whatever that helper says: the migration reads into the cache
+/// over IPv4, so that is the one network type it is prepared on.
+const NETWORK_TYPES: &[(&str, bool, &str)] = &[
+    ("ipv4", true, "IPv4"),
+    ("ipv6", false, "IPv6"),
+    ("dual_stack", false, "Dual Stack"),
 ];
 
 /// RULE: a serverless cache that is not reached over IPv4 is no migration
 /// target, so a preparation naming one is refused 400
-/// `InvalidParameterValueException` with the network type the TARGET is on, and
-/// nothing is recorded on it.
+/// `InvalidParameterValueException` over the CLASS of cache it named — a
+/// serverless cache on that network type, named the way the API's prose names an
+/// address family — and nothing is recorded on it.
 #[tokio::test]
 async fn a_target_not_reached_over_ipv4_is_refused_with_its_network_type() {
-    for (network_type, prepared) in NETWORK_TYPES {
+    for (network_type, prepared, prose) in NETWORK_TYPES {
         let emulator = Emulator::new();
         let name = format!("{}-target", network_type.replace('_', "-"));
         available_cache(&emulator, network_type, &name, Some(network_type)).await;
@@ -295,7 +298,7 @@ async fn a_target_not_reached_over_ipv4_is_refused_with_its_network_type() {
             &answered,
             400,
             INVALID_PARAMETER_VALUE,
-            &format!("Migration is not supported for {network_type} serverless cache."),
+            &format!("Migration is not supported for serverless caches with {prose} network type."),
         );
         // A refused preparation sets nothing up: the cache carries no migration
         // afterwards, and the read says so.
@@ -320,7 +323,7 @@ async fn a_target_not_reached_over_ipv4_is_refused_with_its_network_type() {
 /// modelled fault — the name of a cache the account does not hold is a 404
 /// `ServerlessCacheNotFoundFault` quoting the name as the request spelled it,
 /// and a cache that is not provisioned and idle is a 400
-/// `InvalidServerlessCacheStateFault` reporting the status it IS in.
+/// `InvalidServerlessCacheStateFault` stating that the cache is not available.
 #[tokio::test]
 async fn a_preparation_the_store_cannot_serve_is_refused_with_the_caches_fault() {
     let emulator = Emulator::new();
@@ -369,11 +372,7 @@ async fn a_preparation_the_store_cannot_serve_is_refused_with_the_caches_fault()
         &refused,
         400,
         "InvalidServerlessCacheStateFault",
-        &format!(
-            "Serverless cache held-cache is in {} state, not {}.",
-            state::SERVERLESS_STATUS_CREATING,
-            state::SERVERLESS_STATUS_AVAILABLE
-        ),
+        "Serverless cache is not in an available state to perform the requested action.",
     );
 }
 

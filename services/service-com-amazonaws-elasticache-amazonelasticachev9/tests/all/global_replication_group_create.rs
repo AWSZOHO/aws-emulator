@@ -214,6 +214,7 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             primary: "primary-sharded",
             primary_extra: &[
                 ("Engine", "valkey"),
+                ("TransitEncryptionEnabled", "false"),
                 ("EngineVersion", "8.0"),
                 ("CacheNodeType", "cache.m7g.large"),
                 ("NumNodeGroups", "3"),

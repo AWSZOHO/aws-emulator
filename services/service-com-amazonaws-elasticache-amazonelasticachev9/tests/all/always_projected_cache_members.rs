@@ -420,6 +420,7 @@ const GROUP_ROWS: &[GroupRow] = &[
         id: "projected-group-shards",
         extra: &[
             ("Engine", "valkey"),
+            ("TransitEncryptionEnabled", "false"),
             ("ClusterMode", "enabled"),
             ("NumNodeGroups", "2"),
             ("ReplicasPerNodeGroup", "0"),
@@ -434,6 +435,7 @@ const GROUP_ROWS: &[GroupRow] = &[
         id: "projected-group-stated",
         extra: &[
             ("Engine", "valkey"),
+            ("TransitEncryptionEnabled", "false"),
             ("NumCacheClusters", "1"),
             ("NetworkType", "dual_stack"),
             ("IpDiscovery", "ipv6"),

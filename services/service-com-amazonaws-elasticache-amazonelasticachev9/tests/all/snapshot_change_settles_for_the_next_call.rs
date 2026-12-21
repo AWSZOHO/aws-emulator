@@ -273,6 +273,7 @@ async fn a_copy_is_settled_for_the_call_that_follows_it() {
             source_id: "settling-shards",
             source: Source::ReplicationGroup(&[
                 ("Engine", "valkey"),
+                ("TransitEncryptionEnabled", "false"),
                 ("CacheNodeType", "cache.m7g.large"),
                 ("NumNodeGroups", "3"),
                 ("ReplicasPerNodeGroup", "1"),
