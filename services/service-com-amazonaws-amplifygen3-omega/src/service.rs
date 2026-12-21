@@ -91,6 +91,16 @@
 pub mod required_query_route;
 pub(crate) mod source_upload_zip;
 
+/// This service's hand-authored type modules — the shapes the scaffold op-stub generator
+/// cannot render, which its own note (`src/ops/SKIPPED_STUBS.md`) lists and explains.
+///
+/// They are declared from THIS file because this is the one module of the crate the
+/// scaffold emits once and never regenerates. `src/ops/types/mod.rs`, which declares every
+/// rendered type module, carries `@generated`: the model update rewrites it and lists only
+/// what the generator rendered, so a declaration added there does not survive a refresh.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };

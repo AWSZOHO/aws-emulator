@@ -20,6 +20,7 @@
 //! apps: they are addressed by the provider and the owner rather than by an app, and the
 //! operations that read a connected repository answer from [`git_connections`].
 
+pub mod access_control;
 pub mod access_log_delivery;
 pub mod environment_updates;
 pub mod git_connections;
@@ -31,6 +32,12 @@ use std::time::{Duration, SystemTime};
 
 use ::service_common::page_tokens::{page_cursor, page_token, scope_digest, PageTokenKey};
 
+pub use access_control::{
+    reported_provider_type, AccessControl, AccessControlTransition, ACCESS_CONTROL_SETTLE_SPAN,
+    ACCESS_CONTROL_STATUS_DISABLED, ACCESS_CONTROL_STATUS_DISABLING, ACCESS_CONTROL_STATUS_ENABLED,
+    ACCESS_CONTROL_STATUS_ENABLING, ACCESS_CONTROL_STATUS_UPDATING,
+    PROVIDER_TYPE_IAM_IDENTITY_CENTER, PROVIDER_TYPE_OIDC,
+};
 pub use access_log_delivery::{
     access_log_group_name, database_log_group_name, delivers_access_logs_to_cloud_watch_logs,
     provisioned_access_log_config, provisioned_log_group_arn, waf_log_group_name,
@@ -420,6 +427,13 @@ pub struct Environment {
     pub created_at: SystemTime,
     /// When the environment last changed, kept like [`App::updated_at`].
     pub updated_at: SystemTime,
+    /// The ONE access control configuration this environment is governed by, absent until
+    /// `EnableAccessControl` puts one in place and again once a disable has settled: the
+    /// configuration is addressed by the app and the environment alone
+    /// (`GET /apps/{AppName}/environments/{EnvironmentName}/access-control`), so an
+    /// environment holds at most one and a read of an environment holding none reports that
+    /// access control is not enabled on it ([`access_control`]).
+    pub access_control: Option<access_control::AccessControl>,
 }
 
 impl Environment {
@@ -593,6 +607,13 @@ pub fn apps_sequence() -> String {
 /// own sequence, so a token one listing issues is refused by the other.
 pub fn source_uploads_sequence() -> String {
     "source-uploads".to_string()
+}
+
+/// The sequence `ListAccessControls` pages over: the access control configurations of ONE
+/// app, one per environment that has one. Its own sequence, carrying the app for the same
+/// reason as [`environments_sequence`].
+pub fn access_controls_sequence(app_name: &str) -> String {
+    format!("apps/{app_name}/access-controls")
 }
 
 /// The sequence `ListEnvironments` pages over: the environments of ONE app.
@@ -954,6 +975,28 @@ pub fn app_not_found_message(app_name: &str) -> String {
 /// asked for does not have.
 pub fn environment_not_found_message(app_name: &str, environment_name: &str) -> String {
     format!("The app {app_name} has no environment named {environment_name}.")
+}
+
+/// The `ResourceNotFoundException` message for an environment that has no access control
+/// configuration — never enabled, or disabled since.
+///
+/// Recorded behavior: the sentence names the environment and the app the request
+/// addressed, in that order, and they are its only variable parts.
+pub fn access_control_not_enabled_message(app_name: &str, environment_name: &str) -> String {
+    format!(
+        "Access control is not enabled on environment '{environment_name}' in app \
+         '{app_name}'."
+    )
+}
+
+/// The `ConflictException` message for an `EnableAccessControl` naming an environment that
+/// already has an access control configuration: enabling is what PUTS one in place, so a
+/// second enable conflicts with the state the environment is already in.
+pub fn access_control_already_enabled_message(app_name: &str, environment_name: &str) -> String {
+    format!(
+        "Access control is already enabled on environment '{environment_name}' in app \
+         '{app_name}'."
+    )
 }
 
 /// The `ConflictException` message for a `CreateApp` naming an app that already exists.

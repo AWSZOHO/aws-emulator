@@ -1,0 +1,86 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "smithy.api#Unit": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.amplifygen3#AccessControlRule": {
+      "type": "union",
+      "members": {
+        "AnyAuthenticatedUser": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#documentation": "<p>Admits any user who signs in successfully.</p>"
+          }
+        },
+        "UserClaims": {
+          "target": "com.amazonaws.amplifygen3#AccessRuleConditionList",
+          "traits": {
+            "smithy.api#documentation": "<p>Admits users whose token claims match the specified conditions.</p>"
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>A rule that determines which authenticated users can access deployments that require sign-in.</p>"
+      }
+    },
+    "com.amazonaws.amplifygen3#AccessRuleConditionList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.amplifygen3#AccessRuleCondition"
+      },
+      "traits": {
+        "smithy.api#length": {
+          "min": 1,
+          "max": 25
+        }
+      }
+    },
+    "com.amazonaws.amplifygen3#AccessRuleCondition": {
+      "type": "structure",
+      "members": {
+        "Key": {
+          "target": "smithy.api#String",
+          "traits": {
+            "smithy.api#documentation": "<p>The name of the user claim to evaluate.</p>",
+            "smithy.api#length": {
+              "min": 1,
+              "max": 128
+            },
+            "smithy.api#required": {}
+          }
+        },
+        "Operator": {
+          "target": "com.amazonaws.amplifygen3#AccessRuleOperator",
+          "traits": {
+            "smithy.api#documentation": "<p>The operator used to compare the claim value.</p>"
+          }
+        },
+        "Value": {
+          "target": "smithy.api#String",
+          "traits": {
+            "smithy.api#documentation": "<p>The value to compare the claim against.</p>",
+            "smithy.api#length": {
+              "min": 1,
+              "max": 1024
+            },
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>A condition that a user's claims must satisfy to be granted access.</p>"
+      }
+    },
+    "com.amazonaws.amplifygen3#AccessRuleOperator": {
+      "type": "enum",
+      "members": {
+        "EQUALS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "EQUALS" } },
+        "CONTAINS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CONTAINS" } },
+        "BEGINS_WITH": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BEGINS_WITH" } },
+        "ENDS_WITH": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ENDS_WITH" } }
+      }
+    }
+  }
+}

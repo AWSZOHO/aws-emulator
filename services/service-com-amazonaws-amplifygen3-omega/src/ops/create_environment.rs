@@ -264,6 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at,
             // Nothing has changed the environment since this call created it.
             updated_at: created_at,
+            // Access control is put in place by `EnableAccessControl`, not by this call: no
+            // member of a create request names one, so the environment starts with none.
+            access_control: None,
         };
 
         app.environments

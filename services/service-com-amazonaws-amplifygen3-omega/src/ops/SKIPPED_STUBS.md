@@ -22,3 +22,16 @@ handler returns an error, so it never has to construct a value.
 // SKIPPED: GetAccessControl — shape missing from model: smithy.api#Unit
 // SKIPPED: ListAccessControls — shape missing from model: smithy.api#Unit
 // SKIPPED: UpdateAccessControl — shape missing from model: smithy.api#Unit
+
+## Hand-authored since
+
+`EnableAccessControl`, `GetAccessControl`, `ListAccessControls` and
+`UpdateAccessControl` are now implemented in `ops/<op>.rs` and bound to the
+service: the decline reason is that `AccessControlRule`, which all four carry,
+has a union member targeting the Smithy PRELUDE shape `smithy.api#Unit`, which
+the JSON AST does not serialize, so the generator cannot type it. The model is
+left exactly as the update wrote it; that one prelude shape is declared beside it
+in `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md`),
+the shapes the four operations exchange are hand-authored in `ops/types/`, and
+their `mod` lines live in `ops/types_local/mod.rs` — not in the `@generated`
+`ops/types/mod.rs`, which a refresh rewrites from the model.

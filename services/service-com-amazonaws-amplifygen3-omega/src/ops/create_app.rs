@@ -337,6 +337,9 @@ fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
                 tags: ::std::collections::BTreeMap::new(),
                 created_at,
                 updated_at: created_at,
+                // Access control is put in place by `EnableAccessControl`, not by this
+                // call, so each environment starts with none.
+                access_control: None,
             };
             (environment_name, environment)
         })
