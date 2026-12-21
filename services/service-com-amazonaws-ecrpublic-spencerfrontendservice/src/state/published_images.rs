@@ -58,6 +58,12 @@
 //! hash rather than a release the repository published, so the tags a repository publishes
 //! state nothing about it.
 //!
+//! The MANIFEST DIGEST a release resolves to is a published fact of the same kind, and the
+//! releases this emulator holds it of are stated beside them ([`release_digests`]): the image is
+//! published by its own publisher and no registry here holds its manifest, so what identifies it
+//! cannot be computed from anything this process has. A release no published digest is held for
+//! keeps this gallery's own identifier for it ([`release_digest`]).
+//!
 //! The same entries answer the OTHER spelling of the very same repository. The `docker` alias
 //! is a MIRROR, so each of these images has a repository on the registry it is mirrored from,
 //! which a reference may name with or without that registry's `library` namespace
@@ -151,23 +157,57 @@ fn mirrored_release(repository_name: &str, image_tag: &str) -> Option<PublishedI
 /// `repository_name`, for a release the mirror publishes ([`mirrored_release`]) — and `None`
 /// for every other.
 ///
-/// Taken over the manifest the mirror publishes for that release ([`release_manifest`]), from
-/// the repository as the MIRROR spells it, so one release resolves to one digest whichever
-/// spelling a reference addresses it through. The program it states is the entry's where one
-/// is held, and none for a repository whose image's configuration this emulator does not hold
-/// — which is what [`published_image_program`] answers for it too.
+/// Taken over the release itself ([`release_digest`]), from the repository as the MIRROR
+/// spells it, so one release resolves to one digest whichever spelling a reference addresses it
+/// through. The program it states is the entry's where one is held, and none for a repository
+/// whose image's configuration this emulator does not hold — which is what
+/// [`published_image_program`] answers for it too.
 fn mirrored_release_digest(repository_name: &str, image_tag: &str) -> Option<String> {
     if mirrored_release(repository_name, image_tag)? != PublishedImage::Published {
         return None;
     }
     let program = published_repository(DOCKER_OFFICIAL_IMAGES_ALIAS, repository_name)
         .map(|published| published.image_program);
-    Some(super::manifest_digest(&release_manifest(
+    Some(release_digest(
         DOCKER_OFFICIAL_IMAGES_ALIAS,
         repository_name,
         image_tag,
         program,
-    )))
+    ))
+}
+
+/// The manifest DIGEST of ONE release this gallery publishes — the value every reader of an
+/// image a pull of that release resolved reports for it.
+///
+/// One release, one manifest, so one digest, taken from the release itself rather than from a
+/// reference as written: the repository as its PUBLISHER spells it and the tag the release is
+/// published under, which is what makes every spelling of a release report the one digest and
+/// two releases report two.
+///
+/// A release this emulator holds the published digest of is reported with that digest
+/// ([`release_digests::published_release_digest`]): the image is published by its own publisher
+/// and no registry here holds its manifest, so what identifies it is a published fact about the
+/// release and not something this gallery composes. Every other release keeps this gallery's own
+/// identifier for it — the `sha256` of the manifest it publishes for the release
+/// ([`release_manifest`], [`super::manifest_digest`]) — which no published digest is held to
+/// contradict.
+fn release_digest(
+    registry_alias: &str,
+    repository_name: &str,
+    image_tag: &str,
+    image_program: Option<&[&str]>,
+) -> String {
+    if let Some(published) =
+        release_digests::published_release_digest(registry_alias, repository_name, image_tag)
+    {
+        return published.to_string();
+    }
+    super::manifest_digest(&release_manifest(
+        registry_alias,
+        repository_name,
+        image_tag,
+        image_program,
+    ))
 }
 
 /// The entry for the repository `repository_name` of the registry `registry_alias`, or `None`
@@ -347,11 +387,9 @@ fn release_manifest(
 ///
 /// A pull resolves a reference to a manifest, and the digest of that manifest is what
 /// identifies the image the puller got — which is why a compute service reports it for the
-/// image a container ran. It is the `sha256` of the manifest's bytes
-/// ([`super::manifest_digest`], the digest a pushed image of this registry is keyed by), taken
-/// over the manifest this gallery publishes for the release ([`release_manifest`]): stable
-/// across reads, distinct between releases, and the same whichever spelling of a mirrored
-/// release a reference addresses it through ([`official_image_digest`]).
+/// image a container ran. It is the digest of the RELEASE the reference resolves to
+/// ([`release_digest`]): stable across reads, distinct between releases, and the same whichever
+/// spelling of a mirrored release a reference addresses it through ([`official_image_digest`]).
 ///
 /// `None` for every reference this gallery states no image of — another alias, a release it
 /// does not publish, and a reference addressing a DIGEST rather than a tag.
@@ -364,12 +402,12 @@ pub fn published_image_digest(reference: &GalleryReference) -> Option<String> {
         published_repository(&reference.registry_alias, &reference.repository_name)
     {
         return published.image_tags.contains(&tag).then(|| {
-            super::manifest_digest(&release_manifest(
+            release_digest(
                 published.registry_alias,
                 published.repository_name,
                 tag,
                 Some(published.image_program),
-            ))
+            )
         });
     }
     if reference.registry_alias != DOCKER_OFFICIAL_IMAGES_ALIAS {
@@ -394,3 +432,4 @@ pub fn official_image_digest(repository_path: &str, image_tag: &str) -> Option<S
 mod tests;
 mod published_catalogue;
 pub use published_catalogue::*;
+mod release_digests;
