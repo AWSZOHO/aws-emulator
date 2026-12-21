@@ -106,13 +106,14 @@ async fn a_name_outside_the_form_is_refused_by_every_rule_it_broke() {
         (
             "below the floor and outside the pattern at once",
             "a!",
-            // A value the MEMBER's own bound admits reaches the operation, whose resolution of
-            // the name states the expression before the length rule; the empty value above is
-            // below that bound, so the validating walk raises it and that reader states the
-            // length rule first.
+            // Both readers of the form state its rules in the FORM's order — the length
+            // bounds, then the characters: a value the MEMBER's own bound admits reaches the
+            // operation's own resolution of the name, and the empty value above is below that
+            // bound, so the validating walk raises it; neither reader states the expression
+            // first.
             vec![
-                clause("a!", &outside_the_pattern()),
                 clause("a!", &below_the_floor()),
+                clause("a!", &outside_the_pattern()),
             ],
         ),
         (

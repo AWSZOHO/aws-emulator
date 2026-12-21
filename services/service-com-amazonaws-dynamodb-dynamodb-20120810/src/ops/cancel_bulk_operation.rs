@@ -135,9 +135,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Work that is over cannot be stopped: the operation keeps the status it reached.
         if !operation.is_running(now) {
             let status = operation.status(now).to_string();
-            return Err(lift(crate::state::bulk_operation_not_cancellable(
-                &addressed, &status,
-            )));
+            return Err(lift(crate::state::bulk_operation_not_cancellable(&status)));
         }
         operation.cancel(now);
         let outcome = operation.status(now).to_string();

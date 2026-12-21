@@ -13,9 +13,9 @@
 //!
 //! So the pair is TWO INDEPENDENT settings, each of which a request may set, clear or
 //! leave alone — which is what this module holds, and what [`OnDemandCeilings::apply`]
-//! moves. A ceiling that is not set has no maximum, which the description reports as the
-//! same -1 that clears it — and a table with NEITHER ceiling set carries no such setting
-//! at all, so it reports no `OnDemandThroughput` ([`OnDemandCeilings::describe`]).
+//! moves. A ceiling that is not set has no maximum to report, so a description carries only
+//! the dimensions one IS set for — and a table with NEITHER ceiling set carries no such
+//! setting at all, so it reports no `OnDemandThroughput` ([`OnDemandCeilings::describe`]).
 //!
 //! What the pair means to a REQUEST is here too: the maximum request units in force for an
 //! on-demand resource, which is what admission holds its requests to
@@ -74,25 +74,19 @@ impl OnDemandCeilings {
     /// `OnDemandThroughput` is the maximum-request-units SETTING — "to specify a maximum
     /// `OnDemandThroughput` on your table, set the value of `MaxReadRequestUnits` as
     /// greater than or equal to 1" — and [`NO_ON_DEMAND_CEILING`] is the value a REQUEST
-    /// sends to remove one (`OnDemandThroughput$MaxReadRequestUnits`). A resource nobody
-    /// has set a maximum on therefore has no such setting to report, and the description
-    /// omits the block rather than materialising it out of the removal value: a client that
-    /// reads a description back into a request would otherwise resend that value as a
-    /// configuration.
-    ///
-    /// Once either dimension IS capped the block is reported, and the dimension without a
-    /// maximum reads as the -1 that means "no maximum" for it.
+    /// sends to remove one (`OnDemandThroughput$MaxReadRequestUnits`), never a value a
+    /// description carries: the sentinel asks for a maximum to be taken away, and a
+    /// dimension that HAS no maximum has nothing to report for it. So the block carries
+    /// exactly the dimensions a maximum is set for — the recorded description of an index
+    /// whose read maximum was removed carries only the write one — and a resource capped in
+    /// neither dimension has no such setting at all, so the block is omitted rather than
+    /// materialised out of the removal value.
     pub fn describe(self) -> Option<OnDemandThroughput> {
-        (self.max_read_request_units.is_some() || self.max_write_request_units.is_some()).then(
-            || OnDemandThroughput {
-                max_read_request_units: Some(
-                    self.max_read_request_units.unwrap_or(NO_ON_DEMAND_CEILING),
-                ),
-                max_write_request_units: Some(
-                    self.max_write_request_units.unwrap_or(NO_ON_DEMAND_CEILING),
-                ),
-            },
-        )
+        (self.max_read_request_units.is_some() || self.max_write_request_units.is_some())
+            .then_some(OnDemandThroughput {
+                max_read_request_units: self.max_read_request_units,
+                max_write_request_units: self.max_write_request_units,
+            })
     }
 
     /// The WRITE ceiling in force for this on-demand resource, and what a request past it
@@ -143,6 +137,70 @@ fn moved(in_force: Option<i64>, requested: Option<i64>) -> Option<i64> {
         Some(NO_ON_DEMAND_CEILING) => None,
         Some(units) => Some(units),
     }
+}
+
+/// Restate the on-demand ceilings `description` carries as the ANSWER TO THE CALL that moved
+/// them: a dimension THIS request removed is stated through the member it was removed with.
+///
+/// "To remove the maximum `OnDemandThroughput` that is currently set on your table, set the
+/// value of `MaxReadRequestUnits` to -1" (`OnDemandThroughput$MaxReadRequestUnits`), and the
+/// answer to the call that sent that value states the removal it asked for: the recorded
+/// answer of an update that cleared one dimension of an index's maximum carries that -1 beside
+/// the dimension still capped, while every later read of the table reports only the maxima in
+/// force ([`OnDemandCeilings::describe`]) — a client polling the table afterwards sees the
+/// setting as it stands rather than the value that took it away.
+///
+/// `requested_for_table` is the ceiling the request named for the table itself, and
+/// `requested_for_index` the one it named for an index, by that index's name; a resource the
+/// request named no ceiling for is left exactly as the description reports it.
+pub fn restate_removed_ceilings<'r>(
+    description: &mut crate::ops::types::TableDescription,
+    requested_for_table: Option<&OnDemandThroughput>,
+    requested_for_index: impl Fn(&str) -> Option<&'r OnDemandThroughput>,
+) {
+    description.on_demand_throughput = restated_removals(
+        description.on_demand_throughput.clone(),
+        requested_for_table,
+    );
+    for index in description.global_secondary_indexes.iter_mut().flatten() {
+        let requested = index
+            .index_name
+            .as_deref()
+            .and_then(&requested_for_index);
+        index.on_demand_throughput =
+            restated_removals(index.on_demand_throughput.clone(), requested);
+    }
+}
+
+/// One reported block with the dimensions `requested` REMOVED stated as the removal value:
+/// a dimension the block reports no maximum for and the request named [`NO_ON_DEMAND_CEILING`]
+/// for is the one this call took away.
+fn restated_removals(
+    reported: Option<OnDemandThroughput>,
+    requested: Option<&OnDemandThroughput>,
+) -> Option<OnDemandThroughput> {
+    let Some(requested) = requested else {
+        return reported;
+    };
+    let removed = |in_force: Option<i64>, asked: Option<i64>| match (in_force, asked) {
+        (None, Some(NO_ON_DEMAND_CEILING)) => Some(NO_ON_DEMAND_CEILING),
+        (in_force, _) => in_force,
+    };
+    let reported = reported.unwrap_or_default();
+    let max_read_request_units = removed(
+        reported.max_read_request_units,
+        requested.max_read_request_units,
+    );
+    let max_write_request_units = removed(
+        reported.max_write_request_units,
+        requested.max_write_request_units,
+    );
+    (max_read_request_units.is_some() || max_write_request_units.is_some()).then_some(
+        OnDemandThroughput {
+            max_read_request_units,
+            max_write_request_units,
+        },
+    )
 }
 
 /// Hold every `OnDemandThroughput` member a request names to the values the model's doc

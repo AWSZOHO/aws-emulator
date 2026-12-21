@@ -127,6 +127,22 @@ pub fn index_leading_hash_key_message(
     )
 }
 
+/// AWS's text for a table declaring a LOCAL secondary index when its own key schema states no
+/// sort key.
+///
+/// "A local secondary index ... has the same partition key as the table, but a different sort
+/// key" (the `LocalSecondaryIndex` doc), so such an index can only exist on a table whose
+/// primary key has a sort key of its own to differ from: a declaration that carries one over a
+/// table keyed on its partition key alone describes an index the service cannot build. The
+/// whole sentence is fixed and names the member the declaration arrived in rather than any
+/// index, because what is wrong is the TABLE's key schema.
+pub fn table_without_range_key_message() -> String {
+    format!(
+        "{INVALID_PARAMETER_CLAUSE}: Table KeySchema does not have a range key, which is \
+         required when specifying a LocalSecondaryIndex"
+    )
+}
+
 /// AWS's text for a RESTORE whose index override names an index the source it restores from
 /// never carried.
 ///

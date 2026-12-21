@@ -305,11 +305,11 @@ enum Half {
 /// The maximum request units `reported` states for one half of the throughput, or `None` where
 /// that half has no maximum.
 ///
-/// A described `OnDemandThroughput` reports the half nobody capped as the value that REMOVES a
-/// maximum ([`NO_ON_DEMAND_CEILING`], the one [`super::OnDemandCeilings::describe`] fills an
-/// uncapped half with), which is no figure a series can carry: the two halves are independent
-/// settings, so a table capped in writes alone publishes the write series and not the read
-/// one.
+/// A described `OnDemandThroughput` carries only the halves a maximum is SET for
+/// ([`super::OnDemandCeilings::describe`]), and the value that REMOVES a maximum
+/// ([`NO_ON_DEMAND_CEILING`]) is no figure a series can carry either: the two halves are
+/// independent settings, so a table capped in writes alone publishes the write series and not
+/// the read one.
 fn maximum_in_force(
     reported: Option<&crate::ops::types::OnDemandThroughput>,
     half: Half,

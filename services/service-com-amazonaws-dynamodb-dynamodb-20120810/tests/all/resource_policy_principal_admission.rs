@@ -17,7 +17,7 @@
 //! The rows differ along what the rule generalises over: the IAM entity type the value names
 //! (user, role, group), whether the account holds it (never made, made and deleted, held), the
 //! form the principal element is written in (one value, a list, several principal types at
-//! once, a statement's `NotPrincipal`, the second statement of a document), which principal
+//! once, a `Deny`'s principal, the second statement of a document), which principal
 //! TYPE the value sits under, and which write path carries the document (`PutResourcePolicy`
 //! and `CreateTable$ResourcePolicy`, the two calls that attach one).
 //!
@@ -185,8 +185,8 @@ fn rows() -> Vec<Row> {
             refused: None,
         },
         Row {
-            case: "a held user under a Deny's NotPrincipal",
-            document: |held| deny("NotPrincipal", json!({"AWS": held.user.clone()})),
+            case: "a held user under a Deny's Principal",
+            document: |held| deny("Principal", json!({"AWS": held.user.clone()})),
             refused: None,
         },
         // REFUSED: a value naming an identity of this account the account does not hold, and a
@@ -228,10 +228,10 @@ fn rows() -> Vec<Row> {
             refused: Some(|held| held.user_arn_of("rbp-listed-absent")),
         },
         Row {
-            case: "an unheld value under a Deny's NotPrincipal",
+            case: "an unheld value under a Deny's Principal",
             document: |held| {
                 deny(
-                    "NotPrincipal",
+                    "Principal",
                     json!({"AWS": held.role_arn_of("rbp-excepted-absent")}),
                 )
             },

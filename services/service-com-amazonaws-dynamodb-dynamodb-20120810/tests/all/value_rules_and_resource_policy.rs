@@ -631,12 +631,14 @@ async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
             denied: true,
         },
         PolicyCase {
-            case: "NotPrincipal naming another identity",
+            case: "NotResource naming another table",
             statement: json!({
+                // The complement of `Resource`: the statement is about every resource BUT
+                // the one it lists, which includes this table.
                 "Effect": "Deny",
-                "NotPrincipal": {"AWS": format!("arn:aws:iam::{OTHER_ACCOUNT_ID}:role/someone-else")},
+                "Principal": {"AWS": "*"},
                 "Action": "dynamodb:GetItem",
-                "Resource": arn,
+                "NotResource": table_arn("Other"),
             }),
             denied: true,
         },

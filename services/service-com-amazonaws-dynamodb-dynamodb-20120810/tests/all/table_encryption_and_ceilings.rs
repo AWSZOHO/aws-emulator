@@ -482,22 +482,26 @@ async fn each_on_demand_ceiling_is_set_and_cleared_through_its_own_member() {
 
     // Rows differ in which member the request names and in what it asks of it: setting one
     // ceiling, setting the other, setting both at once, clearing one with -1, clearing the
-    // other, re-setting after a clear, and naming no ceiling at all. Each row states the
-    // pair in force after it, so the row that leaves a member out shows that member
-    // standing.
-    let cases: [(&str, Value, Value); 7] = [
+    // other, re-setting after a clear, and naming no ceiling at all. Each row states the pair
+    // the ANSWER to that call carries and the pair a later READ of the table reports: the two
+    // differ exactly where the call REMOVED a maximum, which the answer states through the
+    // member it was removed with while the read reports only the maxima in force.
+    let cases: [(&str, Value, Value, Value); 7] = [
         (
             "the read ceiling alone",
             json!({"MaxReadRequestUnits": 100}),
-            json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": 100}),
+            json!({"MaxReadRequestUnits": 100}),
         ),
         (
             "the write ceiling alone, leaving the read one standing",
             json!({"MaxWriteRequestUnits": 7}),
             json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": 7}),
+            json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": 7}),
         ),
         (
             "both ceilings at once",
+            json!({"MaxReadRequestUnits": 5, "MaxWriteRequestUnits": 9}),
             json!({"MaxReadRequestUnits": 5, "MaxWriteRequestUnits": 9}),
             json!({"MaxReadRequestUnits": 5, "MaxWriteRequestUnits": 9}),
         ),
@@ -505,25 +509,29 @@ async fn each_on_demand_ceiling_is_set_and_cleared_through_its_own_member() {
             "clearing the read ceiling",
             json!({"MaxReadRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 9}),
+            json!({"MaxWriteRequestUnits": 9}),
         ),
         (
             "re-setting the read ceiling at the documented minimum",
             json!({"MaxReadRequestUnits": 1}),
             json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": 9}),
+            json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": 9}),
         ),
         (
             "clearing both ceilings",
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
             Value::Null,
         ),
         (
             "a ceiling re-set after both were cleared",
             json!({"MaxWriteRequestUnits": 40}),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 40}),
+            json!({"MaxWriteRequestUnits": 40}),
+            json!({"MaxWriteRequestUnits": 40}),
         ),
     ];
 
-    for (case, requested, expected) in cases {
+    for (case, requested, answered, read) in cases {
         let updated = ok_in(
             &router,
             REGION,
@@ -536,13 +544,13 @@ async fn each_on_demand_ceiling_is_set_and_cleared_through_its_own_member() {
                 updated["TableDescription"]["OnDemandThroughput"].clone(),
                 updated["TableDescription"]["TableStatus"].clone(),
             ),
-            (expected.clone(), json!("ACTIVE")),
-            "case {case}: the answer reports the pair in force, got {updated} for {requested}"
+            (answered.clone(), json!("ACTIVE")),
+            "case {case}: the answer reports {answered}, got {updated} for {requested}"
         );
         assert_eq!(
             described_ceilings(&router, "Ceilings").await,
-            expected,
-            "case {case}: a later read reports the same pair"
+            read,
+            "case {case}: a later read reports {read}"
         );
     }
 }
@@ -553,8 +561,8 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
 
     // Rows differ in the capacity mode the table is in and in which maximum, if any, its
     // create named — which is the whole of what the rule generalises over: the block is
-    // reported for exactly the tables that carry a maximum, and the dimension a request
-    // left out reads as the no-maximum value only because the OTHER one is capped.
+    // reported for exactly the tables that carry a maximum, and it carries exactly the
+    // dimensions a maximum is set for.
     let cases: [(&str, &str, Value, Value); 5] = [
         (
             "an on-demand table whose create named no maximum",
@@ -572,13 +580,13 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
             "the read maximum alone",
             "PAY_PER_REQUEST",
             json!({"OnDemandThroughput": {"MaxReadRequestUnits": 100}}),
-            json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": 100}),
         ),
         (
             "the write maximum alone",
             "PAY_PER_REQUEST",
             json!({"OnDemandThroughput": {"MaxWriteRequestUnits": 7}}),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 7}),
+            json!({"MaxWriteRequestUnits": 7}),
         ),
         (
             "both maxima at once, at the documented minimum and above it",
@@ -617,7 +625,8 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
     }
 
     // A maximum that is REMOVED leaves the table in the state of one that never had it: the
-    // -1 the request sends to clear it is no configuration to report back.
+    // answer to the call that removed it states that removal through the member it was asked
+    // through, and from the next read on there is no setting to report at all.
     let cleared = ok_in(
         &router,
         REGION,
@@ -631,8 +640,9 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
     let answered = cleared["TableDescription"]["OnDemandThroughput"].clone();
     assert_eq!(
         answered,
-        Value::Null,
-        "case both maxima removed: the update reports no block, got {answered} in {cleared}"
+        json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+        "case both maxima removed: the update states the removal it was asked for, got \
+         {answered} in {cleared}"
     );
     let described = described_table(&router, "Maximum4").await;
     assert!(

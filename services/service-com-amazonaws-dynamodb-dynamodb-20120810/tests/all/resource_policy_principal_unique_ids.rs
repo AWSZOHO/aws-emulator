@@ -15,7 +15,7 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH identity the principal names
 //! (an IAM user, an IAM role), the form the principal element is written in (one value, two
-//! values in a list, several principal types at once, a statement's `NotPrincipal`), and WHAT
+//! values in a list, several principal types at once, a `Deny`'s own principal), and WHAT
 //! happens to the identity afterwards (deleted, renamed, left alone). A document naming an
 //! identity the account has NEVER held is refused by the attach itself, which is the rule
 //! `resource_policy_principal_admission` pins.
@@ -243,14 +243,14 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "the NotPrincipal of a Deny whose user is then deleted",
+            case: "the Principal of a Deny whose user is then deleted",
             users: &["rbp-excepted-user"],
             roles: &[],
             document: |held| {
                 document(
                     held,
                     "Deny",
-                    "NotPrincipal",
+                    "Principal",
                     json!({"AWS": held.user("rbp-excepted-user").arn}),
                 )
             },
@@ -259,7 +259,7 @@ fn rows() -> Vec<Row> {
                 document(
                     held,
                     "Deny",
-                    "NotPrincipal",
+                    "Principal",
                     json!({"AWS": held.user("rbp-excepted-user").unique_id}),
                 )
             },

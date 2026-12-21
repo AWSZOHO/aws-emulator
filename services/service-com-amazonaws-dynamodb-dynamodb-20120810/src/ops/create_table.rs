@@ -34,7 +34,11 @@
 //! every capacity figure it states has to be one the service can hold
 //! ([`crate::state::check_capacity_bounds`]); a local secondary index's key schema is the
 //! table's own partition key followed by one sort key of its own, while a global one may
-//! carry several of each ([`IndexKeyShape`]); and a `VectorIndexes` entry needs a table in
+//! carry several of each ([`IndexKeyShape`]); a local secondary index also needs a TABLE whose
+//! own key schema states a sort key for the index's to differ from
+//! ([`crate::state::table_without_range_key_message`]); a `ResourcePolicy` document may not
+//! carry an element the policy language of this resource prohibits
+//! ([`crate::state::AttachedPolicy::attach`]); and a `VectorIndexes` entry needs a table in
 //! the on-demand capacity mode ([`crate::state::check_vector_index_capacity_mode`]).
 //!
 //! The table is stored under the REGION the request's endpoint names
@@ -1529,7 +1533,9 @@ pub(crate) fn validated_indexes(
 ///
 /// A local secondary index is "an index that has the same partition key as the table,
 /// but a different sort key" (the `LocalSecondaryIndex` doc and the Developer Guide), so
-/// each one is refused unless its `HASH` key is the table's own partition key. Beyond
+/// each one is refused unless its `HASH` key is the table's own partition key — and unless
+/// the TABLE's own key schema states a sort key for the index's to differ from
+/// ([`crate::state::table_without_range_key_message`]). Beyond
 /// that it is held to the same rules as a global index: a name unique "among all other
 /// indexes on this table" (`LocalSecondaryIndex$IndexName`), key attributes declared in
 /// `AttributeDefinitions` with a scalar type, and a `Projection` the model's
@@ -1551,6 +1557,9 @@ fn validated_local_indexes(
         .iter()
         .find(|element| element.key_type == "HASH")
         .map_or("", |element| element.attribute_name.as_str());
+    let table_has_a_sort_key = table_key_schema
+        .iter()
+        .any(|element| element.key_type == "RANGE");
     let mut indexes: Vec<crate::state::LocalSecondaryIndex> = Vec::new();
     for index in &requested {
         if indexes.iter().any(|stored| stored.name == index.index_name)
@@ -1567,6 +1576,18 @@ fn validated_local_indexes(
             &IndexKeyShape::LOCAL,
         )?;
         validated_projection(&index.projection)?;
+        // A local secondary index "has the same partition key as the table, but a different
+        // sort key" (the `LocalSecondaryIndex` doc), so the TABLE needs a sort key of its own
+        // for such an index's to differ from: an index whose own declaration holds together
+        // but stands over a table keyed on its partition key alone describes an index the
+        // service cannot build, and what is wrong there is the TABLE's key schema rather than
+        // the index — which is what the sentence states
+        // ([`crate::state::table_without_range_key_message`]).
+        if !table_has_a_sort_key {
+            return Err(crate::state::RequestError::Validation(
+                crate::state::table_without_range_key_message(),
+            ));
+        }
         let hash_key = index
             .key_schema
             .iter()

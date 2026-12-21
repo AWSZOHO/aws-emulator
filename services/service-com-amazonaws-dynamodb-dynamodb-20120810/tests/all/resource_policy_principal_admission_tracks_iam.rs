@@ -18,7 +18,7 @@
 //! The rows differ along what the rule generalises over: the IAM entity type the unresolvable
 //! value names (user, role), the path it is made under (the default path, a path of its own),
 //! the form the principal element is written in (one value, a value listed after one that
-//! resolves, the second statement of a document, a `Deny`'s `NotPrincipal`), and the write path
+//! resolves, the second statement of a document, a `Deny`'s own principal), and the write path
 //! that carries the document (`PutResourcePolicy` and `CreateTable$ResourcePolicy`, the two
 //! calls that attach one).
 //!
@@ -183,11 +183,11 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "a role under a Deny's NotPrincipal",
+            case: "a role under a Deny's Principal",
             entity: Entity::Role {
                 name: "rbp-tracked-excepted",
             },
-            document: |named| statement("Deny", "NotPrincipal", json!({"AWS": &named.principal})),
+            document: |named| statement("Deny", "Principal", json!({"AWS": &named.principal})),
         },
         Row {
             case: "a user in the SECOND statement of a document",

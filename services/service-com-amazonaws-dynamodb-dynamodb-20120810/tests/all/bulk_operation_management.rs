@@ -679,9 +679,8 @@ async fn a_cancel_of_work_that_is_over_is_refused_and_changes_nothing() {
             (400, "ValidationException"),
             "case {settled:?}: expected a refusal, got {status} with {answered}"
         );
-        let expected = format!(
-            "Bulk operation {arn} has already reached status {settled} and cannot be cancelled"
-        );
+        let expected =
+            format!("Invalid Request: Operation already in terminal state: {settled}");
         let stated = message(&answered);
         assert_eq!(
             stated, expected,

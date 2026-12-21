@@ -93,6 +93,23 @@ pub(super) fn unbounded_access() -> PolicyFault {
     )
 }
 
+/// The elements of the policy language a resource-based policy of THIS service may not
+/// carry, so a document stating one is refused rather than attached.
+///
+/// A resource-based policy "requires a Principal" (the IAM policy grammar reference), and the
+/// complement form of that element — the one that names everybody BUT the identities it
+/// lists — is not part of the policy language this resource's documents are read in: the
+/// service's policy validator turns such a document down naming the field it found, so the
+/// policy a resource carries can always be read as a grant to the principals it names.
+const PROHIBITED_STATEMENT_ELEMENTS: [&str; 1] = ["NotPrincipal"];
+
+/// How a document carrying one of those elements is refused: AWS's fixed sentence for a
+/// prohibited field, over the element the SUBMITTED document stated, under the document
+/// clause every other defect of a document is stated behind.
+pub(super) fn prohibited_policy_field(element: &str) -> PolicyFault {
+    invalid_policy_document(&format!("Has prohibited field {element}"))
+}
+
 /// The service every action of a DynamoDB resource-based policy belongs to: a policy
 /// attached to a DynamoDB resource governs DynamoDB actions, so an action of another
 /// service could never be decided by it.
@@ -851,6 +868,15 @@ impl PolicyStatement {
         let object = value.as_object().ok_or_else(|| {
             PolicyFault::Invalid("Each Statement must be a JSON object".to_string())
         })?;
+        // An element the policy language of this resource does not carry is refused before
+        // anything the statement says is read: the field's presence is a fact of the
+        // document's GRAMMAR, so the refusal names it rather than what its value says
+        // ([`PROHIBITED_STATEMENT_ELEMENTS`]).
+        for element in PROHIBITED_STATEMENT_ELEMENTS {
+            if object.contains_key(element) {
+                return Err(prohibited_policy_field(element));
+            }
+        }
         let conditioned = object.contains_key("Condition");
         let effect = object
             .get("Effect")

@@ -906,6 +906,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             capacity_in_force.restate(&mut description);
         }
+        // And the on-demand maximum each of them carries is restated as the answer TO THIS
+        // CALL states it: a dimension this request REMOVED is stated through the member it was
+        // removed with, while the table's own description reports the maxima in force from the
+        // next read on ([`crate::state::restate_removed_ceilings`]).
+        crate::state::restate_removed_ceilings(
+            &mut description,
+            input.on_demand_throughput.as_ref(),
+            |index_name| {
+                index_updates
+                    .iter()
+                    .filter_map(|update| update.update.as_ref())
+                    .find(|change| change.index_name == index_name)
+                    .and_then(|change| change.on_demand_throughput.as_ref())
+            },
+        );
         // Every regional table of this group and the encryption each HOLDS after the writes
         // above: the local table and, where the request moved a replication group, each
         // replica's own table ([`crate::state::encryption_grant::group_settlements`]). Read
@@ -1234,7 +1249,10 @@ const EMPTY_UPDATE_MESSAGE: &str = "At least one of ProvisionedThroughput, Billi
 ///
 /// Deletion protection and the on-demand ceilings are settings with nothing behind them:
 /// the service applies each with the call and answers with the table still `ACTIVE`, so
-/// nothing is left for the clock to finish and the next control-plane call is served.
+/// nothing is left for the clock to finish and the next control-plane call is served. That
+/// holds for the ceiling of an INDEX as much as for the table's own, which is why an index
+/// update is read for what it asks of the index rather than counted as work by its presence
+/// ([`index_updates_ask_for_asynchronous_work`]).
 fn asks_for_asynchronous_work(input: &UpdateTableInput) -> bool {
     input.billing_mode.is_some()
         || input.table_throughput_mode.is_some()
@@ -1243,10 +1261,31 @@ fn asks_for_asynchronous_work(input: &UpdateTableInput) -> bool {
         || input.table_class.is_some()
         || input.stream_specification.is_some()
         || input.sse_specification.is_some()
-        || list_named(input.global_secondary_index_updates.as_ref())
+        || index_updates_ask_for_asynchronous_work(input.global_secondary_index_updates.as_ref())
         || list_named(input.vector_index_updates.as_ref())
         || list_named(input.replica_updates.as_ref())
         || list_named(input.global_table_witness_updates.as_ref())
+}
+
+/// Whether any `GlobalSecondaryIndexUpdates` entry asks for work that outlives the call.
+///
+/// A `Create` builds an index and a `Delete` releases what one was holding, so both are such
+/// work. An `Update` that moves an index's PROVISIONED capacity, or the capacity it keeps
+/// warm, moves capacity exactly as the table's own members do and is such work too. An
+/// `Update` that names only the index's `OnDemandThroughput` asks for none: the maximum
+/// request units an on-demand resource serves is a setting with nothing behind it, which the
+/// service applies with the call wherever it is named — so the TABLE stays `ACTIVE`, while
+/// the index reports the change through its own `IndexStatus`.
+fn index_updates_ask_for_asynchronous_work(
+    updates: Option<&Vec<GlobalSecondaryIndexUpdate>>,
+) -> bool {
+    updates.into_iter().flatten().any(|update| {
+        update.create.is_some()
+            || update.delete.is_some()
+            || update.update.as_ref().is_some_and(|change| {
+                change.provisioned_throughput.is_some() || change.warm_throughput.is_some()
+            })
+    })
 }
 
 /// Whether this request moves PROVISIONED CAPACITY — the read and write units the table

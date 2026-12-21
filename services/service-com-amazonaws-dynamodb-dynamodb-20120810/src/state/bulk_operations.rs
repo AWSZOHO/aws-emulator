@@ -192,12 +192,13 @@ pub fn bulk_operation_not_found(arn: &str) -> RequestError {
 /// that is over changes nothing, so the request is refused rather than answered with a
 /// cancellation that did not happen.
 ///
-/// The sentence is this service's own — the recorded calls carry none for this case — and
-/// states the operation addressed and the status it had already reached, which is what tells
-/// the caller why the cancel could not be carried out.
-pub fn bulk_operation_not_cancellable(arn: &str, status: &str) -> RequestError {
+/// AWS's fixed sentence for that refusal, over the terminal `BulkOperationStatus` the
+/// operation had already reached — the one variable part, read from the operation's own
+/// state. It names no ARN: which operation was addressed is in the request the caller sent,
+/// while what the message states is why the cancel could not be carried out.
+pub fn bulk_operation_not_cancellable(status: &str) -> RequestError {
     RequestError::Validation(format!(
-        "Bulk operation {arn} has already reached status {status} and cannot be cancelled"
+        "Invalid Request: Operation already in terminal state: {status}"
     ))
 }
 

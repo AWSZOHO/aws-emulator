@@ -258,16 +258,22 @@ fn resolve_table_name_framed(
     }
 }
 
-/// How many of the NAME form's rules one refusal of a bare table name states.
+/// How many of the NAME form's rules one refusal of a bare table name states, and in which
+/// order.
 ///
-/// Two refusals are observed for one value, and the OPERATION being served is what decides
-/// which: the item writes state every rule the name broke, while the two table WALKS state
-/// the first of them. So the choice is recorded at each call site, exactly as the frame an
-/// ARN-field refusal takes is ([`ArnRefusalForm`]), rather than in a list here.
+/// Three refusals are observed for one value, and the OPERATION being served is what decides
+/// which: the item writes state every rule the name broke with the expression's clause first,
+/// the operations that address a TABLE state every rule in the order the FORM states its
+/// rules, and the two table WALKS state the first of them. So the choice is recorded at each
+/// call site, exactly as the frame an ARN-field refusal takes is ([`ArnRefusalForm`]), rather
+/// than in a list here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameFormReport {
     /// Every rule the name broke, the expression's clause first.
     EveryRule,
+    /// Every rule it broke, in the order the form states its rules — the length bounds, then
+    /// the characters ([`table_name_rules`]).
+    EveryRuleInFormOrder,
     /// The FIRST rule it broke, in the order the form states its rules.
     FirstRule,
 }
@@ -280,34 +286,38 @@ pub enum NameFormReport {
 /// the caller back for the other — or the FIRST rule alone, which is what the operations that
 /// report one value against one bound state ([`NameFormReport`]).
 ///
-/// Where every rule is stated, the clauses follow the order THIS resolution reports them in:
-/// the expression a name's characters must satisfy before the length floor it falls below.
-/// Where one is, it is the first rule in the order the FORM states its rules
-/// ([`table_name_rules`]: the length bounds, then the characters).
+/// Which ORDER those clauses are stated in follows the same choice: the operations that
+/// address the ITEMS of a table state the expression a name's characters must satisfy before
+/// the length floor it falls below, while the operations that address the TABLE state the
+/// rules in the order the FORM states them — the length bounds, then the characters
+/// ([`table_name_rules`]), which is the order the validating walk that reports the same form
+/// AHEAD of a handler states them in
+/// (`crate::service::request_constraints::table_name_form_violations`, over the same rules).
+/// Where one rule is stated, it is the first in the form's order.
 ///
-/// That order is the resolution's own and not the form's: the validating walk that reports the
-/// same form AHEAD of a handler states the floor first
-/// (`crate::service::request_constraints::table_name_form_violations`, over
-/// [`table_name_rules`]), and the two reports are of two different readings of one value —
-/// the walk's, which runs over the whole input before any handler, and this one, which runs
-/// when the operation resolves the name it was given. Only the ORDER differs, which is why
-/// this states the rules and leaves the clause each one earns to that one builder.
+/// Neither order is the form's own doing, which is why this states the RULES and leaves the
+/// clause each one earns to that one builder ([`clauses_for_rules`]).
 fn resolved_table_name_clauses(member: &str, name: &str, report: NameFormReport) -> Vec<String> {
     let rules = table_name_rules(name);
-    if report == NameFormReport::FirstRule {
-        return clauses_for_rules(member, name, &rules[..rules.len().min(1)]);
-    }
-    let pattern_first = rules
-        .iter()
-        .filter(|rule| matches!(rule, TableNameRule::OutsidePattern(_)))
-        .chain(
-            rules
+    match report {
+        NameFormReport::FirstRule => {
+            clauses_for_rules(member, name, &rules[..rules.len().min(1)])
+        }
+        NameFormReport::EveryRuleInFormOrder => clauses_for_rules(member, name, &rules),
+        NameFormReport::EveryRule => {
+            let pattern_first = rules
                 .iter()
-                .filter(|rule| !matches!(rule, TableNameRule::OutsidePattern(_))),
-        )
-        .copied()
-        .collect::<Vec<TableNameRule>>();
-    clauses_for_rules(member, name, &pattern_first)
+                .filter(|rule| matches!(rule, TableNameRule::OutsidePattern(_)))
+                .chain(
+                    rules
+                        .iter()
+                        .filter(|rule| !matches!(rule, TableNameRule::OutsidePattern(_))),
+                )
+                .copied()
+                .collect::<Vec<TableNameRule>>();
+            clauses_for_rules(member, name, &pattern_first)
+        }
+    }
 }
 
 /// Every clause a bare table NAME that breaks its form earns: one per rule it broke, in the
@@ -557,9 +567,18 @@ fn resolve_region_addressed(
 }
 
 /// That resolution for the request-level `TableName`, stating an ARN-FIELD refusal as the
-/// sentence alone — the form the CONTROL plane states ([`ArnRefusalForm`]).
+/// sentence alone — the form the CONTROL plane states ([`ArnRefusalForm`]) — and a bare name
+/// outside the form by every rule it broke, in the order the FORM states its rules
+/// ([`NameFormReport::EveryRuleInFormOrder`]), which is the order the recorded refusals of the
+/// operations that address a TABLE by that member carry.
 pub fn resolve_table_name_in(table_name: &str, region: &str) -> Result<String, RequestError> {
-    resolve_table_name_in_member(TABLE_NAME_MEMBER_PATH, table_name, region)
+    resolve_region_addressed(
+        TABLE_NAME_MEMBER_PATH,
+        table_name,
+        region,
+        ArnRefusalForm::Sentence,
+        NameFormReport::EveryRuleInFormOrder,
+    )
 }
 
 /// The same resolution whose ARN-FIELD refusals are stated as the table-name member's own

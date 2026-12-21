@@ -13,8 +13,7 @@
 //! (`OnDemandThroughput$MaxReadRequestUnits`, which `MaxWriteRequestUnits` repeats). So a
 //! resource nobody capped has no such setting to report and its description omits the block
 //! rather than materialising it out of the removal value, while a resource that IS capped
-//! reports the pair, with the uncapped dimension reading as the -1 that means "no maximum"
-//! for it.
+//! reports exactly the dimensions a maximum is set for.
 //!
 //! The rows of the first test are the SURFACES that describe one table — the create's own
 //! answer, the reader, an update's answer, the delete's answer, and the record a backup of
@@ -138,12 +137,12 @@ async fn every_surface_that_describes_a_table_reports_the_maximum_it_carries() {
         (
             "the read maximum alone",
             Some(json!({"MaxReadRequestUnits": 100})),
-            json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": 100}),
         ),
         (
             "the write maximum alone",
             Some(json!({"MaxWriteRequestUnits": 7})),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 7}),
+            json!({"MaxWriteRequestUnits": 7}),
         ),
         (
             "both maxima, one at the documented minimum",
@@ -260,7 +259,7 @@ async fn a_backup_records_the_maximum_the_table_carried_when_it_was_taken() {
             billing_mode: "PAY_PER_REQUEST",
             maximum: Some(json!({"MaxReadRequestUnits": 100})),
             before: None,
-            expected: json!({"MaxReadRequestUnits": 100, "MaxWriteRequestUnits": -1}),
+            expected: json!({"MaxReadRequestUnits": 100}),
             later: json!({"OnDemandThroughput": {"MaxReadRequestUnits": -1}}),
         },
         Recorded {
@@ -268,7 +267,7 @@ async fn a_backup_records_the_maximum_the_table_carried_when_it_was_taken() {
             billing_mode: "PAY_PER_REQUEST",
             maximum: None,
             before: Some(json!({"OnDemandThroughput": {"MaxWriteRequestUnits": 7}})),
-            expected: json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 7}),
+            expected: json!({"MaxWriteRequestUnits": 7}),
             later: json!({"OnDemandThroughput": {"MaxWriteRequestUnits": 9}}),
         },
         Recorded {
