@@ -19,6 +19,12 @@
 //! marker, hexadecimal with no marker, and tokens sitting exactly on either
 //! published bound of the member's length.
 //!
+//! A token can also be WELL formed and still name no position in the listing it is
+//! presented to: each listing resumes on a cursor of its own kind, so a token whose
+//! cursor names a resource another listing walks is as unreadable there as an
+//! invented one, and is refused in the very same words. That cross-listing table is
+//! the second dimension of the same rule.
+//!
 //! The refusal is also checked not to disturb the pagination contract: a token the
 //! service DID issue still resumes the walk after a forged one was refused.
 
@@ -133,6 +139,15 @@ async fn create_space(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
+/// The kinds of resource this service's listings resume on, one label per kind: two
+/// listings sharing a label walk the same resources, so a cursor is readable to both
+/// of them and to no listing of another label.
+const AGENT_SPACE_CURSOR: &str = "an agent space";
+const GOAL_CURSOR: &str = "a goal";
+const CHAT_CURSOR: &str = "a chat execution";
+const TASK_CURSOR: &str = "a backlog task";
+const JOURNAL_CURSOR: &str = "a journal record";
+
 /// One listing of this service, addressed as its HTTP binding lays it out: the
 /// request body it needs (`None` when the token rides in the query string, as the
 /// model's `httpQuery` on `nextToken` puts it there).
@@ -141,6 +156,9 @@ struct Listing {
     method: &'static str,
     path: String,
     body: Option<Value>,
+    /// The kind of resource a cursor of THIS listing names, as a label shared by the
+    /// listings that walk the same resources.
+    cursor_kind: &'static str,
 }
 
 /// Every listing of this service that words this refusal the service's general way,
@@ -154,36 +172,46 @@ fn non_asset_listings(space: &str) -> Vec<Listing> {
             method: "POST",
             path: "/v1/agentspaces/list".to_string(),
             body: None,
+            cursor_kind: AGENT_SPACE_CURSOR,
         },
         Listing {
             operation: "ListAssociations",
             method: "POST",
             path: format!("/v1/agentspaces/{space}/associations/list"),
             body: None,
+            // An association is listed by the agent space it attaches, so this
+            // listing resumes on the same cursor kind as the space listing.
+            cursor_kind: AGENT_SPACE_CURSOR,
         },
         Listing {
             operation: "ListTriggers",
             method: "GET",
             path: format!("/trigger/agent-space/{space}/triggers"),
             body: None,
+            // A Trigger is named by the goal it schedules, so this listing resumes
+            // on the same cursor kind as the goal listing.
+            cursor_kind: GOAL_CURSOR,
         },
         Listing {
             operation: "ListChats",
             method: "GET",
             path: format!("/agents/agent-space/{space}/chat/list"),
             body: None,
+            cursor_kind: CHAT_CURSOR,
         },
         Listing {
             operation: "ListGoals",
             method: "POST",
             path: format!("/backlog/agent-space/{space}/goals/list"),
             body: Some(json!({})),
+            cursor_kind: GOAL_CURSOR,
         },
         Listing {
             operation: "ListBacklogTasks",
             method: "POST",
             path: format!("/backlog/agent-space/{space}/tasks/list"),
             body: Some(json!({})),
+            cursor_kind: TASK_CURSOR,
         },
         Listing {
             operation: "ListJournalRecords",
@@ -193,6 +221,7 @@ fn non_asset_listings(space: &str) -> Vec<Listing> {
             // journal of an execution nothing recorded under is simply empty, so this
             // value reaches the token check rather than being refused ahead of it.
             body: Some(json!({"executionId": "execution-not-recorded"})),
+            cursor_kind: JOURNAL_CURSOR,
         },
     ]
 }
@@ -367,5 +396,134 @@ async fn refusing_a_forged_token_leaves_an_issued_one_resuming() {
             resumed["nextToken"].is_null(),
             "case {attempt}: the last page carries no token, got {resumed}"
         );
+    }
+}
+
+/// Create a chat execution in `space` and return its minted `executionId`.
+async fn create_chat(router: &MultiServiceRouter, space: &str) -> String {
+    let (status, body) = call(
+        router,
+        "POST",
+        &format!("/agents/agent-space/{space}/chat/create"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case create chat: expected 200, got {status} with {body}"
+    );
+    body["executionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case create chat: no executionId in {body}"))
+        .to_string()
+}
+
+/// A `nextToken` this service really ISSUED, with the kind of resource its cursor
+/// names and the listing that handed it out.
+struct IssuedToken {
+    /// The listing that issued it, which is the one it names a position in.
+    issuer: &'static str,
+    /// The label of `Listing::cursor_kind` the cursor belongs to.
+    cursor_kind: &'static str,
+    token: String,
+}
+
+/// Ask `listing` for a page of one and return the `nextToken` it issues over the rest.
+async fn issued_token(
+    router: &MultiServiceRouter,
+    listing: &Listing,
+    issuer: &'static str,
+    cursor_kind: &'static str,
+) -> IssuedToken {
+    let uri = format!("{}?maxResults=1", listing.path);
+    let (status, page) = call(router, listing.method, &uri, listing.body.clone()).await;
+    assert_eq!(
+        status, 200,
+        "case {issuer} first page: expected 200, got {status} with {page}"
+    );
+    let token = page["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {issuer} first page: a page with more to follow offers a token: {page}")
+        })
+        .to_string();
+    IssuedToken {
+        issuer,
+        cursor_kind,
+        token,
+    }
+}
+
+/// A token can be one this service issued and still name no position in the listing
+/// it is presented to: each listing resumes on a cursor of its own kind. Such a token
+/// is refused in the very same words as an invented one, which is the same rule seen
+/// along a second dimension — the token is well formed, and still unreadable here.
+#[tokio::test]
+async fn a_token_issued_over_another_listing_is_refused_in_the_same_wording() {
+    let router = new_router();
+    let space = create_space(&router, "pagination-token-wording-cross-listing").await;
+    // A second space makes the space listing hand out a token, and two chats make the
+    // chat listing hand out one: both are tokens this service really issued, each
+    // over a different kind of resource.
+    create_space(&router, "pagination-token-wording-cross-listing-two").await;
+    create_chat(&router, &space).await;
+    create_chat(&router, &space).await;
+
+    let listings = non_asset_listings(&space);
+    let space_listing = listings
+        .iter()
+        .find(|listing| listing.operation == "ListAgentSpaces")
+        .expect("the space listing is one of the listings under test");
+    let chat_listing = listings
+        .iter()
+        .find(|listing| listing.operation == "ListChats")
+        .expect("the chat listing is one of the listings under test");
+    let issued = [
+        issued_token(&router, space_listing, "ListAgentSpaces", AGENT_SPACE_CURSOR).await,
+        issued_token(&router, chat_listing, "ListChats", CHAT_CURSOR).await,
+    ];
+
+    for token in &issued {
+        for listing in &listings {
+            let case = format!(
+                "{} / a token {} issued over {}",
+                listing.operation, token.issuer, token.cursor_kind
+            );
+            let (status, body) = list_with_token(&router, listing, &token.token).await;
+
+            if listing.cursor_kind == token.cursor_kind {
+                // This listing walks the very resources the cursor names, so the
+                // token names a position in it and the walk goes on. Only the listing
+                // that ISSUED it is asserted on: whether another listing of the same
+                // resources reads it is a different question from this rule.
+                if listing.operation == token.issuer {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: the listing that issued the token resumes on it, got {status} with {body}"
+                    );
+                }
+                continue;
+            }
+
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                REFUSAL_MESSAGE,
+                "case {case:?}: expected the refusal message {REFUSAL_MESSAGE:?}, got {:?}",
+                error_message(&body)
+            );
+            assert!(
+                body.get("fieldList").is_none_or(Value::is_null),
+                "case {case:?}: a token that violates no modelled constraint reports no fieldList, got {body}"
+            );
+        }
     }
 }
