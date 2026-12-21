@@ -62,6 +62,12 @@ mod dry_run_de_duplication;
 #[path = "metering_loop/product_code_beside_license_arns.rs"]
 mod product_code_beside_license_arns;
 
+/// Where each metering operation's backdating band ends — the edge second is the
+/// operation's own, so the two bands are driven side by side. A `#[path]` child of this
+/// suite for the same reason as the module above.
+#[path = "metering_loop/band_edges.rs"]
+mod band_edges;
+
 /// WHEN a `MeterUsage` request's own members are read — before the credential the call
 /// presents and before the seller's catalog. A `#[path]` child of this suite for the same
 /// reason as the module above.
