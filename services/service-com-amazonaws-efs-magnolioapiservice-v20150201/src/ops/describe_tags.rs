@@ -181,18 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (String). If present, it specifies to continue the list from where the previous
         // call left off." As in this service's other paginated describes, the token is
         // the key of the entry the next page starts at; one naming no entry of this tag
-        // set cannot have come from a previous call, so it is refused.
-        let start = match input.marker.as_deref() {
-            Some(marker) => tags
-                .iter()
-                .position(|tag| tag.key == marker)
-                .ok_or_else(|| {
-                    bad_request(format!(
-                        "Marker {marker} does not name a tag of file system {file_system_id}"
-                    ))
-                })?,
-            None => 0,
-        };
+        // set cannot have come from a previous call, so it is refused in the wording
+        // every paginated read of this service shares.
+        let start = efs::resume_from(
+            input.marker.as_deref(),
+            &mut tags.iter().map(|tag| tag.key.as_str()),
+        )
+        .map_err(bad_request)?;
 
         // `MaxItems`: "Currently, this number is automatically set to 100, and other
         // values are ignored. The response is paginated at 100 per page if you have more

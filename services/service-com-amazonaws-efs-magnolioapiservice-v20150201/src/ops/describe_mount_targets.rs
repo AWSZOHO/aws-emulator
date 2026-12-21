@@ -249,18 +249,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         matched.sort_by_key(|mount_target| mount_target.ordinal);
 
-        let start = match input.marker.as_deref() {
-            Some(marker) => matched
+        // The marker is the id the next page starts at, so resuming from a returned
+        // NextMarker continues exactly where the previous page stopped, and one this read
+        // never issued is refused in the wording every paginated read of this service
+        // shares.
+        let start = efs::resume_from(
+            input.marker.as_deref(),
+            &mut matched
                 .iter()
-                .position(|mount_target| mount_target.mount_target_id == marker)
-                .ok_or_else(|| {
-                    bad_request(format!(
-                        "Marker {} does not name a mount target of this request's result set",
-                        efs::quoted(marker)
-                    ))
-                })?,
-            None => 0,
-        };
+                .map(|mount_target| mount_target.mount_target_id.as_str()),
+        )
+        .map_err(bad_request)?;
         let page_size = efs::page_size(input.max_items, efs::DEFAULT_MOUNT_TARGET_PAGE_SIZE);
         let page: Vec<CreateMountTargetOutput> = matched[start..]
             .iter()

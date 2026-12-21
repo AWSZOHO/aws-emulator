@@ -1091,6 +1091,36 @@ pub fn page_size(max_items: Option<i32>, default: usize) -> usize {
     }
 }
 
+/// What every paginated read of this service refuses a pagination token it never issued
+/// with: ONE fixed sentence, the same for both token spellings this API uses (`Marker`
+/// and `NextToken`) and for every operation that takes one, carrying nothing from the
+/// request — the rejected value is never echoed back into the refusal.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "The provided pagination token is invalid.";
+
+/// Where a paginated read resumes: the position among `keys` of the entry `token` names,
+/// or the top of the result set when the request carried no token.
+///
+/// Every paginated read of this service issues its next-page token as the key of the
+/// entry the following page starts at, so a token naming no entry of the result set
+/// cannot have come from a previous page of this read: it is refused, and the refusal is
+/// worded [`INVALID_PAGINATION_TOKEN_MESSAGE`] whichever read and whichever token member
+/// it arrived on. One construction for all of them, so no two can word it differently.
+///
+/// The caller lifts the `Err` into its own modelled `BadRequest`, the 400 each of these
+/// operations declares for "an invalid parameter value".
+pub fn resume_from(
+    token: Option<&str>,
+    keys: &mut dyn Iterator<Item = &str>,
+) -> Result<usize, &'static str> {
+    let Some(token) = token else {
+        return Ok(0);
+    };
+    keys.enumerate()
+        .find(|(_, key)| *key == token)
+        .map(|(index, _)| index)
+        .ok_or(INVALID_PAGINATION_TOKEN_MESSAGE)
+}
+
 /// The resource segment an EFS file-system ARN carries
 /// (`arn:aws:elasticfilesystem:<region>:<account>:file-system/fs-…`), which is also how
 /// an ARN form is told apart from a bare id.

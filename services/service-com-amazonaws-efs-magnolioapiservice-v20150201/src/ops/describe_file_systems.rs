@@ -213,19 +213,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         matched.sort_by_key(|file_system| file_system.ordinal);
 
         // The marker is the id the next page starts at, so resuming from a returned
-        // NextMarker continues exactly where the previous page stopped.
-        let start = match input.marker.as_deref() {
-            Some(marker) => matched
+        // NextMarker continues exactly where the previous page stopped, and one this read
+        // never issued is refused in the wording every paginated read of this service
+        // shares.
+        let start = efs::resume_from(
+            input.marker.as_deref(),
+            &mut matched
                 .iter()
-                .position(|file_system| file_system.file_system_id == marker)
-                .ok_or_else(|| {
-                    bad_request(format!(
-                        "Marker {} does not name a file system of this request's result set",
-                        efs::quoted(marker)
-                    ))
-                })?,
-            None => 0,
-        };
+                .map(|file_system| file_system.file_system_id.as_str()),
+        )
+        .map_err(bad_request)?;
         let page_size = efs::page_size(input.max_items, efs::DEFAULT_FILE_SYSTEM_PAGE_SIZE);
         let page: Vec<CreateFileSystemOutput> = matched[start..]
             .iter()

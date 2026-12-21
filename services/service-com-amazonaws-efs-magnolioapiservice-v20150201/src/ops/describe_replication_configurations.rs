@@ -174,20 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         // The token is the source file system the next page starts at, so resuming from
-        // a returned NextToken continues exactly where the previous page stopped.
-        let start = match input.next_token.as_deref() {
-            Some(token) => matched
+        // a returned NextToken continues exactly where the previous page stopped, and one
+        // this read never issued is refused in the wording every paginated read of this
+        // service shares.
+        let start = efs::resume_from(
+            input.next_token.as_deref(),
+            &mut matched
                 .iter()
-                .position(|replication| replication.source_file_system_id == token)
-                .ok_or_else(|| {
-                    bad_request(format!(
-                        "NextToken {} does not name a replication configuration of this \
-                         request's result set",
-                        efs::quoted(token)
-                    ))
-                })?,
-            None => 0,
-        };
+                .map(|replication| replication.source_file_system_id.as_str()),
+        )
+        .map_err(bad_request)?;
         let page_size = efs::page_size(input.max_results, efs::DEFAULT_REPLICATION_PAGE_SIZE);
         let page: Vec<CreateReplicationConfigurationOutput> = matched[start..]
             .iter()

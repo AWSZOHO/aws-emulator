@@ -176,20 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page … if the response payload was paginated." As in this service's other
         // paginated reads, the token is the key of the entry the next page starts at; one
         // naming no entry of this tag set cannot have come from a previous call, so it is
-        // refused rather than silently answered from the top.
-        let start = match input.next_token.as_deref() {
-            Some(token) => tags
-                .iter()
-                .position(|tag| tag.key == token)
-                .ok_or_else(|| {
-                    bad_request(format!(
-                        "NextToken {} does not name a tag of resource {}",
-                        efs::quoted(token),
-                        efs::quoted(&input.resource_id)
-                    ))
-                })?,
-            None => 0,
-        };
+        // refused — in the wording every paginated read of this service shares — rather
+        // than silently answered from the top.
+        let start = efs::resume_from(
+            input.next_token.as_deref(),
+            &mut tags.iter().map(|tag| tag.key.as_str()),
+        )
+        .map_err(bad_request)?;
 
         // "(Optional) Specifies the maximum number of tag objects to return in the
         // response. The default value is 100."
