@@ -90,6 +90,12 @@ pub const ORIGIN_QUERY: &str = "origin";
 /// the two hold the same values, so this cannot drift from the model.
 pub const ORIGIN_VALUES_IN_MODEL_ORDER: &[&str] = &["OWNED", "ENTITLED"];
 
+/// The query parameter the `AcceptanceState` member of `ListReceivedDataGrants` is
+/// bound to (`smithy_query(query="operation", operation="ListReceivedDataGrants")`
+/// reports `"httpQuery": "acceptanceState"` on it), and so also the parameter a refusal
+/// of it names.
+pub const ACCEPTANCE_STATE_QUERY: &str = "acceptanceState";
+
 /// One stored data set. `revisions` holds the revision records; `revision_order`
 /// is their creation order, so a list page is stable across calls.
 #[derive(Debug, Clone)]
@@ -1613,6 +1619,30 @@ pub fn parameter_not_in_value_set_message(parameter: &str, admitted: &[&str]) ->
 pub fn parameter_not_in_value_set(parameter: &str, admitted: &[&str]) -> ValidationException {
     invalid_request(parameter_not_in_value_set_message(parameter, admitted))
 }
+
+/// The clause stating that a LIST parameter carries more values than the most its
+/// member admits: the parameter named as the API binds it, and the bound it broke.
+///
+/// The wording is the one this service's own request validator states a collection bound
+/// with, and is the counterpart of the length clauses above
+/// ([`longer_than_admitted`]) for a member whose length counts VALUES rather than
+/// characters; the sentence it goes into is [`parameters_not_valid_message`]'s.
+///
+/// `max` is that bound, so the clause states the contract rather than one request's
+/// count; the values themselves are not quoted, as in every other clause of this
+/// sentence that states a bound.
+pub fn more_items_than_admitted(parameter: &str, max: usize) -> String {
+    format!("{parameter:?} must contain less than or equal to {max} items")
+}
+
+/// How many values the acceptance-state filter of the received-grant listing may
+/// carry.
+///
+/// The model declares the list no `@length`, so the bound is the service's own
+/// recorded behaviour: the listing is narrowed to ONE acceptance state, and a request
+/// naming more than one is refused rather than served the union of them, recorded in
+/// `dataexchange.list-received-data-grants-two-acceptance-states-rejected`.
+pub const MAX_ACCEPTANCE_STATE_FILTER_VALUES: usize = 1;
 
 /// `CreateDataGrant`'s account-id parameter, spelled as the MODEL spells the member —
 /// which is how a refusal of it names it, unlike the lowerCamel member path the

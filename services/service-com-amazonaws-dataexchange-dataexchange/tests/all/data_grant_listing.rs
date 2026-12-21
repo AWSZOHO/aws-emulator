@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ListDataGrants` — the listing of the data grants this account SENT.
+//! `ListDataGrants` and `ListReceivedDataGrants` — the two listings of data grants, the
+//! one this account SENT and the one it RECEIVED.
 //!
 //! Every test drives the service the way the emulator does: through
 //! `MultiServiceRouter::dispatch`, with a real restJson1 request, so the route, the status
@@ -10,7 +11,7 @@
 //! `get_data_grant`, `accept_data_grant`, `delete_data_grant`, `message`) are the ones
 //! `data_grants.rs` already sends.
 //!
-//! Four rules are under test.
+//! Four rules are under test for the SENT listing.
 //!
 //! 1. The listing REPORTS the data grants state holds: every grant this account created
 //!    appears exactly once, in creation order, with each member projected from the stored
@@ -27,6 +28,21 @@
 //!    final page carries no token, a page size outside the modelled range is refused, and
 //!    a token this caller was not issued is the modelled 400 `ValidationException`.
 //! 4. It is reporting-only: listing changes nothing a later caller sees.
+//!
+//! Four more are under test for the RECEIVED listing, at the end of this suite.
+//!
+//! 5. Membership follows from the grant's RECEIVER: `ListReceivedDataGrants` reports every
+//!    grant made out to the calling account — whoever sent it — exactly once, in creation
+//!    order, in the state it is in now, and reports no grant this account sent to another;
+//!    a deleted grant is gone from it. Each entry is projected from the stored record, the
+//!    same record `GetReceivedDataGrant` answers with, which likewise reaches a grant only
+//!    where the caller is its receiver.
+//! 6. The `acceptanceState` filter narrows the listing to the grants in the state it
+//!    names.
+//! 7. That filter carries ONE value: a request naming more than one is the modelled 400,
+//!    and so is a value outside the set the model admits — never a silently empty page or
+//!    the union of the values.
+//! 8. It pages and reports exactly as the sent listing does.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +55,7 @@ use crate::data_grants::{
     accept_data_grant, create_data_grant, delete_data_grant, get_data_grant, message,
 };
 use crate::data_sets::{call, create_data_set, emulator, harness, Answer, ACCOUNT, REGION};
+use crate::resource_tags::percent_encode;
 
 /// Another account, as the modelled `SenderPrincipal` / `ReceiverPrincipal` pattern
 /// `^\d{12}$` spells one. Never this emulator's own account (`ACCOUNT`, the account the
@@ -649,6 +666,660 @@ async fn listing_data_grants_changes_nothing() {
     );
     for ((case, answer), stored) in created.iter().zip(before.iter()) {
         let fetched = get_data_grant(&router, &answer.string("Id")).await;
+        assert_eq!(
+            &fetched.body, stored,
+            "case {case}: expected the stored grant to be untouched by the reads"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The RECEIVED listing: `ListReceivedDataGrants`, and the single-grant reader of the
+// same records, `GetReceivedDataGrant`.
+// ---------------------------------------------------------------------------
+
+/// Every member the model gives `ReceivedDataGrantSummariesEntry`
+/// (`smithy_query(query="shape", shape="ReceivedDataGrantSummariesEntry")`), which is
+/// exactly what a listed entry has to carry.
+const RECEIVED_SUMMARY_MEMBERS: &[&str] = &[
+    "Name",
+    "SenderPrincipal",
+    "ReceiverPrincipal",
+    "AcceptanceState",
+    "AcceptedAt",
+    "EndsAt",
+    "DataSetId",
+    "Id",
+    "Arn",
+    "CreatedAt",
+    "UpdatedAt",
+];
+
+/// Members of the grant itself that `ReceivedDataGrantSummariesEntry` does NOT model,
+/// from the same shape: the projection must not carry them. `SourceDataSetId` is among
+/// them, unlike in the sent summary — the data set a grant entitles its receiver to is
+/// the receiver's own, and the sender's source data set is not part of what the receiver
+/// is told about it.
+const MEMBERS_NOT_IN_THE_RECEIVED_SUMMARY: &[&str] = &[
+    "SourceDataSetId",
+    "GrantDistributionScope",
+    "Description",
+    "Tags",
+];
+
+/// Every value the model's `AcceptanceStateFilterValue` enum admits, in the order the
+/// model declares them (`smithy_query(query="shape",
+/// shape="AcceptanceStateFilterValue")` -> `["PENDING_RECEIVER_ACCEPTANCE",
+/// "ACCEPTED"]`): the states the filter selects by.
+const ACCEPTANCE_STATE_FILTER_VALUES: &[&str] = &["PENDING_RECEIVER_ACCEPTANCE", "ACCEPTED"];
+
+/// The `AcceptanceState` a grant nobody has accepted carries, from that same set.
+const PENDING: &str = "PENDING_RECEIVER_ACCEPTANCE";
+
+/// The `AcceptanceState` of a grant its receiver has accepted, from that same set.
+const ACCEPTED: &str = "ACCEPTED";
+
+/// The whole `Message` of this service's modelled 404.
+const NOT_FOUND: &str = "The requested resource was not found.";
+
+/// Well-formed per the modelled `Id` pattern `^[a-zA-Z0-9]{30,40}$` (32 characters) but
+/// never created, so an ARN built over it addresses no grant.
+const NEVER_CREATED: &str = "dddddddddddddddddddddddddddddddd";
+
+/// How many values the `acceptanceState` filter admits.
+const MAX_ACCEPTANCE_STATES: usize = 1;
+
+/// The refusal an `acceptanceState` filter carrying more values than that earns: this
+/// service's parameter-fault sentence, whose clause names the parameter as the API binds
+/// it on the wire and the most values it admits.
+fn too_many_acceptance_states() -> String {
+    format!(
+        "The following parameter(s) are not valid: \"acceptanceState\" must contain less \
+         than or equal to {MAX_ACCEPTANCE_STATES} items."
+    )
+}
+
+/// `GET /v1/received-data-grants`, with the page size, the continuation and the
+/// acceptance states the row asks for — each state as its own occurrence of the query
+/// parameter, which is how an SDK sends a list bound to `@httpQuery`.
+fn received_uri(
+    max_results: Option<i64>,
+    next_token: Option<&str>,
+    acceptance_state: &[&str],
+) -> String {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(size) = max_results {
+        query.push(format!("maxResults={size}"));
+    }
+    if let Some(token) = next_token {
+        query.push(format!("nextToken={token}"));
+    }
+    for state in acceptance_state {
+        query.push(format!("acceptanceState={state}"));
+    }
+    if query.is_empty() {
+        "/v1/received-data-grants".to_string()
+    } else {
+        format!("/v1/received-data-grants?{}", query.join("&"))
+    }
+}
+
+/// Send `ListReceivedDataGrants` and assert the modelled success status.
+async fn list_received(
+    router: &MultiServiceRouter,
+    max_results: Option<i64>,
+    token: Option<&str>,
+    acceptance_state: &[&str],
+) -> Answer {
+    let answer = call(
+        router,
+        "GET",
+        &received_uri(max_results, token, acceptance_state),
+        None,
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case listReceived(maxResults={max_results:?}, nextToken={token:?}, \
+         acceptanceState={acceptance_state:?}): expected 200, got {} body {:?}",
+        answer.status, answer.body
+    );
+    answer
+}
+
+/// Send `GetReceivedDataGrant`, which the model addresses by ARN.
+async fn get_received_data_grant(router: &MultiServiceRouter, arn: &str) -> Answer {
+    call(
+        router,
+        "GET",
+        &format!("/v1/received-data-grants/{}", percent_encode(arn)),
+        None,
+    )
+    .await
+}
+
+/// One grant made out to THIS account, and whether its receiver accepts it. The rows
+/// differ along what the projection and the filter generalise over: the acceptance state,
+/// whether access ends, whether a description or tags are carried, the distribution scope
+/// and how long the name is.
+fn received_grant_cases() -> Vec<(GrantCase, bool)> {
+    vec![
+        (
+            GrantCase {
+                case: "received, left pending",
+                name: "pending".to_string(),
+                receiver: ACCOUNT,
+                scope: "NONE",
+                ends_at: None,
+                description: None,
+                tags: None,
+            },
+            false,
+        ),
+        (
+            GrantCase {
+                case: "received and accepted",
+                name: "accepted".to_string(),
+                receiver: ACCOUNT,
+                scope: "AWS_ORGANIZATION",
+                ends_at: Some("2033-06-01T00:00:00Z"),
+                description: Some("accepted by its receiver"),
+                tags: None,
+            },
+            true,
+        ),
+        (
+            GrantCase {
+                case: "received and accepted, name at the modelled maximum length",
+                name: "n".repeat(MAX_NAME_CHARS),
+                receiver: ACCOUNT,
+                scope: "NONE",
+                ends_at: Some("2030-01-01T00:00:00.500Z"),
+                description: None,
+                tags: Some(json!({ "team": "data" })),
+            },
+            true,
+        ),
+        (
+            GrantCase {
+                case: "received, left pending, name at the modelled minimum length",
+                name: "n".repeat(MIN_NAME_CHARS),
+                receiver: ACCOUNT,
+                scope: "AWS_ORGANIZATION",
+                ends_at: None,
+                description: Some("d"),
+                tags: None,
+            },
+            false,
+        ),
+    ]
+}
+
+/// Create every received-grant case — the receiver is this account, so each is a grant
+/// this account RECEIVED — accept the ones whose row says the receiver accepted, and hand
+/// back the create's answer and the state the grant is in now, in creation order.
+async fn created_received_grants(
+    router: &MultiServiceRouter,
+) -> Vec<(&'static str, Answer, &'static str)> {
+    let mut created: Vec<(&'static str, Answer, &'static str)> = Vec::new();
+    for (spec, accept) in received_grant_cases() {
+        let answer = create(router, &spec).await;
+        let state = if accept {
+            let accepted = accept_data_grant(router, &answer.string("Arn")).await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {}: expected 200 from AcceptDataGrant, got {} body {:?}",
+                spec.case, accepted.status, accepted.body
+            );
+            ACCEPTED
+        } else {
+            PENDING
+        };
+        created.push((spec.case, answer, state));
+    }
+    created
+}
+
+/// Every modelled member of a listed received entry, against the answer of a reader of
+/// the same record.
+fn assert_received_projects(case: &str, listed: &Value, reader: &Answer) {
+    for member in RECEIVED_SUMMARY_MEMBERS {
+        assert_eq!(
+            &listed[member],
+            reader.member(member),
+            "case {case}: expected the listed {member} to be the stored record's {:?}, got \
+             {:?}",
+            reader.member(member),
+            listed[member]
+        );
+    }
+    for member in MEMBERS_NOT_IN_THE_RECEIVED_SUMMARY {
+        assert!(
+            listed[member].is_null(),
+            "case {case}: expected the received summary entry to omit {member}, got {:?}",
+            listed[member]
+        );
+    }
+}
+
+/// RULE 5: the received listing reports every grant made out to this account exactly
+/// once, in creation order, projected from the stored record the receiver's own reader
+/// answers with — and no grant this account sent to another account. A deleted grant is
+/// gone from it, and from that reader.
+#[tokio::test]
+async fn every_received_data_grant_is_listed_from_the_stored_record() {
+    let (router, engine) = harness();
+    let received = created_received_grants(&router).await;
+    // A grant this account SENT to another account is not one it received.
+    let sent = create(
+        &router,
+        &GrantCase {
+            case: "sent to another account",
+            name: "sent".to_string(),
+            receiver: OTHER_ACCOUNT,
+            scope: "NONE",
+            ends_at: None,
+            description: None,
+            tags: None,
+        },
+    )
+    .await;
+    // A grant ANOTHER account sent to this one is: no operation this emulator implements
+    // mints one, so the record is written through the shared engine.
+    let seeded = seed_received_grant(&engine);
+
+    let listed = list_received(&router, None, None, &[]).await;
+    let mut expected: Vec<String> = received
+        .iter()
+        .map(|(_, answer, _)| answer.string("Id"))
+        .collect();
+    expected.push(seeded.clone());
+    assert_eq!(
+        ids(&listed),
+        expected,
+        "case the whole received listing: expected every grant made out to this account \
+         exactly once, in creation order, got {:?}",
+        ids(&listed)
+    );
+    assert!(
+        entry(&listed, &sent.string("Id")).is_none(),
+        "case a grant this account sent: expected {} to be absent from the received \
+         listing, got {:?}",
+        sent.string("Id"),
+        entry(&listed, &sent.string("Id"))
+    );
+    assert!(
+        listed.member("NextToken").is_null(),
+        "case the whole received listing: expected no NextToken on a page that exhausted \
+         the collection, got {:?}",
+        listed.member("NextToken")
+    );
+
+    for (case, answer, state) in &received {
+        let grant_id = answer.string("Id");
+        let listed_entry = entry(&listed, &grant_id).unwrap_or_else(|| {
+            panic!("case {case}: the received listing carries no entry for {grant_id}")
+        });
+        // The single-grant reader of a received grant and the listing report ONE record,
+        // so they cannot differ.
+        let fetched = get_received_data_grant(&router, &answer.string("Arn")).await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {case}: expected 200 from GetReceivedDataGrant, got {} body {:?}",
+            fetched.status, fetched.body
+        );
+        assert_received_projects(case, &listed_entry, &fetched);
+        assert_eq!(
+            listed_entry["AcceptanceState"].as_str(),
+            Some(*state),
+            "case {case}: expected the state the grant is in now, got {:?}",
+            listed_entry["AcceptanceState"]
+        );
+        // `AcceptedAt` and the state are one fact: the instant is there exactly when the
+        // receiver has accepted.
+        assert_eq!(
+            listed_entry["AcceptedAt"].is_null(),
+            *state == PENDING,
+            "case {case}: expected AcceptedAt to be carried exactly when the grant is \
+             {ACCEPTED}, got state {:?} and AcceptedAt {:?}",
+            listed_entry["AcceptanceState"],
+            listed_entry["AcceptedAt"]
+        );
+    }
+
+    // Visible to its receiver UNTIL deleted: the delete takes it out of both.
+    let (case, deleted, _) = &received[0];
+    let removed = delete_data_grant(&router, &deleted.string("Id")).await;
+    assert_eq!(
+        removed.status, 204,
+        "case {case}: expected 204 from DeleteDataGrant, got {} body {:?}",
+        removed.status, removed.body
+    );
+    let after = list_received(&router, None, None, &[]).await;
+    assert!(
+        entry(&after, &deleted.string("Id")).is_none(),
+        "case {case}: expected the deleted grant to be gone from the received listing, got \
+         {:?}",
+        ids(&after)
+    );
+    let gone = get_received_data_grant(&router, &deleted.string("Arn")).await;
+    assert_eq!(
+        gone.status, 404,
+        "case {case}: expected 404 from GetReceivedDataGrant for a deleted grant, got {} \
+         body {:?}",
+        gone.status, gone.body
+    );
+}
+
+/// RULE 5: `GetReceivedDataGrant` reaches a grant only where the caller is its RECEIVER —
+/// a grant this account sent to another account, and an ARN that addresses no grant at
+/// all, are the same modelled 404 — while the sender's own reader still answers the grant
+/// it sent.
+#[tokio::test]
+async fn the_received_reader_reaches_only_the_grants_this_account_received() {
+    let (router, engine) = harness();
+    let received = created_received_grants(&router).await;
+    let sent = create(
+        &router,
+        &GrantCase {
+            case: "sent to another account",
+            name: "sent".to_string(),
+            receiver: OTHER_ACCOUNT,
+            scope: "NONE",
+            ends_at: None,
+            description: None,
+            tags: None,
+        },
+    )
+    .await;
+    let seeded = seed_received_grant(&engine);
+    let seeded_arn = dataexchange::state::data_grant_arn(REGION, &seeded);
+
+    // Rows differ along who the grant's receiver is: this account by its own create, this
+    // account by another account's grant, another account, and nobody at all.
+    let mut reachable: Vec<(String, String)> = received
+        .iter()
+        .map(|(case, answer, _)| ((*case).to_string(), answer.string("Arn")))
+        .collect();
+    reachable.push(("received from another account".to_string(), seeded_arn));
+    for (case, arn) in &reachable {
+        let fetched = get_received_data_grant(&router, arn).await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {case}: expected 200 from GetReceivedDataGrant, got {} body {:?}",
+            fetched.status, fetched.body
+        );
+        assert_eq!(
+            fetched.member("Arn").as_str(),
+            Some(arn.as_str()),
+            "case {case}: expected the reader to answer the grant the ARN addresses, got \
+             {:?}",
+            fetched.member("Arn")
+        );
+        assert_eq!(
+            fetched.member("ReceiverPrincipal").as_str(),
+            Some(ACCOUNT),
+            "case {case}: expected the receiver to be this account, got {:?}",
+            fetched.member("ReceiverPrincipal")
+        );
+    }
+
+    for (case, arn) in [
+        ("a grant this account sent", sent.string("Arn")),
+        (
+            "an ARN that addresses no grant",
+            dataexchange::state::data_grant_arn(REGION, NEVER_CREATED),
+        ),
+    ] {
+        let fetched = get_received_data_grant(&router, &arn).await;
+        assert_eq!(
+            fetched.status, 404,
+            "case {case}: expected 404, got {} body {:?}",
+            fetched.status, fetched.body
+        );
+        assert_eq!(
+            fetched.error.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case}: expected ResourceNotFoundException, got {:?}",
+            fetched.error
+        );
+        assert_eq!(
+            message(&fetched),
+            NOT_FOUND,
+            "case {case}: expected this service's not-found sentence, got {:?}",
+            fetched.body
+        );
+    }
+
+    // The grant this account sent is still the sender's to read: the 404 above is about
+    // which route addresses it, not about the record.
+    let as_sender = get_data_grant(&router, &sent.string("Id")).await;
+    assert_eq!(
+        as_sender.status, 200,
+        "case a grant this account sent: expected 200 from GetDataGrant, got {} body {:?}",
+        as_sender.status, as_sender.body
+    );
+}
+
+/// RULE 6: the `acceptanceState` filter narrows the listing to the grants in the state it
+/// names — every state the model admits, over a collection holding grants in both.
+#[tokio::test]
+async fn the_acceptance_state_filter_narrows_the_received_listing() {
+    let router = emulator();
+    let received = created_received_grants(&router).await;
+
+    for state in ACCEPTANCE_STATE_FILTER_VALUES {
+        let expected: Vec<String> = received
+            .iter()
+            .filter(|(_, _, now)| now == state)
+            .map(|(_, answer, _)| answer.string("Id"))
+            .collect();
+        assert!(
+            !expected.is_empty(),
+            "case acceptanceState={state}: the table has to hold a grant in that state"
+        );
+        let listed = list_received(&router, None, None, &[state]).await;
+        assert_eq!(
+            ids(&listed),
+            expected,
+            "case acceptanceState={state}: expected exactly the grants in that state, got \
+             {:?}",
+            ids(&listed)
+        );
+        for summary in summaries(&listed) {
+            assert_eq!(
+                summary["AcceptanceState"].as_str(),
+                Some(*state),
+                "case acceptanceState={state}: expected every listed entry to be in the \
+                 state the filter names, got {:?}",
+                summary["AcceptanceState"]
+            );
+        }
+    }
+
+    // The filter narrows nothing away that it does not select: the unfiltered listing is
+    // the two filtered ones together.
+    let all = ids(&list_received(&router, None, None, &[]).await);
+    let mut filtered: Vec<String> = Vec::new();
+    for state in ACCEPTANCE_STATE_FILTER_VALUES {
+        filtered.extend(ids(&list_received(&router, None, None, &[state]).await));
+    }
+    filtered.sort();
+    let mut sorted_all = all.clone();
+    sorted_all.sort();
+    assert_eq!(
+        filtered, sorted_all,
+        "case every state filtered separately: expected the same grants as the unfiltered \
+         listing, got {filtered:?} against {sorted_all:?}"
+    );
+}
+
+/// RULE 7: the filter carries ONE value — more than one is the modelled 400 with the
+/// sentence this service states a parameter fault with, and so is a value outside the set
+/// the model admits. Neither is served a page.
+#[tokio::test]
+async fn an_acceptance_state_filter_the_parameter_does_not_admit_is_refused() {
+    let router = emulator();
+    created_received_grants(&router).await;
+
+    // Rows differ along WHY the filter is not one the parameter admits: both states at
+    // once, one state repeated, more values than there are states, and a value the model's
+    // set does not hold (alone, and beside one it does).
+    let too_many: Vec<(String, Vec<&str>)> = vec![
+        (
+            "both states the model admits".to_string(),
+            ACCEPTANCE_STATE_FILTER_VALUES.to_vec(),
+        ),
+        ("one state twice".to_string(), vec![ACCEPTED, ACCEPTED]),
+        (
+            "more values than the model declares states".to_string(),
+            vec![PENDING, ACCEPTED, PENDING],
+        ),
+    ];
+    for (case, states) in &too_many {
+        let answer = call(&router, "GET", &received_uri(None, None, states), None).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400 for a filter carrying {} values, got {} body {:?}",
+            states.len(),
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected ValidationException, got {:?}",
+            answer.error
+        );
+        assert_eq!(
+            message(&answer),
+            too_many_acceptance_states(),
+            "case {case}: expected the parameter-fault sentence naming the bound, got {:?}",
+            answer.body
+        );
+    }
+
+    for (case, states) in [
+        ("a value outside the model's set", vec!["NOT_A_STATE"]),
+        (
+            "a value outside the model's set, lower case",
+            vec!["accepted"],
+        ),
+    ] {
+        let answer = call(&router, "GET", &received_uri(None, None, &states), None).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400 for a value no grant can be in, got {} body {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected ValidationException, got {:?}",
+            answer.error
+        );
+        assert!(
+            answer.member("DataGrantSummaries").is_null(),
+            "case {case}: expected no page at all, got {:?}",
+            answer.member("DataGrantSummaries")
+        );
+        // A value outside the modelled value set is refused by the boundary walk, before
+        // this operation's handler runs, in the wording this service keeps for a value-set
+        // fault (`src/service/boundary_refusal.rs` rewords the absent-parameter and
+        // malformed-parameter classes only).
+        let stated = message(&answer);
+        assert!(
+            stated.starts_with("1 validation error detected: ")
+                && stated.contains("acceptanceState"),
+            "case {case}: expected the constraint refusal naming the parameter, got \
+             {stated:?}"
+        );
+    }
+}
+
+/// RULE 8: the received listing pages like the sent one — a page carries at most the size
+/// asked for, its `NextToken` resumes exactly after its last entry, a token this caller
+/// was not issued is refused — and it reports: listing changes nothing a later caller
+/// sees.
+#[tokio::test]
+async fn the_received_listing_pages_and_reports_like_the_sent_one() {
+    let router = emulator();
+    let received = created_received_grants(&router).await;
+    let expected: Vec<String> = received
+        .iter()
+        .map(|(_, answer, _)| answer.string("Id"))
+        .collect();
+    let mut before: Vec<Value> = Vec::new();
+    for (_, answer, _) in &received {
+        before.push(
+            get_received_data_grant(&router, &answer.string("Arn"))
+                .await
+                .body,
+        );
+    }
+
+    // Rows differ along the page size: one entry per page, a page that splits the
+    // collection, one that holds it whole, and the largest the model admits.
+    for size in [MAX_RESULTS_MIN, 2, expected.len() as i64, MAX_RESULTS_MAX] {
+        let case = format!("received maxResults={size}");
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let answer = list_received(&router, Some(size), token.as_deref(), &[]).await;
+            let page = ids(&answer);
+            assert!(
+                page.len() as i64 <= size,
+                "case {case}: expected at most {size} entries on page {pages}, got {page:?}"
+            );
+            walked.extend(page);
+            token = answer
+                .member("NextToken")
+                .as_str()
+                .map(std::string::ToString::to_string);
+            pages += 1;
+            if token.is_none() {
+                break;
+            }
+            assert!(
+                pages <= expected.len(),
+                "case {case}: expected the walk to end within {} pages, got {pages} and \
+                 {walked:?}",
+                expected.len()
+            );
+        }
+        assert_eq!(
+            walked, expected,
+            "case {case}: expected the pages to carry every received grant exactly once, \
+             in creation order"
+        );
+    }
+
+    // A token this caller was not issued is the modelled 400, never a different page.
+    let forged = hex::encode(format!("1|{OTHER_ACCOUNT}|1|{}", expected[0]));
+    let refused = call(
+        &router,
+        "GET",
+        &received_uri(None, Some(&forged), &[]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        refused.status, 400,
+        "case a token minted for another account: expected 400, got {} body {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        message(&refused),
+        INVALID_NEXT_TOKEN,
+        "case a token minted for another account: expected the invalid-token refusal, got \
+         {:?}",
+        refused.body
+    );
+
+    // Reporting only: every grant reads back unchanged after the pages were walked.
+    for ((case, answer, _), stored) in received.iter().zip(before.iter()) {
+        let fetched = get_received_data_grant(&router, &answer.string("Arn")).await;
         assert_eq!(
             &fetched.body, stored,
             "case {case}: expected the stored grant to be untouched by the reads"
