@@ -33,7 +33,8 @@
 //! every structure those inputs carry below them ([`nested_schemas`]), so a collection
 //! member states its element shape's whole set wherever in the input it sits. A bound the
 //! API publishes for an element shape the MODEL declares none for is part of that set too
-//! ([`STATED_ELEMENT_LENGTHS`]).
+//! ([`STATED_ELEMENT_LENGTHS`]), and so is the not-null requirement the set of an element
+//! shape the API publishes one for ends with ([`STATED_NON_NULLABLE_ELEMENTS`]).
 //!
 //! What the refusal does NOT carry is the value a collection member held — only the
 //! elements that offended, each already elided to the framework's echo cap — so the
@@ -226,6 +227,15 @@ fn render_bound(bound: f64) -> String {
 /// quotes exactly that.
 const VPC_ENDPOINT_ID_PATTERN: &str = r"^aos-[a-zA-Z0-9]*$";
 
+/// The syntax an INSTANCE TYPE has to satisfy, as this model declares it
+/// (`smithy_query(query="shape",shape="InstanceTypeString")`).
+///
+/// Listed in [`PUBLISHED_AS_DECLARED`] because the API publishes this expression WITH the
+/// pair: the `Pattern` the AWS API reference documents for an instance type is
+/// `^.*\..*\.search$`, anchors included, and a recorded refusal of a value outside it quotes
+/// exactly that.
+const INSTANCE_TYPE_PATTERN: &str = r"^.*\..*\.search$";
+
 /// The model `@pattern` texts this API publishes EXACTLY as the model writes them, anchors
 /// included.
 ///
@@ -243,6 +253,8 @@ const VPC_ENDPOINT_ID_PATTERN: &str = r"^aos-[a-zA-Z0-9]*$";
 /// this model whose expression carries no anchor of its own.
 const PUBLISHED_AS_DECLARED: &[&str] = &[
     VPC_ENDPOINT_ID_PATTERN,
+    INSTANCE_TYPE_PATTERN,
+    PACKAGE_FILTER_VALUE_PATTERN,
     // The grammar a data source's IAM ROLE ARN is held to is published whole: the refusals
     // recorded for a role ARN outside it quote the expression with the pair, the way the
     // `Pattern` the API reference documents for that member writes it.
@@ -922,6 +934,16 @@ fn constraint_trait<'map, T: 'static>(traits: &'map TraitMap, id: &ShapeId) -> O
 /// `@length` for the shape at all, while the API publishes one.
 const PACKAGE_ID_PATTERN: &str = r"^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$";
 
+/// The syntax one value of a PACKAGE listing's filter has to satisfy, as this model declares
+/// it (`smithy_query(query="shape",shape="DescribePackagesFilterValue"`).
+///
+/// Named for the two tables it is the KEY of: this model declares no `@length` for the shape
+/// at all while the API publishes one ([`STATED_ELEMENT_LENGTHS`]), and the API states an
+/// element of that filter non-nullable ([`STATED_NON_NULLABLE_ELEMENTS`]). It is listed in
+/// [`PUBLISHED_AS_DECLARED`] as well, because the expression is published with the
+/// whole-value pair.
+const PACKAGE_FILTER_VALUE_PATTERN: &str = r"^[0-9a-zA-Z\*\.\_\\\/\?-]+$";
+
 /// The `@length` bounds this API publishes for an ELEMENT shape this model declares none
 /// for, keyed by the expression that shape's `@pattern` declares, as `(minimum, maximum)`.
 ///
@@ -933,7 +955,23 @@ const PACKAGE_ID_PATTERN: &str = r"^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$";
 ///
 /// A shape absent from here states the bounds the model declares for it, which is every
 /// other element shape of this model.
-const STATED_ELEMENT_LENGTHS: &[(&str, i64, i64)] = &[(PACKAGE_ID_PATTERN, 1, 70)];
+const STATED_ELEMENT_LENGTHS: &[(&str, i64, i64)] = &[
+    (PACKAGE_ID_PATTERN, 1, 70),
+    (PACKAGE_FILTER_VALUE_PATTERN, 3, 256),
+];
+
+/// The ELEMENT shapes whose published requirement set ends by stating that an element may
+/// not be NULL, keyed by the expression that shape's `@pattern` declares.
+///
+/// Keyed by the EXPRESSION for the reason [`STATED_ELEMENT_LENGTHS`] is: what is published
+/// belongs to the SHAPE. WHY A TABLE and not a rule over the model: every list of this model
+/// is non-sparse alike, while only part of this surface is published with that requirement,
+/// so which of the two a shape states is not recoverable from the model and is reference data
+/// about the shape.
+///
+/// A shape absent from here states its bounds and its expression alone, which is every other
+/// element shape of this model.
+const STATED_NON_NULLABLE_ELEMENTS: &[&str] = &[PACKAGE_FILTER_VALUE_PATTERN];
 
 /// The `@length` bounds an element shape's clause states, as `(minimum, maximum)`: the
 /// model's own where it declares them, and the published ones ([`STATED_ELEMENT_LENGTHS`])
@@ -955,8 +993,9 @@ fn element_length(traits: &TraitMap) -> Option<(i64, Option<i64>)> {
 ///
 /// The ORDER is the one the service's recorded refusals show: the `@length` maximum,
 /// then its minimum, then the numeric bounds the same way, then the `@pattern`, then an
-/// enumerated value set. A `@length` with no declared minimum states `0`, the smallest
-/// length a Smithy `@length` can bound.
+/// enumerated value set, and last the not-null requirement a shape that publishes one states
+/// ([`STATED_NON_NULLABLE_ELEMENTS`]). A `@length` with no declared minimum states `0`, the
+/// smallest length a Smithy `@length` can bound.
 ///
 /// Each sentence comes from [`requirement`], so it is the framework's own wording for
 /// that bound rather than a second spelling of it, over the kind [`restated`] renders —
@@ -987,6 +1026,13 @@ fn element_requirements(traits: &TraitMap) -> Vec<String> {
         kinds.push(ViolationKind::EnumValue(
             allowed.values.iter().map(|value| (*value).to_string()).collect(),
         ));
+    }
+    // Last in the set, behind the bounds and the expression: the requirement a shape whose
+    // published set states it ends with.
+    if constraint_trait::<PatternTrait>(traits, &PatternTrait::TRAIT_ID)
+        .is_some_and(|pattern| STATED_NON_NULLABLE_ELEMENTS.contains(&pattern.regex))
+    {
+        kinds.push(ViolationKind::MissingRequiredMember);
     }
     kinds.iter().filter_map(requirement).collect()
 }
@@ -1613,6 +1659,12 @@ fn nested_schemas() -> Vec<(&'static str, &'static Schema)> {
         // connection id is held to the filter value's surface at, since this service resolves
         // a connection by filtering on its id (`crate::state::connection_id_filter_refusal`).
         ("filters.member", t::FILTER_SCHEMA),
+        // One entry of a PACKAGE listing's filter list (`DescribePackagesFilter`, whose
+        // `Value` is a list of the filter-value shape), carried at the same member name by
+        // `DescribePackages` — a second structure at one path, which the catalog holds as a
+        // second set under its own member rather than replacing the first
+        // ([`index_element_constraints`] keys each by the member it indexes).
+        ("filters.member", t::DESCRIBE_PACKAGES_FILTER_SCHEMA),
     ]
 }
 
