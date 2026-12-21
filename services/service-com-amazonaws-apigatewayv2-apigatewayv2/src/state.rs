@@ -126,12 +126,17 @@ use crate::ops::types as wire;
 /// an invariant, and [`mint_id`] guarantees it by construction.
 const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
-/// How many characters an id of a resource the ACCOUNT holds carries: an api, a VPC
-/// link, a custom domain name, a portal, a portal product — and the pages of a portal
+/// How many characters an id of a resource the ACCOUNT holds carries: an api, a custom
+/// domain name, a portal, a portal product — and the pages of a portal
 /// product, whose id members are MODELLED with a length of their own
 /// (`__stringMin10Max30PatternAZ09`: len 10..30, pattern `^[a-z0-9]+$`), which an id of
 /// this length satisfies by construction where the short nested form would not.
 const ACCOUNT_ID_LEN: u32 = 10;
+
+/// How many characters a `VpcLinkId` carries: the short form API Gateway v2 answers for a
+/// VPC link, which is narrower than the id of the other resources the account holds
+/// directly ([`ACCOUNT_ID_LEN`]) even though a VPC link is one of them.
+const VPC_LINK_ID_LEN: u32 = 6;
 
 /// How many characters the id of a resource NESTED INSIDE ANOTHER RESOURCE carries — a
 /// child of an api (an authorizer, a model, a deployment, a route response, an
@@ -216,18 +221,19 @@ impl IdKind {
     /// `Id` is unconstrained in the model, so the LENGTH of a minted id is this service's
     /// convention per kind of resource: the short opaque form — [`NESTED_ID_LEN`], and
     /// [`ROUTE_ID_LEN`] for a route and an integration — for a resource nested inside
-    /// another one, which is the form API Gateway v2 answers for a child resource, and
-    /// [`ACCOUNT_ID_LEN`] for a resource the account holds directly and for the pages of a
-    /// portal product, whose id members carry a modelled length of 10 at the least.
+    /// another one, which is the form API Gateway v2 answers for a child resource,
+    /// [`VPC_LINK_ID_LEN`] for a VPC link, and [`ACCOUNT_ID_LEN`] for the other resources
+    /// the account holds directly and for the pages of a portal product, whose id members
+    /// carry a modelled length of 10 at the least.
     const fn id_len(self) -> u32 {
         match self {
             IdKind::Api
             | IdKind::Portal
             | IdKind::PortalProduct
-            | IdKind::VpcLink
             | IdKind::DomainName
             | IdKind::ProductPage
             | IdKind::ProductRestEndpointPage => ACCOUNT_ID_LEN,
+            IdKind::VpcLink => VPC_LINK_ID_LEN,
             IdKind::Route | IdKind::Integration => ROUTE_ID_LEN,
             IdKind::Model
             | IdKind::Deployment
@@ -1272,7 +1278,7 @@ impl ComAmazonawsApigatewayv2Apigatewayv2State {
         )
     }
 
-    /// Mint a fresh `VpcLinkId`: [`ACCOUNT_ID_LEN`] lowercase alphanumerics, never one
+    /// Mint a fresh `VpcLinkId`: [`VPC_LINK_ID_LEN`] lowercase alphanumerics, never one
     /// already minted.
     pub fn mint_vpc_link_id(&mut self) -> String {
         self.vpc_link_id_seed = self.vpc_link_id_seed.wrapping_add(1);

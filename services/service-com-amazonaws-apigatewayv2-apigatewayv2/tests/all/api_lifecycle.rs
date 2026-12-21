@@ -28,6 +28,10 @@ pub(crate) const REGION: &str = "eu-west-1";
 /// the length of a minted id is this service's own convention per kind of resource.
 const ACCOUNT_ID_LEN: usize = 10;
 
+/// How many characters a `VpcLinkId` carries: the short form API Gateway v2 answers for a
+/// VPC link, narrower than the id of the other resources the account holds directly.
+pub(crate) const VPC_LINK_ID_LEN: usize = 6;
+
 /// How many characters the id of a resource nested inside another resource carries: the
 /// short opaque form API Gateway v2 answers for an authorizer, a model, a deployment, a
 /// route response, an integration response, an api mapping and a routing rule.
@@ -727,7 +731,8 @@ pub(crate) fn minted_id_len(kind: &str) -> usize {
     let lowered = kind.to_ascii_lowercase();
     match lowered.strip_suffix("id").unwrap_or(&lowered) {
         "api" | "portal" | "portalproduct" | "productpage" | "productrestendpointpage"
-        | "vpclink" | "domainname" => ACCOUNT_ID_LEN,
+        | "domainname" => ACCOUNT_ID_LEN,
+        "vpclink" => VPC_LINK_ID_LEN,
         "route" | "integration" => ROUTE_ID_LEN,
         "model" | "deployment" | "authorizer" | "routeresponse" | "integrationresponse"
         | "apimapping" | "routingrule" => NESTED_ID_LEN,

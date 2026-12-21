@@ -5,11 +5,12 @@
 //! The rules these cases assert:
 //!
 //! * **A created resource answers an identifier of the family API Gateway v2 answers for
-//!   that kind of resource**: lowercase alphanumerics, the short opaque form for a
-//!   resource nested inside another one — inside an api (an authorizer, a model, a
-//!   deployment, a route response, an integration response, a route, an integration) or
-//!   inside a custom domain name (an api mapping, a routing rule) — and the longer form
-//!   for a resource the account holds. `Id` is an unconstrained string in the model
+//!   that kind of resource**: lowercase alphanumerics, as many of them as that KIND is
+//!   minted with — the short opaque form for a resource nested inside another one, inside
+//!   an api (an authorizer, a model, a deployment, a route response, an integration
+//!   response, a route, an integration) or inside a custom domain name (an api mapping, a
+//!   routing rule), six for a VPC link, and the ten-character form for the other resources
+//!   the account holds. `Id` is an unconstrained string in the model
 //!   (`smithy_query(query="shape", shape="Id")`), so the per-kind length is this service's
 //!   convention, stated once in `api_lifecycle::minted_id_len` and asserted here against
 //!   every create that mints one.
@@ -23,11 +24,14 @@
 //! * Every minted id RESOLVES: the resource reads back under it through its own reader.
 //!
 //! The tables span what the rules generalise over: the kind of resource (every create
-//! that mints an id), the scope the id is minted in (several apis, several owning routes
-//! and integrations, two custom domain names), and the number of ids drawn from one
-//! collection. The recorded `CreateAuthorizer` / `CreateModel` / `CreateRouteResponse`
-//! calls that filed the first issue are three rows of the first table, and the recorded
-//! `CreateApiMapping` call that filed the second is one row of the domain-name table.
+//! that mints an id, the account's own collections as well as the nested ones), the scope
+//! the id is minted in (several apis, several owning routes and integrations, two custom
+//! domain names), which optional members a create carries, and the number of ids drawn
+//! from one collection. The recorded `CreateAuthorizer` / `CreateModel` /
+//! `CreateRouteResponse` calls that filed the first issue are three rows of the first
+//! table, the recorded `CreateApiMapping` call that filed the second is one row of the
+//! domain-name table, and the recorded `CreateVpcLink` call that filed the third is one
+//! row of the account-level width table.
 
 use std::collections::BTreeMap;
 
@@ -712,6 +716,144 @@ async fn every_id_one_domain_name_mints_for_a_child_kind_is_of_the_family_and_va
                 characters.iter().any(|character| *character != first),
                 "case {case:?}: every id carries {first:?} at position {position} \
                  — that position is stuck; got {ids:?}"
+            );
+        }
+    }
+}
+
+// --- the resources the ACCOUNT holds directly ---------------------------------------
+//
+// An api and a VPC link are both held by the ACCOUNT rather than nested inside another
+// resource, and their id members both target the unconstrained `Id` shape — yet API
+// Gateway v2 answers them in DIFFERENT widths, so the width belongs to the resource KIND
+// and not to the scope the id is minted in.
+
+/// How many lowercase alphanumerics the identifier of each kind the account holds directly
+/// carries, as API Gateway v2 answers it: ten for an api, six for a VPC link.
+///
+/// `Id` carries neither `@length` nor `@pattern` (`smithy_query(query="shape",
+/// shape="Id")`), so each width is recorded behaviour of the member — what a client that
+/// validates, stores or parses the id sees — and is stated here beside the member it
+/// belongs to.
+const ACCOUNT_RESOURCE_ID_WIDTHS: [(&str, usize); 2] = [("apiId", 10), ("vpcLinkId", 6)];
+
+/// How many resources of each account-level kind the width table mints: enough that a
+/// width holding only for a collection's first id fails, and that every id of the run is
+/// compared with every other.
+const ACCOUNT_SAMPLE: usize = 5;
+
+/// A well-formed subnet id of the 8-character form for an even `index` and of the
+/// 17-character form for an odd one: both are published EC2 resource id lengths, so the
+/// width of the minted link id is asserted over requests carrying either.
+fn subnet_id(index: usize) -> String {
+    if index.is_multiple_of(2) {
+        format!("subnet-0a1b2c3{index}")
+    } else {
+        format!("subnet-0123456789abcdef{index}")
+    }
+}
+
+/// Create the `index`-th resource of the kind `member` names for the account, varying what
+/// the width must hold over: which optional members the request carries, how many entries
+/// its lists hold, and how long the name is.
+async fn create_account_resource(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    member: &'static str,
+    index: usize,
+) -> Minted {
+    let (uri, request) = match member {
+        "apiId" => (
+            "/v2/apis".to_string(),
+            if index.is_multiple_of(2) {
+                json!({ "name": "a".repeat(index + 1), "protocolType": "HTTP" })
+            } else {
+                json!({
+                    "name": format!("websocket-{index}"),
+                    "protocolType": "WEBSOCKET",
+                    "routeSelectionExpression": "$request.body.action"
+                })
+            },
+        ),
+        "vpcLinkId" => (
+            "/v2/vpclinks".to_string(),
+            if index.is_multiple_of(2) {
+                json!({
+                    "name": "l".repeat(index + 1),
+                    "subnetIds": (0..=index).map(subnet_id).collect::<Vec<String>>()
+                })
+            } else {
+                json!({
+                    "name": format!("link-{index}"),
+                    "subnetIds": [subnet_id(index)],
+                    "securityGroupIds": ["sg-0a1b2c3d"],
+                    "tags": { "index": index.to_string() }
+                })
+            },
+        ),
+        other => panic!("this suite mints no account-level collection of {other:?}"),
+    };
+    let body = created(emulator, case, &uri, request).await;
+    let id = as_str(&body, member);
+    let reader = if member == "apiId" {
+        format!("/v2/apis/{id}")
+    } else {
+        format!("/v2/vpclinks/{id}")
+    };
+    Minted { member, id, reader }
+}
+
+#[tokio::test]
+async fn every_account_level_create_answers_an_id_of_its_kinds_width() {
+    let emulator = emulator();
+
+    // id -> the case that already minted it: a width is only an identifier's shape, so the
+    // ids of one kind must still denote one resource each.
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+
+    for (member, width) in ACCOUNT_RESOURCE_ID_WIDTHS {
+        for index in 0..ACCOUNT_SAMPLE {
+            let case = format!("{member} number {index}");
+            let minted = create_account_resource(&emulator, &case, member, index).await;
+
+            assert_eq!(
+                minted.id.chars().count(),
+                width,
+                "case {case:?}: expected a {width}-character {}, got {:?}",
+                minted.member,
+                minted.id
+            );
+            assert!(
+                minted
+                    .id
+                    .chars()
+                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+                "case {case:?}: expected a lowercase-alphanumeric {member}, got {:?}",
+                minted.id
+            );
+            // The crate's one statement of the per-kind width must say the same thing as
+            // this table, so no suite holds a kind to a width of its own.
+            assert_minted_id(&case, member, &minted.id);
+
+            if let Some(other) = seen.insert(minted.id.clone(), case.clone()) {
+                panic!(
+                    "case {case:?}: the id {:?} was already minted for {other:?} — a minted \
+                     identifier must denote one resource",
+                    minted.id
+                );
+            }
+
+            // The id RESOLVES: the resource reads back under it through its own reader.
+            let (status, fetched) = call(&emulator, "GET", &minted.reader, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from GET {}, got {status} {fetched}",
+                minted.reader
+            );
+            assert_eq!(
+                as_str(&fetched, member),
+                minted.id,
+                "case {case:?}: the reader must report the id it was addressed by, got {fetched}"
             );
         }
     }
