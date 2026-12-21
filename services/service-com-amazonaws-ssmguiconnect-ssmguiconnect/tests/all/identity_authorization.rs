@@ -875,3 +875,202 @@ async fn a_region_scoped_grant_serves_only_that_regions_calls() {
         }
     }
 }
+
+/// STS's API version, which every awsQuery call to it names.
+const STS_API_VERSION: &str = "2011-06-15";
+
+/// STS's SigV4 signing name, which is what routes a request to it.
+const STS_SIGNING_NAME: &str = "sts";
+
+/// One awsQuery call to STS, presenting `access_key_id` in its credential scope, answering
+/// `(status, body-as-text)`.
+async fn sts(emulator: &Emulator, access_key_id: &str, action: &str) -> (u16, String) {
+    let body = format!("Action={action}&Version={STS_API_VERSION}");
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("https://sts.amazonaws.com/")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/\
+                 {STS_SIGNING_NAME}/aws4_request, SignedHeaders=host, Signature=0"
+            ),
+        )
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed awsQuery request");
+    let (status, _, text) = emulator.dispatch(request).await;
+    (status, text)
+}
+
+/// A caller presenting a SESSION credential STS minted for an IAM user: the key the call
+/// carries in its credential scope, and the user it speaks for.
+struct SessionCaller {
+    access_key_id: String,
+    /// The user's own ARN — what `sts:GetCallerIdentity` reports for the session, and what a
+    /// refusal of this caller blames.
+    arn: String,
+    /// The IAM user name the session was minted for, so its stored policy can be read back.
+    user_name: String,
+}
+
+/// An IAM user carrying `policy`, with a session credential minted for it through STS's own
+/// `GetSessionToken` — the credential class whose record lives in the STS store the
+/// authorization gate resolves a caller through.
+async fn session_for(emulator: &Emulator, user_name: &str, policy: Option<&str>) -> SessionCaller {
+    let principal = emulator.user(user_name, policy).await;
+    let (status, body) = sts(emulator, &principal.access_key_id, "GetSessionToken").await;
+    assert_eq!(
+        status, 200,
+        "case {user_name:?}: minting the session must succeed, got {status} with {body}"
+    );
+    SessionCaller {
+        access_key_id: xml_element(&body, "AccessKeyId")
+            .unwrap_or_else(|| panic!("GetSessionToken answers an AccessKeyId, got {body}")),
+        arn: principal.arn,
+        user_name: user_name.to_string(),
+    }
+}
+
+/// What the STS store answers for `access_key_id`, through STS's OWN read of it:
+/// `(status, the principal ARN it reports)`.
+async fn caller_identity(emulator: &Emulator, access_key_id: &str) -> (u16, String) {
+    let (status, body) = sts(emulator, access_key_id, "GetCallerIdentity").await;
+    (status, xml_element(&body, "Arn").unwrap_or_default())
+}
+
+/// What the IAM store answers for the inline policy of `user_name`, through IAM's own
+/// `GetUserPolicy`: the stored document, as that read reports it.
+async fn stored_user_policy(emulator: &Emulator, user_name: &str) -> String {
+    let body = emulator
+        .iam(
+            "GetUserPolicy",
+            &[
+                ("UserName", user_name.to_string()),
+                ("PolicyName", "inline".to_string()),
+            ],
+        )
+        .await;
+    xml_element(&body, "PolicyDocument")
+        .unwrap_or_else(|| panic!("GetUserPolicy answers a PolicyDocument, got {body}"))
+}
+
+/// RULE: the identity decision this service takes ahead of every operation leaves the two
+/// cross-service stores it reads answering a later caller exactly as they would have — the
+/// only write it makes is the session expiry the clock had already made due, which is owed
+/// at that instant whether or not anybody called — so the same caller, taken through the
+/// REPORTING operation and through the two mutating ones, is decided alike every time, and
+/// afterwards STS still resolves its session to the same principal and IAM still holds the
+/// same document for it.
+///
+/// Rows differ along the operation the decision is taken for (the read, the write and the
+/// delete, each with its own action) and along the caller (one whose policy grants this
+/// service and one that holds no grant for it), and the whole table is driven TWICE: the
+/// second pass is answered from the stores as the first pass left them, so a decision that
+/// had consumed, expired or otherwise rewritten what it read could not answer it alike.
+#[tokio::test]
+async fn the_decision_leaves_the_stores_it_reads_answering_as_before() {
+    let emulator = Emulator::new();
+    // Enrolled, so the account-level gate refuses nothing and the only thing that can
+    // refuse a call is the caller's own grant.
+    emulator.enroll(true).await;
+    let granted = session_for(
+        &emulator,
+        "gate-granted",
+        Some(&allow(&format!("{SIGNING_NAME}:*"), "*")),
+    )
+    .await;
+    // A document that grants another service's actions: readable, and no grant for this one.
+    let refused = session_for(&emulator, "gate-refused", Some(&allow("ssm:*", "*"))).await;
+
+    // What the two stores answer before this gate has ever been taken for these callers.
+    let identity_before = [
+        caller_identity(&emulator, &granted.access_key_id).await,
+        caller_identity(&emulator, &refused.access_key_id).await,
+    ];
+    let policy_before = [
+        stored_user_policy(&emulator, &granted.user_name).await,
+        stored_user_policy(&emulator, &refused.user_name).await,
+    ];
+    for (case, reported, caller) in [
+        ("the granted caller", &identity_before[0], &granted),
+        ("the refused caller", &identity_before[1], &refused),
+    ] {
+        assert_eq!(
+            reported,
+            &(200, caller.arn.clone()),
+            "case {case:?}: expected STS to resolve the session to {:?}, got {reported:?}",
+            caller.arn
+        );
+    }
+
+    // (case, operation, the status the granted caller's call answers with). Ordered so each
+    // pass leaves this service's own state as it found it: the read finds nothing
+    // configured, the write configures it, the delete removes it again.
+    let rows: [(&str, &str, u16); 3] = [
+        ("the reporting operation", GET, 404),
+        ("the write", UPDATE, 200),
+        ("the delete", DELETE, 200),
+    ];
+    for pass in 1..=2 {
+        for (case, operation, served) in rows {
+            let allowed = emulator
+                .call(
+                    &granted.access_key_id,
+                    operation,
+                    &body_for(operation, "gate-probe"),
+                )
+                .await;
+            assert_eq!(
+                allowed.status, served,
+                "case {case:?} on pass {pass}: expected the granted caller to be answered \
+                 {served}, got {allowed:?}"
+            );
+            let denied = emulator
+                .call(
+                    &refused.access_key_id,
+                    operation,
+                    &body_for(operation, "gate-probe"),
+                )
+                .await;
+            assert_eq!(
+                denied.status, 403,
+                "case {case:?} on pass {pass}: expected the ungranted caller to be refused, \
+                 got {denied:?}"
+            );
+            assert_eq!(
+                denied.message,
+                no_policy_allows(&refused.arn, &action_of(operation), &instances_of(REGION)),
+                "case {case:?} on pass {pass}: expected IAM's own sentence naming the session's \
+                 principal, got {denied:?}"
+            );
+        }
+    }
+
+    // And both stores still answer exactly what they answered before the gate ran: the
+    // sessions resolve to the same principals, and the documents are the ones IAM holds.
+    let identity_after = [
+        caller_identity(&emulator, &granted.access_key_id).await,
+        caller_identity(&emulator, &refused.access_key_id).await,
+    ];
+    let policy_after = [
+        stored_user_policy(&emulator, &granted.user_name).await,
+        stored_user_policy(&emulator, &refused.user_name).await,
+    ];
+    for (index, case) in ["the granted caller", "the refused caller"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            identity_after[index], identity_before[index],
+            "case {case:?}: expected STS to resolve the session as before, got {:?} where it \
+             answered {:?}",
+            identity_after[index], identity_before[index]
+        );
+        assert_eq!(
+            policy_after[index], policy_before[index],
+            "case {case:?}: expected IAM to hold the same document, got {:?} where it held {:?}",
+            policy_after[index], policy_before[index]
+        );
+    }
+}

@@ -78,14 +78,16 @@
 //! request. Every value read comes from the REQUEST (the access key id in its credential
 //! scope, and the Region it was signed for) and from the two in-process stores: nothing
 //! here reads the host's environment or filesystem, opens a socket, or spawns anything. The
-//! decision is taken with NO store guard of this service held and writes nothing to either
-//! store it reads, and every lookup answers an `Option`, so a value no store holds leaves
-//! the caller unauthorized instead of panicking.
+//! decision is taken with NO store guard of this service held, and every lookup answers an
+//! `Option`, so a value no store holds leaves the caller unauthorized instead of panicking.
 //!
-//! Resolving the caller goes through STS's own `resolve_caller`, which materialises the
-//! session expiries the clock has already made due before it answers: that write is owed at
-//! the same instant whether or not anybody called, which is why a REPORTING operation of
-//! this service may take this decision too.
+//! The ONE write either store takes is the one the CLOCK had already made due: resolving the
+//! caller goes through STS's own `resolve_caller`, which materialises the session expiries
+//! that are already past before it answers, and that write is owed at the same instant
+//! whether or not anybody called — which is why a REPORTING operation of this service may
+//! take this decision too. Nothing else is written: the IAM store is read through its own
+//! accessors and left as it stands, and this service's own state is not touched at all, so
+//! both stores answer a later caller exactly as they would have.
 
 use std::time::SystemTime;
 
