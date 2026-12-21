@@ -38,8 +38,25 @@ use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::Violation;
 use ::service_common::submitted_collections::{
-    in_submitted_order, stated_map_value_clauses_quoting, MapQuoting,
+    stated_map_value_clauses_quoting_below, MapQuoting,
 };
+
+/// How many steps of a clause's member path may name the MAP, which a path cannot say for
+/// itself: a constrained map of this model is declared either on an operation's own input
+/// (`parameters`, `tags`) or on ONE nested structure member of it
+/// (`deploymentParameters.dynamicExtensionParameters`,
+/// `smithy_query(query="shape",shape="DeploymentParameters")`), so two steps is the deepest
+/// such member and everything past it is the caller's own key.
+const DEEPEST_MAP_MEMBER: usize = 2;
+
+/// The shapes a nested map member's constraint set is read off, beside the called
+/// operation's own input: the structures this service's inputs nest a constrained map on. A
+/// member schema carries its own traits and not the members of the shape it targets, so the
+/// set for `deploymentParameters.dynamicExtensionParameters` is declared by this shape rather
+/// than by any input.
+fn nesting_shapes() -> &'static [&'static Schema] {
+    &[&crate::ops::types::DeploymentParameters::SCHEMA]
+}
 
 /// The clause each of `violations` earns as a constraint one of a MAP's VALUES broke, keyed
 /// by the member path that earned it — and nothing at all for a violation that is not one,
@@ -50,18 +67,22 @@ use ::service_common::submitted_collections::{
 /// each distinct clause once states one validation error for one offending map.
 ///
 /// `input_schema` is the called operation's own `Operation::INPUT_SCHEMA`, which is where the
-/// value shape's constraint set is read from.
+/// value shape's constraint set is read from for a map declared on the input itself; a map
+/// declared on a structure the input NESTS is read off that structure's own schema
+/// ([`nesting_shapes`]).
 pub(super) fn stated_clauses(
     violations: &[Violation],
     req: &RtRequest,
     input_schema: &'static Schema,
 ) -> HashMap<String, String> {
-    stated_map_value_clauses_quoting(
+    let mut schemas: Vec<&'static Schema> = vec![input_schema];
+    schemas.extend_from_slice(nesting_shapes());
+    stated_map_value_clauses_quoting_below(
         violations,
         req,
-        &[input_schema],
+        &schemas,
         super::quoted_pattern,
-        in_submitted_order,
+        super::stated_map_entry_order,
         // The echo ceiling is the shared one, since no map of this model declares a value
         // longer than it; a map the model MARKS earns the grouped clause too, with no value
         // between its quotes.
@@ -69,5 +90,6 @@ pub(super) fn stated_clauses(
             states_marked_maps: true,
             ..MapQuoting::shared()
         },
+        DEEPEST_MAP_MEMBER,
     )
 }

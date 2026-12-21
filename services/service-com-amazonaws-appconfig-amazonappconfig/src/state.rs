@@ -613,45 +613,10 @@ pub fn too_many_user_tags_message() -> String {
     format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.")
 }
 
-/// Why `key` is not a tag key this service stores, or `None` when it is.
-///
-/// This is only what the schema walk does NOT already refuse. `TagMap`'s VALUE is a
-/// constrained `TagValue` (`length 0..256`), so a value longer than
-/// [`MAX_TAG_VALUE_LENGTH`] never reaches a handler; a map KEY's constraints are not part
-/// of that walk, so `TagKey`'s own `length 1..128` is enforced here, together with the
-/// reserved prefix the member's documentation states and the model carries no trait for.
-/// The length counts CHARACTERS, as the documentation does.
-///
-/// The character set the same sentence lists (`[a-zA-Z+-=._:/]`) is NOT enforced: it omits
-/// the digits and spaces AWS's tag-naming rules allow on every taggable resource, so
-/// refusing on it would reject keys the service accepts. Every operation that writes tags
-/// — `TagResource` and the `Tags` member of each create — refuses through this one
-/// function, so the create side and the tagging side cannot drift apart.
-pub fn tag_key_rejection(key: &str) -> Option<String> {
-    if key.is_empty() {
-        return Some("A tag key must not be empty.".to_string());
-    }
-    if key.starts_with(RESERVED_TAG_KEY_PREFIX) {
-        return Some(RESERVED_TAG_KEY_MESSAGE.to_string());
-    }
-    let key_length = key.chars().count();
-    if key_length > MAX_TAG_KEY_LENGTH {
-        return Some(format!(
-            "Tag key {key:?} is {key_length} characters long; a tag key may have at most \
-             {MAX_TAG_KEY_LENGTH} characters."
-        ));
-    }
-    None
-}
-
-/// The first key of `tags` this service will not store, as [`tag_key_rejection`] words it.
-pub fn first_tag_key_rejection(tags: &HashMap<String, String>) -> Option<String> {
-    // Sorted, so a request carrying two unacceptable keys is refused with the same
-    // wording whichever order the map happened to iterate in.
-    let mut keys: Vec<&String> = tags.keys().collect();
-    keys.sort();
-    keys.into_iter().find_map(|key| tag_key_rejection(key))
-}
+/// The constraints a TAG KEY has to satisfy, which no walk ahead of a handler reports, and
+/// the refusal a key outside them is stated with.
+pub mod tag_key_constraints;
+pub use tag_key_constraints::*;
 
 /// Why `parameters` is not an extension parameter map this service stores, or `None`
 /// when it is.

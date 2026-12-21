@@ -198,9 +198,14 @@ async fn a_map_values_constraint_is_stated_at_the_map_member() {
     }
 }
 
-/// `count` entries, keyed so that the keys sort in the order the body writes them: the
-/// rendering a clause must quote is then the same whichever order the map is read back in.
-/// Returns the map's wire form and that rendering.
+/// `count` entries, keyed so that the keys sort in the order the body writes them. Returns
+/// the map's wire form and the rendering a clause quotes it in — its entries in the order
+/// this service states a map's entries in, which is the order of the hash TABLE the
+/// validating layer in front of AppConfig holds a submitted map in
+/// (`service_common::submitted_collections::hashed_entry_order`, the one home for that order,
+/// which is called rather than restated here). What these rows are about is that the clause
+/// quotes the MAP rather than a count of its entries; which order it states them in is pinned
+/// against the model and the recordings by `quoted_collection_clauses`.
 fn numbered_map(prefix: &str, count: usize) -> (Value, String) {
     let pairs: Vec<(String, String)> = (1..=count)
         .map(|index| (format!("{prefix}{index:02}"), format!("v{index:02}")))
@@ -209,8 +214,12 @@ fn numbered_map(prefix: &str, count: usize) -> (Value, String) {
         .iter()
         .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
         .collect();
-    let rendered: Vec<String> = pairs
+    let held: Vec<(&str, &str)> = pairs
         .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let rendered: Vec<String> = service_common::submitted_collections::hashed_entry_order(&held)
+        .into_iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
     (Value::Object(object), format!("{{{}}}", rendered.join(", ")))

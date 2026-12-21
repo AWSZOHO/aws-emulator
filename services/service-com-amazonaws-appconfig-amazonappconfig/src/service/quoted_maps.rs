@@ -25,8 +25,8 @@
 //! reading of the request body, the rendering and the bound on how many paths one refusal
 //! parses — is the shared module's
 //! (`service_common::submitted_collections::quoting_submitted_maps`), called with the ENTRY
-//! ORDER this service already states for a map's grouped clause, so one refusal cannot word
-//! one map two ways. WHICH members are undisclosed is read off the operation's own input
+//! ORDER this service already states for a map's grouped clause
+//! ([`super::stated_map_entry_order`]), so one refusal cannot word one map two ways. WHICH members are undisclosed is read off the operation's own input
 //! schema rather than listed here, so the rule holds for every `@sensitive` map of every
 //! operation.
 
@@ -65,7 +65,7 @@ pub(super) fn quoting_submitted_maps(
     let mut quoted = ::service_common::submitted_collections::quoting_submitted_maps(
         quotable,
         req,
-        ::service_common::submitted_collections::in_submitted_order,
+        super::stated_map_entry_order,
     )
     .into_iter();
     held.into_iter()

@@ -43,6 +43,7 @@
 mod immutable_profile_type;
 mod map_value_clauses;
 mod path_label_order;
+mod quoted_collections;
 mod quoted_maps;
 mod unenforced_treatments_bound;
 
@@ -355,6 +356,28 @@ fn in_listed_enum_order(violation: &Violation) -> Violation {
     service_common::validation_message::in_hashed_enum_order(violation)
 }
 
+/// The order this service states a MAP's entries in inside the value a clause quotes: the
+/// order of the hash TABLE the validating layer in front of AppConfig holds a submitted map
+/// in — ascending bucket of the key's own string hash at the table's width, two keys of one
+/// bucket in key order
+/// (`service_common::submitted_collections::in_hashed_entry_order`, the fleet's one home for
+/// that order, which is called rather than restated here).
+///
+/// Neither the order the request wrote its entries in nor their key order: a
+/// `CreateExtension` whose `Actions` carries six action points is refused quoting them in
+/// neither of those, and the order below states exactly the one its recording shows.
+/// `ParameterValueMap`'s recorded clause is quoted the same way (its keys happen to fall in
+/// one ascending run, so the three orders agree there).
+///
+/// Because the order is computed from the KEYS alone it belongs to the map rather than to any
+/// member or operation: every map of this service is stated alike, whichever clause quotes it
+/// — a map member's own `@length` ([`quoted_maps`], [`quoted_collections`]) or a constraint
+/// one of its values broke ([`map_value_clauses`]) — so one refusal cannot word one map two
+/// ways.
+fn stated_map_entry_order(entries: &[(String, String)]) -> Option<Vec<(&str, &str)>> {
+    service_common::submitted_collections::in_hashed_entry_order(entries)
+}
+
 /// The same violation with the three things this service words differently restated: how a
 /// `@pattern` requirement is quoted ([`quoted_pattern`]), how a FLOATING-POINT member's
 /// value and `@range` bound are written ([`decimal_bound`]), and the ORDER an enumerated
@@ -498,7 +521,10 @@ const CONSTRAINT_REFUSAL_CODE: &str = "BadRequestException";
 /// * the MAP a clause about a map MEMBER quotes, which is the one the request carried,
 ///   rendered from its entries in the order this service states them, except at a member the
 ///   model marks `@sensitive` ([`quoted_maps`]) — the validating walk stores its own summary
-///   of that map's SIZE instead, which is no value any caller sent.
+///   of that map's SIZE instead, which is no value any caller sent;
+/// * the COLLECTION a clause about any OTHER collection member quotes — a list, or a map
+///   whose values are not strings — which is the one the request carried, rendered from the
+///   positions the collecting walk reached ([`quoted_collections`]).
 ///
 /// Clauses are stated once per distinct text, so one offending map — whose every entry earns
 /// the same grouped clause — is ONE validation error, and the envelope counts what it states.
@@ -506,10 +532,12 @@ fn constraint_refusal(
     svc: &dyn Service,
     req: &RtRequest,
     violations: Vec<Violation>,
+    rendered: &std::collections::HashMap<String, String>,
     input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<RtResponse> {
     let grouped = map_value_clauses::stated_clauses(&violations, req, input_schema);
     let violations = quoted_maps::quoting_submitted_maps(violations, req, input_schema);
+    let violations = quoted_collections::quoting_rendered_collections(violations, req, rendered);
     let ordered: Vec<Violation> = path_label_order::in_stated_order(input_schema, &violations)
         .into_iter()
         .cloned()

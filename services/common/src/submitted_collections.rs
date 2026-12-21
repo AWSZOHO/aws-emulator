@@ -92,7 +92,7 @@ use std::collections::{HashMap, HashSet};
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::ViolationKind;
+use aws_smithy_schema_server::constraints::{path, ViolationKind};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
     Service, Violation,
@@ -738,7 +738,37 @@ pub fn stated_map_value_clauses_below(
     )
 }
 
-/// The ONE body both entry points above run, over member paths of at most `deepest_member`
+/// [`stated_map_value_clauses_below`], with what a grouped clause quotes of the map — and
+/// whether a map the model MARKS earns one — stated by the SERVICE ([`MapQuoting`]) as well.
+///
+/// The two choices are independent — how deep below the input the map is declared, and what a
+/// clause about it quotes — so a service that makes both states them together here rather than
+/// losing one of them. Everything else is [`stated_map_value_clauses_below`]'s: the same
+/// sentence, the same set read off `input_schemas`, the same `@sensitive` withholding, the
+/// same per-member caching and the same bound on how many paths one refusal reads the body
+/// for.
+#[must_use]
+pub fn stated_map_value_clauses_quoting_below(
+    violations: &[Violation],
+    req: &RtRequest,
+    input_schemas: &[&'static Schema],
+    pattern: PatternRendering,
+    order: MapEntryOrder,
+    quoting: MapQuoting,
+    deepest_member: usize,
+) -> HashMap<String, String> {
+    stated_clauses_within(
+        violations,
+        req,
+        input_schemas,
+        pattern,
+        order,
+        quoting,
+        deepest_member,
+    )
+}
+
+/// The ONE body every entry point above runs, over member paths of at most `deepest_member`
 /// steps.
 fn stated_clauses_within(
     violations: &[Violation],
@@ -1017,6 +1047,80 @@ fn restated_map(
     Some(rendered_map(&ordered))
 }
 
+/// `rendered` — how the shared walk rendered each member POSITION of one request — with every
+/// MAP rendering restated in the order the service states a map's entries in (`order`).
+///
+/// What it is for: the shared walk renders a map from the BUILT input, which holds its entries
+/// in no order of its own, so it can only state one map in key order; the order the request
+/// wrote is still in the request, which this layer has. A map of STRINGS is restated from the
+/// body itself ([`quoting_submitted_maps`]) — this is the other kind, a map whose VALUES the
+/// walk had to render (a list, a structure, a list of them), whose entries are rebuilt from
+/// the renderings that walk recorded for them, one per entry, at the path it reports each
+/// entry's value under.
+///
+/// Only the ORDER changes, under the same guard [`as_stated`] applies: the restated map is
+/// taken only when it renders to exactly the length the walk's own rendering had — the same
+/// entries in another order, and therefore the same bytes — so this can never enlarge what one
+/// clause quotes. A rendering this states nothing about is handed back exactly as the walk
+/// built it: one that is not a map's, one whose member the body carries no map at, one whose
+/// entry count differs from the one the walk rendered, one whose entries the walk recorded no
+/// rendering for, and an order the service's own rule declines to state. The body is read at
+/// most once per member path and for at most [`MAX_PARSED_PATHS`] paths, so the parses one
+/// refusal performs stay bounded by constants.
+#[must_use]
+pub fn renderings_in_stated_order(
+    rendered: HashMap<String, String>,
+    req: &RtRequest,
+    order: MapEntryOrder,
+) -> HashMap<String, String> {
+    let mut submitted = SubmittedMaps::of(req);
+    rendered
+        .iter()
+        .filter_map(|(position, rendering)| {
+            let restated = restated_rendered_map(position, rendering, &rendered, &mut submitted, order)?;
+            Some((position.clone(), restated))
+        })
+        .collect::<Vec<(String, String)>>()
+        .into_iter()
+        .fold(rendered, |mut rendered, (position, restated)| {
+            rendered.insert(position, restated);
+            rendered
+        })
+}
+
+/// The map rendered at `position` restated in `order`, or `None` for a position this states
+/// nothing about.
+///
+/// The entries are the renderings the walk recorded for the map's own entries, which it
+/// reports at `<position>.<key>.member` (`aws_smithy_schema_server::constraints::path::entry`
+/// spells that step), keyed by the keys the REQUEST wrote, in the order it wrote them. So a
+/// key the body does not carry, or an entry the walk rendered nothing for, leaves the walk's
+/// own rendering in place rather than quoting a map missing a part of itself.
+fn restated_rendered_map(
+    position: &str,
+    rendering: &str,
+    rendered: &HashMap<String, String>,
+    submitted: &mut SubmittedMaps<'_>,
+    order: MapEntryOrder,
+) -> Option<String> {
+    // A map's rendering, and nothing else, opens and closes with the braces `rendered_map`
+    // writes — so no body is read for a list's rendering or a structure's.
+    if !(rendering.starts_with('{') && rendering.ends_with('}')) {
+        return None;
+    }
+    let keys: Vec<String> = submitted.keys_of_path(position)?.to_vec();
+    let entries: Vec<(String, String)> = keys
+        .into_iter()
+        .map(|key| {
+            let held = rendered.get(&format!("{position}.{}", path::entry(&key)))?;
+            Some((key, held.clone()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let ordered = order(&entries)?;
+    let restated = rendered_map(&ordered);
+    (restated.len() == rendering.len()).then_some(restated)
+}
+
 /// The most distinct member paths ONE refusal reads the body for.
 ///
 /// The parse count has to be bounded by the MODEL and not by the request, and a clause's
@@ -1060,6 +1164,11 @@ struct SubmittedMaps<'r> {
     /// What the body holds at each member path asked for so far, `None` for a path this
     /// layer found no map of strings at. At most [`MAX_PARSED_PATHS`] entries.
     read: HashMap<String, Option<Vec<(String, String)>>>,
+    /// The KEYS the body holds at each member path asked for so far, `None` for a path it
+    /// carries no map at. Held beside `read` and under the same budget: a map whose values
+    /// are not strings has keys this layer can still state, and a clause about one asks for
+    /// those alone ([`Self::keys_of_path`]).
+    keys: HashMap<String, Option<Vec<String>>>,
     /// How many more distinct paths this refusal may read the body for.
     budget: usize,
 }
@@ -1071,8 +1180,28 @@ impl<'r> SubmittedMaps<'r> {
         Self {
             body: req.body().bytes().unwrap_or_default(),
             read: HashMap::new(),
+            keys: HashMap::new(),
             budget: MAX_PARSED_PATHS,
         }
+    }
+
+    /// The keys the map at `path` carried, in the order the request wrote them, whatever
+    /// KIND of value each entry held — or `None` when the body carries no map there, and
+    /// `None` for every path past this refusal's [`MAX_PARSED_PATHS`] reads.
+    ///
+    /// The same lazy, bounded, once-per-path reading [`Self::of_path`] makes, over the reader
+    /// for a map whose values this layer does not render ([`submitted_map_keys_at`]).
+    fn keys_of_path(&mut self, path: &str) -> Option<&[String]> {
+        if !self.keys.contains_key(path) {
+            if self.budget == 0 {
+                return None;
+            }
+            self.budget -= 1;
+            let steps: Vec<&str> = path.split('.').collect();
+            let read = submitted_map_keys_at(self.body, &steps);
+            self.keys.insert(path.to_string(), read);
+        }
+        self.keys.get(path)?.as_deref()
     }
 
     /// The entries the member at `path` carried, in the order the request wrote them, or

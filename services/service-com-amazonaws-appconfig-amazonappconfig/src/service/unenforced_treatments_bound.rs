@@ -49,6 +49,18 @@ use smithy_server_runtime::{
 /// member's own name as `aws_smithy_schema_server::constraints::path` spells one.
 pub(super) const TREATMENTS: &str = "treatments";
 
+/// How many member POSITIONS one refusal's collection rendering may walk.
+///
+/// A composite renders only when every one of its children was reached, so a model whose
+/// collection admits `n` elements of an `m`-member element needs about `n * (m + 1)`
+/// positions before a clause can quote that collection at all. The widest collections this
+/// model declares are `TagMap` (50 entries of one string,
+/// `smithy_query(query="shape",shape="TagMap")`) and `ActionsMap` (5 action points, each a
+/// one-element list of a four-member `Action`,
+/// `smithy_query(query="shape",shape="ActionsMap,Action")`), so the figure is read off the
+/// model and is far above either — and a constant, so no response is sized by the request.
+const MAX_RENDERED_POSITIONS: usize = 256;
+
 /// Whether `violation` is the one requirement this service does not apply: the MAXIMUM
 /// length of the treatment list itself.
 ///
@@ -82,15 +94,17 @@ pub(super) enum Judgement {
 ///
 /// The violations come from the framework's OWN deserializer and constraint walk, collected
 /// by the one shared helper every service that words its own pre-handler refusal uses
-/// (`service_common::validation::refusing_violations_withholding_sensitive`), so this and the
-/// walk that follows it cannot find a different set. A request the codec cannot read at all
-/// yields none and so falls through to the framework's sequence, which answers it in its own
-/// envelope.
+/// (`service_common::validation::refusing_violations_with_declared_collections_redacting_over`),
+/// so this and the walk that follows it cannot find a different set. A request the codec
+/// cannot read at all yields none and so falls through to the framework's sequence, which
+/// answers it in its own envelope.
 ///
-/// The withholding half of that helper is this service's: a clause of AppConfig quotes the
+/// Two halves of that helper are this service's: a clause of AppConfig quotes the
 /// bytes the caller sent for every member EXCEPT one the model marks `@sensitive`, whose
 /// value the validating walk drops as it records the violation and which is never read back
-/// (`super::map_value_clauses`, where such a member's clause is stated).
+/// (`super::map_value_clauses`, where such a member's clause is stated); and a clause about a
+/// COLLECTION member quotes the collection the request carried, which that walk hands back
+/// beside the violations because no violation carries it (`super::quoted_collections`).
 ///
 /// A refusal is worded over the ENFORCED violations ALONE, so a refusal never states a
 /// requirement this service does not apply.
@@ -98,15 +112,33 @@ pub(super) fn judged<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Judgem
     // The protocol is read, used and dropped inside this one function, so nothing borrowed
     // from the service definition is held across the caller's await: `&dyn
     // ErasedServiceDefinition` is not `Sync`.
-    let (unenforced, enforced): (Vec<Violation>, Vec<Violation>) =
-        service_common::validation::refusing_violations_withholding_sensitive::<O>(
+    let (violations, rendered) =
+        service_common::validation::refusing_violations_with_declared_collections_redacting_over::<O>(
             svc.definition().protocol(),
             req,
-        )
-        .into_iter()
-        .partition(is_unenforced);
+            MAX_RENDERED_POSITIONS,
+        );
+    judged_over(svc, req, violations, &rendered, O::INPUT_SCHEMA)
+}
+
+/// The judgement itself, over the violations one collecting walk found — the whole body of
+/// [`judged`] but the walk, which is the only part of it that is about the OPERATION.
+///
+/// Stated once over concrete values rather than inside the generic function, because an
+/// emulator links every operation of every service at once: a statement a generic function
+/// holds is compiled once per operation that reaches it, several thousand times over, and
+/// nothing below reads the operation's own type.
+fn judged_over(
+    svc: &dyn Service,
+    req: &RtRequest,
+    violations: Vec<Violation>,
+    rendered: &std::collections::HashMap<String, String>,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+) -> Judgement {
+    let (unenforced, enforced): (Vec<Violation>, Vec<Violation>) =
+        violations.into_iter().partition(is_unenforced);
     if !enforced.is_empty() {
-        return match super::constraint_refusal(svc, req, enforced, O::INPUT_SCHEMA) {
+        return match super::constraint_refusal(svc, req, enforced, rendered, input_schema) {
             Some(response) => Judgement::Refused(Box::new(response)),
             None => Judgement::TheFrameworksSequence,
         };

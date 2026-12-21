@@ -489,6 +489,45 @@ pub fn refusing_violations_with_rendered_collections_and_echoes_up_to<O: Operati
     )
 }
 
+/// [`refusing_violations_with_rendered_collections_over`], rendering a MAP as the entries it
+/// holds, a STRUCTURE over every member its shape declares, and a value the model marks
+/// `@sensitive` as [`WITHHELD_VALUE`] — while the redaction the validating walk made for that
+/// member's OWN violation stands.
+///
+/// The collecting half for a service whose clause about a COLLECTION member quotes that
+/// collection WHICHEVER kind of collection it is — a list of structures, a map whose values
+/// are lists of them — and whose recordings show such a collection stated element for element
+/// with the marker where each withheld value sat:
+///
+/// * the violations are [`refusing_violations_withholding_sensitive`]'s, so a clause about a
+///   marked member itself still states the member and the requirement alone;
+/// * the collections are [`refusing_violations_with_rendered_collections_over`]'s, with a
+///   marked member INSIDE one rendered as the marker instead of suppressing the whole
+///   collection ([`SensitiveValues::Redacted`]) — which is what lets a collection carrying one
+///   be quoted at all — and with a structure rendered over every member its shape declares, an
+///   unset one included, which is the form the validation layer in front of a service prints
+///   ([`refusing_violations_with_declared_echoes_over`] states that choice).
+///
+/// `max_positions` is the ceiling [`refusing_violations_with_rendered_collections_over`]
+/// states, read off the largest collection the model declares for the reason stated there.
+/// Everything else is that function's: the same collecting walk, the same violations under the
+/// same restoration, and the collections collected only for a refusal that has a clause about
+/// one.
+#[must_use]
+pub fn refusing_violations_with_declared_collections_redacting_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    violations_and_lists(
+        read_of::<O>(),
+        <O as Operation>::INPUT_SCHEMA,
+        protocol,
+        req,
+        Echoes::SubmittedWithDeclaredCollectionsRedactingOver(max_positions),
+    )
+}
+
 /// Every violation that refuses `req` before `O`'s handler runs, with the framework's own
 /// rendering of each value kept — except where the validating walk WITHHELD it, which is
 /// put back as that walk itself would have stored it ([`with_withheld_values`]).
@@ -1322,6 +1361,11 @@ pub(crate) enum Echoes {
         InstantRendering,
         FloatRendering,
     ),
+    /// As [`Self::SubmittedWithRenderedCollectionsOver`], rendering a MAP as its entries, a
+    /// STRUCTURE over every member its shape declares and a `@sensitive` value as
+    /// [`WITHHELD_VALUE`]
+    /// ([`refusing_violations_with_declared_collections_redacting_over`]).
+    SubmittedWithDeclaredCollectionsRedactingOver(usize),
     /// As [`Self::SubmittedWithLists`], quoting one value up to the bound the SERVICE
     /// states ([`with_submitted_values_up_to`]) instead of [`MAX_RESTORED_ECHO`].
     SubmittedWithListsUpTo(usize),
@@ -2292,6 +2336,56 @@ fn refusing_of_built_input(
                         echoes,
                     }
                 }
+                Echoes::SubmittedWithDeclaredCollectionsRedactingOver(max_positions) => {
+                    // The collections are read on the same condition as
+                    // `SubmittedWithRenderedCollectionsOver` and from the same built input,
+                    // with a MAP rendered as its entries, a structure over every member its
+                    // shape declares, and the marker in place of a `@sensitive` value — so a
+                    // collection carrying one is quoted element for element rather than not
+                    // at all. A MAP's own summary counts as a clause about a collection here,
+                    // since this mode renders one.
+                    let wanted = violations.iter().any(|violation| {
+                        list_of_element(&violation.path).is_some()
+                            || violation
+                                .value
+                                .as_deref()
+                                .is_some_and(summarises_a_collection)
+                    });
+                    let lists = if wanted {
+                        rendered_positions(renderings_in(
+                            input,
+                            schema,
+                            max_positions,
+                            StructureForm::EveryMemberDeclared,
+                            MapForm::Entries,
+                            MAX_RESTORED_ECHO,
+                            MAX_RESTORED_ECHO,
+                            SensitiveValues::Redacted,
+                            None,
+                            None,
+                            // Only the collections, for the reason
+                            // `SubmittedWithRenderedCollectionsOver` states: this map is read
+                            // by the member path a clause about a COLLECTION is stated at.
+                            RecordedPositions::CollectionsOnly,
+                        ))
+                    } else {
+                        HashMap::new()
+                    };
+                    Refusing {
+                        violations: submitted_values_up_to(
+                            violations,
+                            input,
+                            schema,
+                            MAX_RESTORED_ECHO,
+                            // The value of a `@sensitive` member stays withheld on the
+                            // violation itself: the clause about that member states the
+                            // member and the requirement alone, and reads the flag to know it.
+                            SensitiveValues::Withheld,
+                        ),
+                        lists,
+                        echoes: Vec::new(),
+                    }
+                }
                 Echoes::SubmittedWithListsUpTo(max_echo) => {
                     // The same one read as `SubmittedWithLists`, under the service's own
                     // quoting ceiling: the lists are collected on the same condition and
@@ -3068,6 +3162,19 @@ impl<'l> Submitted<'l> {
 /// ([`aws_smithy_schema_server::constraints`]'s collection-length check).
 fn collection_count(stored: &str) -> Option<usize> {
     stored.strip_suffix(" items")?.parse::<usize>().ok()
+}
+
+/// Whether `stored` is that walk's own summary of a collection's size at all — a list's
+/// `<n> items` or a map's `<n> entries` — read through the two shared readings of those
+/// renderings ([`crate::validation_message::list_item_count`],
+/// [`crate::validation_message::map_entry_count`]) rather than by spelling either form again.
+///
+/// The condition a mode that renders BOTH kinds of collection reads to decide whether this
+/// refusal has a clause about one at all; [`collection_count`] is the narrower reading a mode
+/// that rebuilds a list out of its string leaves makes.
+fn summarises_a_collection(stored: &str) -> bool {
+    crate::validation_message::list_item_count(stored).is_some()
+        || crate::validation_message::map_entry_count(stored).is_some()
 }
 
 /// `elements` as a list renders: the elements in order, comma-separated, in brackets —
