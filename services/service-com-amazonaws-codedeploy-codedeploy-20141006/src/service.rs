@@ -412,6 +412,11 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         Some(("InvalidDeploymentWaitTypeException", None)),
     ),
     (
+        // The result a validation function reports for a lifecycle event hook. A
+        // value outside `LifecycleEventStatus` is answered ahead of this table,
+        // from [`crate::state::enum_member_refusals`], which words it as CodeDeploy
+        // words it; this entry carries the code for every other way the value can
+        // be refused.
         "status",
         None,
         Some(("InvalidLifecycleEventHookExecutionStatusException", None)),
