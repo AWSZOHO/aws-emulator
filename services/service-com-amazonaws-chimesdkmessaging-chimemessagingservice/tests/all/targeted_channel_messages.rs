@@ -19,10 +19,10 @@
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and
 //! the tables span what the rule generalises over: the kind of identity the `Target` names
-//! (an `AppInstanceUser`, an `AppInstanceBot`), the role the VIEWER holds on the channel
-//! (the sender, the target, the creator-moderator, another member, an outsider reading a
-//! PUBLIC channel), the channel's privacy, and the untargeted control that every one of
-//! those viewers does see.
+//! (an `AppInstanceUser`, an `AppInstanceBot`, the sender itself), the role the VIEWER holds
+//! on the channel (the sender, the target, the creator-moderator, another member, an outsider
+//! reading a PUBLIC channel), the role the SENDER holds on it, the message `Type`, the
+//! channel's privacy, and the untargeted control that every one of those viewers does see.
 
 use serde_json::{json, Value};
 
@@ -44,9 +44,28 @@ async fn send(
     token: &str,
     target: Option<&str>,
 ) -> Reply {
+    send_typed(
+        emulator, sender, channel, "STANDARD", content, token, target,
+    )
+    .await
+}
+
+/// [`send`] for a case that spans the message `Type` too: the audience the model states on
+/// `Target` names no type, so a `CONTROL` message is addressed exactly as a `STANDARD` one is
+/// (`smithy_query(query="shape", shape="ChannelMessageType")` is where the two values come
+/// from).
+async fn send_typed(
+    emulator: &Emulator,
+    sender: &str,
+    channel: &str,
+    message_type: &str,
+    content: &str,
+    token: &str,
+    target: Option<&str>,
+) -> Reply {
     let mut request = json!({
         "Content": content,
-        "Type": "STANDARD",
+        "Type": message_type,
         "Persistence": "PERSISTENT",
         "ClientRequestToken": token,
     });
@@ -587,4 +606,197 @@ async fn an_action_on_a_targeted_message_takes_a_caller_that_can_see_it() {
         "case \"an administrator deleting a message it cannot see\": the target must no longer \
          read it, got {gone:?}"
     );
+}
+
+/// RULE: the audience of a targeted message is its target and its sender — and nothing else
+/// about the message widens it. The sentence the model carries on `Target` names neither the
+/// role its sender holds on the channel nor the `Type` the message was sent as, so a
+/// moderator's or an `AppInstanceBot`'s targeted message is seen by no more readers than a
+/// plain member's, and a `CONTROL` message is narrowed exactly as a `STANDARD` one is.
+///
+/// The rows span the ROLE of the SENDER (the channel's creator-moderator, a plain member, an
+/// `AppInstanceBot` member), the two values of the message type
+/// (`smithy_query(query="shape", shape="ChannelMessageType")` → `STANDARD`, `CONTROL`), and a
+/// `Target` that names the SENDER ITSELF, which the member's own documentation admits ("Must
+/// be a member of the channel, such as another user, a bot, or the sender",
+/// `smithy_query(query="doc", shape="SendChannelMessageRequest", member="Target")`) — beside
+/// an untargeted row of each type, the control every reader of the channel sees. Each row is
+/// read by the five viewers the suite above names, and what is asserted is the whole payload
+/// a reader is answered with: the `Content` a message addressed at somebody else never
+/// reaches a third party at all.
+#[tokio::test]
+async fn the_audience_of_a_targeted_message_follows_neither_the_sender_nor_the_type() {
+    /// One row: who sent the message, what it was sent as, and who it was addressed at.
+    struct Case {
+        label: &'static str,
+        sender: String,
+        message_type: &'static str,
+        /// Short enough for a `CONTROL` message, whose `Content` the service bounds well
+        /// below a `STANDARD` one's.
+        content: &'static str,
+        /// `None` is the untargeted control, which every viewer of the channel sees.
+        target: Option<String>,
+    }
+
+    let other = other_member();
+    let cases = [
+        Case {
+            label: "sent by the creator-moderator, addressed at a plain member, STANDARD",
+            sender: CREATOR.to_string(),
+            message_type: "STANDARD",
+            content: "from the moderator",
+            target: Some(MEMBER.to_string()),
+        },
+        Case {
+            label: "sent by an AppInstanceBot member, addressed at a plain member, STANDARD",
+            sender: BOT.to_string(),
+            message_type: "STANDARD",
+            content: "from the bot",
+            target: Some(MEMBER.to_string()),
+        },
+        Case {
+            label: "sent by a plain member, addressed at the SENDER itself, STANDARD",
+            sender: MEMBER.to_string(),
+            message_type: "STANDARD",
+            content: "a note to self",
+            target: Some(MEMBER.to_string()),
+        },
+        Case {
+            label: "sent by a plain member, addressed at an AppInstanceBot, CONTROL",
+            sender: MEMBER.to_string(),
+            message_type: "CONTROL",
+            content: "ping",
+            target: Some(BOT.to_string()),
+        },
+        Case {
+            label: "sent by the creator-moderator, addressed at another member, CONTROL",
+            sender: CREATOR.to_string(),
+            message_type: "CONTROL",
+            content: "typing",
+            target: Some(other.clone()),
+        },
+        Case {
+            label: "sent by an AppInstanceBot member, untargeted, STANDARD",
+            sender: BOT.to_string(),
+            message_type: "STANDARD",
+            content: "for the whole channel",
+            target: None,
+        },
+        Case {
+            label: "sent by a plain member, untargeted, CONTROL",
+            sender: MEMBER.to_string(),
+            message_type: "CONTROL",
+            content: "heartbeat",
+            target: None,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for (index, case) in cases.iter().enumerate() {
+        let channel = emulator
+            .channel(
+                case.label,
+                &format!("sender-role-chan-{index}"),
+                "UNRESTRICTED",
+                "PUBLIC",
+            )
+            .await;
+        // Everyone a row sends or reads as — bar the outsider — belongs to the channel,
+        // because a `Target` "must be a member of the channel" and a send is a write to the
+        // channel's messages.
+        for member in [MEMBER.to_string(), BOT.to_string(), other.clone()] {
+            let added = emulator
+                .add_member(CREATOR, &channel, &member, "DEFAULT")
+                .await;
+            assert_eq!(
+                added.status, 201,
+                "case {:?}: seeding member {member} must answer 201, got {} {:?}",
+                case.label, added.status, added.body
+            );
+        }
+
+        let sent = send_typed(
+            &emulator,
+            &case.sender,
+            &channel,
+            case.message_type,
+            case.content,
+            &format!("sender-role-msg-{index}"),
+            case.target.as_deref(),
+        )
+        .await;
+        assert_eq!(
+            sent.status, 201,
+            "case {:?}: the send must answer 201, got {} {:?}",
+            case.label, sent.status, sent.body
+        );
+        let message_id = sent.body["MessageId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the send must return a MessageId, got {:?}",
+                    case.label, sent.body
+                )
+            })
+            .to_string();
+
+        for (role, viewer) in [
+            ("the creator-moderator", CREATOR.to_string()),
+            ("a plain member", MEMBER.to_string()),
+            ("an AppInstanceBot member", BOT.to_string()),
+            ("another member", other.clone()),
+            ("an outsider", OUTSIDER.to_string()),
+        ] {
+            // The audience is the target and the sender, whoever that sender is; an
+            // untargeted message is the channel's, so every viewer of it sees it.
+            let visible = case
+                .target
+                .as_ref()
+                .is_none_or(|target| *target == viewer || case.sender == viewer);
+            let label = format!("{} read by {role}", case.label);
+
+            let listed = list(&emulator, &viewer, &channel, None, None).await;
+            assert_eq!(
+                listed.status, 200,
+                "case {label:?}: ListChannelMessages must answer 200, got {} {:?}",
+                listed.status, listed.body
+            );
+            let ids = listed_ids(&listed);
+            assert_eq!(
+                ids.contains(&message_id),
+                visible,
+                "case {label:?}: ListChannelMessages must {} the message, reported {ids:?}",
+                if visible { "report" } else { "withhold" }
+            );
+
+            let read = get_message(&emulator, &viewer, &channel, &message_id).await;
+            if visible {
+                assert_eq!(
+                    read.status, 200,
+                    "case {label:?}: GetChannelMessage must answer 200, got {} {:?}",
+                    read.status, read.body
+                );
+                assert_eq!(
+                    read.body["ChannelMessage"]["Content"].as_str(),
+                    Some(case.content),
+                    "case {label:?}: the message must carry the Content it was sent with, got {:?}",
+                    read.body["ChannelMessage"]["Content"]
+                );
+                assert_eq!(
+                    read.body["ChannelMessage"]["Target"][0]["MemberArn"].as_str(),
+                    case.target.as_deref(),
+                    "case {label:?}: the message must report the Target it was sent with, got {:?}",
+                    read.body["ChannelMessage"]["Target"]
+                );
+            } else {
+                assert_withheld(&label, "GetChannelMessage", &read);
+                assert_eq!(
+                    read.body["ChannelMessage"],
+                    Value::Null,
+                    "case {label:?}: a refused read must carry no message at all, got {:?}",
+                    read.body
+                );
+            }
+        }
+    }
 }
