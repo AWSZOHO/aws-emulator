@@ -603,10 +603,15 @@ fn registered_mappings<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 // The snapshot is looked for on BOTH sides of the one snapshot resource this
                 // account has — this store and the snapshots the EBS direct APIs hold —
                 // which is where `DeleteSnapshot` resolves one too.
-                let held_here = store
-                    .snapshots
-                    .get(snapshot_id)
-                    .map(|record| (record.view.volume_size, record.view.encrypted));
+                let held_here = store.snapshots.get(snapshot_id).map(|record| {
+                    state::SnapshotRestoreSource {
+                        volume_size: record.view.volume_size,
+                        encrypted: record.view.encrypted,
+                        kms_key_id: record.view.kms_key_id.clone(),
+                        state: record.state_at(::std::time::Instant::now()).to_string(),
+                        assembled_by_the_direct_api: false,
+                    }
+                });
                 let held_in_direct_api = match held_here {
                     Some(_) => None,
                     None => state::direct_api_snapshot(
@@ -614,18 +619,35 @@ fn registered_mappings<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                         snapshot_id,
                         ::std::time::SystemTime::now(),
                     )
-                    .map(|snapshot| (snapshot.volume_size, snapshot.encrypted)),
+                    .map(|snapshot| state::SnapshotRestoreSource {
+                        volume_size: snapshot.volume_size,
+                        encrypted: snapshot.encrypted,
+                        kms_key_id: snapshot.kms_key_id,
+                        state: snapshot.state.unwrap_or_default(),
+                        assembled_by_the_direct_api: true,
+                    }),
                 };
-                match held_here.or(held_in_direct_api) {
-                    Some(facts) => Some(facts),
+                let facts = match held_here.or(held_in_direct_api) {
+                    Some(facts) => facts,
                     // No snapshot of this account under that id, so no AMI can restore a
                     // device from it.
                     None => return Err(unresolvable_mapping_snapshot_id(snapshot_id)),
+                };
+                // Every launch from the AMI restores this device from that snapshot, so the
+                // snapshot's content has to be SETTLED before an AMI may be registered against
+                // it ([`crate::state::SnapshotRestoreSource::content_is_settled`], the same
+                // precondition `CreateVolume` applies to the volume it cuts). No image is
+                // registered.
+                if !facts.content_is_settled() {
+                    return Err(state::snapshot_is_not_completed(snapshot_id));
                 }
+                Some(facts)
             }
             None => None,
         };
-        let snapshot_size = snapshot_facts.and_then(|(volume_size, _)| volume_size);
+        let snapshot_size = snapshot_facts
+            .as_ref()
+            .and_then(|source| source.volume_size);
         let device_name = mapping
             .device_name
             .as_deref()
@@ -683,7 +705,7 @@ fn registered_mappings<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             // resolved above, so the AMI reports the encryption state a launch from it will
             // create the device in whether or not the snapshot is encrypted.
             ebs.encrypted = Some(state::restored_device_is_encrypted(
-                snapshot_facts.and_then(|(_, encrypted)| encrypted),
+                snapshot_facts.as_ref().and_then(|source| source.encrypted),
             ));
         }
         mappings.push(stored);

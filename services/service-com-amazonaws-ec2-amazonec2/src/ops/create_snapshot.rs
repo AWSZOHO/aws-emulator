@@ -363,6 +363,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at,
         );
 
+        // The snapshot EC2 just stored is a snapshot of this account in its OWN right, and
+        // the EBS direct APIs are the plane that serves a snapshot's BLOCKS — so its content
+        // is registered with them, the blocks being the ones its source volume holds
+        // ([`crate::state::register_control_plane_snapshot`]). A client can then list, read
+        // and diff this snapshot's blocks and start a direct-API snapshot on top of it, as it
+        // can for one `ebs:StartSnapshot` minted. A direct-API store with no room for the
+        // content leaves this snapshot without it, which is this emulator's storage ceiling
+        // rather than anything the request got wrong, so the create still answers.
+        let _ = crate::state::register_control_plane_snapshot(
+            &*self.engine,
+            &store,
+            &snapshot_id,
+            crate::state::SnapshotContent::OfVolume(&input.volume_id),
+        );
         // Read the answer back OUT of the store, so the caller sees what a later read of
         // this snapshot will see rather than the request object — and, off the same record,
         // the notification this create's OUTCOME is published as, so what is published is

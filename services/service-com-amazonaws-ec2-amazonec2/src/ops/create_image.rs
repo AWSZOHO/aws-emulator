@@ -744,6 +744,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 started_at,
             );
+            // The snapshot an image create makes is a snapshot of this account in its own
+            // right, so its content is registered with the EBS direct APIs — the blocks the
+            // instance's own volume holds
+            // ([`crate::state::register_control_plane_snapshot`]). A direct-API store with no
+            // room for the content leaves that snapshot without it, which is this emulator's
+            // storage ceiling rather than anything the request got wrong.
+            let _ = crate::state::register_control_plane_snapshot(
+                &*self.engine,
+                &store,
+                &snapshot_id,
+                crate::state::SnapshotContent::OfVolume(&device.volume_id),
+            );
             if let Some(mapping) = mappings.get_mut(index) {
                 if let Some(ebs) = mapping.ebs.as_mut() {
                     ebs.snapshot_id = Some(snapshot_id);

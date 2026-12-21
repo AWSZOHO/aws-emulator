@@ -497,6 +497,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 started_at,
             );
+            // Each snapshot of the set is a snapshot of this account in its own right, so its
+            // content is registered with the EBS direct APIs — the blocks its own source
+            // volume holds ([`crate::state::register_control_plane_snapshot`]). A direct-API
+            // store with no room for the content leaves that snapshot without it, which is
+            // this emulator's storage ceiling rather than anything the request got wrong.
+            let _ = crate::state::register_control_plane_snapshot(
+                &*self.engine,
+                &store,
+                &snapshot_id,
+                crate::state::SnapshotContent::OfVolume(&source.volume_id),
+            );
             minted.push((
                 snapshot_id,
                 // The ARN a snapshot event names the source volume by, which is what the

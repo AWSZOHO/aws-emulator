@@ -766,6 +766,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 started_at,
             );
+            // The snapshot an image copy makes is a snapshot of this account in its own
+            // right, holding the blocks of the SOURCE image's own snapshot — which `ebs`
+            // still names until this copy's id replaces it below — so its content is
+            // registered with the EBS direct APIs
+            // ([`crate::state::register_control_plane_snapshot`]). A direct-API store with no
+            // room for the content leaves that snapshot without it, which is this emulator's
+            // storage ceiling rather than anything the request got wrong.
+            if let Some(source_snapshot_id) = ebs.snapshot_id.clone() {
+                let _ = crate::state::register_control_plane_snapshot(
+                    &*self.engine,
+                    &store,
+                    &snapshot_id,
+                    crate::state::SnapshotContent::OfSnapshot(&source_snapshot_id),
+                );
+            }
             ebs.snapshot_id = Some(snapshot_id);
         }
 

@@ -694,27 +694,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
             None => None,
             Some(snapshot_id) => {
                 let held_here = store.snapshots.get(snapshot_id).map(|record| {
-                    (
-                        record.view.volume_size,
-                        record.view.encrypted,
-                        record.view.kms_key_id.clone(),
-                    )
+                    crate::state::SnapshotRestoreSource {
+                        volume_size: record.view.volume_size,
+                        encrypted: record.view.encrypted,
+                        kms_key_id: record.view.kms_key_id.clone(),
+                        state: record.state_at(now).to_string(),
+                        assembled_by_the_direct_api: false,
+                    }
                 });
                 let resolved = match held_here {
                     Some(facts) => Some(facts),
                     None => direct_api_snapshot.map(|snapshot| {
-                        (snapshot.volume_size, snapshot.encrypted, snapshot.kms_key_id)
+                        crate::state::SnapshotRestoreSource {
+                            volume_size: snapshot.volume_size,
+                            encrypted: snapshot.encrypted,
+                            kms_key_id: snapshot.kms_key_id,
+                            state: snapshot.state.unwrap_or_default(),
+                            assembled_by_the_direct_api: true,
+                        }
                     }),
                 };
-                Some(
-                    resolved
-                        .ok_or_else(|| volume_source_snapshot_unresolvable(snapshot_id))?,
-                )
+                let facts = resolved
+                    .ok_or_else(|| volume_source_snapshot_unresolvable(snapshot_id))?;
+                // "You can create a new empty volume or restore a volume from an EBS
+                // snapshot" (`CreateVolume`): the volume holds that snapshot's data, so the
+                // snapshot's content has to be SETTLED before a volume can be cut from it
+                // ([`crate::state::SnapshotRestoreSource::content_is_settled`], which states
+                // which fact settles it for each of the two planes). A snapshot whose content
+                // is not is refused in the words the service answers that condition with,
+                // naming the state it is in, and no volume is created.
+                if !facts.content_is_settled() {
+                    return Err(crate::state::snapshot_in_invalid_state(&facts.state));
+                }
+                Some(facts)
             }
         };
         let snapshot_size = source_snapshot
             .as_ref()
-            .and_then(|(volume_size, _, _)| *volume_size);
+            .and_then(|source| source.volume_size);
 
         // "You must specify either a snapshot ID or a volume size. If you specify a snapshot,
         // the default is the snapshot size, and you can specify a volume size that is equal
@@ -778,7 +795,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // the write.
         let encrypted = input.encrypted.unwrap_or(false)
             || crate::state::restored_device_is_encrypted(
-                source_snapshot.as_ref().and_then(|(_, encrypted, _)| *encrypted),
+                source_snapshot.as_ref().and_then(|source| source.encrypted),
             )
             || store.ebs_encryption_by_default(&region);
 
@@ -797,7 +814,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         let kms_key_id = input.kms_key_id.clone().or_else(|| {
             source_snapshot
                 .as_ref()
-                .and_then(|(_, _, kms_key_id)| kms_key_id.clone())
+                .and_then(|source| source.kms_key_id.clone())
                 .filter(|_| encrypted)
         });
 

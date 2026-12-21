@@ -196,7 +196,15 @@ pub(crate) async fn ebs(
 }
 
 /// One EC2 action on its ec2Query wire, answered with `(status, the XML body)`.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(String, String)]) -> (u16, String) {
+///
+/// `pub(crate)` for the reason this module's other wire helpers are: a sibling suite over the
+/// same two services drives EC2 through THIS request construction rather than keeping a second
+/// copy of it.
+pub(crate) async fn ec2(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(String, String)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
     for (name, value) in params {
         body.push('&');

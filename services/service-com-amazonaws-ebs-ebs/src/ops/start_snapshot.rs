@@ -155,14 +155,15 @@ use std::time::SystemTime;
 use crate::state::kms_reference::{self, request_region, KeyReference};
 use crate::state::{
     blocks_in_volume, expiry_from_timeout, fingerprint_hex_sha256, invalid_volume_size_message,
-    snapshot_encryption, too_many_tags_message, volume_size_below_parent_message, BlockEntry,
+    is_reserved_tag_key, reserved_tag_key_message, snapshot_encryption,
+    volume_size_below_parent_message, BlockEntry,
     Snapshot, SnapshotIdRefusal,
     SnapshotStatus, StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag,
     CLIENT_TOKEN_CONFLICT_MESSAGE, DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
     ENCRYPT_FALSE_WITH_KMS_KEY_ARN_MESSAGE,
     MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, MAX_STORED_SNAPSHOTS,
     whole_seconds, MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB,
-    PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES,
+    PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES, TOO_MANY_TAGS_MESSAGE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -260,6 +261,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .collect();
         crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &addressed)
             .map_err(StartSnapshotErrorModeled::AccessDeniedException)?;
+        // A create that carries `Tags` also TAGS a snapshot, which is `ec2:CreateTags`
+        // ([`crate::service::authorization::CREATE_TAGS_ACTION`]): IAM judges what the call
+        // does, so a request that writes tags asks for that action as well, over the
+        // snapshots of the Region the tagged snapshot joins. A caller allowed to create but
+        // not to tag is refused the TAGGED create and mints nothing, so withholding the
+        // tagging privilege really withholds it. A request carrying no tag writes none and
+        // asks for nothing extra; an EMPTY list writes none either, so it is the same
+        // request as one that named no tags at all (which is how this operation reports them
+        // back).
+        if input.tags.as_ref().is_some_and(|tags| !tags.is_empty()) {
+            crate::service::authorization::authorize_action(
+                &*self.engine,
+                ctx,
+                crate::service::authorization::CREATE_TAGS_ACTION,
+                &[crate::service::authorization::snapshot_collection_arn(
+                    &region,
+                )],
+            )
+            .map_err(StartSnapshotErrorModeled::AccessDeniedException)?;
+        }
 
         // Judged before anything is read or created, and in this order: the request's own
         // parameters first, then the resource it references in ANOTHER service.
@@ -313,7 +334,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused here, with the reason the model declares for a tag the service will
         // not take (`INVALID_TAG`) and the service's fixed sentence for the ceiling.
         if input.tags.as_ref().is_some_and(|tags| tags.len() > MAX_TAGS_PER_SNAPSHOT) {
-            return Err(validation("INVALID_TAG", too_many_tags_message()));
+            return Err(validation("INVALID_TAG", TOO_MANY_TAGS_MESSAGE.to_string()));
+        }
+
+        // And the KEYS: `aws:` is the namespace AWS reserves for the tags it authors itself
+        // ([`crate::state::RESERVED_TAG_KEY_PREFIX`]), so a caller may not write a tag in it
+        // — the same namespace the EC2 tag plane refuses a caller's key in, these being tags
+        // of an EC2 snapshot. Judged key by key, in the order the request listed them, so the
+        // refusal names the first key the caller has to change; the whole list is refused with
+        // it, since a tag set is applied as one.
+        if let Some(reserved) = input
+            .tags
+            .iter()
+            .flatten()
+            .filter_map(|tag| tag.key.as_deref())
+            .find(|key| is_reserved_tag_key(key))
+        {
+            return Err(validation("INVALID_TAG", reserved_tag_key_message(reserved)));
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(no_state)?;
@@ -535,6 +572,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // completion has been accepted for it yet.
             declared_changed_blocks_count: None,
             blocks,
+            // `StartSnapshot` assembles its snapshot block by block, so no clock-owed
+            // completion is due it: `CompleteSnapshot` is what seals it
+            // ([`crate::state::Snapshot::control_plane_completion`]).
+            control_plane_completion: None,
         };
         store.snapshots.insert(snapshot_id.clone(), snapshot);
         store.refresh_transition_schedule();

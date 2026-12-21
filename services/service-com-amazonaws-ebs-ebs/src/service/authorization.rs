@@ -109,6 +109,16 @@ pub fn action_for(operation: &str) -> String {
     format!("{ACTION_PREFIX}:{operation}")
 }
 
+/// The action that TAGS an Amazon EC2 resource, which a request of this service carrying
+/// `Tags` also performs.
+///
+/// Tagging a snapshot is `ec2:CreateTags` whichever API applies the tags: the snapshot a
+/// direct-API create tags is an EC2 snapshot ([`snapshot_arn`]), and tags on it are written
+/// by the EC2 tag plane. So a create carrying tags asks IAM for two actions — its own and
+/// this one — and a principal allowed to create but not to tag is refused the tagged create,
+/// which is what makes the tagging privilege separable from the create's.
+pub const CREATE_TAGS_ACTION: &str = "ec2:CreateTags";
+
 /// The ARN of the snapshot `snapshot_id` names, as IAM addresses the resource the EBS
 /// direct APIs act on: `arn:aws:ec2:<region>::snapshot/<snapshot id>`.
 ///
@@ -160,13 +170,29 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resources: &[String],
 ) -> Result<(), AccessDeniedException> {
-    let action = action_for(operation);
+    authorize_action(engine, ctx, &action_for(operation), resources)
+}
+
+/// [`authorize`] for an IAM action this operation performs that is NOT its own
+/// `ebs:<OperationName>`: `action` is the fully qualified action, namespace included.
+///
+/// A request that asks a service to do something another service's action governs is
+/// authorized for that action as well, because IAM judges what the call DOES and not which
+/// endpoint it arrived at. `action` is spelled by the caller, since only the operation knows
+/// which other action its request implies; the decision, the resources it is taken over and
+/// the sentence a refusal carries are the same ones [`authorize`] takes.
+pub fn authorize_action<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resources: &[String],
+) -> Result<(), AccessDeniedException> {
     let caller = caller(engine, ctx);
     // One decision per snapshot the request addresses: a grant has to cover the resource it
     // is read for, so the first snapshot no statement allows is the one the request is
     // refused ON, and the refusal names it.
     for resource in resources {
-        if let Some(message) = caller.refusal(&action, resource) {
+        if let Some(message) = caller.refusal(action, resource) {
             return Err(AccessDeniedException {
                 message: Some(message),
                 reason: UNAUTHORIZED_ACCOUNT.to_string(),

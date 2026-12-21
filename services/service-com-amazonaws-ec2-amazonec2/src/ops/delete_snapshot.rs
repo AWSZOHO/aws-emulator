@@ -296,10 +296,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // takes the record out of this store through the same removal a permanent delete
             // uses, and a restore is a property of a snapshot the account can still restore
             // volumes from.
+            //
+            // Its registered CONTENT stays where it is, unlike on the permanent delete below:
+            // "when you delete a snapshot that is protected by a retention rule, the snapshot
+            // is retained in the Recycle Bin … you can restore it" (Recycle Bin), so the
+            // snapshot still exists and `RestoreSnapshotFromRecycleBin` puts its record back —
+            // dropping the blocks here would restore a snapshot that holds nothing.
             return Ok(DeleteSnapshotOutput);
         }
         let removed = if stored_here {
-            store.remove_snapshot(&input.snapshot_id).is_some()
+            let removed = store.remove_snapshot(&input.snapshot_id).is_some();
+            // The BLOCKS of a snapshot this store created live with the EBS direct APIs, the
+            // plane that serves them ([`crate::state::register_control_plane_snapshot`]), so
+            // the delete takes them too: a snapshot that has left the inventory has no content
+            // left for any plane to read.
+            delete_direct_api_snapshot(&*self.engine, &input.snapshot_id);
+            removed
         } else {
             delete_direct_api_snapshot(&*self.engine, &input.snapshot_id)
         };

@@ -28,6 +28,12 @@
 use serde_json::json;
 use service_com_amazonaws_ebs_ebs::state::{service_state, MAX_TAGS_PER_SNAPSHOT};
 
+/// The sentence AWS words for a `StartSnapshot` carrying more tags than one snapshot may
+/// hold: fixed text, echoing nothing of the request — not the count it sent and not the
+/// ceiling. Restated here independently of the service so the assertion is against the
+/// wording and not against whatever the handler happens to produce.
+const TOO_MANY_TAGS_REFUSAL: &str = "Too many tags specified.";
+
 use crate::declared_block_inputs::assert_validation;
 use crate::snapshot_block_loop::{member, router_with_engine, start_snapshot};
 
@@ -41,14 +47,6 @@ const UNHELD_PARENT_ID: &str = "snap-0123456789abcdef0";
 /// beside an over-long tag list.
 const KMS_KEY_ARN: &str =
     "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
-
-/// The sentence this service words for a request carrying more tags than one snapshot may
-/// hold: fixed text stating the ceiling, echoing nothing of the request. Restated here
-/// independently of the service so the assertion is against the wording and not against
-/// whatever the handler happens to produce.
-fn too_many_tags_refusal() -> String {
-    format!("You can specify up to {MAX_TAGS_PER_SNAPSHOT} tags per snapshot")
-}
 
 /// `count` distinct tags, each key inside the modelled `TagKey` `@length` 0..127 and its
 /// pattern `^[\S\s]+$`, each value inside `TagValue`'s 0..255 and `^[\S\s]*$`
@@ -172,9 +170,9 @@ async fn a_tag_list_up_to_the_documented_ceiling_is_accepted_and_persisted() {
 }
 
 /// RULE, the refusing half: a request carrying more tags than the documented ceiling is
-/// refused with the modelled `ValidationException`, the `INVALID_TAG` reason and this
-/// service's fixed sentence for the ceiling — whatever else the request carried — and the
-/// refused call mints no snapshot and records no `ClientToken`.
+/// refused with the modelled `ValidationException`, the `INVALID_TAG` reason and AWS's fixed
+/// sentence for a request carrying too many tags — whatever else the request carried — and
+/// the refused call mints no snapshot and records no `ClientToken`.
 #[tokio::test]
 async fn a_tag_list_past_the_documented_ceiling_is_refused_and_persists_nothing() {
     // Rows differ along how far past the ceiling the list reaches — one entry, two, twice
@@ -231,7 +229,7 @@ async fn a_tag_list_past_the_documented_ceiling_is_refused_and_persists_nothing(
         body["Tags"] = json!(tags(*count));
 
         let reply = start_snapshot(&router, &body).await;
-        assert_validation(case, &reply, "INVALID_TAG", &too_many_tags_refusal());
+        assert_validation(case, &reply, "INVALID_TAG", TOO_MANY_TAGS_REFUSAL);
 
         let (snapshots, tokens) = stored_counts(&engine, case);
         assert_eq!(

@@ -181,6 +181,58 @@ pub fn snapshot_limit_exceeded<E>(message: impl Into<String>) -> crate::scaffold
     crate::scaffolded::Scaffolded::service_error(SNAPSHOT_LIMIT_EXCEEDED, 400, message)
 }
 
+/// What a RESTORE reads off the snapshot it restores from: the facts a volume or an AMI
+/// device takes from it, and what decides whether its content may be restored at all.
+///
+/// Built by whichever of the two planes holds the snapshot — this store, or the EBS direct
+/// APIs ([`super::direct_api_snapshot`]) — so every operation that restores from a snapshot
+/// reads the same facts and applies the same precondition to them.
+#[derive(Debug, Clone)]
+pub struct SnapshotRestoreSource {
+    /// "The size of the volume, in GiB" the snapshot was taken of (`Snapshot$VolumeSize`).
+    pub volume_size: Option<i32>,
+    /// "Indicates whether the snapshot is encrypted" (`Snapshot$Encrypted`).
+    pub encrypted: Option<bool>,
+    /// "The ARN of the KMS key that was used to protect the volume encryption key for the
+    /// parent volume" (`Snapshot$KmsKeyId`).
+    pub kms_key_id: Option<String>,
+    /// The `SnapshotState` the snapshot is in as of the read.
+    pub state: String,
+    /// Whether the EBS direct APIs are ASSEMBLING this snapshot — one a caller started with
+    /// `ebs:StartSnapshot` and writes block by block — as against one an EC2 create made.
+    pub assembled_by_the_direct_api: bool,
+}
+
+impl SnapshotRestoreSource {
+    /// Whether this snapshot's content is SETTLED: final enough for a volume or an AMI device
+    /// to be restored from it.
+    ///
+    /// Which fact settles it follows from which plane creates the snapshot:
+    ///
+    /// * a snapshot an EC2 create made names its whole content at the create — "the snapshot
+    ///   is created from the data on the volume at the time the snapshot command is issued"
+    ///   (`CreateSnapshot`) — and the transfer of it runs afterwards, so its content is
+    ///   settled from the moment the snapshot exists and a restore is admitted while it is
+    ///   still `pending`. Only a snapshot whose work could never be done
+    ///   ([`SNAPSHOT_STATE_ERROR`]) holds no content at all.
+    /// * a snapshot being ASSEMBLED through the EBS direct APIs holds nothing until its
+    ///   producer seals it: `ebs:CompleteSnapshot` "seals and completes the snapshot after all
+    ///   of the required blocks of data have been written to it", so only
+    ///   [`SNAPSHOT_STATE_COMPLETED`] settles it — a snapshot the producer still holds open
+    ///   would be restored half-written, and one its `Timeout` cancelled was never written.
+    ///
+    /// The two planes report the same WORD for a snapshot still being written (`pending`), so
+    /// the state alone does not decide this: what does is whether anything is still deciding
+    /// the content, and only the direct APIs leave that to a later call.
+    pub fn content_is_settled(&self) -> bool {
+        if self.assembled_by_the_direct_api {
+            self.state == SNAPSHOT_STATE_COMPLETED
+        } else {
+            self.state != SNAPSHOT_STATE_ERROR
+        }
+    }
+}
+
 /// Refuse a delete of a snapshot a registered AMI still restores a device from: HTTP 400
 /// `InvalidSnapshot.InUse`, naming the snapshot and the image that has to be deregistered
 /// first — the two resources the caller has to act on, as
@@ -190,6 +242,47 @@ pub fn snapshot_in_use<E>(snapshot_id: &str, image_id: &str) -> crate::scaffolde
         super::INVALID_SNAPSHOT_IN_USE,
         400,
         format!("The snapshot {snapshot_id} is currently in use by {image_id}"),
+    )
+}
+
+/// EC2's error code for a request whose instance, or whose work on an instance's devices, is
+/// not in a state that admits the call — as against [`super::INCORRECT_STATE`], which the
+/// rest of this service answers a resource's own state with. It is the code a restore from a
+/// snapshot that has not completed earns
+/// ([`snapshot_is_not_completed`]).
+pub const INCORRECT_INSTANCE_STATE: &str = "IncorrectInstanceState";
+
+/// Refuse a RESTORE from a snapshot whose content is not final: HTTP 400
+/// [`super::INCORRECT_STATE`], naming the state the snapshot is in and nothing else — the
+/// snapshot's state is what the caller has to wait for, and the sentence is the same whichever
+/// snapshot it was.
+///
+/// "You can create a new empty volume or restore a volume from an EBS snapshot"
+/// (`CreateVolume`): a volume restored from a snapshot holds that snapshot's data, which is
+/// its data only once the snapshot has reached [`SNAPSHOT_STATE_COMPLETED`] — a snapshot still
+/// `pending` is still being written, and one in [`SNAPSHOT_STATE_ERROR`] holds no data at all.
+pub fn snapshot_in_invalid_state<E>(state: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        super::INCORRECT_STATE,
+        400,
+        format!("Snapshot is in invalid state - {state}"),
+    )
+}
+
+/// Refuse an AMI registration whose block device mapping names a snapshot whose content is
+/// not final: HTTP 400 [`INCORRECT_INSTANCE_STATE`], naming the snapshot the mapping asked to
+/// restore from.
+///
+/// "The ID of the snapshot" a device restores from (`EbsBlockDevice$SnapshotId`): every
+/// launch from the AMI restores that device from that snapshot, so the snapshot's content has
+/// to be final ([`SNAPSHOT_STATE_COMPLETED`]) before an AMI may be registered against it. The
+/// sentence names the snapshot, and the state every snapshot has to be in, exactly as EC2
+/// words it — an opening quote around the id and none closing it.
+pub fn snapshot_is_not_completed<E>(snapshot_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INCORRECT_INSTANCE_STATE,
+        400,
+        format!("Snapshot '{snapshot_id} is not '{SNAPSHOT_STATE_COMPLETED}'"),
     )
 }
 

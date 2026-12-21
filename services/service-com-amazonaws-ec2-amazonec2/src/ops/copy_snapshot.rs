@@ -612,7 +612,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // surfaces afterwards", which is what makes a copy's failure asynchronous. The cause
         // is the crate's one sentence for a snapshot the account holds none of.
         let snapshot_id = match source {
-            Some(_) => store.insert_snapshot(copied, started_at),
+            Some(_) => {
+                let snapshot_id = store.insert_snapshot(copied, started_at);
+                // "Creates an exact copy of an Amazon EBS snapshot": the copy holds the
+                // source snapshot's blocks, which the EBS direct APIs are the plane that
+                // serves — so the copy's content is registered with them, under its own block
+                // tokens ([`crate::state::register_control_plane_snapshot`]). Only a copy
+                // that will HOLD its source's data is registered: one whose source was not
+                // there settles in `error`, where a snapshot holds no block at all. A
+                // direct-API store with no room for the content leaves the copy without it,
+                // which is this emulator's storage ceiling and not a fault of the request.
+                let _ = crate::state::register_control_plane_snapshot(
+                    &*self.engine,
+                    &store,
+                    &snapshot_id,
+                    crate::state::SnapshotContent::OfSnapshot(&input.source_snapshot_id),
+                );
+                snapshot_id
+            }
             None => store.insert_snapshot_failing(
                 copied,
                 started_at,

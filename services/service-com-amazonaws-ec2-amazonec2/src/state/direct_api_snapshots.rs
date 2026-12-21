@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The snapshots the EBS DIRECT APIs hold, as this service's `Snapshot` shape.
+//! The one snapshot resource the EBS DIRECT APIs and this service share, from this side.
 //!
-//! `ebs:StartSnapshot` "creates a new Amazon EBS snapshot" and the EBS direct APIs model no
-//! read of a snapshot's state at all, so `ec2:DescribeSnapshots` is the only read that
-//! reports one: the two APIs describe ONE snapshot resource, and a snapshot minted on the
-//! direct-API side is a snapshot of this account for every EC2 read that resolves or reports
-//! a snapshot id.
+//! `ebs:StartSnapshot` "creates a new Amazon EBS snapshot" and `ec2:CreateSnapshot` /
+//! `ec2:CopySnapshot` create one too, so a snapshot id names ONE snapshot of the account
+//! whichever API minted it. WHICH plane keeps WHICH half of it follows from which plane
+//! answers for that half:
 //!
-//! So this module reads the EBS service's OWN store — through that crate's own
-//! [`state accessor`](::service_com_amazonaws_ebs_ebs::state::service_state) — and projects
-//! each snapshot it holds onto [`SnapshotView`], the shape every EC2 snapshot report answers
-//! with. NOTHING is copied into this service's store: a direct-API snapshot has exactly one
-//! record, held by the service whose calls create, fill and seal it, so the two sides cannot
-//! disagree about its state, its size or its encryption, and no write of this service's can
-//! strand a copy of it.
+//! * the snapshot's own RECORD — its state, its progress, its completion time, the volume it
+//!   was taken of — belongs to whichever plane created it, because `ec2:DescribeSnapshots` is
+//!   the only read that reports those and the direct APIs model no read of a snapshot's state
+//!   at all. A snapshot a direct-API create minted has its record in the EBS store; a snapshot
+//!   an EC2 create minted has its record in THIS store, beside every other snapshot of the
+//!   account.
+//! * the snapshot's BLOCKS belong to the EBS store, because the direct APIs are the only plane
+//!   that serves a block.
+//!
+//! So this module is the seam, and it carries exactly two directions of traffic.
+//!
+//! READING, for the snapshots whose record the EBS store holds: it reads that store through
+//! the owning crate's own
+//! [`state accessor`](::service_com_amazonaws_ebs_ebs::state::service_state) and projects each
+//! such snapshot onto [`SnapshotView`], the shape every EC2 snapshot report answers with.
+//! Nothing is copied into this service's store for them: a snapshot a direct-API create minted
+//! has exactly one record, held by the service whose calls create, fill and seal it, so the two
+//! sides cannot disagree about its state, its size or its encryption. A snapshot THIS service
+//! created is skipped by the projection
+//! ([`::service_com_amazonaws_ebs_ebs::state::Snapshot::is_control_plane`]), because its record
+//! is already here — which is what keeps one snapshot reported once.
 //!
 //! The projection is a READ: the `pending` -> `error` move an unsealed snapshot's `Timeout`
 //! owes is DERIVED here from the expiry instant the EBS store already holds
@@ -22,11 +35,20 @@
 //! completed in time), exactly as the EBS store's own materialisation compares it, so this
 //! read observes that move without writing to another service's state.
 //!
-//! The ONE write is the DELETE ([`delete_direct_api_snapshot`]): `ec2:DeleteSnapshot`
-//! "deletes the specified snapshot" of the account, the EBS direct APIs model no delete of
-//! their own, and one resource with one record has one removal — so the delete removes that
-//! record through the owning crate's own removal rather than hiding the snapshot behind a
-//! tombstone of this service's.
+//! WRITING, for the snapshots this service creates — two writes, both at the life boundaries of
+//! a record this service owns, and neither of them a second copy of anything this store already
+//! answers for:
+//!
+//! * the CREATE ([`register_control_plane_snapshot`]) registers the snapshot's CONTENT with the
+//!   EBS store: the blocks of the source its create named, plus the facts that store needs to
+//!   serve them, each read off the record this store just wrote so the two planes cannot
+//!   disagree about them. Without it the direct APIs would hold no block for a snapshot EC2
+//!   reports as completed, and would answer every read of it as a snapshot that does not exist.
+//! * the DELETE ([`delete_direct_api_snapshot`]) removes a record from it: `ec2:DeleteSnapshot`
+//!   "deletes the specified snapshot" of the account, the EBS direct APIs model no delete of
+//!   their own, and one resource has one removal — so the delete removes the record through the
+//!   owning crate's own removal rather than hiding the snapshot behind a tombstone of this
+//!   service's, and takes the registered content of a snapshot of THIS store with it.
 //!
 //! LOCK ORDER: an EC2 operation takes its OWN store first and the EBS store second (every
 //! function here is called with the EC2 store already locked, or with none locked at all),
@@ -43,7 +65,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_ebs_ebs::state::{
-    self as ebs_store, Snapshot as DirectApiSnapshot, SnapshotStatus as DirectApiSnapshotStatus,
+    self as ebs_store, ControlPlaneSnapshot, Snapshot as DirectApiSnapshot,
+    SnapshotStatus as DirectApiSnapshotStatus,
 };
 
 use super::*;
@@ -69,6 +92,11 @@ pub fn direct_api_snapshots<Eng: Send + Sync + 'static>(
     store
         .snapshots
         .iter()
+        // A snapshot THIS service created has its own record here, which is the one every EC2
+        // read answers from; the direct-API store keeps only the blocks the direct APIs serve
+        // for it ([`register_control_plane_snapshot`]), so projecting it would report one
+        // snapshot twice.
+        .filter(|(_, snapshot)| !snapshot.is_control_plane())
         .map(|(snapshot_id, snapshot)| (snapshot_id.clone(), snapshot_view(snapshot, now)))
         .collect()
 }
@@ -86,7 +114,10 @@ pub fn direct_api_snapshot<Eng: Send + Sync + 'static>(
 ) -> Option<SnapshotView> {
     let state = ebs_store::service_state(engine)?;
     let store = state.lock();
-    let snapshot = store.snapshots.get(snapshot_id)?;
+    let snapshot = store
+        .snapshots
+        .get(snapshot_id)
+        .filter(|snapshot| !snapshot.is_control_plane())?;
     Some(snapshot_view(snapshot, now))
 }
 
@@ -99,8 +130,120 @@ pub fn direct_api_snapshot_exists<Eng: Send + Sync + 'static>(
     engine: &Eng,
     snapshot_id: &str,
 ) -> bool {
-    ebs_store::service_state(engine)
-        .is_some_and(|state| state.lock().snapshots.contains_key(snapshot_id))
+    ebs_store::service_state(engine).is_some_and(|state| {
+        state
+            .lock()
+            .snapshots
+            .get(snapshot_id)
+            .is_some_and(|snapshot| !snapshot.is_control_plane())
+    })
+}
+
+/// Which source a snapshot this service CREATES holds the content of.
+///
+/// A snapshot holds what its source held: a copy duplicates another snapshot, and a snapshot
+/// of a volume holds that volume's data — which, for every volume of this emulator, is the
+/// data of the snapshot it was restored from (`CreateVolumeRequest$SnapshotId`, "the snapshot
+/// from which to create the volume"), a volume restored from none holding none.
+#[derive(Debug, Clone, Copy)]
+pub enum SnapshotContent<'a> {
+    /// What the volume this id names holds.
+    OfVolume(&'a str),
+    /// What the snapshot this id names holds.
+    OfSnapshot(&'a str),
+}
+
+impl SnapshotContent<'_> {
+    /// The snapshot whose blocks the content is, resolved against `store`: the source
+    /// snapshot itself, or the snapshot the source volume restores from.
+    fn source_snapshot_id(self, store: &ComAmazonawsEc2Amazonec2State) -> Option<String> {
+        match self {
+            Self::OfSnapshot(snapshot_id) => Some(snapshot_id.to_string()),
+            Self::OfVolume(volume_id) => store
+                .volumes
+                .get(volume_id)
+                .and_then(|record| record.view.snapshot_id.clone()),
+        }
+    }
+}
+
+/// Register the snapshot `snapshot_id` this service just created with the EBS direct-API
+/// block store, holding the blocks `content` names.
+///
+/// The two APIs describe ONE snapshot resource, and the direct APIs are the only plane that
+/// serves a BLOCK — so a snapshot an EC2 create made is one whose blocks a client lists,
+/// reads, diffs and starts a direct-API snapshot from, exactly as it can for a snapshot
+/// `ebs:StartSnapshot` minted. What this hands over is read off the record this store just
+/// wrote ([`SnapshotRecord`]), so neither plane can report a different size, encryption or
+/// instant for it; the direct-API record is marked as this plane's, so an EC2 read still
+/// answers from the record here and reports the snapshot once.
+///
+/// Called with THIS store's guard held and none of the EBS store's, which is the one lock
+/// order this crate keeps. A snapshot the direct-API store has no room for is simply not
+/// registered (`false`): the control plane's own record stands either way, and such a snapshot
+/// is one the direct APIs hold no content for — so a caller that needs the registration to
+/// have happened reads the answer rather than assuming it.
+#[must_use = "a snapshot the direct-API store had no room for holds no block there"]
+pub fn register_control_plane_snapshot<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsEc2Amazonec2State,
+    snapshot_id: &str,
+    content: SnapshotContent<'_>,
+) -> bool {
+    let Some(record) = store.snapshots.get(snapshot_id) else {
+        return false;
+    };
+    let registration = ControlPlaneSnapshot {
+        snapshot_id: snapshot_id.to_string(),
+        owner_id: record
+            .view
+            .owner_id
+            .clone()
+            .unwrap_or_else(|| ::engine::emulator_account_id().to_string()),
+        // Every writer of a snapshot of this store fills these off the source it took the
+        // snapshot of, so the fallbacks stand for a record that carries neither rather than
+        // for a case a create reaches: the account that owns every snapshot here, a size of
+        // nothing, and this instant.
+        volume_size: record.view.volume_size.map_or(0, i64::from),
+        start_time: record
+            .view
+            .start_time
+            .map(date_time_to_system_time)
+            .unwrap_or_else(SystemTime::now),
+        completes_at: record.completion_time,
+        description: record.view.description.clone(),
+        tags: record
+            .view
+            .tags
+            .iter()
+            .flatten()
+            .map(|tag| ebs_store::StoredTag {
+                key: tag.key.clone(),
+                value: tag.value.clone(),
+            })
+            .collect(),
+        source_snapshot_id: content.source_snapshot_id(store),
+        encryption: control_plane_encryption(&record.view),
+    };
+    let Some(state) = ebs_store::service_state(engine) else {
+        return false;
+    };
+    let mut direct_api = state.lock();
+    direct_api.register_control_plane_snapshot(registration)
+}
+
+/// The server-side encryption `view` records, as the direct-API store holds one.
+///
+/// The three facts travel as one value on that side ([`ebs_store::SnapshotEncryption`]): a
+/// snapshot encrypted under a key a caller named reports that key, one encrypted without a
+/// named key is encrypted under the Amazon EBS managed key, and an unencrypted snapshot has
+/// neither a type nor a key.
+fn control_plane_encryption(view: &SnapshotView) -> ebs_store::SnapshotEncryption {
+    match (view.encrypted, view.kms_key_id.clone()) {
+        (Some(true), Some(kms_key_arn)) => ebs_store::SnapshotEncryption::kms(kms_key_arn),
+        (Some(true), None) => ebs_store::SnapshotEncryption::ebs_managed(),
+        _ => ebs_store::SnapshotEncryption::unencrypted(),
+    }
 }
 
 /// Delete the snapshot the EBS direct APIs hold under `snapshot_id`, answering whether one

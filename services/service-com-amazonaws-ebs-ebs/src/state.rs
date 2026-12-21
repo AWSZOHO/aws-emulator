@@ -15,7 +15,10 @@ use sha2::{Digest, Sha256};
 pub mod checksum;
 pub mod checksum_algorithm;
 pub mod constraint_report;
+pub mod control_plane_snapshots;
 pub mod kms_reference;
+
+pub use control_plane_snapshots::ControlPlaneSnapshot;
 
 /// The block size, in bytes, of every snapshot this service creates.
 ///
@@ -334,9 +337,37 @@ pub struct Snapshot {
     /// The blocks written, keyed by `BlockIndex`. A `BTreeMap` because
     /// `ListSnapshotBlocks` enumerates ascending by index and pages from an index.
     pub blocks: BTreeMap<i32, BlockEntry>,
+    /// For a snapshot the EC2 CONTROL PLANE created — one taken of a volume, or copied
+    /// from another snapshot — the instant the clock owes it its `pending` -> `completed`
+    /// move, and `None` for every snapshot `StartSnapshot` minted.
+    ///
+    /// Such a snapshot is not assembled block by block by a caller: the create names the
+    /// content whole and the work of writing it runs after the call is answered, so what
+    /// ends its `pending` state is the clock rather than a `CompleteSnapshot`, and nothing
+    /// about it ever times out — [`Self::expiry_time`] bounds only the block tokens it hands
+    /// out. Its presence is therefore also what says WHICH plane created the snapshot
+    /// ([`Self::is_control_plane`]): the control plane keeps the record every EC2 read of it
+    /// answers from, and this store keeps the blocks the direct API serves for it.
+    pub control_plane_completion: Option<SystemTime>,
 }
 
 impl Snapshot {
+    /// Whether the EC2 control plane created this snapshot rather than `StartSnapshot`
+    /// ([`Self::control_plane_completion`]).
+    pub fn is_control_plane(&self) -> bool {
+        self.control_plane_completion.is_some()
+    }
+
+    /// Finalise this snapshot to `completed` at `at`, the instant the clock owed a snapshot
+    /// the control plane created its content.
+    ///
+    /// The counterpart of [`Self::finalise_to_error`] for the other terminal status: the
+    /// snapshot's content is final from that instant, which is also the completion instant
+    /// `ec2:DescribeSnapshots` reports for it (`Snapshot$CompletionTime`).
+    pub fn finalise_to_completed(&mut self, at: SystemTime) {
+        self.status = SnapshotStatus::Completed;
+        self.completed_at = Some(whole_seconds(at));
+    }
     /// This snapshot's server-side encryption, as the one value its three encryption
     /// members hold between them.
     ///
@@ -361,8 +392,12 @@ impl Snapshot {
 
     /// Whether `PutSnapshotBlock` may still write into this snapshot: "The target
     /// snapshot must be in the pending state".
+    ///
+    /// A snapshot the EC2 control plane created is never one of them, whatever status it is
+    /// in ([`Self::control_plane_completion`]): its content is the content of the source the
+    /// create named, and no producer is uploading blocks into it.
     pub fn accepts_writes(&self) -> bool {
-        self.status == SnapshotStatus::Pending
+        self.status == SnapshotStatus::Pending && !self.is_control_plane()
     }
 
     /// Whether a `CompleteSnapshot` has been accepted for this snapshot.
@@ -671,17 +706,24 @@ impl ComAmazonawsEbsEbsState {
 
     /// Materialise every status change the CLOCK has already made due.
     ///
-    /// One is owed, at an instant stored by the last call that touched the snapshot — the
-    /// one that started it, or the one that last wrote a block into it — so it was owed
-    /// whether or not anybody called again: a `Timeout`.
-    /// `StartSnapshotRequest$Timeout` documents that a snapshot is "automatically
-    /// cancelled" that many minutes after it was started with no block written to it, or
-    /// after the last block of data was written to it without a completion following; a
-    /// cancelled snapshot is what the modeled `Status` enum calls `error`.
+    /// TWO are owed, each at an instant a snapshot's record already holds, so each was owed
+    /// whether or not anybody called again:
+    ///
+    /// * a `Timeout`, for a snapshot a caller is ASSEMBLING block by block.
+    ///   `StartSnapshotRequest$Timeout` documents that a snapshot is "automatically
+    ///   cancelled" that many minutes after it was started with no block written to it, or
+    ///   after the last block of data was written to it without a completion following; a
+    ///   cancelled snapshot is what the modeled `Status` enum calls `error`. The instant is
+    ///   the last thing that happened to the snapshot — the call that started it, or the one
+    ///   that last wrote a block into it.
+    /// * a COMPLETION, for a snapshot the EC2 control plane created
+    ///   ([`Snapshot::control_plane_completion`]): the create named its whole content and the
+    ///   writing of it runs afterwards, so such a snapshot has no upload to time out and the
+    ///   clock settles it in `completed`.
     ///
     /// Every handler applies this before reading, and it never moves a status the clock
-    /// did not already owe. A sealed snapshot has nothing left to cancel, so only a
-    /// snapshot still `pending` is considered.
+    /// did not already owe. A snapshot already in a terminal status has nothing left owed to
+    /// it, so only a snapshot still `pending` is considered.
     ///
     /// A cancelled snapshot can never be completed, nor its blocks listed or fetched
     /// again, so this is also where their bytes are released (and with them their block
@@ -697,8 +739,15 @@ impl ComAmazonawsEbsEbsState {
             if snapshot.status != SnapshotStatus::Pending {
                 continue;
             }
-            if now >= snapshot.expiry_time {
-                snapshot.finalise_to_error();
+            // A snapshot the EC2 control plane created is owed its CONTENT rather than a
+            // cancellation: the create named the whole of it and the writing of it runs
+            // after the call was answered, so the clock settles it in `completed` and its
+            // `Timeout` never cancels it — that deadline bounds only its block tokens.
+            match snapshot.control_plane_completion {
+                Some(due) if now >= due => snapshot.finalise_to_completed(due),
+                Some(_) => {}
+                None if now >= snapshot.expiry_time => snapshot.finalise_to_error(),
+                None => {}
             }
         }
         self.refresh_transition_schedule();
@@ -711,7 +760,13 @@ impl ComAmazonawsEbsEbsState {
             .snapshots
             .values()
             .filter(|snapshot| snapshot.status == SnapshotStatus::Pending)
-            .map(|snapshot| snapshot.expiry_time)
+            // Whichever move that snapshot is owed: the completion of a snapshot the
+            // control plane created, else the cancellation its `Timeout` fixes.
+            .map(|snapshot| {
+                snapshot
+                    .control_plane_completion
+                    .unwrap_or(snapshot.expiry_time)
+            })
             .min();
     }
 
@@ -1257,12 +1312,39 @@ pub fn volume_size_below_parent_message(volume_size: i64) -> String {
 /// The message `StartSnapshot` answers with when a request carries more `Tags` than one
 /// snapshot may hold.
 ///
-/// FIXED and request-independent: the sentence states the ceiling
-/// ([`MAX_TAGS_PER_SNAPSHOT`]) in the words the member's own documentation states the rule
-/// in, and interpolates nothing the request carried — not how many tags it sent, not a key
-/// and not a value, since the rule is the same whichever tags were refused.
-pub fn too_many_tags_message() -> String {
-    format!("You can specify up to {MAX_TAGS_PER_SNAPSHOT} tags per snapshot")
+/// FIXED and request-independent: the sentence states that too many tags were sent and
+/// interpolates nothing the request carried — not how many tags it sent, not the ceiling
+/// ([`MAX_TAGS_PER_SNAPSHOT`]), not a key and not a value, since the rule is the same
+/// whichever tags were refused.
+pub const TOO_MANY_TAGS_MESSAGE: &str = "Too many tags specified.";
+
+/// The prefix AWS reserves for the tags IT authors, which no caller may write: the Amazon
+/// EBS tag reference's "the `aws:` prefix is reserved for Amazon Web Services use", the same
+/// namespace `ec2:CreateTags` refuses a caller's key in.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `tag_key` sits in the namespace AWS reserves for itself
+/// ([`RESERVED_TAG_KEY_PREFIX`]), which a caller may not write a tag in.
+pub fn is_reserved_tag_key(tag_key: &str) -> bool {
+    tag_key.starts_with(RESERVED_TAG_KEY_PREFIX)
+}
+
+/// The message `StartSnapshot` answers with when a request carries a tag key in the
+/// namespace AWS reserves ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// A request-derived template naming ONE value, the rejected key as the request spelled it:
+/// `Invalid tag key specified: <key>`. It states neither the prefix that reserves it nor
+/// the value the key carried — the key is what the caller has to change.
+///
+/// The key is echoed through [`fitted_message`], as every sentence this service words
+/// around a request value is: `TagKey` is `@length` 0..127, which a 256-character `Message`
+/// has room for beside this sentence, so the fit has nothing to elide for a key the model
+/// admits.
+pub fn reserved_tag_key_message(tag_key: &str) -> String {
+    fitted_message(&[
+        MessagePart::Fixed("Invalid tag key specified: "),
+        MessagePart::Echoed(tag_key),
+    ])
 }
 
 /// The message `StartSnapshot` answers with when a request SPECIFIES both a parent

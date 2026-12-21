@@ -1452,3 +1452,171 @@ async fn a_create_from_a_parent_is_judged_on_that_parent_too() {
         assert_refused(case, &reply, &session_arn(), &action, &resource, refusal);
     }
 }
+
+/// The action that TAGS an Amazon EC2 resource, which a create carrying `Tags` also performs:
+/// the snapshot these APIs tag is an EC2 snapshot, and its tags are written by the EC2 tag
+/// plane. Spelled out here rather than read from the implementation.
+const CREATE_TAGS_ACTION: &str = "ec2:CreateTags";
+
+/// `StartSnapshot` of a one-GiB snapshot carrying `tags`, signed with `access_key_id`.
+async fn start_snapshot_tagged(
+    harness: &Harness,
+    access_key_id: &str,
+    tags: &[(&str, &str)],
+) -> Reply {
+    let mut body = json!({ "VolumeSize": 1, "Timeout": 60 });
+    if !tags.is_empty() {
+        body["Tags"] = json!(tags
+            .iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect::<Vec<_>>());
+    }
+    harness
+        .send_as(
+            access_key_id,
+            "POST",
+            "/snapshots",
+            &[("content-type", "application/json".to_string())],
+            serde_json::to_vec(&body).expect("a serializable body"),
+        )
+        .await
+}
+
+/// One row of the tagged-create table: the tags the request carries, the actions the policy
+/// allows, and the action a refusal must name — `None` for a request the policy permits.
+struct TaggedRow {
+    case: &'static str,
+    tags: Vec<(&'static str, &'static str)>,
+    document: Value,
+    refused_action: Option<String>,
+}
+
+/// RULE: a request that WRITES TAGS performs the EC2 tag plane's own action as well as this
+/// service's, so a tagged create asks IAM for both — `ebs:StartSnapshot` on the snapshots of
+/// the Region it joins, AND [`CREATE_TAGS_ACTION`] on the same collection. A principal allowed
+/// the create but not the tagging is refused the TAGGED create, in IAM's own sentence naming
+/// that action, and mints nothing; the identical request carrying no tag writes none and is
+/// served, and the tagged one is served once the tagging is granted too.
+///
+/// The rows span what the rule generalises over: whether the request carries tags at all, how
+/// many and which keys, and which of the two actions the policy grants — neither, one, the
+/// other, both by name, and both through a wildcard over each namespace.
+#[tokio::test]
+async fn a_tagged_create_is_authorized_against_the_tag_planes_action_as_well() {
+    let create = Op::StartSnapshot.action();
+
+    let rows: Vec<TaggedRow> = vec![
+        TaggedRow {
+            case: "one tag, only the create allowed",
+            tags: vec![("sim2real", "v")],
+            document: allow(json!(create.clone())),
+            refused_action: Some(CREATE_TAGS_ACTION.to_string()),
+        },
+        TaggedRow {
+            case: "three tags, only the create allowed",
+            tags: vec![("a", "1"), ("b", "2"), ("c", "3")],
+            document: allow(json!(create.clone())),
+            refused_action: Some(CREATE_TAGS_ACTION.to_string()),
+        },
+        TaggedRow {
+            case: "one tag, this whole service allowed and no EC2 action",
+            tags: vec![("sim2real", "v")],
+            document: allow(json!("ebs:*")),
+            refused_action: Some(CREATE_TAGS_ACTION.to_string()),
+        },
+        TaggedRow {
+            case: "one tag, only the tagging allowed",
+            tags: vec![("sim2real", "v")],
+            document: allow(json!(CREATE_TAGS_ACTION)),
+            refused_action: Some(create.clone()),
+        },
+        TaggedRow {
+            case: "no tag at all, only the create allowed",
+            tags: Vec::new(),
+            document: allow(json!(create.clone())),
+            refused_action: None,
+        },
+        TaggedRow {
+            case: "one tag, both actions allowed by name",
+            tags: vec![("sim2real", "v")],
+            document: allow(json!([create.clone(), CREATE_TAGS_ACTION])),
+            refused_action: None,
+        },
+        TaggedRow {
+            case: "two tags, both namespaces allowed by wildcard",
+            tags: vec![("a", "1"), ("b", "2")],
+            document: allow(json!(["ebs:*", "ec2:*"])),
+            refused_action: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        given_session(harness.engine());
+        given_inline_policy(harness.engine(), Target::Role, Some(&row.document));
+
+        let reply = start_snapshot_tagged(&harness, SESSION_KEY_ID, &row.tags).await;
+        match &row.refused_action {
+            Some(action) => {
+                assert_refused(
+                    case,
+                    &reply,
+                    &session_arn(),
+                    action,
+                    // Both actions are judged over the snapshots of the Region: the snapshot
+                    // the create mints, and tags, has no id until the call succeeds.
+                    &snapshot_arn("*"),
+                    Refusal::DefaultDeny,
+                );
+                let store =
+                    service_com_amazonaws_ebs_ebs::state::service_state(&**harness.engine())
+                        .expect("this service's store");
+                let held = store.lock().snapshots.len();
+                assert_eq!(
+                    held, 0,
+                    "case {case:?}: a refused create must mint no snapshot, got {held}"
+                );
+            }
+            None => {
+                assert_not_refused(case, &reply);
+                assert_eq!(
+                    reply.status, 201,
+                    "case {case:?}: the permitted create must be served, got {} with body {:?}",
+                    reply.status,
+                    String::from_utf8_lossy(&reply.body)
+                );
+                // The tags really reached the snapshot the call minted, read back off the
+                // record behind the answer.
+                let snapshot_id = member(&reply, "SnapshotId");
+                let store =
+                    service_com_amazonaws_ebs_ebs::state::service_state(&**harness.engine())
+                        .expect("this service's store");
+                let kept: Vec<(String, String)> = store
+                    .lock()
+                    .snapshots
+                    .get(&snapshot_id)
+                    .expect("the minted snapshot")
+                    .tags
+                    .iter()
+                    .map(|tag| {
+                        (
+                            tag.key.clone().unwrap_or_default(),
+                            tag.value.clone().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                let expected: Vec<(String, String)> = row
+                    .tags
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect();
+                assert_eq!(
+                    kept, expected,
+                    "case {case:?}: expected the snapshot to carry {expected:?}, got {kept:?}"
+                );
+            }
+        }
+    }
+}
