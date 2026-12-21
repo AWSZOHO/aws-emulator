@@ -33,7 +33,8 @@
 //! * the aggregation reads refuse an index name outside the catalog by naming the catalog,
 //!   where the index registry's own read names the name it could not recognise;
 //! * the legacy bad-request shape is named in `x-amzn-errortype` qualified with the service's
-//!   API doc namespace wherever a refusal of this service answers it.
+//!   API doc namespace wherever a refusal of this service answers it, and an operation that
+//!   answers the generic validation shape instead names that one bare.
 
 use std::sync::Arc;
 
@@ -49,6 +50,10 @@ const REGION: &str = "eu-central-1";
 /// `x-amzn-errortype`: the shape name, a `:`, and the service's API doc namespace.
 const QUALIFIED_INVALID_REQUEST: &str =
     "InvalidRequestException:http://iot.amazonaws.com/doc/2015-10-02/";
+
+/// The generic validation shape, as the operations that answer it name it: declared in this
+/// service's own namespace, so it travels bare.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// A `deviceCertificateId` of the modelled form — `length 64..64` — for the rows about some
 /// OTHER member of an audit-suppression request.
@@ -831,40 +836,48 @@ async fn the_aggregation_reads_refuse_an_unrecognised_index_by_naming_the_catalo
 }
 
 /// RULE: the error SHAPE a refusal names in `x-amzn-errortype` is the service's, not the
-/// operation's: the legacy bad-request shape is named qualified with the service's published
-/// API doc namespace wherever a refusal of this service answers it, so one client resolves it
-/// the same way whichever plane it called.
+/// operation's, for the shape itself — the legacy bad-request shape is named qualified with
+/// the service's published API doc namespace wherever a refusal of this service answers it, so
+/// one client resolves it the same way whichever plane it called — while WHICH shape an
+/// operation answers for an invalid request is that operation's own
+/// (`src/service/modelled_refusal.rs`), and the one that answers the generic validation shape
+/// names that shape bare.
 #[tokio::test]
-async fn the_legacy_bad_request_shape_is_named_the_same_way_on_every_plane() {
+async fn the_legacy_bad_request_shape_is_named_as_the_answering_operation_names_it() {
     let over_long_task_id = "c".repeat(129);
     let unexpressible_task_id = "mitigation.task.1";
     // The rows differ along the plane that answered — the Device Defender mitigation-action
     // task plane and the classic surface's job-template catalog — along the constraint the
-    // member broke and along the operation of each plane.
-    let rows: Vec<(&str, &str, String)> = vec![
+    // member broke, along the operation of each plane and along the shape that operation
+    // answers for an invalid request.
+    let rows: Vec<(&str, &str, String, &str)> = vec![
         (
             "a task id past its bound",
             "GET",
             format!("/audit/mitigationactions/tasks/{over_long_task_id}"),
+            VALIDATION_EXCEPTION,
         ),
         (
             "a task id outside its expression",
             "GET",
             format!("/audit/mitigationactions/tasks/{unexpressible_task_id}"),
+            VALIDATION_EXCEPTION,
         ),
         (
             "a cancellation whose task id is past its bound",
             "PUT",
             format!("/audit/mitigationactions/tasks/{over_long_task_id}/cancel"),
+            QUALIFIED_INVALID_REQUEST,
         ),
         (
             "a job template id past its bound",
             "DELETE",
             format!("/job-templates/{}", "a".repeat(65)),
+            QUALIFIED_INVALID_REQUEST,
         ),
     ];
 
-    for (case, method, path) in rows {
+    for (case, method, path, named) in rows {
         let emulator = Emulator::new();
         let reply = emulator.call(method, &path, None).await;
         assert_eq!(
@@ -874,8 +887,8 @@ async fn the_legacy_bad_request_shape_is_named_the_same_way_on_every_plane() {
         );
         assert_eq!(
             reply.error_type.as_deref(),
-            Some(QUALIFIED_INVALID_REQUEST),
-            "case {case:?}: expected {QUALIFIED_INVALID_REQUEST:?}, got {:?}",
+            Some(named),
+            "case {case:?}: expected {named:?}, got {:?}",
             reply.error_type
         );
         assert!(

@@ -21,9 +21,10 @@
 //!
 //! The rows differ along what the rule generalises over: which member carries the value,
 //! which operation carries that member and on which plane (so which error shape the refusal
-//! names — the classic surface's legacy `InvalidRequestException` and the commands plane's
-//! `ValidationException`), where in the request the value travelled (a URI label and a query
-//! parameter), which expression the member's own type declares (the shared one and
+//! names — the classic surface's legacy `InvalidRequestException` and the `ValidationException`
+//! the commands plane and the mitigation-action task read answer), where in the request the
+//! value travelled (a URI label and a query parameter), which expression the member's own type
+//! declares (the shared one and
 //! `AuditTaskId`'s), and the FORM the rejected value takes (a dot, a space, a colon, a plus,
 //! an exclamation mark and an underscore). The last test is the other side of the same
 //! decision: an id each expression ADMITS draws no constraint clause at all, so every clause
@@ -52,7 +53,9 @@ const QUALIFIED_INVALID_REQUEST: &str =
     "InvalidRequestException:http://iot.amazonaws.com/doc/2015-10-02/";
 
 /// `ValidationException` as the commands plane names it: declared in this service's own
-/// namespace, so it travels bare.
+/// namespace, so it travels bare. It is also what the mitigation-action task READ answers for
+/// an invalid request, which is the one operation this service states that shape for from its
+/// recorded refusals rather than from its model (`src/service/modelled_refusal.rs`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The expression `MitigationActionsTaskId`, `CommandExecutionId`, `CommandId` and
@@ -225,7 +228,7 @@ fn run_id_carriers() -> Vec<Carrier> {
             request_line: |id| format!("/audit/mitigationactions/tasks/{}", percent_encode(id)),
             member: "taskId",
             expression: SHARED_ID_EXPRESSION,
-            error_type: QUALIFIED_INVALID_REQUEST,
+            error_type: VALIDATION_EXCEPTION,
             quotes_the_value: true,
         },
         Carrier {

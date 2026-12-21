@@ -63,11 +63,13 @@
 //!   what this service's recorded refusal of a role alias's credential duration past its
 //!   maximum shows against its recorded refusal of a listing's page size past 250;
 //! * a value outside an ENUMERATED set is quoted beside the set it had to be in, which is
-//!   what the framework already states, except at the member whose set this service
-//!   advertises alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]): the status a
-//!   registration of a certificate proposes, whose recorded refusal states the set and no
-//!   value, against the recorded refusals that quote a log target type and the status an
-//!   update moves a certificate to;
+//!   what the framework already states, except at the member — AT THE TYPE — whose set this
+//!   service advertises alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]): the status
+//!   a registration of a certificate proposes, whose recorded refusal states the set and no
+//!   value, against the recorded refusals that quote a log target type, the status an
+//!   update moves a certificate to and the status a listing of command executions filters on —
+//!   the last of which carries the very member name of the first against another enumerated
+//!   type, which is why that row is held per member AND type;
 //! * a constraint a list's ELEMENTS broke is ONE clause stated at the COLLECTION member —
 //!   quoting the list the request submitted and listing the element shape's whole declared
 //!   constraint set, `Value '<list>' at '<member>' failed to satisfy constraint: Member must
@@ -109,10 +111,12 @@
 //! Nothing here is keyed to an operation or to a submitted value, so one rule covers every
 //! `@required` member, every `@length` and `@range` bound, every `@pattern` and every enum
 //! of every operation alike — and the exceptions the classes carry are read off the MEMBER the
-//! model binds, rather than off the request: the handful of members whose recorded refusals
+//! model binds, and off the TYPE it binds that member to, rather than off the request: the
+//! handful of members whose recorded refusals
 //! name an expression or a length bound alone against every other string member, the page size
 //! every paginated reader of this service carries against every other numeric member, and the
-//! status a certificate registration proposes against every other enumerated member.
+//! status a certificate registration proposes against every other enumerated member — the same
+//! member name at another enumerated type included.
 //!
 //! The error-shape NAME this chooses is the bare one, because naming it on the wire is not
 //! this seam's: the shape name a chosen refusal carries is reduced by the framework to the
@@ -300,8 +304,9 @@ const PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
 
 /// The members whose `@length` clause this service states WITHOUT the text that broke the
-/// bound: the id a certificate is addressed by, the name a policy is addressed by, and the
-/// account a certificate transfer names.
+/// bound: the id a certificate is addressed by, the name a policy and the name a certificate
+/// provider are addressed by, the function a certificate provider delegates to, the reason a
+/// certificate transfer is refused with, and the account a certificate transfer names.
 ///
 /// The exception to the same default, read off the same kind of reference datum as
 /// [`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]: this service's recorded refusal of a
@@ -310,7 +315,11 @@ const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", 
 /// length clause nor its expression clause with a value, and so do its recorded refusals of a
 /// certificate id past `CertificateId`'s fixed length and of a policy name past
 /// `PolicyName`'s maximum
-/// (`smithy_query(query="shape",shape="CertificateId,PolicyName")`), while its recorded
+/// (`smithy_query(query="shape",shape="CertificateId,PolicyName")`), of a certificate-provider
+/// name past `CertificateProviderName`'s maximum, of the function ARN it delegates to past
+/// `CertificateProviderFunctionArn`'s and of a transfer's reject reason past `Message`'s
+/// (`smithy_query(query="shape",shape="CertificateProviderName,CertificateProviderFunctionArn,Message")`:
+/// `length 1..128`, `length 0..2048` and `length 0..128`), while its recorded
 /// refusals of a
 /// thing name, a thing type name, a job id, a job template's id, a managed job template's
 /// name, a task id, a command execution id, an audit finding's id, a cancellation reason code,
@@ -319,22 +328,50 @@ const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", 
 /// every operation that carries such a member, in whatever binding and at either end of
 /// whatever bound its own type declares; every other string member is stated with the text the
 /// request sent.
-const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] =
-    &["certificateId", "policyName", "targetAwsAccount"];
+const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
+    "certificateId",
+    "certificateProviderName",
+    "lambdaFunctionArn",
+    "policyName",
+    "rejectReason",
+    "targetAwsAccount",
+];
 
-/// The members whose ENUMERATED-set clause this service states with NO value: the status a
-/// registration of a certificate PROPOSES, under the one name this model gives it.
+/// The members whose ENUMERATED-set clause this service states with NO value, each beside the
+/// value set of the enumerated TYPE it is stated that way for: the status a registration of a
+/// certificate PROPOSES, under the one name this model gives it, against the certificate
+/// status type's own set.
 ///
 /// The enumerated class is the one whose requirement is a set of admissible values, which
 /// every other member of this service is stated BESIDE the value that was rejected — a log
 /// target type outside its set, a certificate status an update would move a certificate TO
-/// (`newStatus`) — and this service's recorded refusal of a `status` outside
-/// `CertificateStatus` states the advertised set alone. Which half such a clause states is
-/// therefore the same kind of reference data about the MEMBER the three lists above hold, so
-/// a row here covers every operation that carries a status under that name — both
-/// registration paths of the certificate plane — and a member no row names keeps the value
-/// the request submitted.
-const ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &["status"];
+/// (`newStatus`), a command execution's status a listing filters on — and this service's
+/// recorded refusal of a `status` outside `CertificateStatus` states the advertised set alone.
+/// Which half such a clause states is therefore the same kind of reference data about the
+/// MEMBER the three lists above hold, held for the member AND the type it targets rather than
+/// for the member name alone: ONE member name is bound to a different enumerated type on
+/// different planes of this service (`status` targets `CertificateStatus` where a certificate
+/// is registered and `CommandExecutionStatus` where command executions are listed,
+/// `smithy_query(query="shape",shape="CertificateStatus,CommandExecutionStatus")`), and ONE
+/// type is carried by members stated differently, so neither half of the key determines the
+/// decision on its own. A row holds for every operation that carries that member at that type
+/// — both registration paths of the certificate plane — and every other member, and the same
+/// member at another type, keeps the value the request submitted.
+const ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[(&str, &[&str])] = &[(
+    "status",
+    crate::ops::types::shared_types::CERTIFICATE_STATUS_VALUES,
+)];
+
+/// Whether the set a clause's requirement advertises is the set `declared` holds, whatever
+/// ORDER each is in: the admissible values are stated in the order this service's front door
+/// walks its table of them ([`as_this_service_states`]), which is neither the declaration
+/// order nor a sorted one, so a type is recognised by the values themselves.
+fn advertises_the_value_set(declared: &[&str], advertised: &[String]) -> bool {
+    declared.len() == advertised.len()
+        && declared
+            .iter()
+            .all(|value| advertised.iter().any(|stated| stated == value))
+}
 
 /// The member a violation's path names, with any enclosing structures dropped: the page size
 /// of a reader is bound to the query string and so arrives at the top level, while the walk
@@ -377,7 +414,8 @@ fn reached_inside_a_carried_shape(path: &str) -> bool {
 /// other way round — the number is withheld except for the members
 /// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`] names — and so does the enumerated
 /// class, whose set the framework already states beside the rejected value and which this
-/// service withholds for one member alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
+/// service withholds for one member at one enumerated type alone
+/// ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
 /// This is therefore asked about the VIOLATION and not about its member path alone: one
 /// member path states its value for one requirement and withholds it for another of the very
 /// same type.
@@ -429,11 +467,14 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
         }
         // The classes whose requirement is a SET of admissible values, or the elements
         // themselves, are stated BESIDE the value they rejected — except for the member
-        // whose set this service advertises alone
-        // ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
-        ViolationKind::EnumValue(_) => {
-            ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE.contains(&member_of(&violation.path))
-        }
+        // whose set this service advertises alone, at the enumerated type it advertises it
+        // alone for ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
+        ViolationKind::EnumValue(advertised) => ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE
+            .iter()
+            .any(|(member, declared)| {
+                *member == member_of(&violation.path)
+                    && advertises_the_value_set(declared, advertised)
+            }),
         ViolationKind::UniqueItems => false,
         // `ViolationKind` is `#[non_exhaustive]`, so a class the framework gains cannot be
         // named here: until this service's recordings say otherwise it keeps the framework's
@@ -617,6 +658,30 @@ mod tests {
                  constraint: Member must have length less than or equal to 64",
             ),
             (
+                // The name a certificate PROVIDER is addressed by is stated without its text
+                // at the length class as at the expression class below.
+                "a certificate provider name past its length maximum",
+                violation(
+                    "certificateProviderName",
+                    ViolationKind::MaxLength(128),
+                    Some(&"c".repeat(129)),
+                ),
+                "1 validation error detected: Value at 'certificateProviderName' failed to \
+                 satisfy constraint: Member must have length less than or equal to 128",
+            ),
+            (
+                // The free-text reason a certificate transfer is REFUSED with, the other
+                // member whose recorded refusal names its bound alone.
+                "a transfer reject reason past its length maximum",
+                violation(
+                    "rejectReason",
+                    ViolationKind::MaxLength(128),
+                    Some(&"r".repeat(129)),
+                ),
+                "1 validation error detected: Value at 'rejectReason' failed to satisfy \
+                 constraint: Member must have length less than or equal to 128",
+            ),
+            (
                 // The same members outside their EXPRESSIONS, the other class the two lists
                 // cover: one addressed through a certificate, one through a policy and one
                 // through a certificate provider.
@@ -759,14 +824,46 @@ mod tests {
                  constraint: Member must satisfy enum value set: [ACTIVE]",
             ),
             (
+                // The one member AT the one enumerated type whose clause states the set
+                // alone: the status a registration PROPOSES, against `CertificateStatus`'s
+                // own value set as this crate declares it. The ORDER the set is listed in is
+                // the front door's own and is pinned by the suite that drives the wire path
+                // (`tests/all/client_error_response_wording.rs`); what this row states is the
+                // value half ahead of it.
                 "the status a registration proposes outside its value set",
                 violation(
                     "status",
-                    ViolationKind::EnumValue(vec!["ACTIVE".to_owned()]),
+                    ViolationKind::EnumValue(
+                        crate::ops::types::shared_types::CERTIFICATE_STATUS_VALUES
+                            .iter()
+                            .map(|value| (*value).to_owned())
+                            .collect(),
+                    ),
                     Some("MAYBE"),
                 ),
                 "1 validation error detected: Value at 'status' failed to satisfy \
-                 constraint: Member must satisfy enum value set: [ACTIVE]",
+                 constraint: Member must satisfy enum value set: [TRANSITION_TO_TRUST_CHAIN, \
+                 ACTIVE, REGISTER_INACTIVE, INACTIVE, PENDING_TRANSFER, REVOKED, \
+                 PENDING_ACTIVATION]",
+            ),
+            (
+                // The SAME member name at ANOTHER enumerated type: a command execution's
+                // status is stated beside the value that was rejected, so the row above is
+                // about the member and the type together and not about the name `status`.
+                "a command execution status outside its value set",
+                violation(
+                    "status",
+                    ViolationKind::EnumValue(
+                        crate::ops::types::shared_types::COMMAND_EXECUTION_STATUS_VALUES
+                            .iter()
+                            .map(|value| (*value).to_owned())
+                            .collect(),
+                    ),
+                    Some("CANCELED"),
+                ),
+                "1 validation error detected: Value 'CANCELED' at 'status' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [SUCCEEDED, TIMED_OUT, \
+                 IN_PROGRESS, CREATED, FAILED, REJECTED]",
             ),
             (
                 // The walk summarises an empty list as `0 items`, which no caller sent;

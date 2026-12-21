@@ -7,15 +7,20 @@
 //! # The rule
 //!
 //! A request outside the constraints its model declares is refused before any handler runs,
-//! with the error shape the OPERATION models for an invalid request. AWS IoT has two such
+//! with the error shape the OPERATION answers for an invalid request. AWS IoT has two such
 //! shapes: the classic surface's legacy `InvalidRequestException`, which
 //! [`super::validation`] states, and `ValidationException` — modelled by the operations of
 //! the software-package catalog and the commands plane
 //! (`smithy_query(query="operation",operation="CreateCommand")` lists it among
-//! `CreateCommand`'s errors, as every operation named in [`stated_refusals`] does) — which
-//! is what those operations answer. A refusal naming a shape the operation does not model
-//! is one a client cannot branch on: it reads the shape name and finds no such error in the
-//! API it called.
+//! `CreateCommand`'s errors, as every operation named in [`stated_refusals`] from its model
+//! does) — which is what those operations answer. Which of the two an operation answers is
+//! a property of THAT operation and is read off its model where the model names it, and off
+//! the operation's own recorded refusals where it does not: the read of one mitigation-action
+//! run over an audit's findings answers the generic validation shape although its own errors
+//! list only the legacy one, which is the one operation [`stated_refusals`] names from a
+//! recording rather than from the model. A refusal naming a shape the operation answers for
+//! nothing is one a client cannot branch on: it reads the shape name and finds no such error
+//! in the API it called.
 //!
 //! The clause is the same sentence either way, and so is the half of it that states the
 //! rejected value: where that value is a COLLECTION, AWS quotes the collection the request
@@ -273,7 +278,14 @@ const MAX_QUOTED_VALUE: usize = 404_600;
 ///
 /// The first list is the model's: these are the operations of the software-package catalog
 /// and the commands plane, the two planes whose errors include that shape
-/// (`smithy_query(query="operation",operation="<name>")` for any of them). The second is the
+/// (`smithy_query(query="operation",operation="<name>")` for any of them), beside the one
+/// operation whose own refusals are RECORDED naming it where its model does not declare it —
+/// the read of one mitigation-action run over an audit's findings, whose recorded refusal of a
+/// task id outside its member's bounds names the generic validation shape while
+/// `smithy_query(query="operation",operation="DescribeAuditMitigationActionsTask")` lists only
+/// the legacy one; the sibling operations of that plane are not named here, because their own
+/// recorded refusals name the legacy shape this service's classic surface answers. The second
+/// is the
 /// classic surface's `GetPercentiles`, whose `percents` is the list of constrained elements
 /// this service's recorded refusals state at the collection member with the submitted list
 /// quoted (`smithy_query(query="shape",shape="PercentList")`: a list whose `Percent` element
@@ -309,6 +321,9 @@ pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
         delete_command_execution::DeleteCommandExecution,
         delete_package::DeletePackage,
         delete_package_version::DeletePackageVersion,
+        // The one row read off a RECORDING rather than off the model (see this function's
+        // docs): this operation's own refusals name the generic validation shape.
+        describe_audit_mitigation_actions_task::DescribeAuditMitigationActionsTask,
         disassociate_sbom_from_package_version::DisassociateSbomFromPackageVersion,
         get_command::GetCommand,
         get_command_execution::GetCommandExecution,
@@ -415,7 +430,6 @@ pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
         deprecate_thing_type::DeprecateThingType,
         describe_account_audit_configuration::DescribeAccountAuditConfiguration,
         describe_audit_finding::DescribeAuditFinding,
-        describe_audit_mitigation_actions_task::DescribeAuditMitigationActionsTask,
         describe_audit_suppression::DescribeAuditSuppression,
         describe_audit_task::DescribeAuditTask,
         describe_authorizer::DescribeAuthorizer,
