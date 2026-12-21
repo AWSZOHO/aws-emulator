@@ -173,6 +173,17 @@ pub const ARN_NAMESPACE: &str = "xray";
 /// whose FORM the member does not accept.
 pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 
+/// The member of a submitted batch that a document carrying NO CONTENT is at
+/// fault for: the document itself, which that batch member was to hold.
+///
+/// `PutTraceSegments` answers one `UnprocessedTraceSegments` entry per document
+/// it could not process, so a batch member holding no document — a JSON null
+/// where a document was to be, or empty text — is reported per entry like every
+/// other refused document, under the code [`segment_member_code`] builds for
+/// this member, and never by refusing the whole batch that carried it. The entry
+/// names no `Id`: a member with no content named no entity to key it by.
+const SEGMENT_CONTENT_MEMBER: &str = "content";
+
 /// The fixed text a per-document rejection's `Message` leads with when the
 /// document was read AS a segment.
 ///
@@ -1982,6 +1993,12 @@ impl SegmentRejection {
         Self::new(id, segment_member_code("Missing", member))
     }
 
+    /// A batch member that carries no document at all. It named no entity, so
+    /// the rejection carries no `Id` (see [`SEGMENT_CONTENT_MEMBER`]).
+    fn no_content() -> Self {
+        Self::new(None, segment_member_code("Missing", SEGMENT_CONTENT_MEMBER))
+    }
+
     /// A document whose member carries a value of the member's own type that the
     /// member cannot take — a value that is not of the form the member
     /// documents, or an instant no trace could have been recorded at.
@@ -2071,6 +2088,11 @@ fn flag(object: &JsonObject, member: &str) -> bool {
 /// record stored under it. `document` is kept on the record as it arrived, which
 /// is what every reader of the segment renders its answer from.
 pub fn parse_segment_document(document: &str) -> Result<(String, SegmentRecord), SegmentRejection> {
+    // A batch member holding no document at all is reported for the content it
+    // does not carry, rather than as a segment the service failed to read.
+    if document.trim().is_empty() {
+        return Err(SegmentRejection::no_content());
+    }
     // The two ways a document is no entity are worded apart: bytes that are no
     // JSON document were read as a segment and refused as one, while JSON the
     // service CAN read but that is no segment or subsegment object is no entity

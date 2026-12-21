@@ -110,6 +110,23 @@ impl Span {
 /// nothing is written: the spans stay readable through this service's own trace
 /// reads, which is all such a deployment can serve.
 pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[Span]) -> usize {
+    deliver_to(engine, region, SPANS_LOG_GROUP, SPANS_LOG_STREAM, spans)
+}
+
+/// The same delivery, into the group and stream NAMED — for the ingest path whose request
+/// states its own destination (the OpenTelemetry protocol's export, which carries the
+/// destination log group in a header, `crate::service::otlp_traces`).
+///
+/// The account's trace segment destination names no group for a caller to choose, which is
+/// why [`deliver`] takes none; a request that DOES name one is delivered to it under exactly
+/// the same admission and the same event, so the two paths cannot write a span two ways.
+pub fn deliver_to<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    log_group: &str,
+    log_stream: &str,
+    spans: &[Span],
+) -> usize {
     if spans.is_empty() {
         return 0;
     }
@@ -121,16 +138,16 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
     // has no room for must leave that store exactly as it was, rather than
     // creating an empty group or stream a reader would then find and read as a
     // destination that received nothing.
-    let held = store.log_groups.get(SPANS_LOG_GROUP);
+    let held = store.log_groups.get(log_group);
     let no_room_for_the_group = held.is_none() && store.log_groups.len() >= logs::MAX_LOG_GROUPS;
     let no_room_for_the_stream = held.is_some_and(|group| {
-        !group.streams.contains_key(SPANS_LOG_STREAM)
+        !group.streams.contains_key(log_stream)
             && group.streams.len() >= logs::MAX_STREAMS_PER_GROUP
     });
     if no_room_for_the_group || no_room_for_the_stream {
         ::tracing::warn!(
-            log_group = %SPANS_LOG_GROUP,
-            log_stream = %SPANS_LOG_STREAM,
+            log_group = %log_group,
+            log_stream = %log_stream,
             "the CloudWatch Logs store is at capacity; a span delivery was not made"
         );
         return 0;
@@ -143,21 +160,21 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
     // covered by no group-level policy.
     let data_identifiers = store
         .log_groups
-        .get(SPANS_LOG_GROUP)
+        .get(log_group)
         .map(|group| store.data_protection_identifiers_for(group))
         .unwrap_or_default();
     // The customer managed key the destination group is associated with, under which the data
     // it takes in is encrypted — by whichever path the events arrive.
     let ingest_kms_key_id = store
         .log_groups
-        .get(SPANS_LOG_GROUP)
+        .get(log_group)
         .and_then(|group| group.kms_key_id.clone());
     // The transformer in force for the destination group transforms what that group takes in
     // — by whichever path the events arrive — so a delivered span document is stored with the
     // fields that pipeline produced from it, like any other ingested event.
     let transformer = store
         .log_groups
-        .get(SPANS_LOG_GROUP)
+        .get(log_group)
         .map(|group| logs::active_transformer::pipeline(&store, group))
         .unwrap_or_default();
     let events: Vec<logs::StoredEvent> = spans
@@ -171,7 +188,7 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
             let bytes = i64::try_from(span.document.len()).unwrap_or(i64::MAX);
             if bytes > logs::MAX_LOG_EVENT_BYTES {
                 ::tracing::warn!(
-                    log_group = %SPANS_LOG_GROUP,
+                    log_group = %log_group,
                     bytes,
                     limit = logs::MAX_LOG_EVENT_BYTES,
                     "the span document is larger than one CloudWatch Logs event may be; it was \
@@ -205,14 +222,12 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
     let delivered = events.len();
     let group = store
         .log_groups
-        .entry(SPANS_LOG_GROUP.to_string())
-        .or_insert_with(|| logs::LogGroupRecord::new(region, SPANS_LOG_GROUP, now_ms));
+        .entry(log_group.to_string())
+        .or_insert_with(|| logs::LogGroupRecord::new(region, log_group, now_ms));
     let stream = group
         .streams
-        .entry(SPANS_LOG_STREAM.to_string())
-        .or_insert_with(|| {
-            logs::LogStreamRecord::new(region, SPANS_LOG_GROUP, SPANS_LOG_STREAM, now_ms)
-        });
+        .entry(log_stream.to_string())
+        .or_insert_with(|| logs::LogStreamRecord::new(region, log_group, log_stream, now_ms));
     stream.events.extend(events);
     // The stream is kept in `(timestamp, ingestion_seq)` order, which is the
     // order its reader pages it in; a batch's spans may carry any instants, so

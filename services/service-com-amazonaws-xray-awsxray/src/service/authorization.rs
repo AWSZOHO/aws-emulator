@@ -44,22 +44,29 @@
 //! resolved identity rather than restated here, so one statement scoped to this service's
 //! actions covers every operation of it and nothing outside it.
 //!
-//! The resource is the one the REQUEST addresses ([`judged_resource`]): the ARN of this
+//! The resource is the one the REQUEST addresses ([`addressed`]): the ARN of this
 //! service its input names at the member the model BINDS one to ([`ARN_MEMBERS`] — the
 //! `ResourceARN` a tag call carries, the `GroupARN` a group or graph query names, a rule's
-//! `RuleARN`), and [`ANY_RESOURCE`] — the resource IAM writes for a request that addresses no
-//! resource of its own — for everything else. Taking it from the request rather than from a
-//! stored record is what keeps the decision independent of whether that resource exists,
-//! which is also what keeps a refused call from telling an unauthorized caller whether it
-//! does.
+//! `RuleARN`), the ARN of the resource its input names by NAME at one of
+//! [`NAME_MEMBERS`], and [`ANY_RESOURCE`] — the resource IAM writes for a request that
+//! addresses no resource of its own — for everything else.
 //!
-//! A request judged against [`ANY_RESOURCE`] may still NAME a resource of this service by
-//! name rather than by ARN — a group's ARN carries a minted suffix no request carries — so
-//! for those requests the GRANT question is the weaker one `iam_authorization` states for a
-//! gate that does not know the resource ARN: whether any readable `Allow` covers the action
-//! at all. Refusing them on the resource element instead would deny calls AWS permits. The
+//! A resource NAME is not an ARN, and a policy statement's `Resource` element is matched
+//! against the ARN: a group's ARN carries a minted suffix no request carries, so the ARN a
+//! request addresses by name is the one THIS SERVICE holds that resource under, read back
+//! through the service's own lookup. That is what makes a statement scoped to one group's
+//! ARN cover the calls on that group and no others, however the request spells the group.
+//! A name this service holds no resource under addresses no ARN at all — nothing is minted
+//! for it, since a name is free to be taken by a resource an allow was never written for —
+//! so such a request keeps the weaker GRANT question `iam_authorization` states for a gate
+//! that does not know the resource ARN: whether any readable `Allow` covers the action at
+//! all. Refusing it on the resource element instead would deny the creates AWS permits. The
 //! DENY question is always decided against the resource, so a `Deny` scoped to the ARN a
-//! request does carry still refuses it.
+//! request addresses still refuses it.
+//!
+//! What the refusal NAMES is the resource as the REQUEST addressed it — the ARN where the
+//! request carried one, the name where it named one — so a caller reads back the identifier
+//! it sent rather than one it never wrote.
 //!
 //! This service publishes a resource-based policy of its own (`PutResourcePolicy`), and it
 //! is not part of this decision: that document grants principals OUTSIDE this account —
@@ -137,14 +144,108 @@ pub fn action_prefix<'ctx>(ctx: &'ctx ::smithy_server_runtime::OperationContext<
 /// the request against a resource the operation never acts on.
 const ARN_MEMBERS: &[&str] = &["ResourceARN", "GroupARN", "RuleARN"];
 
-/// The resource this request is judged against: the ARN of `vendor` its input names, else
-/// [`ANY_RESOURCE`].
+/// The input members this model binds the NAME of one of this service's OWN resources to,
+/// with the resource each one names, in the order a request is read for one.
+///
+/// Source: `smithy_query(query="shape", shape="…Request")` over this model's inputs —
+/// `GroupName` ("the case-sensitive name of the group", carried by the group's own calls
+/// and by every query scoped to one) and `RuleName` (a sampling rule addressed by name,
+/// at the top of a request and inside the `SamplingRuleUpdate` an update carries). No
+/// input names two resources, so the first name a request carries is the resource it
+/// addresses.
+const NAME_MEMBERS: &[(&[&str], NamedResource)] = &[
+    (&["GroupName"], NamedResource::Group),
+    (&["RuleName"], NamedResource::SamplingRule),
+    (
+        &["SamplingRuleUpdate", "RuleName"],
+        NamedResource::SamplingRule,
+    ),
+];
+
+/// One of this service's own resource kinds, as a request names one by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedResource {
+    /// An X-Ray group, whose ARN carries the suffix this service minted with it.
+    Group,
+    /// A sampling rule, whose ARN is derived from its name.
+    SamplingRule,
+}
+
+impl NamedResource {
+    /// The ARN this service holds the resource `name` names in `region` under, or `None`
+    /// where it holds none — read through the store's OWN lookups, so the ARN a decision
+    /// is taken against is the one every reader of that resource answers.
+    fn arn_of<Eng: Send + Sync + 'static>(
+        self,
+        engine: &Eng,
+        region: &str,
+        name: &str,
+    ) -> Option<String> {
+        let state = crate::state::service_state(engine)?;
+        let store = state.lock();
+        match self {
+            Self::Group => store
+                .find_group(region, Some(name), None)
+                .ok()
+                .map(|group| group.group_arn),
+            Self::SamplingRule => store
+                .visible_sampling_rule(region, name)
+                .map(|_| crate::state::sampling_rule_arn(region, name)),
+        }
+    }
+}
+
+/// What a request ADDRESSES: the resource the decision is taken against, and the
+/// resource a refusal names.
+#[derive(Debug, Clone)]
+pub struct Addressed {
+    /// The resource element the policy documents are evaluated against: an ARN of this
+    /// service, or [`ANY_RESOURCE`] for a request that addresses none.
+    pub resource: String,
+    /// The resource a refusal names, as the request spelled it, or `None` for a request
+    /// that addresses none — the sentence then states no resource clause.
+    pub stated: Option<String>,
+}
+
+impl Addressed {
+    /// A request that addresses no resource of this service.
+    #[must_use]
+    pub fn no_resource() -> Self {
+        Self {
+            resource: ANY_RESOURCE.to_string(),
+            stated: None,
+        }
+    }
+}
+
+/// The resource this request addresses: the ARN of `vendor` its input names, the ARN this
+/// service holds the resource its input NAMES under, else [`ANY_RESOURCE`].
 #[must_use]
-pub fn judged_resource(vendor: &str, req: &RtRequest) -> String {
-    req.body()
-        .bytes()
-        .and_then(|body| addressed_arn(vendor, body))
-        .unwrap_or_else(|| ANY_RESOURCE.to_string())
+pub fn addressed<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    vendor: &str,
+    region: &str,
+    req: &RtRequest,
+) -> Addressed {
+    let Some(body) = req.body().bytes() else {
+        return Addressed::no_resource();
+    };
+    if let Some(arn) = addressed_arn(vendor, body) {
+        return Addressed {
+            resource: arn.clone(),
+            stated: Some(arn),
+        };
+    }
+    let Some((kind, name)) = addressed_name(body) else {
+        return Addressed::no_resource();
+    };
+    match kind.arn_of(engine, region, &name) {
+        Some(arn) => Addressed {
+            resource: arn,
+            stated: Some(name),
+        },
+        None => Addressed::no_resource(),
+    }
 }
 
 /// The ARN of `vendor` the request body `body` names at one of [`ARN_MEMBERS`], or `None` for
@@ -160,6 +261,27 @@ fn addressed_arn(vendor: &str, body: &[u8]) -> Option<String> {
         .filter_map(|member| members.get(*member).and_then(::serde_json::Value::as_str))
         .find(|value| ::service_common::arn::is_resource_arn_of(value, vendor))
         .map(str::to_string)
+}
+
+/// The resource the request body `body` NAMES at one of [`NAME_MEMBERS`], with the kind of
+/// resource that member names it as — or `None` for a body that names none, which covers a
+/// body that is not a readable JSON object and one whose named member carries something
+/// that is not a name.
+///
+/// Only a member the model BINDS is read, for the reason [`addressed_arn`] reads only
+/// those: a `restJson1` request may carry members the input shape does not declare, which
+/// the codec discards, so reading a name out of one would judge the request against a
+/// resource the operation never acts on.
+fn addressed_name(body: &[u8]) -> Option<(NamedResource, String)> {
+    let document: ::serde_json::Value = ::serde_json::from_slice(body).ok()?;
+    document.as_object()?;
+    NAME_MEMBERS.iter().find_map(|(path, kind)| {
+        let mut value = &document;
+        for member in *path {
+            value = value.as_object()?.get(*member)?;
+        }
+        Some((*kind, value.as_str()?.to_string()))
+    })
 }
 
 /// Every spelling a RESOURCE-based policy of this service may name the calling principal
@@ -185,8 +307,8 @@ pub fn caller_principals<Eng: Send + Sync + 'static>(
 }
 
 /// Authorize this request, where `operation` is the operation's own name
-/// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN the request ADDRESSES
-/// ([`judged_resource`]).
+/// ([`smithy_server_runtime::Operation::NAME`]) and `addressed` the resource the request
+/// ADDRESSES ([`addressed`]).
 ///
 /// `Ok(())` for a request IAM permits (and for every caller this gate does not bound, see the
 /// module docs); the refusal otherwise. Taken BEFORE the operation runs, so a refused request
@@ -200,8 +322,10 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
-    resource: &str,
+    addressed: &Addressed,
 ) -> Result<(), Denial> {
+    let resource = addressed.resource.as_str();
+    let stated = addressed.stated.as_deref();
     let action = format!("{}:{operation}", action_prefix(ctx));
     let caller = caller(engine, ctx);
     // The principal spellings travel with the request because that is what a statement's
@@ -218,7 +342,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         return Err(not_authorized(
             &caller.arn,
             &action,
-            resource,
+            stated,
             iam::IDENTITY_POLICY_EXPLICIT_DENY,
         ));
     }
@@ -229,7 +353,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         return Err(not_authorized(
             &caller.arn,
             &action,
-            resource,
+            stated,
             &iam::no_identity_policy_allows(&action),
         ));
     }
@@ -251,7 +375,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
                 iam::no_permissions_boundary_allows(&action)
             }
         };
-        return Err(not_authorized(&caller.arn, &action, resource, &reason));
+        return Err(not_authorized(&caller.arn, &action, stated, &reason));
     }
     Ok(())
 }
@@ -271,15 +395,21 @@ fn may_allow(documents: &[iam::PreparedDocument], action: &str, resource: &str) 
 /// request and from the stored policies — the principal from the credential the request
 /// presented, the action from the operation it named, the resource from the ARN it addressed.
 ///
-/// A request that addresses no resource of this service is judged against [`ANY_RESOURCE`],
-/// and the sentence states no resource clause for it: there is nothing to name. Every other
-/// refusal is the shared sentence, so this service and the others that reach the same
-/// decision word it alike.
-fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -> Denial {
-    let message = if resource == ANY_RESOURCE {
-        format!("User: {principal} is not authorized to perform: {action} {reason}")
-    } else {
-        iam::not_authorized_by_identity_policy(principal, action, resource, reason)
+/// A request that addresses no resource of this service states no resource clause: there is
+/// nothing to name. Every other refusal is the shared sentence, so this service and the
+/// others that reach the same decision word it alike — naming the resource as the request
+/// addressed it, which for a request that named it by name is that name.
+fn not_authorized(
+    principal: &str,
+    action: &str,
+    resource: Option<&str>,
+    reason: &str,
+) -> Denial {
+    let message = match resource {
+        Some(resource) => {
+            iam::not_authorized_by_identity_policy(principal, action, resource, reason)
+        }
+        None => format!("User: {principal} is not authorized to perform: {action} {reason}"),
     };
     Denial { message }
 }
@@ -454,18 +584,24 @@ mod tests {
             ::engine::emulator_account_id()
         );
         // (case, the operation, the resource it addressed, the clause the sentence carries)
-        let rows: &[(&str, &str, &str, String)] = &[
+        let rows: &[(&str, &str, Option<&str>, String)] = &[
             (
                 "an operation that addresses no resource",
                 "StartTraceRetrieval",
-                ANY_RESOURCE,
+                None,
                 String::new(),
             ),
             (
                 "an operation addressing a resource of this service",
                 "ListTagsForResource",
-                &group,
+                Some(&group),
                 format!(" on resource: {group}"),
+            ),
+            (
+                "an operation addressing a group the request named by name",
+                "GetGroup",
+                Some("probed"),
+                " on resource: probed".to_string(),
             ),
         ];
         for (case, operation, resource, clause) in rows {
@@ -474,7 +610,7 @@ mod tests {
                 iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
                 iam::no_identity_policy_allows(&action),
             ] {
-                let refused = not_authorized(&principal, &action, resource, &reason);
+                let refused = not_authorized(&principal, &action, *resource, &reason);
                 assert_eq!(
                     refused.message,
                     format!(
@@ -567,6 +703,61 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected the judged resource {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a request that names one of this service's own resources by NAME addresses
+    /// that resource, read off the member the model binds the name to — wherever the model
+    /// binds it — and names none when it carries no such member.
+    #[test]
+    fn a_request_names_the_resource_its_name_members_carry() {
+        /// One row: the case, the request body, and the resource it names.
+        type Row = (&'static str, String, Option<(NamedResource, &'static str)>);
+
+        let rows: Vec<Row> = vec![
+            (
+                "a group read naming a group",
+                ::serde_json::json!({ "GroupName": "probed" }).to_string(),
+                Some((NamedResource::Group, "probed")),
+            ),
+            (
+                "a graph query naming a group beside its window",
+                ::serde_json::json!({ "GroupName": "probed", "StartTime": 1 }).to_string(),
+                Some((NamedResource::Group, "probed")),
+            ),
+            (
+                "a rule delete naming a rule",
+                ::serde_json::json!({ "RuleName": "sampled" }).to_string(),
+                Some((NamedResource::SamplingRule, "sampled")),
+            ),
+            (
+                "a rule update naming the rule inside its update document",
+                ::serde_json::json!({ "SamplingRuleUpdate": { "RuleName": "sampled" } })
+                    .to_string(),
+                Some((NamedResource::SamplingRule, "sampled")),
+            ),
+            (
+                "a request naming its resource by ARN only",
+                ::serde_json::json!({ "GroupARN": "arn:aws:xray:us-east-1:1:group/probed/x" })
+                    .to_string(),
+                None,
+            ),
+            (
+                "a name member carrying something that is no name",
+                ::serde_json::json!({ "GroupName": 7 }).to_string(),
+                None,
+            ),
+            ("a request carrying no member at all", "{}".to_string(), None),
+            ("a body that is not a JSON object", "[]".to_string(), None),
+            ("a body that is not JSON", "not-json".to_string(), None),
+        ];
+        for (case, body, expected) in rows {
+            let actual = addressed_name(body.as_bytes());
+            let expected = expected.map(|(kind, name)| (kind, name.to_string()));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the named resource {expected:?}, got {actual:?}"
             );
         }
     }

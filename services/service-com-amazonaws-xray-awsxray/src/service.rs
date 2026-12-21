@@ -69,7 +69,7 @@
 //! and the sentence), and nowhere else.
 //!
 //! It is taken on the requests this service can READ: the resource a request is
-//! judged against is the ARN its input names ([`authorization::judged_resource`]),
+//! judged against is the ARN its input names ([`authorization::addressed`]),
 //! so a body no modelled input can be read from names no request to judge and
 //! keeps the deserialization layer's own refusal ([`request_layer`]).
 //!
@@ -81,7 +81,9 @@
 pub mod applied_patterns;
 pub mod authorization;
 mod map_value_clauses;
+pub mod otlp_traces;
 pub mod request_layer;
+pub mod segment_batch;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use service_common::unstated_members::StatingEveryAbsence;
@@ -196,6 +198,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// form an instant is read in (see [`request_layer`]). Held on the service
     /// for the same reason.
     unconvertible_time: request_layer::UnconvertibleTime<Eng>,
+    /// Serves the OpenTelemetry protocol's trace export, which this endpoint takes in
+    /// at a route the model does not declare (see [`otlp_traces`]). Held on the
+    /// service for the same reason, and built from the shared engine because the
+    /// authorization decision in front of it reads the caller's identity through it.
+    otlp_traces: otlp_traces::OtlpTraces<Eng>,
     /// One [`Gated`] per modelled operation, keyed by the routing key the model
     /// names that operation by ([`Operation::NAME`], the same key the generated
     /// routing table uses). Built once here, never per request; each entry
@@ -217,6 +224,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let entry = crate::ServiceDefinition::new(Arc::clone(&engine));
         Self {
             gated: gated_table::<Eng>(&engine, &entry),
+            otlp_traces: otlp_traces::OtlpTraces::new(Arc::clone(&engine)),
             entry,
             unreadable_body: request_layer::UnreadableBody::new(),
             constraint_refusal: request_layer::ConstraintRefusal::new(),
@@ -277,7 +285,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // reaches it as the walk's `<n> items` summary. This seam still has the
         // built input, so the echo is restored where it can be.
         let protocol = self.entry.protocol();
+        // The OpenTelemetry protocol's trace export is an HTTP route this endpoint
+        // serves that the model does not declare, so the routing key names no
+        // operation for it and it is named here instead ([`otlp_traces`]).
+        if otlp_traces::is_export(req) {
+            return Some(&self.otlp_traces);
+        }
         if let Ok(key) = protocol.routing_key(req) {
+            // A batch member stating no document at all is read as the document it
+            // carries — none — so the probe below and the operation that serves the
+            // request read the same bytes, and a batch is not refused as a whole for
+            // something about one of its members ([`segment_batch`]).
+            let read_as = segment_batch::with_contentless_members_read_as_empty(key, req);
+            let req = read_as.as_ref().unwrap_or(req);
             match request_layer::refusal_for::<Eng>(key, protocol, req) {
                 Some(request_layer::PreDispatchRefusal::Unreadable(_)) => {
                     return Some(&self.unreadable_body);
@@ -408,17 +428,24 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
+            // A batch member stating no document is read as the document it carries —
+            // none — by the decision below and by the operation that serves the request,
+            // which is the same request either way ([`segment_batch`]).
+            let read_as = segment_batch::with_contentless_members_read_as_empty(Op::NAME, req);
+            let req = read_as.as_ref().unwrap_or(req);
             // IAM's decision, taken before the operation reads or writes
             // anything: the action is this operation's own name under this
             // service's prefix, and the resource is the one the REQUEST
             // addresses. A refused request never reaches the delegate, so it
             // mints nothing and reports nothing.
-            let resource = authorization::judged_resource(
+            let addressed = authorization::addressed(
+                &*self.engine,
                 svc.definition().identity().signing_name(),
+                &crate::state::request_region(ctx.parts()),
                 req,
             );
             let denial =
-                authorization::authorize(&*self.engine, ctx, Op::NAME, &resource).err();
+                authorization::authorize(&*self.engine, ctx, Op::NAME, &addressed).err();
             if let Some(denial) = denial {
                 return authorization::refusal_response(&denial);
             }
@@ -427,7 +454,11 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // -> serialize and every modelled error — constraint walk included, so
             // every bound the model declares refuses the request before a handler
             // runs.
-            self.stating_absences.run(svc, req, ctx).await
+            let answered = self.stating_absences.run(svc, req, ctx).await;
+            // One member of that answer is stated here, where every answer of this service
+            // is rendered: the `Id` an ingest's entry carries for a document that named no
+            // entity ([`segment_batch`]).
+            segment_batch::with_stated_entry_ids(Op::NAME, answered)
         })
     }
 

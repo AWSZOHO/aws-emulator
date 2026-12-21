@@ -23,8 +23,9 @@
 //!
 //! The rows span what the rule generalises over: HOW the document fails — each JSON type that
 //! is not an object (array, number, string, boolean, null), bytes that are no JSON document at
-//! all (prose, a truncated object, nothing), and the member-rule classes of an entity the
-//! service did read — so both texts are asserted beside each other over one batch.
+//! all (prose, a truncated object), a batch member carrying no content at all, and the
+//! member-rule classes of an entity the service did read — so both texts are asserted beside
+//! each other over one batch.
 
 use serde_json::{json, Value};
 
@@ -37,6 +38,10 @@ use super::xray_wire::{array, root_document, trace_id, Xray};
 /// The code X-Ray gives a document it could not read as an entity, whichever way it failed to
 /// be one.
 const PARSE_ERROR: &str = "ParseError";
+
+/// The code X-Ray gives a batch member that carries no document at all, which is not a
+/// document it failed to read but a member with nothing in it.
+const MISSING_CONTENT: &str = "MissingContent";
 
 /// The instants the complete documents below carry: an interval in the past, read from no
 /// clock, so what a case asserts follows from the documents alone.
@@ -62,65 +67,78 @@ fn entries(body: &Value) -> Vec<(Option<&str>, Option<&str>, Option<&str>)> {
         .collect()
 }
 
-/// Every way a submitted document fails to be an entity at all, with the class text its
-/// rejection is due: readable JSON that is no object is no ENTITY, and bytes that are no JSON
-/// document were read as a SEGMENT.
-fn unreadable_documents() -> Vec<(&'static str, String, &'static str)> {
+/// Every way a submitted document fails to be an entity at all, with the class text and the
+/// code its rejection is due: readable JSON that is no object is no ENTITY, bytes that are no
+/// JSON document were read as a SEGMENT, and a member carrying no content at all is reported
+/// for the content it does not carry.
+fn unreadable_documents() -> Vec<(&'static str, String, &'static str, &'static str)> {
     vec![
         (
             "text that is not JSON at all",
             "not a document".to_string(),
             INVALID_SEGMENT_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "a truncated object",
             "{\"trace_id\": ".to_string(),
             INVALID_SEGMENT_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "an empty document",
             String::new(),
             INVALID_SEGMENT_MESSAGE_PREFIX,
+            MISSING_CONTENT,
         ),
         (
             "an empty JSON array",
             "[]".to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "a JSON array of entities",
             json!([{ "id": "aaaaaaaaaaaaaaaa" }]).to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "a JSON number",
             "42".to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "a JSON string",
             "\"a segment\"".to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "a JSON boolean",
             "true".to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
         (
             "JSON null",
             "null".to_string(),
             INVALID_ENTITY_MESSAGE_PREFIX,
+            PARSE_ERROR,
         ),
     ]
 }
 
 /// RULE: a document that is no entity is reported with the `ParseError` code and no `Id`, and
 /// the call still answers 200 — worded as an invalid ENTITY when the document was readable
-/// JSON and as an invalid SEGMENT when it was no JSON document at all.
+/// JSON and as an invalid SEGMENT when it was no JSON document at all; a member carrying no
+/// content is reported for the content it does not carry, also without an `Id`.
 #[tokio::test]
 async fn a_document_that_is_no_entity_is_worded_by_whether_it_was_readable_json() {
-    for (index, (case, document, prefix)) in unreadable_documents().into_iter().enumerate() {
+    for (index, (case, document, prefix, code)) in
+        unreadable_documents().into_iter().enumerate()
+    {
         let xray = Xray::new();
 
         // One complete document beside it, so each row shows the batch still landed what it
@@ -141,10 +159,10 @@ async fn a_document_that_is_no_entity_is_worded_by_whether_it_was_readable_json(
             "case {case:?}: a bad document must not fail the call, got {put:?}"
         );
         let answered = entries(&put.body);
-        let expected = message_for(prefix, PARSE_ERROR);
+        let expected = message_for(prefix, code);
         assert_eq!(
             answered,
-            vec![(None, Some(PARSE_ERROR), Some(expected.as_str()))],
+            vec![(None, Some(code), Some(expected.as_str()))],
             "case {case:?}: expected exactly the unreadable document reported with the \
              Message {expected:?}, got {answered:?}"
         );

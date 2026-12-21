@@ -58,6 +58,21 @@ data-encoding = "2"
 # `sha2`: the digest that id is derived from, so the ARN a group was minted with
 # is the one every later read of it answers.
 sha2 = { workspace = true }
+# The OpenTelemetry protocol's own message definitions, for the OTLP/HTTP trace export
+# this service's `POST /v1/traces` endpoint takes in (`src/service/otlp_traces.rs`): the
+# request is decoded, and the response written, with the protocol's PUBLISHED messages
+# rather than with a protobuf reading of this crate's own. `with-serde` is the protocol's
+# own JSON encoding of those same messages, which an exporter may send instead of protobuf
+# (OTLP/HTTP defines both). Only the generated messages are taken (no transport, no SDK
+# pipeline).
+opentelemetry-proto = { version = "0.33", default-features = false, features = [
+    "gen-tonic-messages",
+    "trace",
+    "with-serde",
+] }
+# `prost`: the protobuf codec those generated messages are built on, which is what decodes
+# an exported batch of spans and encodes the export response.
+prost = "0.14"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -78,6 +78,33 @@ impl Answer {
     }
 }
 
+/// What one call answered, as it arrived: for a route that carries something other
+/// than this service's JSON, which a case reads in the protocol it asked in.
+#[derive(Debug)]
+pub struct RawAnswer {
+    pub status: u16,
+    pub content_type: Option<String>,
+    /// restJson1 resolves an error shape from `x-amzn-errortype`.
+    pub error_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl RawAnswer {
+    /// The answer's body read as this service's JSON envelope, for a case asserting
+    /// on a refusal of a request to such a route.
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+
+    /// The refusal message the envelope carries.
+    pub fn message(&self) -> Option<String> {
+        self.json()
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+}
+
 impl Xray {
     pub fn new() -> Self {
         Self::with_engine().0
@@ -400,6 +427,59 @@ impl Xray {
             body["NextToken"] = json!(token);
         }
         self.call("/Traces", &body).await
+    }
+
+    /// One POST of the BYTES given, under the media type given, carrying `headers`
+    /// beside them and signed with `access_key_id` — for a case about a route that
+    /// carries something other than this service's JSON (the OpenTelemetry protocol's
+    /// trace export, which an exporter posts as protobuf and addresses its
+    /// destination with a header).
+    ///
+    /// Answers the status, the `content-type` and the body bytes as they arrived, so
+    /// a case reads the answer in the protocol it asked in rather than as JSON.
+    pub async fn post_bytes(
+        &self,
+        access_key_id: &str,
+        path: &str,
+        content_type: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> RawAnswer {
+        let region = DEFAULT_REGION;
+        let mut request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://xray.{region}.amazonaws.com{path}"))
+            .header("host", format!("xray.{region}.amazonaws.com"))
+            .header("content-type", content_type)
+            .header("content-length", body.len().to_string())
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20240101/{region}/xray/\
+                     aws4_request, SignedHeaders=host, Signature=not-verified"
+                ),
+            );
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .body(::bytes::Bytes::from(body))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        RawAnswer {
+            status: response.status().as_u16(),
+            content_type: response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string),
+            error_type: response
+                .headers()
+                .get("x-amzn-errortype")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string),
+            body: response.body().to_vec(),
+        }
     }
 
     pub async fn get_groups(&self, token: Option<&str>) -> Answer {

@@ -44,14 +44,14 @@ use crate::xray_wire::{trace_id, Answer, Xray, DEFAULT_ACCESS_KEY_ID};
 /// This service's IAM action prefix: its `arnNamespace`, which is also its
 /// `sigv4Name` (`smithy_query(query="service_info",
 /// model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`).
-const ACTION_PREFIX: &str = "xray";
+pub(crate) const ACTION_PREFIX: &str = "xray";
 
 /// The error shape an authorization refusal carries, and the status it carries it at.
-const ACCESS_DENIED: &str = "AccessDeniedException";
-const ACCESS_DENIED_STATUS: u16 = 403;
+pub(crate) const ACCESS_DENIED: &str = "AccessDeniedException";
+pub(crate) const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The access key id of the IAM user the policy rows sign with, and the user itself.
-const USER_KEY_ID: &str = "AKIAEXAMPLEXRAYUSER1";
+pub(crate) const USER_KEY_ID: &str = "AKIAEXAMPLEXRAYUSER1";
 const USER_NAME: &str = "trace-reader";
 
 /// The access key id of the assumed-role session the role row signs with, the role it
@@ -68,7 +68,7 @@ const SESSION_SECONDS: i32 = 3_600;
 
 /// This service beside the IAM and STS services over ONE shared engine, so the
 /// policies and the session a case seeds are the ones those services hold.
-fn emulator_with_identity() -> (Xray, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator_with_identity() -> (Xray, Arc<engine::InMemoryEngine>) {
     let (mut emulator, engine) = Xray::with_engine();
     emulator.mount(
         service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
@@ -84,7 +84,7 @@ fn emulator_with_identity() -> (Xray, Arc<engine::InMemoryEngine>) {
 }
 
 /// The IAM user's ARN, as IAM holds it and `sts:GetCallerIdentity` reports it.
-fn user_arn() -> String {
+pub(crate) fn user_arn() -> String {
     format!(
         "arn:aws:iam::{}:user/{USER_NAME}",
         ::engine::emulator_account_id()
@@ -108,7 +108,7 @@ fn session_arn() -> String {
 /// Record the IAM user [`USER_KEY_ID`] belongs to, as `iam:CreateUser` and
 /// `iam:CreateAccessKey` record one: the user, and the key record that maps the access
 /// key id to it. NO policy is attached.
-fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
     let minted = ::aws_smithy_types::DateTime::from_secs(0);
     let store = iam::service_state(&**engine).expect("the IAM store");
     let mut store = store.lock();
@@ -190,7 +190,7 @@ fn inline(document: &Value) -> BTreeMap<String, iam::InlinePolicy> {
 
 /// Put `document` in force on the IAM user, replacing whatever it carried; `None`
 /// takes every policy off it, as `iam:DeleteUserPolicy` does.
-fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Value>) {
+pub(crate) fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Value>) {
     let store = iam::service_state(&**engine).expect("the IAM store");
     let mut store = store.lock();
     store.user_inline_policies.remove(&iam::name_key(USER_NAME));
@@ -214,7 +214,7 @@ fn given_role_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Val
 }
 
 /// A policy allowing `actions` on every resource.
-fn allow(actions: Value) -> Value {
+pub(crate) fn allow(actions: Value) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": "*" }],
@@ -235,7 +235,7 @@ fn allow_all_but(action: &str, resource: &Value) -> Value {
 
 /// Which of IAM's two refusals a row expects.
 #[derive(Debug, Clone, Copy)]
-enum Refusal {
+pub(crate) enum Refusal {
     /// The default deny of a request no statement allows.
     DefaultDeny,
     /// The explicit deny of a request a `Deny` statement covers.
@@ -256,7 +256,12 @@ impl Refusal {
 
 /// The sentence IAM refuses a request with: who, which action, the resource the
 /// request addressed when it addressed one, and which of its rules refused.
-fn not_authorized(principal: &str, action: &str, resource: Option<&str>, refusal: Refusal) -> String {
+pub(crate) fn not_authorized(
+    principal: &str,
+    action: &str,
+    resource: Option<&str>,
+    refusal: Refusal,
+) -> String {
     let clause = resource.map_or_else(String::new, |resource| format!(" on resource: {resource}"));
     format!(
         "User: {principal} is not authorized to perform: {action}{clause} {}",
@@ -752,5 +757,239 @@ async fn the_principal_judged_is_the_one_the_access_key_names() {
         "the user under a grant on the role",
         &refused,
         &not_authorized(&user_arn(), &action, None, Refusal::DefaultDeny),
+    );
+}
+
+/// A sampling rule this account holds, created by the account's own credential — which this
+/// gate does not bound — so a row addressing it by name addresses a rule the store holds.
+///
+/// Its ARN is derived from the name (`arn:aws:xray:<region>:<account>:sampling-rule/<name>`),
+/// which is the resource a statement scoped to that rule names.
+async fn given_sampling_rule(emulator: &Xray, name: &str) -> String {
+    let created = emulator
+        .call(
+            "/CreateSamplingRule",
+            &json!({ "SamplingRule": {
+                "RuleName": name,
+                "ResourceARN": "*",
+                "Priority": 500,
+                "FixedRate": 0.05,
+                "ReservoirSize": 1,
+                "ServiceName": "*",
+                "ServiceType": "*",
+                "Host": "*",
+                "HTTPMethod": "*",
+                "URLPath": "*",
+                // The model documents the sampling rule format as `1`.
+                "Version": 1,
+            }}),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the account's own credential must create the sampling rule, got {} with {}",
+        created.status, created.body
+    );
+    created.body["SamplingRuleRecord"]["SamplingRule"]["RuleARN"]
+        .as_str()
+        .expect("the created rule carries an ARN")
+        .to_string()
+}
+
+/// RULE: a request that names one of this service's resources BY NAME is judged against the
+/// ARN this service holds that resource under, exactly as one carrying the ARN is — so a
+/// statement scoped to one resource's ARN covers the calls on that resource and refuses the
+/// same calls on another, whichever way the request spells it; and the refusal names the
+/// resource as the request addressed it.
+///
+/// The rows span what the rule generalises over: the operation (a read and a write), how the
+/// request spells the resource (by name and by ARN), which resource it addresses (the one the
+/// statement names and another of the same kind), and which of IAM's rules refuses (the
+/// default deny of a scoped allow, and an explicit deny scoped to the other resource).
+#[tokio::test]
+async fn a_request_naming_a_group_by_name_is_judged_against_that_group() {
+    let (emulator, engine) = emulator_with_identity();
+    given_user_key(&engine);
+    let scoped_name = "scoped";
+    let elsewhere_name = "elsewhere";
+    let scoped = given_group(&emulator, scoped_name).await;
+    let elsewhere = given_group(&emulator, elsewhere_name).await;
+    let read = format!("{ACTION_PREFIX}:GetGroup");
+    let write = format!("{ACTION_PREFIX}:UpdateGroup");
+
+    // The recorded shape: one statement allowing both actions on ONE group's ARN.
+    given_user_policy(
+        &engine,
+        Some(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": [read.clone(), write.clone()],
+                "Resource": scoped,
+            }],
+        })),
+    );
+
+    // (case, the route, the action, the request, the resource a refusal names)
+    let rows: Vec<(&str, &str, &str, Value, Option<String>)> = vec![
+        (
+            "the read of the group the statement names, by name",
+            "/GetGroup",
+            &read,
+            json!({ "GroupName": scoped_name }),
+            None,
+        ),
+        (
+            "the write of the group the statement names, by name",
+            "/UpdateGroup",
+            &write,
+            json!({ "GroupName": scoped_name, "FilterExpression": FILTER }),
+            None,
+        ),
+        (
+            "the read of the group the statement names, by ARN",
+            "/GetGroup",
+            &read,
+            json!({ "GroupARN": scoped }),
+            None,
+        ),
+        (
+            "the read of another group, by name",
+            "/GetGroup",
+            &read,
+            json!({ "GroupName": elsewhere_name }),
+            Some(elsewhere_name.to_string()),
+        ),
+        (
+            "the write of another group, by name",
+            "/UpdateGroup",
+            &write,
+            json!({ "GroupName": elsewhere_name, "FilterExpression": FILTER }),
+            Some(elsewhere_name.to_string()),
+        ),
+        (
+            "the read of another group, by ARN",
+            "/GetGroup",
+            &read,
+            json!({ "GroupARN": elsewhere }),
+            Some(elsewhere.clone()),
+        ),
+    ];
+
+    for (case, path, action, body, refused) in rows {
+        let answer = emulator.call_as(USER_KEY_ID, path, &body).await;
+        match refused {
+            Some(resource) => assert_refused(
+                case,
+                &answer,
+                &not_authorized(
+                    &user_arn(),
+                    action,
+                    Some(&resource),
+                    Refusal::DefaultDeny,
+                ),
+            ),
+            None => assert_eq!(
+                answer.status, 200,
+                "case {case:?}: the statement covers this group, so the call must be served, \
+                 got {} with {}",
+                answer.status, answer.body
+            ),
+        }
+    }
+
+    // The DENY question is decided against the same resource: a deny scoped to the other
+    // group's ARN refuses the read a broad allow would otherwise permit, and only for that
+    // group.
+    given_user_policy(&engine, Some(&allow_all_but(&read, &json!(elsewhere))));
+    let refused = emulator
+        .call_as(USER_KEY_ID, "/GetGroup", &json!({ "GroupName": elsewhere_name }))
+        .await;
+    assert_refused(
+        "a deny scoped to the other group, addressed by name",
+        &refused,
+        &not_authorized(
+            &user_arn(),
+            &read,
+            Some(elsewhere_name),
+            Refusal::ExplicitDeny,
+        ),
+    );
+    let served = emulator
+        .call_as(USER_KEY_ID, "/GetGroup", &json!({ "GroupName": scoped_name }))
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "the deny names another group, so this read must be served, got {} with {}",
+        served.status, served.body
+    );
+
+    // A name this account holds no group under addresses no ARN at all: nothing is minted
+    // for it, so the call keeps the grant question a gate that does not know the resource
+    // asks — which is what lets the creates AWS permits through — and reaches the
+    // operation's own answer.
+    given_user_policy(
+        &engine,
+        Some(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{ "Effect": "Allow", "Action": read.clone(), "Resource": scoped }],
+        })),
+    );
+    let absent = emulator
+        .call_as(USER_KEY_ID, "/GetGroup", &json!({ "GroupName": "no-such-group" }))
+        .await;
+    assert_not_refused("a group this account does not hold", &absent);
+}
+
+/// RULE, over the other resource this service names by name: a sampling rule addressed by
+/// `RuleName` is judged against the ARN that rule is held under, so a statement scoped to one
+/// rule's ARN does not cover a call on another.
+#[tokio::test]
+async fn a_request_naming_a_sampling_rule_by_name_is_judged_against_that_rule() {
+    let (emulator, engine) = emulator_with_identity();
+    given_user_key(&engine);
+    let scoped_name = "scoped-rule";
+    let elsewhere_name = "other-rule";
+    let scoped = given_sampling_rule(&emulator, scoped_name).await;
+    given_sampling_rule(&emulator, elsewhere_name).await;
+    let action = format!("{ACTION_PREFIX}:UpdateSamplingRule");
+    given_user_policy(
+        &engine,
+        Some(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{ "Effect": "Allow", "Action": action.clone(), "Resource": scoped }],
+        })),
+    );
+
+    // The update names the rule inside the update document, which is where the model binds
+    // that name.
+    let served = emulator
+        .call_as(
+            USER_KEY_ID,
+            "/UpdateSamplingRule",
+            &json!({ "SamplingRuleUpdate": { "RuleName": scoped_name, "FixedRate": 0.25 } }),
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "the statement names this rule, so the update must be served, got {} with {}",
+        served.status, served.body
+    );
+    let refused = emulator
+        .call_as(
+            USER_KEY_ID,
+            "/UpdateSamplingRule",
+            &json!({ "SamplingRuleUpdate": { "RuleName": elsewhere_name, "FixedRate": 0.25 } }),
+        )
+        .await;
+    assert_refused(
+        "an update of another rule of the same account",
+        &refused,
+        &not_authorized(
+            &user_arn(),
+            &action,
+            Some(elsewhere_name),
+            Refusal::DefaultDeny,
+        ),
     );
 }

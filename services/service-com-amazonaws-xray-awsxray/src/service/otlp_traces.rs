@@ -1,0 +1,932 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The OTLP trace export this service takes in at `POST /v1/traces`.
+//!
+//! X-Ray's endpoint serves one route the Smithy model does not declare: the OpenTelemetry
+//! protocol's own HTTP trace export, which an OTLP exporter posts a batch of spans to. It is
+//! an HTTP endpoint rather than a modelled operation, so nothing about it comes from the
+//! model and the routing table names no operation for it — which is why it is served here, at
+//! the one seam a service has in front of dispatch
+//! ([`crate::service::EmulatedService::override_operation`]).
+//!
+//! What the route IS, and what it is not:
+//!
+//! * it is the same ingest. An exported span is a segment of a trace: the export is read with
+//!   the protocol's own published message definitions (the `opentelemetry-proto` crate), each
+//!   span is written as the segment document that span records, and those documents are handed
+//!   to `PutTraceSegments` — the one ingest of this service, with its per-document refusals,
+//!   its per-trace budget and its delivery to the account's trace segment destination. So a
+//!   span an exporter sent is read back by `BatchGetTraces`, summarised by
+//!   `GetTraceSummaries`, and queried as a log by a client that enabled Transaction Search,
+//!   exactly as a segment uploaded through the API is;
+//! * the action it asks for is `xray:PutTraceSegments`, which is the ingest it performs, so a
+//!   caller whose identity-based policies do not grant that action is refused
+//!   `AccessDeniedException` (HTTP 403) here, before anything is read or written
+//!   ([`crate::service::authorization`], the one decision every operation of this service is
+//!   served behind);
+//! * it answers in the PROTOCOL's own terms: HTTP 200 with an `ExportTraceServiceResponse`,
+//!   carrying the partial success an exporter reconciles its batch against when some of the
+//!   spans were refused — the count of spans the ingest did not take, which is what the OTLP
+//!   specification has a receiver report rather than failing the whole export — and a REFUSED
+//!   export with the `google.rpc.Status` that protocol states a rejection in, carrying the
+//!   canonical code of the class and the sentence stating it. An OTLP exporter decodes a
+//!   rejection as that message to learn whether to retry or to re-authenticate, and an AWS
+//!   JSON envelope decodes to nothing under it. Both messages are written through CloudWatch
+//!   Logs' own OTLP encoding (`state::open_telemetry`), which is where this tree already
+//!   states them, so the two endpoints that serve this protocol cannot answer it two ways.
+//!
+//! The span-to-segment reading is the one X-Ray documents for a W3C trace id: "a W3C trace ID
+//! 4efaaf4d1e8720b39541901950019ee5 should be formatted as 1-4efaaf4d-1e8720b39541901950019ee5
+//! when sending to X-Ray" (`smithy_query(query="doc",shape="com.amazonaws.xray#PutTraceSegments")`),
+//! which is the first 4 bytes of the id as its time field and the remaining 12 as its unique
+//! field; a span id is the 16 hexadecimal digits of its 8 bytes, which is exactly the form that
+//! documentation gives a segment's `id`. Nothing is invented for a span: a span carrying no
+//! end makes an in-progress segment, which is what that documentation says an unfinished
+//! segment is, and a span whose ids are not of the protocol's own widths records no entity this
+//! service could hold and is counted as rejected rather than stored under an id no reader can
+//! ask for.
+
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
+use aws_smithy_types::body::SdkBody;
+use opentelemetry_proto::tonic::collector::trace::v1::{
+    ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
+};
+use opentelemetry_proto::tonic::common::v1::KeyValue;
+use opentelemetry_proto::tonic::trace::v1::Span;
+use prost::Message as _;
+use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
+use std::marker::PhantomData;
+
+/// The method and path the protocol's HTTP trace export is posted to
+/// (OpenTelemetry protocol, OTLP/HTTP: "the default URL path for `/v1/traces`").
+const EXPORT_METHOD: &str = "POST";
+const EXPORT_PATH: &str = "/v1/traces";
+
+/// The action an export asks for: the ingest it performs.
+const EXPORT_ACTION: &str = "PutTraceSegments";
+
+/// The media type an OTLP/HTTP export and its answer are carried in.
+const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf";
+
+/// The media type this service renders a refusal in.
+const JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The resource attribute an exporter names the service a span was recorded by with
+/// (OpenTelemetry semantic conventions, `service.name`), which is the `name` of the segment
+/// that span becomes — "the name of the service that handled the request", the first of the
+/// required segment document fields.
+const SERVICE_NAME_ATTRIBUTE: &str = "service.name";
+
+/// How many nanoseconds a span's instants are counted in per second: a span carries
+/// "`start_time_unix_nano` … nanoseconds since the UNIX epoch" and a segment document carries
+/// "floating point seconds in epoch time".
+const NANOS_PER_SECOND: f64 = 1_000_000_000.0;
+
+/// What a span's `name` member says the segment it becomes is a SUBSEGMENT of its parent
+/// span: "send a subsegment document with a `parent_id` and `type` of `subsegment`" is how
+/// `PutTraceSegments` takes a child entity recorded on its own.
+const SUBSEGMENT_TYPE: &str = "subsegment";
+
+/// Whether `req` is the protocol's trace export.
+#[must_use]
+pub fn is_export(req: &RtRequest) -> bool {
+    req.method().eq_ignore_ascii_case(EXPORT_METHOD) && path_of(req) == EXPORT_PATH
+}
+
+/// The path `req` addresses, without a query string.
+fn path_of(req: &RtRequest) -> &str {
+    let uri = req.uri();
+    let path = uri.split('?').next().unwrap_or(uri);
+    // An absolute-form request target carries the scheme and authority before the path.
+    match path.find("://") {
+        Some(scheme) => match path[scheme + 3..].find('/') {
+            Some(at) => &path[scheme + 3 + at..],
+            None => "/",
+        },
+        None => path,
+    }
+}
+
+/// The export `req` carries, read in whichever of the protocol's two encodings it was sent
+/// in, or `None` for a body that is neither.
+///
+/// "OTLP/HTTP … uses Protobuf binary format in the request body … [and] MAY also use JSON
+/// encoded Protobuf payloads" (OpenTelemetry protocol specification), the two keyed by the
+/// request's own media type: both are read with the protocol's PUBLISHED messages, so the
+/// encodings cannot be read as two different protocols here. The media type decides which is
+/// tried first and the other is still tried, because an exporter that mislabels its payload
+/// has still sent one of the two.
+fn decoded_export(req: &RtRequest) -> Option<ExportTraceServiceRequest> {
+    let body = req.body().bytes()?;
+    let json_first = req
+        .headers()
+        .get("content-type")
+        .is_some_and(|media_type| media_type.to_ascii_lowercase().contains("json"));
+    let as_protobuf = || ExportTraceServiceRequest::decode(body).ok();
+    let as_json = || ::serde_json::from_slice::<ExportTraceServiceRequest>(body).ok();
+    if json_first {
+        return as_json().or_else(as_protobuf);
+    }
+    as_protobuf().or_else(as_json)
+}
+
+/// The operation this service serves the protocol's trace export with.
+///
+/// An [`ErasedOperation`] rather than a response built in
+/// [`Service::override_operation`], because that seam hands the router a BORROWED operation.
+/// It holds the shared engine, which is what the authorization decision reads the caller's
+/// identity and its policies through, and nothing else: the ingest itself is the generated
+/// `PutTraceSegments`, reached through the routing table.
+pub struct OtlpTraces<Eng> {
+    engine: ::std::sync::Arc<Eng>,
+    served: PhantomData<Eng>,
+}
+
+impl<Eng> OtlpTraces<Eng> {
+    /// The one export endpoint a service holds, built from the shared engine.
+    pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
+        Self {
+            engine,
+            served: PhantomData,
+        }
+    }
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            // The decision AWS takes in front of the ingest: an export is an ingest, so the
+            // action it asks for is the ingest's. A refused export reads and writes nothing,
+            // and is told so in the protocol's own rejection message.
+            let addressed = crate::service::authorization::Addressed::no_resource();
+            if let Err(denial) = crate::service::authorization::authorize(
+                &*self.engine,
+                ctx,
+                EXPORT_ACTION,
+                &addressed,
+            ) {
+                return refused(ACCESS_DENIED_STATUS, &denial.message);
+            }
+
+            let Some(export) = decoded_export(req) else {
+                return refused(BAD_REQUEST_STATUS, UNREADABLE_EXPORT_MESSAGE);
+            };
+
+            // Each span as the segment document it records; a span this service can hold no
+            // entity for is counted rather than stored. At most ONE span past what the
+            // ingest takes in a batch is read: a batch past that maximum is refused whole, so
+            // nothing past it has to be seen and no export can grow this walk without bound.
+            let mut documents: Vec<Written> = Vec::new();
+            let mut rejected: i64 = 0;
+            for (span, service_name) in
+                spans_of(&export, crate::state::MAX_SEGMENT_DOCUMENTS_PER_CALL.saturating_add(1))
+            {
+                match segment_document(span, service_name.as_deref()) {
+                    Some(written) => documents.push(written),
+                    None => rejected = rejected.saturating_add(1),
+                }
+            }
+
+            // An export carrying no span at all is a well-formed export of nothing, which the
+            // protocol has a receiver accept; the ingest of an EMPTY batch is a mistake in a
+            // request that meant to submit documents, so the two are not the same call.
+            if documents.is_empty() {
+                return accepted(rejected, &[]);
+            }
+
+            let submitted: Vec<String> = documents
+                .iter()
+                .map(|written| written.document.clone())
+                .collect();
+            let answered = self.ingest(svc, req, ctx, &submitted).await;
+            let Some(answered) = answered else {
+                return refused(UNSERVED_STATUS, UNSERVED_EXPORT_MESSAGE);
+            };
+            if answered.status != 200 {
+                // The ingest refused the batch as a whole and said why; the exporter is told
+                // that — the ingest's own status and sentence — in the protocol's rejection
+                // message rather than in this service's envelope, which an exporter cannot
+                // read.
+                return refused(answered.status, &answered.refusal);
+            }
+
+            // An export that NAMES its destination log group has its accepted spans delivered
+            // there as well, through the one delivery this service writes a span with.
+            if let Some(destination) = destination_log_group(req) {
+                let refused_ids: ::std::collections::BTreeSet<&str> = answered
+                    .unprocessed
+                    .iter()
+                    .filter_map(|entry| entry.id.as_deref())
+                    .collect();
+                let accepted: Vec<crate::state::span_delivery::Span> = documents
+                    .iter()
+                    .filter(|written| !refused_ids.contains(written.id.as_str()))
+                    .map(|written| crate::state::span_delivery::Span {
+                        document: written.document.clone(),
+                        start_time: written.start_time,
+                    })
+                    .collect();
+                crate::state::span_delivery::deliver_to(
+                    &*self.engine,
+                    &crate::state::request_region(ctx.parts()),
+                    &destination.log_group,
+                    &destination.log_stream,
+                    &accepted,
+                );
+            }
+
+            let unprocessed = i64::try_from(answered.unprocessed.len()).unwrap_or(i64::MAX);
+            let reasons: Vec<String> = answered
+                .unprocessed
+                .iter()
+                .map(|entry| entry.message.clone())
+                .collect();
+            accepted(rejected.saturating_add(unprocessed), &reasons)
+        })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // This endpoint is no operation of the model, so there is nothing to read schemes
+        // from: `None` leaves the request to be verified by whichever registered
+        // authenticator recognises it, which for a SigV4-signed export is the SigV4 one. It
+        // does NOT leave the request unsigned — an empty list would, and the framework reads
+        // that as "served unsigned".
+        None
+    }
+}
+
+/// What the ingest answered: its status, what it said when it refused, and the documents it
+/// did not process.
+struct Ingested {
+    status: u16,
+    /// The sentence the ingest refused the batch with, where it refused one.
+    refusal: String,
+    /// One entry per document the ingest did not process: which document it is about, and
+    /// what the ingest said — what an export's partial success tells the exporter about the
+    /// spans that were refused.
+    unprocessed: Vec<Unprocessed>,
+}
+
+/// One `UnprocessedTraceSegments` entry of the ingest's answer.
+struct Unprocessed {
+    /// The `Id` the entry is keyed under, which is the segment id of the document it is
+    /// about, or `None` where that document named no entity.
+    id: Option<String>,
+    /// The `Message` the entry carries.
+    message: String,
+}
+
+/// One span written as the document it records: the document, the entity id it is keyed
+/// under, and the instant it started — which is what a delivered event carries.
+struct Written {
+    id: String,
+    document: String,
+    start_time: f64,
+}
+
+/// The destination a request NAMES for the spans it exports.
+struct Destination {
+    log_group: String,
+    log_stream: String,
+}
+
+/// The destination log group `req` names, with the stream it names beside it.
+///
+/// The headers are CloudWatch Logs' own, the ones that service's OTLP endpoint takes a
+/// destination in ([`logs::http_ingestion::LOG_GROUP_HEADER`] and its companion), so an
+/// exporter addresses one destination the same way whichever endpoint it ships to; a request
+/// that names no group names no destination of its own, and its spans go where the account's
+/// trace segment destination sends them. A request that names a group but no stream is
+/// delivered to the stream a vended group carries
+/// ([`crate::state::span_delivery::SPANS_LOG_STREAM`]).
+fn destination_log_group(req: &RtRequest) -> Option<Destination> {
+    use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::http_ingestion as logs;
+
+    let named = |header: &str| {
+        req.headers()
+            .get(header)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Some(Destination {
+        log_group: named(logs::LOG_GROUP_HEADER)?,
+        log_stream: named(logs::LOG_STREAM_HEADER)
+            .unwrap_or_else(|| crate::state::span_delivery::SPANS_LOG_STREAM.to_string()),
+    })
+}
+
+impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
+    /// Hand `documents` to this service's one ingest — the generated `PutTraceSegments`,
+    /// reached through the routing table — over the SAME request this export arrived in, so
+    /// the ingest reads the caller's own credential scope (the Region a delivered span is
+    /// logged in) and answers with its own per-document refusals.
+    ///
+    /// `None` when the request cannot be rebuilt for it, which is a request whose body cannot
+    /// be replayed, or an emulator whose routing table somehow names no ingest.
+    async fn ingest(
+        &self,
+        svc: &dyn Service,
+        req: &RtRequest,
+        ctx: &OperationContext<'_>,
+        documents: &[String],
+    ) -> Option<Ingested> {
+        let body = ::serde_json::json!({ "TraceSegmentDocuments": documents }).to_string();
+        let mut ingest = req.try_clone()?;
+        ingest.set_uri(INGEST_PATH).ok()?;
+        ingest
+            .headers_mut()
+            .insert("content-type", JSON_CONTENT_TYPE);
+        if ingest.headers().get("content-length").is_some() {
+            ingest
+                .headers_mut()
+                .insert("content-length", body.len().to_string());
+        }
+        *ingest.body_mut() = SdkBody::from(body);
+        let operation = svc.definition().routing_table().get(EXPORT_ACTION)?;
+        let answered = operation.run(svc, &ingest, ctx).await;
+        let status = answered.status().as_u16();
+        let body: Option<::serde_json::Value> = answered
+            .body()
+            .bytes()
+            .and_then(|bytes| ::serde_json::from_slice(bytes).ok());
+        let unprocessed = body
+            .as_ref()
+            .and_then(|body| body.get("UnprocessedTraceSegments"))
+            .and_then(::serde_json::Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| Unprocessed {
+                        id: entry
+                            .get("Id")
+                            .and_then(::serde_json::Value::as_str)
+                            .map(str::to_string),
+                        message: entry
+                            .get("Message")
+                            .and_then(::serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The sentence the ingest refused with, whichever casing its envelope rendered it in.
+        let refusal = body
+            .as_ref()
+            .and_then(|body| {
+                body.get("Message")
+                    .or_else(|| body.get("message"))
+                    .and_then(::serde_json::Value::as_str)
+            })
+            .unwrap_or_default()
+            .to_string();
+        Some(Ingested {
+            status,
+            refusal,
+            unprocessed,
+        })
+    }
+}
+
+/// The route the modelled ingest is addressed by, which is where the rebuilt request is sent
+/// (`smithy_query(query="operation",operation="PutTraceSegments")` binds it to
+/// `POST /TraceSegments`).
+const INGEST_PATH: &str = "/TraceSegments";
+
+/// What an export this service could not read as the protocol's own message is refused with,
+/// and the HTTP status that refusal carries: the request itself is at fault.
+const UNREADABLE_EXPORT_MESSAGE: &str =
+    "The request body is not an OTLP ExportTraceServiceRequest";
+const BAD_REQUEST_STATUS: u16 = 400;
+
+/// The status an authorization failure carries, the one IAM answers one at.
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// What an export is refused with when this emulator cannot reach its own ingest for it,
+/// which is a misconfiguration of the emulator rather than anything about the request — so it
+/// is the status an exporter retries, not one that blames the request.
+const UNSERVED_EXPORT_MESSAGE: &str = "The trace ingest is unavailable on this emulator engine";
+const UNSERVED_STATUS: u16 = 503;
+
+/// Every span of the export, with the service its resource names, and at most `limit` of
+/// them.
+///
+/// The encoding nests the spans two levels deep — `resource_spans[].scope_spans[].spans[]` —
+/// so one export ships the spans of several resources and scopes together; what is read is
+/// every span of all of them, because each one is one segment, bounded by `limit` so that an
+/// export cannot grow this walk, or what it builds, past what the ingest takes.
+fn spans_of(export: &ExportTraceServiceRequest, limit: usize) -> Vec<(&Span, Option<String>)> {
+    export
+        .resource_spans
+        .iter()
+        .flat_map(|resource_spans| {
+            let service_name = resource_spans
+                .resource
+                .as_ref()
+                .and_then(|resource| attribute(&resource.attributes, SERVICE_NAME_ATTRIBUTE));
+            resource_spans
+                .scope_spans
+                .iter()
+                .flat_map(|scope| scope.spans.iter())
+                .map(move |span| (span, service_name.clone()))
+        })
+        .take(limit)
+        .collect()
+}
+
+/// The string value `attributes` carries at `key`.
+fn attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
+    use opentelemetry_proto::tonic::common::v1::any_value::Value;
+
+    attributes
+        .iter()
+        .find(|attribute| attribute.key == key)
+        .and_then(|attribute| attribute.value.as_ref())
+        .and_then(|value| value.value.as_ref())
+        .and_then(|value| match value {
+            Value::StringValue(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+/// The segment document `span` records, or `None` for a span carrying ids no entity of this
+/// service could be held under.
+///
+/// `service_name` is what the exporter's resource names the service as; a span whose resource
+/// names none is recorded under the span's own name, which is the only name it carries.
+fn segment_document(span: &Span, service_name: Option<&str>) -> Option<Written> {
+    let trace_id = xray_trace_id(&span.trace_id)?;
+    let id = entity_id(&span.span_id)?;
+    let name = service_name
+        .filter(|name| !name.is_empty())
+        .unwrap_or(span.name.as_str());
+    let start_time = epoch_seconds(span.start_time_unix_nano);
+    let mut document = ::serde_json::json!({
+        "id": id,
+        "name": name,
+        "trace_id": trace_id,
+        "start_time": start_time,
+    });
+    let members = document
+        .as_object_mut()
+        .expect("the document just written is a JSON object");
+    // "Specify either an end_time or in_progress": a span the exporter sent before it closed
+    // carries no end, which is the in-progress segment that documentation describes.
+    if span.end_time_unix_nano == 0 {
+        members.insert("in_progress".to_string(), ::serde_json::json!(true));
+    } else {
+        members.insert(
+            "end_time".to_string(),
+            ::serde_json::json!(epoch_seconds(span.end_time_unix_nano)),
+        );
+    }
+    // A span recorded under another span of the same trace is that span's child, which is
+    // what a subsegment document records.
+    if let Some(parent) = entity_id(&span.parent_span_id) {
+        members.insert("parent_id".to_string(), ::serde_json::json!(parent));
+        members.insert("type".to_string(), ::serde_json::json!(SUBSEGMENT_TYPE));
+    }
+    Some(Written {
+        id,
+        document: document.to_string(),
+        start_time,
+    })
+}
+
+/// How many bytes the protocol gives a trace id, and how many of its leading bytes X-Ray
+/// writes as the time field of the trace id that id becomes.
+const TRACE_ID_BYTES: usize = 16;
+const TRACE_ID_TIME_BYTES: usize = 4;
+
+/// How many bytes the protocol gives a span id.
+const SPAN_ID_BYTES: usize = 8;
+
+/// The X-Ray trace id of the protocol's 16-byte trace id, in the form X-Ray's own
+/// documentation gives for a W3C one, or `None` for an id of another width or an unset one
+/// (the protocol writes an absent id as all zero bytes).
+fn xray_trace_id(trace_id: &[u8]) -> Option<String> {
+    if trace_id.len() != TRACE_ID_BYTES || trace_id.iter().all(|byte| *byte == 0) {
+        return None;
+    }
+    let (time, unique) = trace_id.split_at(TRACE_ID_TIME_BYTES);
+    Some(format!("1-{}-{}", hexadecimal(time), hexadecimal(unique)))
+}
+
+/// The entity id of the protocol's 8-byte span id — the 16 hexadecimal digits a segment's
+/// `id` is — or `None` for an id of another width or an unset one.
+fn entity_id(span_id: &[u8]) -> Option<String> {
+    (span_id.len() == SPAN_ID_BYTES && span_id.iter().any(|byte| *byte != 0))
+        .then(|| hexadecimal(span_id))
+}
+
+/// `bytes` in lower-case hexadecimal, through the maintained encoder this crate already
+/// writes an identifier's published form with.
+fn hexadecimal(bytes: &[u8]) -> String {
+    ::data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// `nanos` nanoseconds after the epoch as the floating point epoch seconds a segment
+/// document's instants are carried in.
+#[allow(clippy::cast_precision_loss)]
+fn epoch_seconds(nanos: u64) -> f64 {
+    nanos as f64 / NANOS_PER_SECOND
+}
+
+/// HTTP 200 with the protocol's own `ExportTraceServiceResponse`.
+///
+/// `rejected` is how many spans of the export were not ingested, and `reasons` what the
+/// ingest said about them: the protocol has a receiver report a partially accepted export
+/// that way — "the server MUST initialize the `rejected_spans` field with the number of
+/// spans it rejected" — rather than fail the whole export, and an export every span of which
+/// was accepted carries no partial success at all.
+fn accepted(rejected: i64, reasons: &[String]) -> RtResponse {
+    let partial_success = (rejected > 0).then(|| ExportTracePartialSuccess {
+        rejected_spans: rejected,
+        error_message: reasons.join("; "),
+    });
+    let mut body = Vec::new();
+    ExportTraceServiceResponse { partial_success }
+        .encode(&mut body)
+        .expect("a Vec is written to without failing");
+    let mut response = RtResponse::new(
+        StatusCode::try_from(200u16).expect("the status is a constant of this module"),
+        SdkBody::from(body),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", PROTOBUF_CONTENT_TYPE);
+    response
+}
+
+/// A REFUSED export, in the message the protocol states a rejection in: the HTTP status the
+/// class carries, and the `google.rpc.Status` of the canonical code that status maps onto
+/// with `message` as its sentence.
+///
+/// Both the mapping and the message are CloudWatch Logs' own OTLP encoding
+/// (`state::open_telemetry`), which is where this tree already states them for its other
+/// endpoint of this protocol — so an exporter decodes a rejection from either endpoint the
+/// same way, and nothing about the encoding is written twice.
+fn refused(status: u16, message: &str) -> RtResponse {
+    use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::open_telemetry as otlp;
+
+    let body = otlp::status_body(otlp::rpc_code_for_status(status), message);
+    let mut response = RtResponse::new(
+        StatusCode::try_from(status).expect("the status is a constant of this module"),
+        SdkBody::from(body),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", PROTOBUF_CONTENT_TYPE);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
+    use opentelemetry_proto::tonic::resource::v1::Resource;
+    use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans};
+
+    /// One span carrying the ids and instants given.
+    fn span(trace_id: Vec<u8>, span_id: Vec<u8>, parent: Vec<u8>, ended: u64) -> Span {
+        Span {
+            trace_id,
+            span_id,
+            parent_span_id: parent,
+            name: "span".to_string(),
+            start_time_unix_nano: 1_700_000_100_000_000_000,
+            end_time_unix_nano: ended,
+            ..Span::default()
+        }
+    }
+
+    /// RULE: a span becomes the segment document it records — its trace id in the form X-Ray
+    /// documents for a W3C one, its span id as the entity's own 16 hexadecimal digits, its
+    /// instants in epoch seconds, and a parented span as a subsegment of it — and a span
+    /// whose ids are of no width the protocol gives becomes nothing at all.
+    #[test]
+    fn a_span_becomes_the_segment_document_it_records() {
+        let trace = (0u8..16).collect::<Vec<u8>>();
+        let id = vec![0x9a, 0xb0, 0, 0, 0, 0, 0, 1];
+        let parent = vec![0x9a, 0xb0, 0, 0, 0, 0, 0, 2];
+        // (case, the span, the document it records)
+        let rows: Vec<(&str, Span, Option<::serde_json::Value>)> = vec![
+            (
+                "a closed root span",
+                span(trace.clone(), id.clone(), Vec::new(), 1_700_000_101_500_000_000),
+                Some(::serde_json::json!({
+                    "id": "9ab0000000000001",
+                    "name": "exporter",
+                    "trace_id": "1-00010203-0405060708090a0b0c0d0e0f",
+                    "start_time": 1_700_000_100.0,
+                    "end_time": 1_700_000_101.5,
+                })),
+            ),
+            (
+                "a span the exporter sent before it closed",
+                span(trace.clone(), id.clone(), Vec::new(), 0),
+                Some(::serde_json::json!({
+                    "id": "9ab0000000000001",
+                    "name": "exporter",
+                    "trace_id": "1-00010203-0405060708090a0b0c0d0e0f",
+                    "start_time": 1_700_000_100.0,
+                    "in_progress": true,
+                })),
+            ),
+            (
+                "a span recorded under another span",
+                span(trace.clone(), id.clone(), parent, 1_700_000_101_000_000_000),
+                Some(::serde_json::json!({
+                    "id": "9ab0000000000001",
+                    "name": "exporter",
+                    "trace_id": "1-00010203-0405060708090a0b0c0d0e0f",
+                    "start_time": 1_700_000_100.0,
+                    "end_time": 1_700_000_101.0,
+                    "parent_id": "9ab0000000000002",
+                    "type": "subsegment",
+                })),
+            ),
+            (
+                "a span carrying no trace id",
+                span(vec![0; 16], id.clone(), Vec::new(), 1_700_000_101_000_000_000),
+                None,
+            ),
+            (
+                "a trace id of another width",
+                span(vec![1; 8], id.clone(), Vec::new(), 1_700_000_101_000_000_000),
+                None,
+            ),
+            (
+                "a span carrying no span id",
+                span(trace.clone(), vec![0; 8], Vec::new(), 1_700_000_101_000_000_000),
+                None,
+            ),
+            (
+                "a span id of another width",
+                span(trace, vec![1; 16], Vec::new(), 1_700_000_101_000_000_000),
+                None,
+            ),
+        ];
+        for (case, span, expected) in rows {
+            let written = segment_document(&span, Some("exporter"));
+            let actual: Option<::serde_json::Value> = written.as_ref().map(|written| {
+                ::serde_json::from_str(&written.document).expect("a JSON document")
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the document {expected:?}, got {actual:?}"
+            );
+            if let (Some(written), Some(expected)) = (written.as_ref(), expected.as_ref()) {
+                assert_eq!(
+                    (written.id.as_str(), written.start_time),
+                    ("9ab0000000000001", 1_700_000_100.0),
+                    "case {case:?}: the written span is keyed under its entity id and carries \
+                     the instant it started, got {expected}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the segment's name is the service the export's resource names, and the span's
+    /// own name where the resource names none — the only name such a span carries.
+    #[test]
+    fn the_segments_name_is_the_service_the_resource_names() {
+        let written = segment_document(
+            &span(
+                (0u8..16).collect(),
+                vec![0x9a, 0xb0, 0, 0, 0, 0, 0, 1],
+                Vec::new(),
+                1_700_000_101_000_000_000,
+            ),
+            None,
+        )
+        .expect("the span records a document");
+        let document: ::serde_json::Value =
+            ::serde_json::from_str(&written.document).expect("a JSON document");
+        assert_eq!(
+            document.get("name").and_then(::serde_json::Value::as_str),
+            Some("span"),
+            "a span whose resource names no service is recorded under its own name, got \
+             {document}"
+        );
+    }
+
+    /// RULE: every span of the export is read, whatever resource and scope carries it, each
+    /// with the service its own resource names.
+    #[test]
+    fn every_span_of_the_export_is_read_with_its_own_services_name() {
+        let export = ExportTraceServiceRequest {
+            resource_spans: vec![
+                ResourceSpans {
+                    resource: Some(Resource {
+                        attributes: vec![KeyValue {
+                            key: SERVICE_NAME_ATTRIBUTE.to_string(),
+                            value: Some(AnyValue {
+                                value: Some(any_value::Value::StringValue("front".to_string())),
+                            }),
+                            ..KeyValue::default()
+                        }],
+                        ..Resource::default()
+                    }),
+                    scope_spans: vec![
+                        ScopeSpans {
+                            spans: vec![span(vec![1; 16], vec![1; 8], Vec::new(), 1)],
+                            ..ScopeSpans::default()
+                        },
+                        ScopeSpans {
+                            spans: vec![span(vec![2; 16], vec![2; 8], Vec::new(), 1)],
+                            ..ScopeSpans::default()
+                        },
+                    ],
+                    ..ResourceSpans::default()
+                },
+                ResourceSpans {
+                    resource: None,
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![span(vec![3; 16], vec![3; 8], Vec::new(), 1)],
+                        ..ScopeSpans::default()
+                    }],
+                    ..ResourceSpans::default()
+                },
+            ],
+        };
+        let read: Vec<Option<String>> = spans_of(&export, usize::MAX)
+            .into_iter()
+            .map(|(_, service_name)| service_name)
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                Some("front".to_string()),
+                Some("front".to_string()),
+                None
+            ],
+            "expected every span of every resource and scope, got {read:?}"
+        );
+    }
+
+    /// RULE: the export route is the protocol's own method and path, whatever request target
+    /// form the exporter addressed it in, and nothing else.
+    #[test]
+    fn the_export_route_is_the_protocols_own_method_and_path() {
+        // (case, the method, the request target, whether it is the export)
+        let rows: &[(&str, &str, &str, bool)] = &[
+            ("the protocol's path", "POST", "/v1/traces", true),
+            (
+                "an absolute request target",
+                "POST",
+                "https://xray.us-east-1.amazonaws.com/v1/traces",
+                true,
+            ),
+            ("a query string beside it", "POST", "/v1/traces?x=1", true),
+            ("the metrics export", "POST", "/v1/metrics", false),
+            ("a read of the same path", "GET", "/v1/traces", false),
+            ("a modelled route", "POST", "/TraceSegments", false),
+        ];
+        for (case, method, target, expected) in rows {
+            let mut req = RtRequest::new(SdkBody::empty());
+            req.set_method(method).expect("a method");
+            req.set_uri(*target).expect("a request target");
+            let actual = is_export(&req);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected is_export {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: an export is read in whichever of the protocol's two encodings it was sent in —
+    /// the protobuf message, and the protocol's own JSON encoding of that same message, whose
+    /// ids are hexadecimal text and whose nanosecond instants are decimal text — and a body
+    /// that is neither is read as no export at all.
+    ///
+    /// The JSON document below is written as the protocol publishes it (an exporter's own
+    /// `application/json` payload), so a reading that does not take that form fails here
+    /// rather than at an exporter.
+    #[test]
+    fn an_export_is_read_in_either_encoding_the_protocol_defines() {
+        let exported = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![KeyValue {
+                        key: SERVICE_NAME_ATTRIBUTE.to_string(),
+                        value: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue("checkout".to_string())),
+                        }),
+                        ..KeyValue::default()
+                    }],
+                    ..Resource::default()
+                }),
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![Span {
+                        trace_id: vec![
+                            0x4e, 0xfa, 0xaf, 0x4d, 0x1e, 0x87, 0x20, 0xb3, 0x95, 0x41, 0x90, 0x19,
+                            0x50, 0x01, 0x9e, 0xe5,
+                        ],
+                        span_id: vec![0x9a, 0xb0, 0, 0, 0, 0, 0, 1],
+                        parent_span_id: Vec::new(),
+                        name: "handler".to_string(),
+                        start_time_unix_nano: 1_700_000_400_000_000_000,
+                        end_time_unix_nano: 1_700_000_401_500_000_000,
+                        ..Span::default()
+                    }],
+                    ..ScopeSpans::default()
+                }],
+                ..ResourceSpans::default()
+            }],
+        };
+        let mut protobuf = Vec::new();
+        exported
+            .encode(&mut protobuf)
+            .expect("a Vec is written to without failing");
+        let json = br#"{
+            "resourceSpans": [{
+                "resource": {
+                    "attributes": [
+                        {"key": "service.name", "value": {"stringValue": "checkout"}}
+                    ]
+                },
+                "scopeSpans": [{
+                    "spans": [{
+                        "traceId": "4efaaf4d1e8720b39541901950019ee5",
+                        "spanId": "9ab0000000000001",
+                        "parentSpanId": "",
+                        "name": "handler",
+                        "startTimeUnixNano": "1700000400000000000",
+                        "endTimeUnixNano": "1700000401500000000",
+                        "kind": 2
+                    }]
+                }]
+            }]
+        }"#;
+
+        // (case, the media type the export declares, the body, the export it is read as)
+        let rows: Vec<(&str, &str, Vec<u8>, bool)> = vec![
+            (
+                "the protobuf encoding",
+                PROTOBUF_CONTENT_TYPE,
+                protobuf.clone(),
+                true,
+            ),
+            (
+                "the protocol's JSON encoding",
+                JSON_CONTENT_TYPE,
+                json.to_vec(),
+                true,
+            ),
+            (
+                "a JSON payload declared as protobuf",
+                PROTOBUF_CONTENT_TYPE,
+                json.to_vec(),
+                true,
+            ),
+            (
+                "a protobuf payload declared as JSON",
+                JSON_CONTENT_TYPE,
+                protobuf,
+                true,
+            ),
+            (
+                "a body that is no export at all",
+                PROTOBUF_CONTENT_TYPE,
+                b"not an export at all".to_vec(),
+                false,
+            ),
+        ];
+        for (case, media_type, body, readable) in rows {
+            let mut req = RtRequest::new(SdkBody::from(body));
+            req.headers_mut().insert("content-type", media_type);
+            let read = decoded_export(&req);
+            let Some(read) = read else {
+                assert!(
+                    !readable,
+                    "case {case:?}: the export must be read, got nothing"
+                );
+                continue;
+            };
+            assert!(
+                readable,
+                "case {case:?}: a body that is no export must be read as none, got {read:?}"
+            );
+            let documents: Vec<String> = spans_of(&read, usize::MAX)
+                .into_iter()
+                .filter_map(|(span, service_name)| segment_document(span, service_name.as_deref()))
+                .map(|written| written.document)
+                .collect();
+            assert_eq!(
+                documents,
+                vec![
+                    r#"{"id":"9ab0000000000001","name":"checkout","trace_id":"1-4efaaf4d-1e8720b39541901950019ee5","start_time":1700000400.0,"end_time":1700000401.5}"#
+                        .to_string()
+                ],
+                "case {case:?}: every encoding records the same segment, got {documents:?}"
+            );
+        }
+    }
+}
