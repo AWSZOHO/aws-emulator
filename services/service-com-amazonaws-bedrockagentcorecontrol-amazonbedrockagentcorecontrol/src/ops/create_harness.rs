@@ -265,8 +265,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Each of these is `@required` on the response and optional on the request, so
             // a harness configured without them reports the empty list the caller asked
             // for rather than omitting a member the wire requires — except
-            // `allowedTools`, for which the service applies a default of its own.
-            system_prompt: input.system_prompt.unwrap_or_default(),
+            // `systemPrompt` and `allowedTools`, for which the service applies a default of
+            // its own.
+            system_prompt: crate::state::effective_system_prompt(input.system_prompt),
             tools: input.tools.unwrap_or_default(),
             skills: input.skills.unwrap_or_default(),
             allowed_tools: crate::state::effective_allowed_tools(input.allowed_tools),

@@ -20,26 +20,31 @@ use crate::ops::types_local::harness_types::{
     HarnessTruncationStrategyConfiguration,
 };
 
-/// The fixed text the service puts before a harness's own name when it names a resource
-/// it manages FOR that harness — the AgentCore Runtime the harness runs on
-/// ([`harness_runtime_environment`]) and the AgentCore Memory it manages for it.
+/// The fixed text the service puts before a harness's own name when it names the
+/// AgentCore RUNTIME the harness runs on ([`harness_runtime_environment`]).
 ///
-/// The caller never names either resource, so the service does, from the one name the
-/// caller did supply. `HarnessName` is `^[a-zA-Z][a-zA-Z0-9_]{0,39}$`, so a prefixed name
-/// is at most 48 characters and stays inside `AgentRuntimeName`'s 100 and the memory
-/// `Name`'s 48 (`smithy_query(query="shape", shape="HarnessName,AgentRuntimeName,Name")`).
-pub const HARNESS_MANAGED_RESOURCE_PREFIX: &str = "harness_";
+/// The caller never names that runtime, so the service does, from the one name the caller
+/// did supply. `HarnessName` is `^[a-zA-Z][a-zA-Z0-9_]{0,39}$`, so a prefixed name is at
+/// most 48 characters and stays inside `AgentRuntimeName`'s 100
+/// (`smithy_query(query="shape", shape="HarnessName,AgentRuntimeName")`).
+///
+/// The prefix is the RUNTIME's alone: the AgentCore Memory a harness manages carries the
+/// harness's own name unprefixed, which is why that name is taken from the harness
+/// directly where the memory is created
+/// ([`ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState::create_harness_managed_memory`]).
+pub const HARNESS_MANAGED_RUNTIME_PREFIX: &str = "harness_";
 
-/// The name the service gives a resource it manages for the harness named `harness_name`.
-pub fn harness_managed_resource_name(harness_name: &str) -> String {
-    format!("{HARNESS_MANAGED_RESOURCE_PREFIX}{harness_name}")
+/// The name the service gives the AgentCore Runtime it manages for the harness named
+/// `harness_name`.
+pub fn harness_managed_runtime_name(harness_name: &str) -> String {
+    format!("{HARNESS_MANAGED_RUNTIME_PREFIX}{harness_name}")
 }
 
 /// The AgentCore Runtime environment a harness runs in, for a harness whose id
 /// is `harness_id` in `region`.
 ///
 /// The runtime a harness runs on is managed BY the harness: the caller never
-/// named it, so the service names it ([`harness_managed_resource_name`]) and mints its
+/// named it, so the service names it ([`harness_managed_runtime_name`]) and mints its
 /// identity 1:1 with the harness (the prefixed name, the harness's own id under that
 /// name, the runtime ARN form `AgentRuntimeArn` publishes), reported so a caller can tell
 /// two harnesses' environments apart and resolve the runtime by the name it carries. The
@@ -62,10 +67,10 @@ pub fn harness_runtime_environment(
     });
     // The runtime's id is the harness's own id under the runtime's name, so the id, the
     // name and the ARN a caller resolves the managed runtime by all agree.
-    let runtime_id = harness_managed_resource_name(harness_id);
+    let runtime_id = harness_managed_runtime_name(harness_id);
     HarnessAgentCoreRuntimeEnvironment {
         agent_runtime_arn: runtime_arn(region, &runtime_id),
-        agent_runtime_name: harness_managed_resource_name(harness_name),
+        agent_runtime_name: harness_managed_runtime_name(harness_name),
         agent_runtime_id: runtime_id,
         lifecycle_configuration: effective_lifecycle_configuration(
             requested.lifecycle_configuration,
@@ -126,6 +131,32 @@ pub const HARNESS_ALLOWED_TOOLS_ALL: &str = "*";
 /// (`smithy_query doc shape=Harness member=allowedTools`).
 pub fn effective_allowed_tools(requested: Option<Vec<String>>) -> Vec<String> {
     requested.unwrap_or_else(|| vec![HARNESS_ALLOWED_TOOLS_ALL.to_string()])
+}
+
+/// The instruction the agent loop runs with when the caller configures no `systemPrompt`
+/// of its own.
+///
+/// `systemPrompt` is "The system prompt of the harness" and `@required` on `Harness` while
+/// `CreateHarnessRequest` leaves it optional (`smithy_query shape=Harness,\
+/// CreateHarnessRequest`), so a harness created without one is stored with the service's
+/// own prompt — one `HarnessSystemContentBlock` of text, which is the only member that
+/// union declares — rather than with an empty list, which would leave the agent loop with
+/// no system instruction at all. The text is the service's, not the caller's: nothing in
+/// the request names it.
+pub const DEFAULT_HARNESS_SYSTEM_PROMPT: &str = "You are a helpful AI assistant.";
+
+/// The system prompt to store for a request: the caller's blocks, in the order given, or —
+/// for a harness created without the member — the service's own single block
+/// ([`DEFAULT_HARNESS_SYSTEM_PROMPT`]). A list the caller DID name is the caller's own, so
+/// a harness asked for an empty prompt holds one.
+pub fn effective_system_prompt(
+    requested: Option<Vec<HarnessSystemContentBlock>>,
+) -> Vec<HarnessSystemContentBlock> {
+    requested.unwrap_or_else(|| {
+        vec![HarnessSystemContentBlock::Text(
+            DEFAULT_HARNESS_SYSTEM_PROMPT.to_string(),
+        )]
+    })
 }
 
 /// The longest one invocation of a harness created without a `timeoutSeconds` of its own

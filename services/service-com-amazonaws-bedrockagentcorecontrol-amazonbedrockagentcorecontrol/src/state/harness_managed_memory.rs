@@ -127,7 +127,15 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         if self.memories.len() >= MAX_MEMORIES {
             return None;
         }
-        let name = harness_managed_resource_name(harness_name);
+        // The memory a harness manages carries the HARNESS's own name: its ARN's `memory/`
+        // segment is `<harnessName>-<the 10-character suffix the id is minted with>`
+        // (`MemoryArn`'s pattern, `smithy_query doc shape=HarnessManagedMemoryConfiguration
+        // member=arn`), so a client resolves it by the one name it already knows. The
+        // prefix the service puts on the RUNTIME it manages for the harness
+        // ([`harness_managed_runtime_name`]) is the runtime's alone; carrying it here would
+        // name a memory no `GetMemory` resolves and could push a near-limit harness name
+        // past `Name`'s own bound.
+        let name = harness_name.to_string();
         // The default applies to a configuration that NAMES no strategies; a list the caller
         // did name is the caller's own, so a memory asked for none holds none.
         let strategy_types = resolved_strategy_types(requested.strategies.as_deref())

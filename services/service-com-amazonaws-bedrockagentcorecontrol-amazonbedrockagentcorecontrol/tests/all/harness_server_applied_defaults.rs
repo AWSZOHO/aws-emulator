@@ -14,10 +14,10 @@
 //! com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json")`), so a
 //! member the request omits is reported as the default the SERVICE applies for it, stored
 //! once at create time and reported identically by every operation that returns a harness.
-//! A member the request DOES name is reported as the caller set it. The resources the
-//! service manages for a harness — the AgentCore Runtime it runs on and the AgentCore
-//! Memory it manages — are named for the harness under the service's fixed prefix, and the
-//! managed memory is a memory resource this account really holds.
+//! A member the request DOES name is reported as the caller set it. The AgentCore Runtime
+//! the service manages for a harness is named for the harness under the service's fixed
+//! prefix, while the AgentCore Memory it manages carries the harness's own name, and that
+//! memory is a memory resource this account really holds.
 //!
 //! The rows span what the rule generalises over: which members the create omits (all of
 //! them, some of them, none of them), which model provider it configures (Bedrock with and
@@ -45,8 +45,8 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/HarnessRole";
 const API_KEY_ARN: &str = "arn:aws:bedrock-agentcore:us-east-1:000000000000:token-vault/\
                            default/apikeycredentialprovider/openai";
 
-/// The fixed text the service puts before a harness's own name when it names a resource it
-/// manages for that harness.
+/// The fixed text the service puts before a harness's own name when it names the AgentCore
+/// Runtime it manages for that harness.
 const MANAGED_PREFIX: &str = "harness_";
 
 /// How long a row waits for a clock-owed transition before giving up, and how long it waits
@@ -457,8 +457,8 @@ async fn the_managed_memory_a_harness_reports_is_a_memory_this_account_holds() {
         );
         assert_eq!(
             at(&memory, "/name"),
-            json!(format!("{MANAGED_PREFIX}{name}")),
-            "case {case:?}: the managed memory is named for the harness, got {memory}"
+            json!(name),
+            "case {case:?}: the managed memory carries the harness's own name, got {memory}"
         );
         assert_eq!(
             at(&memory, "/managedByResourceArn"),
