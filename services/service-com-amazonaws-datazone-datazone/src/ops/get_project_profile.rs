@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{now_ms, ResourceKind};
+        use crate::state::{now_ms, ResourceKind, PROJECT_PROFILE_CREATED_BY};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetProjectProfileErrorModeled::InternalServerException(InternalServerException {
@@ -228,7 +228,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             allow_custom_project_resource_tags: Some(profile.allow_custom_project_resource_tags),
             project_resource_tags_description: profile.project_resource_tags_description.clone(),
             environment_configurations: profile.environment_configurations.clone(),
-            created_by: profile.created_by.clone(),
+            // A project profile is attributed to no user, so the required member carries
+            // the value the service reports for every profile.
+            created_by: PROJECT_PROFILE_CREATED_BY.to_string(),
             created_at: Some(profile.created_at()),
             last_updated_at: Some(profile.last_updated_at()),
             domain_unit_id: Some(profile.domain_unit_id.clone()),

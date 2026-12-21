@@ -18,7 +18,7 @@
 //!    name, otherwise the profile's id, reversed by `sortOrder=DESCENDING`), and
 //!    following the `nextToken` visits every profile exactly once, in that order.
 //! 3. `name` selects the profiles stored under exactly that name — not a prefix, not
-//!    another case — and two profiles sharing a name are both reported.
+//!    another case.
 //! 4. A domain this emulator serves none of, a domain a delete has taken, and a
 //!    `nextToken` this service never issued are each refused as the operation models it.
 
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 // The service's own constants, so a drift between them and the values on the wire fails
 // here.
 use service_com_amazonaws_datazone_datazone::state::{
-    CALLER_USER_PROFILE_ID, PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
+    PROJECT_PROFILE_CREATED_BY, PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
 };
 
 /// One project profile to create: its `name` is what the `name` filter and the `NAME`
@@ -45,7 +45,8 @@ struct ProfileRow {
 /// and both its length bounds (`^[\w -]+$`, 1..64 — SOURCE:
 /// `smithy_query(query="shape", shape="ProjectProfileName")`), namely a one-character
 /// name, a 64-character name, digits, spaces, an underscore, a hyphen, upper and lower
-/// case, and TWO profiles sharing one name.
+/// case, and two names that differ only in case — a profile name is unique within its
+/// domain, so no two rows share one.
 fn profile_rows() -> Vec<ProfileRow> {
     [
         "z",
@@ -53,7 +54,7 @@ fn profile_rows() -> Vec<ProfileRow> {
         "duplicate name",
         "Alpha profile",
         "0123456789",
-        "duplicate name",
+        "Duplicate name",
         "beta-profile",
         &"n".repeat(64),
         "Beta profile",
@@ -139,7 +140,7 @@ fn reported(answer: &crate::harness::Answer) -> Vec<StoredProfile> {
 }
 
 /// `profiles` in the order a listing sorted by `NAME` must report them: by name, then by
-/// id, so two profiles sharing a name still have one stable position each.
+/// id, so every profile has one stable position.
 fn in_name_order(mut profiles: Vec<StoredProfile>) -> Vec<StoredProfile> {
     profiles.sort_by(|left, right| (&left.name, &left.id).cmp(&(&right.name, &right.id)));
     profiles
@@ -319,8 +320,8 @@ async fn the_listing_reports_the_profiles_the_domain_holds_as_the_modelled_summa
         );
         assert_eq!(
             item.get("createdBy").and_then(Value::as_str),
-            Some(CALLER_USER_PROFILE_ID),
-            "profile {id:?}: the summary must report the caller's own principal, got {:?}",
+            Some(PROJECT_PROFILE_CREATED_BY),
+            "profile {id:?}: a project profile is attributed to no user, got {:?}",
             item.get("createdBy")
         );
         // Nothing has updated these profiles, so their last update IS their creation.
@@ -433,8 +434,7 @@ async fn the_name_filter_selects_the_profiles_stored_under_exactly_that_name() {
     let domain = dz.available_v2_domain("profile-name-filter-domain").await;
     let stored = create_profiles(&dz, &domain).await;
 
-    // Each distinct stored name: the filter answers every profile stored under it, which
-    // is two profiles for the name this table repeats.
+    // Each distinct stored name: the filter answers every profile stored under it.
     let mut names: Vec<String> = stored.iter().map(|profile| profile.name.clone()).collect();
     names.sort();
     names.dedup();

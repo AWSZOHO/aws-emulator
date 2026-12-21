@@ -167,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             decode_page_token, encode_page_token, name_sort_key, now_ms, ProjectProfile,
-            SORT_FIELD_NAME, SORT_ORDER_DESCENDING,
+            PROJECT_PROFILE_CREATED_BY, SORT_FIELD_NAME, SORT_ORDER_DESCENDING,
         };
         use std::collections::BTreeMap;
 
@@ -292,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: profile.name.clone(),
                 description: profile.description.clone(),
                 status: Some(profile.status.clone()),
-                created_by: profile.created_by.clone(),
+                created_by: PROJECT_PROFILE_CREATED_BY.to_string(),
                 created_at: Some(profile.created_at()),
                 last_updated_at: Some(profile.last_updated_at()),
                 domain_unit_id: Some(profile.domain_unit_id.clone()),

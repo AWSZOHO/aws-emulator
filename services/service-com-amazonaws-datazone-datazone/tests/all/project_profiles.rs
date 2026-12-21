@@ -12,9 +12,9 @@
 //! 1. `CreateProjectProfile` mints a profile under a persisted, available domain and
 //!    stores the whole record, so `GetProjectProfile` reports exactly what was stored.
 //! 2. The values the service itself supplies are derived, not echoed: the id is minted and
-//!    unique, `createdBy` comes from the caller's signature, `domainUnitId` is the domain's
-//!    own root unit when the request names none, and an environment configuration that
-//!    arrived without an id is stored under one this service minted.
+//!    unique, `domainUnitId` is the domain's own root unit when the request names none, and
+//!    an environment configuration that arrived without an id is stored under one this
+//!    service minted.
 //! 3. A profile is scoped to its domain: it is addressable only through that domain and it
 //!    disappears with it.
 //! 4. The documented prerequisites are enforced against the store: the domain must exist
@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 // The service's own constants, so a drift between them and the values on the wire fails
 // here.
 use service_com_amazonaws_datazone_datazone::state::{
-    ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT, CALLER_USER_PROFILE_ID,
+    ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT, PROJECT_PROFILE_CREATED_BY,
     PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
 };
 
@@ -272,11 +272,12 @@ async fn a_created_project_profile_is_stored_and_read_back() {
         );
         minted.push(id.clone());
 
-        // The members the service supplies: the domain addressed, the caller's own
-        // principal, and the domain's root unit for a request that names no domain unit.
+        // The members the service supplies: the domain addressed, the empty `createdBy` a
+        // project profile carries, and the domain's root unit for a request that names no
+        // domain unit.
         for (member, expected) in [
             ("domainId", domain.as_str()),
-            ("createdBy", CALLER_USER_PROFILE_ID),
+            ("createdBy", PROJECT_PROFILE_CREATED_BY),
             ("domainUnitId", root_unit.as_str()),
         ] {
             assert_eq!(
@@ -453,7 +454,7 @@ async fn a_project_profile_is_scoped_to_its_own_domain() {
             .await;
         assert_eq!(
             (got.status, got.error_code.as_str(), got.s("message")),
-            (404, "ResourceNotFoundException", "Project profile not found".to_string()),
+            (404, "ResourceNotFoundException", "Project Profile not found".to_string()),
             "reading profile {profile:?} through {domain:?}: expected a not-found miss, got {} {:?}",
             got.status,
             got.body

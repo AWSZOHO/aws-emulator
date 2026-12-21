@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProjectProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProjectProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProjectProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the members a PATCH names to the stored project profile of a persisted,
+//! available domain and reports the record as it now stands, so `GetProjectProfile` serves
+//! the updated values from the same record.
+//!
+//! PATCH semantics: a member the request carries replaces the stored value, a member it
+//! omits leaves the stored value untouched, and every change moves the profile's
+//! `lastUpdatedAt`.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +186,193 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProjectProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProjectProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProjectProfile"))
+        let _ = ctx;
+        use crate::state::{
+            now_ms, project_profile_name_conflict_message, project_profile_named,
+            stored_environment_configurations, ResourceKind, PROJECT_PROFILE_CREATED_BY,
+        };
+
+        // `status` and a configuration's `deploymentMode` target enum SHAPES, whose member
+        // set the request walk does not check, so the members the model declares are
+        // checked here rather than taken: a value neither enum declares is bad input, and
+        // this operation models `ValidationException` for exactly that.
+        if let Some(named) = input.status.as_deref() {
+            if !STATUS_VALUES.contains(&named) {
+                return Err(UpdateProjectProfileErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!("status must be one of {}", STATUS_VALUES.join(", ")),
+                    },
+                )
+                .into());
+            }
+        }
+        for configuration in input.environment_configurations.iter().flatten() {
+            if let Some(named) = configuration.deployment_mode.as_deref() {
+                if !DEPLOYMENT_MODE_VALUES.contains(&named) {
+                    return Err(UpdateProjectProfileErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!(
+                                "environmentConfigurations deploymentMode must be one of {}",
+                                DEPLOYMENT_MODE_VALUES.join(", ")
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateProjectProfileErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // update is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateProjectProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        // The project-profile family exists only in the newer domain version, so a domain
+        // created at the older one does not serve this call at all — refused for the
+        // domain's VERSION, before anything is examined or written.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(UpdateProjectProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE
+                        .to_string(),
+                },
+            )
+            .into());
+        }
+        // A domain already on its way out holds no project profile to update.
+        if store.live_domain(&input.domain_identifier).is_none() {
+            return Err(UpdateProjectProfileErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // A `domainUnitIdentifier` this domain holds no unit under is answered the way
+        // DataZone answers any reference to a domain unit the caller is not shown: the
+        // service will not separate "not permitted" from "does not exist", so both halves
+        // of the question get one denial — the rule `CreateProjectProfile` applies to the
+        // unit a create names.
+        let named_unit_is_stored = store
+            .live_domain(&input.domain_identifier)
+            .is_some_and(|domain| {
+                input
+                    .domain_unit_identifier
+                    .as_ref()
+                    .is_none_or(|unit| domain.domain_units.contains_key(unit))
+            });
+        if !named_unit_is_stored {
+            return Err(UpdateProjectProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_or_absent_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        // A project profile NAME is unique inside its domain, so a rename onto a name
+        // another profile of this domain already holds is refused with the error the
+        // operation models for it, naming the profile that holds it — before anything is
+        // written, so a refused rename changes nothing.
+        if let Some(name) = input.name.as_deref() {
+            let held_by = store
+                .live_domain(&input.domain_identifier)
+                // A profile the domain does not hold is a miss, reported below as the
+                // not-found this operation models rather than as a name collision.
+                .filter(|domain| domain.project_profiles.contains_key(&input.identifier))
+                .and_then(|domain| project_profile_named(domain, name, Some(&input.identifier)))
+                .map(|held| held.id.clone());
+            if let Some(held_by) = held_by {
+                return Err(UpdateProjectProfileErrorModeled::ConflictException(
+                    ConflictException {
+                        message: project_profile_name_conflict_message(&held_by),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // An environment configuration the request states without an id of its own is
+        // stored under one this service mints for it, exactly as a create stores it; the
+        // ids are minted before the profile is borrowed, and only once every refusal above
+        // has been passed.
+        let restated_configurations = stored_environment_configurations(
+            input.environment_configurations,
+            || store.mint_id(now),
+        );
+
+        let profile = store
+            .live_domain_mut(&input.domain_identifier)
+            .and_then(|domain| domain.project_profiles.get_mut(&input.identifier))
+            .ok_or_else(|| {
+                UpdateProjectProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::ProjectProfile.not_found_message(),
+                    },
+                )
+            })?;
+
+        // PATCH semantics: a member the request carries replaces the stored value, a
+        // member it omits leaves the stored value untouched.
+        if let Some(name) = input.name {
+            profile.name = name;
+        }
+        if let Some(description) = input.description {
+            profile.description = Some(description);
+        }
+        if let Some(status) = input.status {
+            profile.status = status;
+        }
+        if let Some(project_resource_tags) = input.project_resource_tags {
+            profile.project_resource_tags = Some(project_resource_tags);
+        }
+        if let Some(allow_custom_project_resource_tags) = input.allow_custom_project_resource_tags
+        {
+            profile.allow_custom_project_resource_tags = allow_custom_project_resource_tags;
+        }
+        if let Some(project_resource_tags_description) = input.project_resource_tags_description {
+            profile.project_resource_tags_description = Some(project_resource_tags_description);
+        }
+        if restated_configurations.is_some() {
+            profile.environment_configurations = restated_configurations;
+        }
+        if let Some(domain_unit_id) = input.domain_unit_identifier {
+            profile.domain_unit_id = domain_unit_id;
+        }
+        // The profile has just changed, so its last update is NOW; `createdAt` belongs to
+        // the create and is never rewritten.
+        profile.last_updated_at_ms = now;
+
+        Ok(UpdateProjectProfileOutput {
+            domain_id: profile.domain_id.clone(),
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            description: profile.description.clone(),
+            status: Some(profile.status.clone()),
+            project_resource_tags: profile.project_resource_tags.clone(),
+            allow_custom_project_resource_tags: Some(profile.allow_custom_project_resource_tags),
+            project_resource_tags_description: profile.project_resource_tags_description.clone(),
+            environment_configurations: profile.environment_configurations.clone(),
+            // A project profile is attributed to no user, so the required member carries
+            // the value the service reports for every profile.
+            created_by: PROJECT_PROFILE_CREATED_BY.to_string(),
+            created_at: Some(profile.created_at()),
+            last_updated_at: Some(profile.last_updated_at()),
+            domain_unit_id: Some(profile.domain_unit_id.clone()),
+        })
     }
 }

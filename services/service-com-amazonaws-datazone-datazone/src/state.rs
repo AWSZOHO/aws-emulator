@@ -4441,7 +4441,9 @@ impl ResourceKind {
             // An environment blueprint, named by its own API type name the way every kind
             // reported with the generic sentence is.
             Self::EnvironmentBlueprint => "Environment blueprint",
-            Self::ProjectProfile => "Project profile",
+            // A project profile, named the way the service words it: both words
+            // capitalised, as for an account pool, rather than only the first.
+            Self::ProjectProfile => "Project Profile",
             Self::EnvironmentProfile => "Environment profile",
         }
     }

@@ -13,7 +13,7 @@
 //! creation step, so a created profile is settled at once and owes the clock no
 //! transition; the other member is reached by an update naming it.
 
-use super::date_time;
+use super::{date_time, name_conflict_message, Domain};
 
 /// The `Status` members a project profile carries (model enum
 /// `com.amazonaws.datazone#Status`: ENABLED | DISABLED).
@@ -41,6 +41,22 @@ pub const MAX_PROJECT_PROFILES_PER_DOMAIN: usize = 500;
 /// so the stored profile materialises the member rather than leaving a client unable to tell
 /// "not allowed" from "member dropped".
 pub const ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT: bool = false;
+
+/// The `createdBy` every answer that reports a project profile carries.
+///
+/// A project profile is attributed to no user: `createdBy` is a required member of every
+/// shape that reports one (smithy_query query="operation"
+/// operation="CreateProjectProfile,GetProjectProfile,UpdateProjectProfile"), so it is
+/// always serialized, and what the live service puts in it is the EMPTY string — a profile
+/// is a domain-level template rather than a resource owned by whoever happened to create
+/// it. The model constrains only the member's TYPE, so this is the recorded value and not a
+/// modelled one; it is deliberately NOT [`super::caller_user_id`], which is what the
+/// resources that DO carry a creating user (a project, an asset, a glossary) report.
+pub const PROJECT_PROFILE_CREATED_BY: &str = "";
+
+/// The API's own type name for a project profile, as a DataZone conflict message names a
+/// resource before its identifier ([`name_conflict_message`]).
+pub const API_TYPE_NAME_PROJECT_PROFILE: &str = "projectProfile";
 
 /// One stored project profile of one domain.
 #[derive(Debug, Clone)]
@@ -71,11 +87,42 @@ pub struct ProjectProfile {
     /// ROOT unit when it named none — the unit a resource created without an explicit one
     /// hangs under.
     pub domain_unit_id: String,
-    pub created_by: String,
     pub created_at_ms: i64,
     /// Moves with every update of the profile; equal to [`Self::created_at_ms`] until
     /// something updates it.
     pub last_updated_at_ms: i64,
+}
+
+/// The project profile of `domain` that already holds `name`, if one does — the profile a
+/// create or a rename onto that name collides with.
+///
+/// A project profile NAME is unique within its domain: `CreateProjectProfile` and
+/// `UpdateProjectProfile` both model `ConflictException` (httpError 409, smithy_query
+/// query="operation" operation="CreateProjectProfile,UpdateProjectProfile"), and the
+/// recorded answer to a create that re-uses the name of a profile the domain already holds
+/// is that error naming the holder. `except` is the profile being updated, which does not
+/// collide with itself. The scan is over a `BTreeMap` bounded by
+/// [`MAX_PROJECT_PROFILES_PER_DOMAIN`] — the trade every lookup in this store makes: one
+/// rule every handler shares, rather than a second index to keep in step.
+#[must_use]
+pub fn project_profile_named<'a>(
+    domain: &'a Domain,
+    name: &str,
+    except: Option<&str>,
+) -> Option<&'a ProjectProfile> {
+    domain
+        .project_profiles
+        .values()
+        .find(|profile| profile.name == name && except.is_none_or(|id| profile.id != id))
+}
+
+/// The `ConflictException` message a create or rename onto a name another project profile
+/// of the same domain already holds is answered with: the service's shared
+/// `Conflict with <type> <id>` sentence, with the id read off the STORE so the caller is
+/// told WHICH profile it collided with.
+#[must_use]
+pub fn project_profile_name_conflict_message(project_profile_id: &str) -> String {
+    name_conflict_message(API_TYPE_NAME_PROJECT_PROFILE, project_profile_id)
 }
 
 impl ProjectProfile {

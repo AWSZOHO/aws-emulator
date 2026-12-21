@@ -189,9 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            caller_user_id, now_ms, stored_environment_configurations, ProjectProfile,
+            now_ms, project_profile_name_conflict_message, project_profile_named,
+            stored_environment_configurations, ProjectProfile,
             ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT, DOMAIN_STATUS_AVAILABLE,
-            MAX_PROJECT_PROFILES_PER_DOMAIN, PROJECT_PROFILE_STATUS_ENABLED,
+            MAX_PROJECT_PROFILES_PER_DOMAIN, PROJECT_PROFILE_CREATED_BY,
+            PROJECT_PROFILE_STATUS_ENABLED,
         };
 
         // `status` and a configuration's `deploymentMode` target enum SHAPES, whose member
@@ -307,6 +309,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A project profile NAME is unique inside its domain, so a create re-using the name
+        // of a profile the domain already holds is refused with the error the operation
+        // models for it, naming the profile that holds it — before anything is minted or
+        // stored, so the refused create leaves exactly one profile under that name.
+        let name_held_by = store
+            .domains
+            .get(&input.domain_identifier)
+            .and_then(|domain| project_profile_named(domain, &input.name, None))
+            .map(|held| held.id.clone());
+        if let Some(held_by) = name_held_by {
+            return Err(CreateProjectProfileErrorModeled::ConflictException(ConflictException {
+                message: project_profile_name_conflict_message(&held_by),
+            })
+            .into());
+        }
         // The store is bounded, so a create loop cannot grow the emulator's heap without
         // limit; the refusal is the error the operation already models.
         if profile_count >= MAX_PROJECT_PROFILES_PER_DOMAIN {
@@ -346,7 +363,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The request names no domain unit, so the profile belongs to the domain's
             // ROOT unit — the unit a resource created without an explicit one hangs under.
             domain_unit_id: input.domain_unit_identifier.unwrap_or(root_domain_unit_id),
-            created_by: caller_user_id(),
             created_at_ms: now,
             // Nothing has updated the profile yet, so its last update IS its creation.
             last_updated_at_ms: now,
@@ -362,7 +378,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             allow_custom_project_resource_tags: Some(profile.allow_custom_project_resource_tags),
             project_resource_tags_description: profile.project_resource_tags_description.clone(),
             environment_configurations: profile.environment_configurations.clone(),
-            created_by: profile.created_by.clone(),
+            // A project profile is attributed to no user, so the required member carries
+            // the value the service reports for every profile.
+            created_by: PROJECT_PROFILE_CREATED_BY.to_string(),
             created_at: Some(profile.created_at()),
             last_updated_at: Some(profile.last_updated_at()),
             domain_unit_id: Some(profile.domain_unit_id.clone()),
