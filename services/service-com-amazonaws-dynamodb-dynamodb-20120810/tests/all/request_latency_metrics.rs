@@ -180,12 +180,15 @@ const LATENCY_ROWS: &[LatencyRow] = &[
         case: "two statements through BatchExecuteStatement",
         operation: "BatchExecuteStatement",
         bodies: |table| {
+            // Two statements naming two items: one batch addresses each item at most once,
+            // whatever its statements do with it, so a batch repeating a key is refused rather
+            // than served (`tests/all/partiql_statement_value_wording.rs`).
             vec![json!({
                 "Statements": [
                     {"Statement": format!("SELECT * FROM {table} WHERE pk = '{SEEDED_KEY}'")},
                     {
                         "Statement": format!("SELECT * FROM {table} WHERE pk = ?"),
-                        "Parameters": [{"S": SEEDED_KEY}],
+                        "Parameters": [{"S": "another"}],
                     },
                 ],
             })]

@@ -227,6 +227,11 @@ enum ParseDefect {
     ExpectedRightBracket,
     /// The `>>` that closes a bag literal is not there.
     ExpectedRightDoubleAngleBracket,
+    /// The `(` that opens the ROW VALUE CONSTRUCTOR a `VALUES` clause states its rows with is
+    /// not there: `VALUES` is the SQL clause that lists parenthesised rows, so what follows it
+    /// is a `(` and nothing else — the single tuple DynamoDB's own insert carries is spelled
+    /// with the singular `VALUE` instead.
+    ExpectedLeftParen,
 }
 
 impl ParseDefect {
@@ -249,6 +254,7 @@ impl ParseDefect {
             Self::ExpectedRightCurly => "Expected RIGHT_CURLY",
             Self::ExpectedRightBracket => "Expected RIGHT_BRACKET",
             Self::ExpectedRightDoubleAngleBracket => "Expected RIGHT_DOUBLE_ANGLE_BRACKET",
+            Self::ExpectedLeftParen => "Expected LEFT_PAREN for row value constructor",
         }
     }
 }
@@ -260,9 +266,33 @@ impl ParseDefect {
 /// tail empty — the fixed text, its colon and the space that separates the two are the
 /// whole of what such a refusal states.
 fn statement_parse_error(defect: ParseDefect) -> RequestError {
+    statement_parse_refusal(defect.phrase())
+}
+
+/// The same sentence over a phrase the parser builds from the TEXT rather than one of its
+/// fixed ones ([`unexpected_keyword_in_select_list`]): one place the lead-in is written, so
+/// every parse refusal opens the same way.
+fn statement_parse_refusal(phrase: &str) -> RequestError {
     RequestError::Validation(format!(
-        "Statement wasn't well formed, can't be processed: {}",
-        defect.phrase()
+        "Statement wasn't well formed, can't be processed: {phrase}"
+    ))
+}
+
+/// How a statement that writes one of the dialect's KEYWORDS where an item of a `SELECT` list
+/// belongs is refused: the parser's phrase for that position, which names the keyword it
+/// found and the list it found it in.
+///
+/// A select list names what the read REPORTS — a path into the item, or an expression over one
+/// — so a reserved word standing there states neither, and the position is phrased by what it
+/// admits rather than by the word being unexpected generally
+/// ([`ParseDefect::UnexpectedKeyword`] is that generic phrase, for every other position). The
+/// keyword is named in the one spelling this language holds its keywords in, folded to lower
+/// case, the way a refusal names the function it resolved ([`unrecognized_function`]).
+fn unexpected_keyword_in_select_list(word: &str) -> RequestError {
+    statement_parse_refusal(&format!(
+        "Expected identifier or an expression but found unexpected keyword '{}' in a select \
+         list.",
+        word.to_ascii_lowercase()
     ))
 }
 
@@ -515,6 +545,23 @@ fn unsupported_item_expression_format(at: Position) -> RequestError {
     ))
 }
 
+/// How an `INSERT` that spells the language's ROW VALUE CONSTRUCTOR — the `VALUES (…)` clause
+/// SQL lists one row per parenthesised group in — is refused: the fixed sentence naming the
+/// operation it asks for and the form a single-item insert is spelled in.
+///
+/// The clause states a LIST of rows, so a statement spelling it asks for an insert of several
+/// items, which this surface serves for none: "ExecuteStatement allows you to perform reads and
+/// SINGLETON writes" (the operation's doc). The whole sentence is fixed — it names neither the
+/// table nor the rows nor where the statement spells them — because what it reports is the
+/// operation the statement asked for rather than a defect of its text.
+fn multiple_item_insert_unsupported() -> RequestError {
+    RequestError::Validation(
+        "Unsupported operation: Inserting multiple items in a single statement is not \
+         supported, use \"INSERT INTO tableName VALUE item\" instead"
+            .to_string(),
+    )
+}
+
 /// Whether the clause a write names its target in BINDS a name to it.
 ///
 /// The `FROM`-shaped clauses of the language give a source a binding position — `AS name`, or
@@ -540,11 +587,12 @@ enum TargetBinding {
 /// through.
 const FROM_PATH_ARITY_MESSAGE: &str = "A path may contain at most 2 components in the FROM clause";
 
-/// How a request whose `Parameters` list and whose statement's `?` markers do not
-/// correspond is refused: "The parameters for the PartiQL statement, if any"
-/// (`ExecuteStatement$Parameters`) fill the markers in order, so one list and one
-/// statement that do not go together is a defect of the REQUEST rather than of either
-/// part.
+/// How a statement spelling a `?` marker the request's `Parameters` list has NO entry for is
+/// refused: "The parameters for the PartiQL statement, if any"
+/// (`ExecuteStatement$Parameters`) fill the markers in order, so a marker the list runs out
+/// before stands for a value the request never sent — a defect of the REQUEST rather than of
+/// either part. A list that runs LONGER than the statement has markers for fills every marker
+/// and is served ([`parse_statement`]).
 pub const PARAMETER_COUNT_MESSAGE: &str =
     "Number of parameters in request and statement don't match.";
 
@@ -773,10 +821,11 @@ const ROOT_VALUE_KEY: &str = "root";
 
 /// Where a value a statement spells stands in what the statement writes.
 ///
-/// The two refusals about such a value name that place differently, so both readings are
-/// carried here: the DOCUMENT holding the value for a token standing where a value belongs
-/// ([`unsupported_value_data_type`]), and the value's own PATH for a number outside the
-/// stored domain ([`statement_number`]).
+/// The refusals about such a value name that place in three different ways, so all three
+/// readings are carried here: the DOCUMENT holding the value for a token standing where a
+/// value belongs ([`unsupported_value_data_type`]), the value's own PATH for a number outside
+/// the stored domain ([`statement_number`]), and the chain of TUPLE MEMBERS leading to it for
+/// a negative-zero literal ([`negative_zero_decimal_unsupported`]).
 #[derive(Debug, Clone)]
 struct ValuePosition<'p> {
     /// The key of the document holding the value: [`ROOT_VALUE_KEY`] for the statement's
@@ -786,6 +835,11 @@ struct ValuePosition<'p> {
     /// value's own root — `None` for the statement's own document, whose members each begin
     /// an attribute's value of their own, rooted there.
     inside: Option<String>,
+    /// The same place named by the TUPLE MEMBERS alone: the members a document holds are
+    /// steps of this key and the elements a LIST or a bag holds are not, so every value a
+    /// collection holds stands under the key that collection itself stands under. `None`
+    /// for the statement's own document, as `inside` is.
+    members: Option<String>,
 }
 
 impl<'p> ValuePosition<'p> {
@@ -793,6 +847,7 @@ impl<'p> ValuePosition<'p> {
     const ROOT: Self = Self {
         document: ROOT_VALUE_KEY,
         inside: None,
+        members: None,
     };
 
     /// Where the value one member of this document, named `name`, stands: at the root of
@@ -808,21 +863,42 @@ impl<'p> ValuePosition<'p> {
                 Some(inside) => format!("{inside}.{name}"),
                 None => ROOT_VALUE_KEY.to_string(),
             }),
+            members: Some(match &self.members {
+                Some(members) => format!("{members}.{name}"),
+                None => ROOT_VALUE_KEY.to_string(),
+            }),
         }
     }
 
     /// Where the member at `index` of a collection standing HERE stands: at that position
     /// inside the same value, which is how the path states a member of a list or a bag.
-    fn element(&self, index: usize) -> ValuePosition<'p> {
+    ///
+    /// `ordered` says whether the collection the member belongs to HOLDS an order — a list
+    /// does and a bag does not, a bag being how a statement spells a SET, whose members it
+    /// holds in no order at all. The position is part of the member's path either way,
+    /// because the statement spells its members in the order it spells them; it is part of
+    /// the KEY only for a collection that keeps one.
+    fn element(&self, index: usize, ordered: bool) -> ValuePosition<'p> {
         ValuePosition {
             document: self.document,
             inside: Some(format!("{}[{index}]", self.path())),
+            members: match ordered {
+                true => Some(format!("{}[{index}]", self.key())),
+                // A member of a set stands under the key the set itself stands under: the
+                // set holds its members under no position of its own.
+                false => self.members.clone(),
+            },
         }
     }
 
     /// The PATH a refusal about the value states.
     fn path(&self) -> &str {
         self.inside.as_deref().unwrap_or(ROOT_VALUE_KEY)
+    }
+
+    /// The KEY a refusal about the value states, where it names the documents holding it.
+    fn key(&self) -> &str {
+        self.members.as_deref().unwrap_or(ROOT_VALUE_KEY)
     }
 }
 
@@ -1123,18 +1199,20 @@ fn check_scalar_operands<'o>(
     Ok(())
 }
 
-/// How a statement that spells NEGATIVE ZERO as a decimal is refused: the key of the
-/// document that holds the literal, and where the statement spells it.
+/// How a statement that spells NEGATIVE ZERO as a decimal is refused: the KEY the literal
+/// stands under — the documents holding it, named from the root of the attribute's own value
+/// ([`ValuePosition::key`]) — and where the statement spells it.
 ///
 /// A key attribute holds the number a literal DENOTES, and negative zero denotes the same
 /// number zero does — `-0.0` and `0.0` are one value, so an item written under the one is
 /// addressed by the other — while the text carries a sign the value does not. The surface
-/// refuses the literal rather than storing a key no equivalent lookup can reach, and states it
-/// like every other refusal about a value it cannot take ([`unsupported_value_data_type`]):
-/// the document holding it and the position, so a client is told what it wrote and where.
+/// refuses the literal rather than storing a key no equivalent lookup can reach, and names
+/// where it stands by the KEY rather than by the path a refusal about the number's magnitude
+/// names ([`statement_number`]): the elements of a list are held under no key of their own, so
+/// a literal inside one stands under the key its list stands under.
 ///
 /// An INTEGER literal spells no such value: `-0` denotes zero with nothing left over, which is
-/// why the rule is the DECIMAL's ([`is_negative_zero_decimal`]).
+/// why the rule is the non-integer spellings' ([`is_negative_zero_decimal`]).
 fn negative_zero_decimal_unsupported(key: &str, at: Position) -> RequestError {
     RequestError::Validation(format!(
         "Negative zero decimal is not supported under key {key} at {}",
@@ -1142,19 +1220,23 @@ fn negative_zero_decimal_unsupported(key: &str, at: Position) -> RequestError {
     ))
 }
 
-/// Whether `lexeme`, spelled behind a minus sign, denotes NEGATIVE ZERO as a decimal: a
-/// literal whose text makes it a decimal — a fraction, the `.` being what spells one — and
-/// whose digits are all zero.
+/// Whether `lexeme`, spelled behind a minus sign, denotes NEGATIVE ZERO as something other
+/// than an integer: a literal whose digits are all zero, written in one of the forms the
+/// language spells a non-integer in — a fraction point, an exponent, or both.
 ///
 /// The mantissa alone decides the value: an exponent scales zero to zero, so `0.0e9` is the
-/// same zero `0.0` is. A literal spelled with NO point is no decimal however many zeroes and
-/// whatever exponent it carries — `-0` is an integer and `-0e0` is a float — so neither
-/// spells the decimal this rule is about.
+/// same zero `0.0` is, and `0e0` the same zero again. What the FORM decides is whether the
+/// literal spells the sign at all: an integer literal spells none — `-0` denotes zero with
+/// nothing left over — while a point or an exponent makes the literal a fractional one,
+/// carrying a sign the number it denotes does not have.
 fn is_negative_zero_decimal(lexeme: &str) -> bool {
-    let mantissa = lexeme
-        .split_once(['e', 'E'])
-        .map_or(lexeme, |(mantissa, _)| mantissa);
-    mantissa.contains('.')
+    let (mantissa, exponent) = match lexeme.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (lexeme, None),
+    };
+    let spells_a_non_integer = mantissa.contains('.') || exponent.is_some();
+    spells_a_non_integer
+        && mantissa.chars().any(|character| character == '0')
         && mantissa
             .chars()
             .all(|character| character == '0' || character == '.')
@@ -1911,9 +1993,10 @@ fn is_statement_keyword(word: &str) -> bool {
 /// Parse one statement, resolving each `?` against `parameters` in order.
 ///
 /// A `Parameters` entry is a value the statement carries, so each is held to the same
-/// documented value rules a written literal is ([`check_statement_value`]): a number
-/// outside the stored numeric domain, or a set with an empty or repeated member, is
-/// refused here rather than bound into a predicate that would then select nothing.
+/// documented value rules a written literal is, stated in the same wording
+/// ([`check_statement_value_as`]): a number outside the stored numeric domain, or a set with
+/// an empty or repeated member, is refused here rather than bound into a predicate that would
+/// then select nothing.
 pub fn parse_statement(
     statement: &str,
     parameters: &[AttributeValue],
@@ -1921,14 +2004,23 @@ pub fn parse_statement(
     let mut bound = parameters.to_vec();
     for (position, value) in bound.iter_mut().enumerate() {
         // The rules, stated the way the statement surface states a refusal about a value
-        // it carries ([`check_statement_value`]) — one choke point for every surface
+        // it carries ([`check_statement_value_as`]) — one choke point for every surface
         // that runs a statement, so `BatchExecuteStatement` and `ExecuteTransaction`
-        // hold a parameter to exactly what `ExecuteStatement` holds it to.
-        check_statement_value(&format!("Parameters[{position}]"), value)?;
+        // hold a parameter to exactly what `ExecuteStatement` holds it to. A set is named
+        // by its members BARE where a refusal echoes the collection: this surface words that
+        // rule one way for every value a statement carries, the parameters its markers stand
+        // for as much as the literals its text spells
+        // ([`StatementParser::value_in`]).
+        check_statement_value_as(
+            &format!("Parameters[{position}]"),
+            value,
+            DuplicateCollectionForm::Bare,
+        )?;
         // The canonical text is what the markers bind, so one number has one spelling
         // however the request wrote it. Nothing here can fail: the rules above have
         // already refused every value outside the stored domain.
-        canonicalize_attribute_value(value).map_err(unenveloped)?;
+        canonicalize_attribute_value_as(value, DuplicateCollectionForm::Bare)
+            .map_err(unenveloped)?;
     }
     let lexemes = tokenize(statement)?;
     let mut parser = StatementParser {
@@ -1968,14 +2060,15 @@ pub fn parse_statement(
     if let Some(refusal) = parser.source_defect.take() {
         return Err(refusal);
     }
-    // "The parameters for the PartiQL statement, if any" (`Parameters`): a request
-    // that sends more values than the statement has markers for has sent a statement
-    // and a parameter list that do not go together.
-    if parser.used_parameters != bound.len() {
-        return Err(RequestError::Validation(
-            PARAMETER_COUNT_MESSAGE.to_string(),
-        ));
-    }
+    // "The parameters for the PartiQL statement, if any" (`Parameters`): the markers the
+    // statement spells are filled from the list in order, and a list that runs LONGER than
+    // the statement has markers for is no defect of either — the surplus entries fill
+    // nothing and the statement is served. `Parameters` is modelled as a list of values and
+    // nothing else (`PreparedStatementParameters`, @length min 1), with no arity stated
+    // against the statement, so a client that reuses one list across statements is served
+    // rather than refused. A marker the list has NO entry for is the other way round: that
+    // marker stands for a value the request never sent, which is what
+    // [`PARAMETER_COUNT_MESSAGE`] refuses.
     Ok(parsed)
 }
 
@@ -2526,7 +2619,21 @@ impl StatementParser<'_> {
         self.expect_clause_word("into")?;
         let (components, at) = self.write_target(TargetBinding::None)?;
         let table = Self::one_table_in_clause(&components, at)?;
-        if !self.accept_word("value") && !self.accept_word("values") {
+        if !self.accept_word("value") {
+            if self.accept_word("values") {
+                // `VALUES` is the language's ROW VALUE CONSTRUCTOR clause: it lists rows,
+                // each parenthesised, so a `(` is the only thing that may follow it and text
+                // stating anything else — the tuple DynamoDB's own `VALUE` carries included —
+                // stops the parse right there
+                // ([`ParseDefect::ExpectedLeftParen`]). A row value
+                // constructor that IS spelled states a list of rows where one item belongs,
+                // which is the several-item insert this surface serves for no table
+                // ([`multiple_item_insert_unsupported`]).
+                if !self.accept(&Token::Open) {
+                    return Err(statement_parse_error(ParseDefect::ExpectedLeftParen));
+                }
+                return Err(multiple_item_insert_unsupported());
+            }
             // What follows an `INSERT`'s target is the VALUE it inserts, so the position
             // admits a TERM: text that states none — the statement stopping there, or a
             // token the grammar has no place for — is refused as that term rather than as
@@ -2562,7 +2669,10 @@ impl StatementParser<'_> {
             ));
         };
         for (attribute, held) in &item {
-            check_statement_value(attribute, held)?;
+            // A set the STATEMENT spells names its members BARE where a refusal echoes the
+            // collection, whichever clause of the statement spells it
+            // ([`Self::value_in`] states the same for every other value position).
+            check_statement_value_as(attribute, held, DuplicateCollectionForm::Bare)?;
         }
         // The clause is READ as the clause of the grammar it is and refused for the verb
         // it stands on ([`RETURNING_NOT_SUPPORTED_IN_INSERT_MESSAGE`]), so an `INSERT`
@@ -3560,6 +3670,16 @@ impl StatementParser<'_> {
             }
             return Ok(ProjectionItem::NotAPath(at));
         }
+        // A reserved word of the dialect standing where an item of the list belongs is
+        // reported for THAT position, which the parser phrases by what it admits
+        // ([`unexpected_keyword_in_select_list`]).
+        let keyword = match self.peek() {
+            Some(Token::Word(word)) if is_statement_keyword(word) => Some(word.clone()),
+            _ => None,
+        };
+        if let Some(word) = keyword {
+            return Err(unexpected_keyword_in_select_list(&word));
+        }
         let path = self.path()?;
         let alias = if self.accept_word("as") {
             Some(self.identifier()?)
@@ -3711,7 +3831,7 @@ impl StatementParser<'_> {
                 // not, so the surface takes no such literal wherever a value belongs
                 // ([`negative_zero_decimal_unsupported`]).
                 if negative && is_negative_zero_decimal(&lexeme) {
-                    return Err(negative_zero_decimal_unsupported(position.document, at));
+                    return Err(negative_zero_decimal_unsupported(position.key(), at));
                 }
                 let signed = if negative {
                     format!("-{lexeme}")
@@ -3790,18 +3910,22 @@ impl StatementParser<'_> {
     /// The members of a list or bag literal, up to its closing delimiter.
     ///
     /// Each member stands at its own POSITION inside the collection, which is what a
-    /// refusal about it names ([`ValuePosition::element`]).
+    /// refusal about it names ([`ValuePosition::element`]) — and whether that position is
+    /// part of the KEY the member stands under follows the collection: the delimiter that
+    /// closes it says which collection it is, and a BAG spells a set, which holds its
+    /// members in no order.
     fn value_list(
         &mut self,
         closing: &Token,
         position: &ValuePosition<'_>,
     ) -> Result<Vec<AttributeValue>, RequestError> {
+        let ordered = closing != &Token::CloseBag;
         let mut members = Vec::new();
         if self.accept(closing) {
             return Ok(members);
         }
         loop {
-            members.push(self.raw_value(&position.element(members.len()))?);
+            members.push(self.raw_value(&position.element(members.len(), ordered))?);
             if !self.accept(&Token::Comma) {
                 break;
             }

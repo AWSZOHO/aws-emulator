@@ -920,7 +920,16 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
             "case {case:?} in a read's expression values: expected the bare clause, got {stated:?}"
         );
 
-        // And the same value as a STATEMENT's parameter.
+        // And the same value as a STATEMENT's parameter. One clause differs between the
+        // surfaces above and this one: a set the STATEMENT surface carries names its members
+        // BARE where a refusal echoes the collection, the parameters its markers stand for as
+        // much as the literals its text spells
+        // (`tests/all/duplicate_set_member_one_rendering.rs` states which surface renders a
+        // collection which way).
+        let statement_clause = match clause.contains("contains duplicates.") {
+            true => clause.replace('"', ""),
+            false => clause.clone(),
+        };
         let stated = refusal(
             &router,
             &format!("{case} as a statement parameter"),
@@ -932,7 +941,7 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
         )
         .await;
         assert_eq!(
-            stated, clause,
+            stated, statement_clause,
             "case {case:?} as a statement parameter: expected the bare clause, got {stated:?}"
         );
     }

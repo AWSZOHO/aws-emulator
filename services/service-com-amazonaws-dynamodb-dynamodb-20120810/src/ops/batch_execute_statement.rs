@@ -32,10 +32,10 @@
 //!   cannot mix both in one batch": a batch that mixes them is refused as a whole, with
 //!   a 400 `ValidationException` ([`MIXED_BATCH_MESSAGE`]), because the refusal is of the
 //!   REQUEST rather than of any one statement in it.
-//! * A write batch applies at most one write per item, like every other multi-item
-//!   write path here ([`crate::state::DUPLICATE_BATCH_KEYS_MESSAGE`]): two statements
-//!   addressing one item would leave a result that depends on which ran first, so the
-//!   request is refused rather than half-applied.
+//! * A batch addresses each item at most once, like every other multi-item path here
+//!   ([`crate::state::DUPLICATE_BATCH_KEYS_MESSAGE`]): two statements addressing one item
+//!   would leave a result that depends on which ran first, so the request is refused rather
+//!   than half-applied.
 //! * Each statement reports what it did in its own slot: a read reports the item it
 //!   found (none at all when the key holds none), a write reports what its `RETURNING`
 //!   clause asked for, every slot that REACHED its table echoes that table under
@@ -255,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = crate::state::request_caller(&*self.engine, ctx);
         let mut store = state.lock();
         store.apply_due_transitions(now);
-        check_distinct_write_targets(&store, &region, now, &parsed)?;
+        check_distinct_item_targets(&store, &region, now, &parsed)?;
 
         // Each statement is then served on its own, in order, and reports into its own
         // slot. A write lands before the next statement runs, so a later `SELECT` in
@@ -643,14 +643,16 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     })
 }
 
-/// Refuse a WRITE batch that addresses one item twice.
+/// Refuse a batch that addresses one item twice.
 ///
-/// Each statement's write lands before the next one runs, so what a batch addressing
-/// one item twice would leave depends on which statement ran first — the same reason
-/// the classic multi-item write path refuses it
-/// ([`crate::state::DUPLICATE_BATCH_KEYS_MESSAGE`]). A statement whose table or key does
-/// not resolve addresses no item to collide on: it is left to fail in its own slot.
-fn check_distinct_write_targets(
+/// "Provided list of item keys contains duplicates": a batch names each item at most once,
+/// whatever its statements do with it, so a request naming one twice is refused as a whole and
+/// nothing of it is applied — the same rule, and the same sentence, the classic batch surfaces
+/// hold their key lists to ([`crate::state::DUPLICATE_BATCH_KEYS_MESSAGE`], which
+/// `BatchGetItem`'s READ list earns as surely as `BatchWriteItem`'s write list). A statement
+/// whose table or key does not resolve addresses no item to collide on: it is left to fail in
+/// its own slot.
+fn check_distinct_item_targets(
     store: &Store,
     region: &str,
     now: ::std::time::SystemTime,
@@ -666,11 +668,14 @@ fn check_distinct_write_targets(
             continue;
         };
         let key = match statement {
-            // A read addresses an item without changing it, so two reads of one item
-            // are two reads of one item — and a check this surface does not serve at
-            // all writes nothing either.
-            crate::state::PartiqlStatement::Select(_)
-            | crate::state::PartiqlStatement::Exists(_) => continue,
+            // A batch read addresses the ONE item its clause pins by equality on every key
+            // attribute, which is the item the rule counts; a clause that pins no such item
+            // (and a check this surface does not serve at all) addresses none.
+            crate::state::PartiqlStatement::Select(select) => match select.filter.as_ref() {
+                Some(filter) => crate::state::singleton_key(table, filter),
+                None => continue,
+            },
+            crate::state::PartiqlStatement::Exists(_) => continue,
             crate::state::PartiqlStatement::Insert(insert) => {
                 table.key_of_statement_item(&insert.item)
             }
@@ -758,6 +763,15 @@ fn read_item(
     }
     let condition = crate::state::parsed_condition(filter)?;
     let table = store.active_table(region, name, now)?;
+    // An equality the clause pins on a key attribute is held to what a key value may be at
+    // all, and then to the type the table declared for it, exactly as the single-statement
+    // surface holds it: the clause is the same clause and the rules about what it may pin a
+    // key attribute to are the statement surface's
+    // ([`crate::state::check_statement_pinned_key_values`],
+    // [`crate::state::check_pinned_key_types`]), so a batched statement is told what an
+    // unbatched one is told.
+    crate::state::check_statement_pinned_key_values(table, select.index.as_deref(), Some(filter))?;
+    crate::state::check_pinned_key_types(table, Some(filter))?;
     let key = addressed_key(table, filter)?;
     // The whole `WHERE` clause still decides: the key equalities address the item, and
     // any further predicate the stored item does not satisfy reports no item, exactly
@@ -841,6 +855,10 @@ fn insert_item(
             ));
         }
         table.check_index_keys(&item)?;
+        // The key values the statement SPELLED, held to the same rule every surface that
+        // runs a statement holds them to
+        // ([`crate::state::check_statement_item_key_values`]).
+        crate::state::check_statement_item_key_values(table, &item)?;
         table.key_of_statement_item(&item)?
     };
     if store.active_table(region, name, now)?.items.contains_key(&key) {

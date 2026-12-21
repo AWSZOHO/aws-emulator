@@ -421,9 +421,13 @@ async fn a_statement_parameter_is_held_to_the_rules_for_its_type() {
                 .to_string(),
         ),
         (
+            // A set a STATEMENT carries names its members bare where a refusal echoes the
+            // collection — the parameters its markers stand for as much as the literals its
+            // text spells (`tests/all/duplicate_set_member_one_rendering.rs` states which
+            // surface renders a collection which way).
             "a string set holding one member twice",
             json!({"SS": ["a", "a"]}),
-            "One or more parameter values were invalid: Input collection [\"a\", \"a\"] contains \
+            "One or more parameter values were invalid: Input collection [a, a] contains \
              duplicates."
                 .to_string(),
         ),
@@ -490,13 +494,26 @@ async fn a_statement_key_equality_is_held_to_the_declared_key_type() {
     let router = seeded().await;
 
     // Each row: the value pinned on the string partition key, which is a key attribute
-    // the table DECLARES a type for. A value of another type addresses nothing the table
-    // can hold, so the statement is refused rather than served from a scan.
-    for (case, pinned) in [
-        ("a number", "1"),
-        ("a number with a fraction", "1.5"),
-        ("a boolean", "true"),
-        ("the null type", "NULL"),
+    // the table DECLARES a type for, and the sentence that value earns. A value of another
+    // type addresses nothing the table can hold, so the statement is refused rather than
+    // served from a scan — and WHICH sentence it earns follows the value: a type no key
+    // attribute can have at all is told the three types a key value may have, while one of
+    // those three that is not the declared one is the mismatch against the schema.
+    const SCHEMA_TYPE: &str =
+        "Key attribute's data type should match its data type in table's schema: Key pk";
+    for (case, pinned, expected) in [
+        ("a number", "1", SCHEMA_TYPE.to_string()),
+        ("a number with a fraction", "1.5", SCHEMA_TYPE.to_string()),
+        (
+            "a boolean",
+            "true",
+            "Key value must be of type S, N, or B. Key name: pk, Key type: BOOL".to_string(),
+        ),
+        (
+            "the null type",
+            "NULL",
+            "Key value must be of type S, N, or B. Key name: pk, Key type: NULL".to_string(),
+        ),
     ] {
         let (status, answered) = call(
             &router,
@@ -512,8 +529,8 @@ async fn a_statement_key_equality_is_held_to_the_declared_key_type() {
         );
         assert_eq!(
             message(&answered),
-            "Key attribute's data type should match its data type in table's schema: Key pk",
-            "case a key equality on {case}: expected the key-type sentence, got {}",
+            expected,
+            "case a key equality on {case}: expected {expected:?}, got {}",
             message(&answered)
         );
     }

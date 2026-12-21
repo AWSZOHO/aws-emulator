@@ -12,8 +12,9 @@
 //! because what it echoes is a fact of the SET and not of the member that carried it:
 //!
 //! * `SS`: each member a DOUBLE-QUOTED string, `, `-separated, so two empty-string members
-//!   are named `["", ""]` — except on the BATCHED write, which is recorded naming the same
-//!   members BARE (`[a, a]`), one surface's wording rather than one of the set's;
+//!   are named `["", ""]` — except on the BATCHED write and on the PartiQL STATEMENT, each
+//!   of which is recorded naming the same members BARE (`[a, a]`), one surface's wording
+//!   rather than one of the set's;
 //! * `NS`: no members at all;
 //! * `BS`: each member base64 and double-quoted, with no space after the comma and the type
 //!   appended, on every surface alike.
@@ -42,16 +43,16 @@ struct Row {
     case: &'static str,
     value: Value,
     collection: &'static str,
-    /// The collection the BATCHED write names for the same set, where that surface renders it
-    /// differently — `None` where every surface names it alike.
-    batched: Option<&'static str>,
+    /// The collection a surface that renders its members BARE names for the same set, where
+    /// the two renderings differ — `None` where every surface names it alike.
+    bare: Option<&'static str>,
 }
 
 impl Row {
     /// The collection `surface` names for this set.
     fn named_by(&self, surface: &Surface) -> &str {
-        match (surface.batched, self.batched) {
-            (true, Some(batched)) => batched,
+        match (surface.bare, self.bare) {
+            (true, Some(bare)) => bare,
             _ => self.collection,
         }
     }
@@ -67,25 +68,25 @@ fn rows() -> Vec<Row> {
             case: "a string set repeating its only member",
             value: json!({"SS": ["a", "a"]}),
             collection: "[\"a\", \"a\"] ",
-            batched: Some("[a, a] "),
+            bare: Some("[a, a] "),
         },
         Row {
             case: "a string set whose repeat sits behind an out-of-order member",
             value: json!({"SS": ["z", "a", "a"]}),
             collection: "[\"a\", \"z\", \"a\"] ",
-            batched: Some("[a, z, a] "),
+            bare: Some("[a, z, a] "),
         },
         Row {
             case: "a string set of two empty-string members",
             value: json!({"SS": ["", ""]}),
             collection: "[\"\", \"\"] ",
-            batched: Some("[, ] "),
+            bare: Some("[, ] "),
         },
         Row {
             case: "a string set repeating a multi-byte member",
             value: json!({"SS": ["é", "é"]}),
             collection: "[\"é\", \"é\"] ",
-            batched: Some("[é, é] "),
+            bare: Some("[é, é] "),
         },
         Row {
             // The number wording names no member at all, and distinctness is decided on the
@@ -93,24 +94,25 @@ fn rows() -> Vec<Row> {
             case: "a number set repeating a member spelled two ways",
             value: json!({"NS": ["1", "1.0"]}),
             collection: "",
-            batched: None,
+            bare: None,
         },
         Row {
             case: "a binary set repeating a member",
             value: json!({"BS": ["YWJj", "YWJj"]}),
             collection: "[\"YWJj\",\"YWJj\"]of type BS ",
-            batched: None,
+            bare: None,
         },
     ]
 }
 
 /// One surface a set arrives on: the operation, the request built around the value, and
-/// whether it is the BATCHED write, whose own rendering of a string collection differs.
+/// whether it names the members of a string collection BARE, which the batched write and the
+/// PartiQL statement do and every other surface does not.
 struct Surface {
     case: &'static str,
     operation: &'static str,
     request: fn(&Value) -> Value,
-    batched: bool,
+    bare: bool,
 }
 
 /// The surfaces: the four item-bearing write paths, the value nested inside a list and inside
@@ -123,7 +125,7 @@ fn surfaces() -> Vec<Surface> {
             request: |value| {
                 json!({"TableName": TABLE, "Item": {"pk": {"S": "set"}, "v": value}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "a set nested inside a list of a put item",
@@ -132,7 +134,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE,
                        "Item": {"pk": {"S": "set"}, "v": {"L": [{"S": "ok"}, value]}}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "a set nested inside a map of a put item",
@@ -141,7 +143,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE,
                        "Item": {"pk": {"S": "set"}, "v": {"M": {"inner": value}}}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "an attribute of a batched put",
@@ -151,7 +153,7 @@ fn surfaces() -> Vec<Surface> {
                     "pk": {"S": "set"}, "v": value,
                 }}}]}})
             },
-            batched: true,
+            bare: true,
         },
         Surface {
             case: "an attribute of a transactional put",
@@ -161,7 +163,7 @@ fn surfaces() -> Vec<Surface> {
                     "pk": {"S": "set"}, "v": value,
                 }}}]})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "a value an update stores",
@@ -171,7 +173,7 @@ fn surfaces() -> Vec<Surface> {
                        "UpdateExpression": "SET v = :v",
                        "ExpressionAttributeValues": {":v": value}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "a condition operand of a write",
@@ -181,7 +183,7 @@ fn surfaces() -> Vec<Surface> {
                        "ConditionExpression": "v = :v",
                        "ExpressionAttributeValues": {":v": value}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
             case: "a filter operand of a read",
@@ -190,28 +192,32 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "FilterExpression": "v = :v",
                        "ExpressionAttributeValues": {":v": value}})
             },
-            batched: false,
+            bare: false,
         },
         Surface {
+            // The statement surface words the rule for every value a statement carries alike:
+            // the parameters its markers stand for as much as the literals its text spells
+            // (`tests/all/partiql_statement_value_wording.rs` drives the literals, which the
+            // text can only spell for the set types it has a literal for).
             case: "a parameter of a statement",
             operation: "ExecuteStatement",
             request: |value| {
                 json!({"Statement": format!("SELECT * FROM \"{TABLE}\" WHERE v = ?"),
                        "Parameters": [value]})
             },
-            batched: false,
+            bare: true,
         },
         Surface {
             case: "the key of a read",
             operation: "GetItem",
             request: |value| json!({"TableName": TABLE, "Key": {"pk": value}}),
-            batched: false,
+            bare: false,
         },
     ]
 }
 
-/// RULE: every surface names the same collection for the same set, except the batched write,
-/// which names a string collection in its own rendering.
+/// RULE: every surface names the same collection for the same set, except the batched write
+/// and the PartiQL statement, each of which names a string collection bare.
 #[tokio::test]
 async fn one_collection_is_named_wherever_the_set_arrived() {
     let router = table().await;

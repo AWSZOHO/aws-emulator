@@ -445,8 +445,8 @@ fn source_rows() -> Vec<Row> {
     rows
 }
 
-/// The refusals a statement that parses earns: a `Parameters` list that does not
-/// correspond to the statement's markers, a number past the stored domain, and a
+/// The refusals a statement that parses earns: a `Parameters` list that leaves one of the
+/// statement's markers unfilled, a number past the stored domain, and a
 /// singleton write whose `WHERE` clause pins no whole key.
 fn semantic_rows() -> Vec<Row> {
     const PARAMETERS: &str = "Number of parameters in request and statement don't match.";
@@ -455,12 +455,6 @@ fn semantic_rows() -> Vec<Row> {
     // 39 digits: one past the documented 38 significant digits an N carries.
     const THIRTY_NINE_DIGITS: &str = "123456789012345678901234567890123456789";
     vec![
-        Row {
-            case: "more parameters than markers",
-            statement: format!("SELECT * FROM {TABLE} WHERE pk = ?"),
-            parameters: json!([{"S": "a"}, {"S": "b"}]),
-            expected: PARAMETERS.to_string(),
-        },
         Row {
             case: "fewer parameters than markers",
             statement: format!("SELECT * FROM {TABLE} WHERE pk = ? AND n = ?"),
@@ -926,9 +920,9 @@ fn cross_surface_rows() -> Vec<Row> {
                 .to_string(),
         },
         Row {
-            case: "a parameter list that does not fill the markers",
-            statement: format!("SELECT * FROM {TABLE} WHERE pk = ?"),
-            parameters: json!([{"S": "a"}, {"S": "b"}]),
+            case: "a parameter list that leaves a marker unfilled",
+            statement: format!("SELECT * FROM {TABLE} WHERE pk = ? AND n = ?"),
+            parameters: json!([{"S": "a"}]),
             expected: "Number of parameters in request and statement don't match.".to_string(),
         },
     ]

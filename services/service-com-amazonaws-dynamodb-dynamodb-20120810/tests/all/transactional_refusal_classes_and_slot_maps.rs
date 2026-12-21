@@ -690,6 +690,13 @@ async fn a_statement_spelling_negative_zero_as_a_decimal_is_refused() {
             "0.0e3",
         ),
         (
+            // An exponent makes the literal a non-integer spelling as surely as a point does,
+            // so a zero carrying one spells the same signed zero.
+            "a negative zero spelled with an exponent and no point",
+            format!("INSERT INTO \"{PAIRED}\" VALUE {{'pk': 'a', 'sk': -0e3}}"),
+            "0e3",
+        ),
+        (
             "a negative zero a non-key attribute is assigned",
             format!(
                 "UPDATE \"{PAIRED}\" SET \"amount\" = -0.0 WHERE \"pk\" = 'a' AND \"sk\" = 1"
@@ -724,17 +731,13 @@ async fn a_statement_spelling_negative_zero_as_a_decimal_is_refused() {
         );
     }
 
-    // The CONTROL: a literal that spells no negative-zero DECIMAL is stored as the number it
-    // denotes — an integer zero however many zeroes it carries, a float zero, and a negative
-    // value that is not zero.
+    // The CONTROL: a literal that spells no negative zero in a non-integer form is stored as
+    // the number it denotes — an integer zero however many zeroes it carries, a positive zero
+    // decimal, and a negative value that is not zero.
     let served: Vec<(&str, String)> = vec![
         (
             "a negative integer zero",
             format!("INSERT INTO \"{PAIRED}\" VALUE {{'pk': 'int', 'sk': -0}}"),
-        ),
-        (
-            "a negative zero float",
-            format!("INSERT INTO \"{PAIRED}\" VALUE {{'pk': 'float', 'sk': -0e3}}"),
         ),
         (
             "a positive zero decimal",

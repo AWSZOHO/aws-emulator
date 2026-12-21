@@ -782,11 +782,16 @@ pub fn singleton_key(table: &Table, predicate: &Predicate) -> Result<ItemKey, Re
     // no single item whatever the values say, so it is refused before the values it compares
     // against are read ([`check_one_condition_per_key`]).
     check_one_condition_per_key(table, predicate)?;
-    // A value of another type than the schema declares for the attribute it pins is stated
-    // in the STATEMENT surface's own sentence, naming that attribute: the clause is the
-    // member, so what a client is told is which of the attributes it pinned does not match
-    // the table. Inside a TRANSACTION the same clause is read as a transactional `Key`
-    // member instead ([`transact_singleton_key`]).
+    // What the clause pins each of the TABLE's key attributes to is held to the statement
+    // surface's own rules first — the type a key value may have at all, and the non-emptiness
+    // it must have ([`check_statement_pinned_key_values`]; a write addresses an item of the
+    // table, so the table's key schema is the source's). Then a value of another type than the
+    // schema declares for the attribute it pins is stated in the STATEMENT surface's own
+    // sentence, naming that attribute: the clause is the member, so what a client is told is
+    // which of the attributes it pinned does not match the table. Inside a TRANSACTION the
+    // same clause is read as a transactional `Key` member instead
+    // ([`transact_singleton_key`]).
+    check_statement_pinned_key_values(table, None, Some(predicate))?;
     check_pinned_key_types(table, Some(predicate))?;
     table.key_of_key_map(&pinned_key_map(table, predicate)?)
 }
@@ -1212,6 +1217,101 @@ pub fn check_pinned_key_types(
         }
     }
     Ok(())
+}
+
+/// Hold every value a statement spells for a key attribute of the SOURCE it addresses to the
+/// rules a key value is held to, wherever the statement spells it.
+///
+/// Two rules: a key attribute's value must be of a type a key can have at all
+/// ([`statement_key_value_type_unsupported`]), and "Attribute values of type String and Binary
+/// must have a length greater than zero if the attribute is used as a key attribute for a table
+/// or index" (the `PutItem$Item` doc), so a statement that spells an empty one addresses an item
+/// the table could never hold — and the statement is refused for it rather than served as a read
+/// that matches nothing or a write that lands an unreachable item. They hold for every statement
+/// kind, because every one of them names its item by those key attributes: the item an `INSERT`
+/// carries ([`check_statement_item_key_values`]) and the equalities a `SELECT`, an `UPDATE` or a
+/// `DELETE` pins its key by.
+///
+/// What the rules are held over is the key schema of the SOURCE the statement reads — the
+/// index's own where its `FROM` target names one ([`source_partition_key_name`]) — because that
+/// is the key the statement addresses an entry by. A value the clause pins an attribute that is
+/// no key of THAT source to is held to the type the schema declares for it and nothing further
+/// ([`check_pinned_key_types`]).
+///
+/// The empty-value sentence is the statement surface's own
+/// ([`statement_empty_key_attribute`]), which names no attribute: the key values are spelled in
+/// the statement text rather than carried in a member of the request.
+pub fn check_statement_pinned_key_values(
+    table: &Table,
+    index: Option<&str>,
+    predicate: Option<&Predicate>,
+) -> Result<(), RequestError> {
+    let Some(predicate) = predicate else {
+        return Ok(());
+    };
+    let pinned = pinned_equalities(predicate);
+    // The source's key schema IN ORDER — the partition key and then the sort key — so a clause
+    // that pins two key attributes breaking two different rules is always refused for the same
+    // one of them: which refusal a request earns is a fact of the request, never of the order a
+    // map happened to hold its entries in.
+    let key_attributes = source_partition_key_name(table, index)
+        .into_iter()
+        .chain(source_sort_key_name(table, index));
+    for attribute in key_attributes {
+        let Some(value) = pinned.get(&attribute) else {
+            continue;
+        };
+        check_statement_key_value_type(&attribute, value)?;
+        check_statement_empty_key_value(value)?;
+    }
+    Ok(())
+}
+
+/// The same rules over the ITEM a statement carries, whose key values are the members naming
+/// the TABLE's own key attributes: an `INSERT` writes an item of the table, and an index holds
+/// what the table's item projects into it ([`check_statement_pinned_key_values`]).
+///
+/// An item SPELLS the key values themselves rather than comparing attributes with them, so both
+/// rules are held over every key attribute it carries.
+pub fn check_statement_item_key_values(table: &Table, item: &Item) -> Result<(), RequestError> {
+    // The table's key schema IN ORDER, for the reason [`check_statement_pinned_key_values`]
+    // walks the source's in order: which of two offending key values a request is refused for
+    // must be a fact of the request.
+    let key_attributes = ::std::iter::once(table.partition_key_name())
+        .chain(table.sort_key_name())
+        .map(ToString::to_string)
+        .collect::<Vec<String>>();
+    for attribute in key_attributes {
+        let Some(value) = item.get(&attribute) else {
+            continue;
+        };
+        check_statement_key_value_type(&attribute, value)?;
+        check_statement_empty_key_value(value)?;
+    }
+    Ok(())
+}
+
+/// The TYPE a key value may have at all: one of the three a key attribute is defined as
+/// ([`statement_key_value_type_unsupported`] names them), so a `NULL`, a boolean, a document or
+/// a set spelled for one addresses no key the table could hold.
+fn check_statement_key_value_type(
+    attribute: &str,
+    value: &AttributeValue,
+) -> Result<(), RequestError> {
+    let supplied = attribute_value_type(value);
+    if !matches!(supplied, "S" | "N" | "B") {
+        return Err(statement_key_value_type_unsupported(attribute, supplied));
+    }
+    Ok(())
+}
+
+/// The non-emptiness a key value must have, in the statement surface's own sentence
+/// ([`statement_empty_key_attribute`]).
+fn check_statement_empty_key_value(value: &AttributeValue) -> Result<(), RequestError> {
+    match empty_key_value_kind(value) {
+        Some(kind) => Err(statement_empty_key_attribute(kind)),
+        None => Ok(()),
+    }
 }
 
 /// The refusal a `SELECT` whose projection list holds an item that is NO document path

@@ -930,8 +930,9 @@ struct RefusalRow {
 /// The rows span the ways a statement can be wrong: text that is no statement, a
 /// write whose key is already stored, a write that addresses no stored item, a write
 /// that addresses more than one, a source that does not exist, an order this surface
-/// does not serve, a value no set can hold and a parameter list that does not match
-/// the statement.
+/// does not serve, a value no set can hold and a parameter list the statement has more
+/// markers than ("more parameters than placeholders" is served instead, since the surplus
+/// entries fill nothing: `tests/all/partiql_statement_value_wording.rs`).
 fn refusal_table() -> Vec<RefusalRow> {
     vec![
         RefusalRow {
@@ -1013,12 +1014,6 @@ fn refusal_table() -> Vec<RefusalRow> {
             case: "a set literal whose members are not all of one type",
             statement: "INSERT INTO items VALUE {'pk': 'mixed-set', 's': <<1, 'two'>>}",
             parameters: Value::Null,
-            code: "ValidationException",
-        },
-        RefusalRow {
-            case: "more parameters than the statement names",
-            statement: "SELECT * FROM items WHERE pk = ?",
-            parameters: json!([{"S": "r"}, {"S": "spare"}]),
             code: "ValidationException",
         },
         RefusalRow {

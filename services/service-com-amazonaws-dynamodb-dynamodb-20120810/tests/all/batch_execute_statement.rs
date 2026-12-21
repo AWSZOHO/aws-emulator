@@ -71,6 +71,10 @@ struct ReadRow {
 /// and in HOW each failing row fails: a sort key not pinned, a key pinned by an
 /// inequality, a source that is a secondary index, an order asked of a one-item read, a
 /// table that is not there, and text that does not parse.
+///
+/// No two rows address the same item: one batch names each item at most once, whatever its
+/// statements do with it, so a batch repeating a key is refused as a whole rather than served
+/// slot by slot (`duplicate_item_keys_refuse_the_batch`).
 fn read_table() -> Vec<ReadRow> {
     vec![
         ReadRow {
@@ -98,9 +102,9 @@ fn read_table() -> Vec<ReadRow> {
         },
         ReadRow {
             case: "a projection reports only the attributes it names",
-            statement: "SELECT note FROM items WHERE pk = 'b' AND sk = 7",
+            statement: "SELECT owner FROM items WHERE pk = 'a' AND sk = 2",
             parameters: None,
-            item: Some(json!({"note": {"S": "third"}})),
+            item: Some(json!({"owner": {"S": "y"}})),
             code: None,
         },
         ReadRow {
@@ -112,7 +116,7 @@ fn read_table() -> Vec<ReadRow> {
         },
         ReadRow {
             case: "a further predicate the stored item does not satisfy",
-            statement: "SELECT * FROM items WHERE pk = 'a' AND sk = 1 AND note = 'other'",
+            statement: "SELECT * FROM items WHERE pk = 'c' AND sk = 1 AND note = 'other'",
             parameters: None,
             item: None,
             code: None,
@@ -140,7 +144,7 @@ fn read_table() -> Vec<ReadRow> {
         },
         ReadRow {
             case: "an order is asked of a read that reports one item",
-            statement: "SELECT * FROM items WHERE pk = 'a' AND sk = 1 ORDER BY sk",
+            statement: "SELECT * FROM items WHERE pk = 'b' AND sk = 8 ORDER BY sk",
             parameters: None,
             item: None,
             code: Some("ValidationError"),
@@ -193,6 +197,7 @@ async fn create_read_table(router: &MultiServiceRouter) {
         json!({"pk": {"S": "a"}, "sk": {"N": "1"}, "owner": {"S": "x"}, "note": {"S": "first"}}),
         json!({"pk": {"S": "a"}, "sk": {"N": "2"}, "owner": {"S": "y"}}),
         json!({"pk": {"S": "b"}, "sk": {"N": "7"}, "note": {"S": "third"}}),
+        json!({"pk": {"S": "c"}, "sk": {"N": "1"}, "note": {"S": "fourth"}}),
     ] {
         ok(router, "PutItem", json!({"TableName": "items", "Item": item})).await;
     }

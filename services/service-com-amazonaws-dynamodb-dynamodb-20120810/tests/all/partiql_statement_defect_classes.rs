@@ -31,6 +31,17 @@ fn parse_failure(phrase: &str) -> String {
     format!("Statement wasn't well formed, can't be processed: {phrase}")
 }
 
+/// How a POSITION that reads a name phrases a reserved word standing in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositionPhrase {
+    /// The phrase the WORD itself earns, whichever position it stands in.
+    TheWordItSpells,
+    /// The name a SIMPLE PATH position required: the paths a statement acts on.
+    SimplePath,
+    /// What an item of a `SELECT` list admits, with the keyword the list spelled.
+    SelectList,
+}
+
 /// An emulator holding one active table with a global secondary index, and one item.
 async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
     let router = emulator();
@@ -112,9 +123,11 @@ async fn each_malformed_statement_class_states_its_own_diagnosis() {
             parse_failure("Unexpected term"),
         ),
         (
+            // `VALUES` opens a row value constructor, whose rows are parenthesised, so the
+            // parse stops at the `(` that is not there rather than at a term.
             "an INSERT stopping after VALUES",
             format!("INSERT INTO \"{TABLE}\" VALUES"),
-            parse_failure("Unexpected term"),
+            parse_failure("Expected LEFT_PAREN for row value constructor"),
         ),
         (
             "a DELETE stating no WHERE clause",
@@ -290,53 +303,60 @@ async fn a_bare_word_where_a_name_belongs_is_diagnosed_by_the_word_it_spells() {
 
     // One statement per position a statement writes a NAME in: a projection item, a path
     // in a predicate, the attribute a `SET` assigns, the attribute a tuple names, and the
-    // index component of a source path. The attribute an assignment names is the one position
-    // of these that the grammar reads as a SIMPLE PATH — the paths a statement acts ON, like
-    // the table a `FROM` clause names — and that position reports the NAME it required rather
-    // than the keyword the word spells; a word that spells one of the language's OPERATORS is
-    // the operator it is wherever it stands, that position included.
-    type NamePosition = (&'static str, fn(&str) -> String, bool);
+    // index component of a source path. Two of them phrase a reserved word their own way: the
+    // attribute an assignment names is read as a SIMPLE PATH — the paths a statement acts ON,
+    // like the table a `FROM` clause names — and reports the NAME it required, while an item
+    // of a SELECT LIST reports what that position admits and names the keyword it found. A
+    // word that spells one of the language's OPERATORS is the operator it is wherever it
+    // stands, the simple-path position included.
+    type NamePosition = (&'static str, fn(&str) -> String, PositionPhrase);
     let positions: [NamePosition; 5] = [
         (
             "the projection list of a SELECT",
             |word| format!("SELECT {word} FROM \"{TABLE}\""),
-            false,
+            PositionPhrase::SelectList,
         ),
         (
             "a path in a WHERE clause",
             |word| format!("SELECT * FROM \"{TABLE}\" WHERE {word} = 1"),
-            false,
+            PositionPhrase::TheWordItSpells,
         ),
         (
             "the attribute an UPDATE assigns",
             |word| format!("UPDATE \"{TABLE}\" SET {word} = 1 WHERE pk = 'a'"),
-            true,
+            PositionPhrase::SimplePath,
         ),
         (
             "an attribute of the tuple an INSERT carries",
             |word| format!("INSERT INTO \"{TABLE}\" VALUE {{{word}: 1}}"),
-            false,
+            PositionPhrase::TheWordItSpells,
         ),
         (
             "the index component of a source path",
             |word| format!("SELECT * FROM \"{TABLE}\".{word} WHERE pk = 'a'"),
-            false,
+            PositionPhrase::TheWordItSpells,
         ),
     ];
 
     for (group, word, phrase) in reserved {
-        for (position, write, simple_path) in positions {
+        for (position, write, position_phrase) in positions {
             let statement = write(word);
             let case = format!("{group} ({word}) as {position}");
             let (status, answered) =
                 call(&router, "ExecuteStatement", json!({"Statement": &statement})).await;
-            // A simple-path position reports the NAME it required of every reserved word but
-            // the OPERATORS, which are the operator they spell wherever they stand.
-            let phrase = match simple_path && phrase != "Unexpected operator" {
-                true => "Expected identifier for simple path",
-                false => phrase,
+            // The two positions that phrase a reserved word their own way, the OPERATORS
+            // excepted: those are the operator they spell wherever they stand.
+            let operator = phrase == "Unexpected operator";
+            let expected = match position_phrase {
+                PositionPhrase::SelectList => parse_failure(&format!(
+                    "Expected identifier or an expression but found unexpected keyword \
+                     '{word}' in a select list."
+                )),
+                PositionPhrase::SimplePath if !operator => {
+                    parse_failure("Expected identifier for simple path")
+                }
+                _ => parse_failure(phrase),
             };
-            let expected = parse_failure(phrase);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message(&answered)),
                 (400, "ValidationException", expected.clone()),

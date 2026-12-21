@@ -1145,11 +1145,46 @@ fn empty_key_attribute(attribute: &str, kind: &str) -> RequestError {
     ))
 }
 
+/// The refusal a PartiQL STATEMENT earns for a key attribute value that is empty.
+///
+/// The same rule as [`empty_key_attribute`] — a key attribute's value must be non-empty
+/// whatever type the table declared for it — stated as the statement surface states it. A
+/// statement SPELLS the key values it addresses an item by inside its own text rather than
+/// carrying them in a `Key` or `Item` member, so there is no member to name the attribute
+/// from: what the sentence states is that one of the key attribute values the statement
+/// spelled is not valid, and then the rule it broke, and nothing of the request appears in
+/// it. The classic item API's sentence names the key it was supplied for, because a member
+/// carried it ([`empty_key_attribute`]).
+fn statement_empty_key_attribute(kind: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "One or more key attribute values are not valid: The AttributeValue for a key \
+         attribute cannot contain an empty {kind} value."
+    ))
+}
+
+/// The refusal a PartiQL STATEMENT earns for a key attribute value whose TYPE is none a key
+/// attribute can have at all.
+///
+/// "Each primary key attribute must be defined as type string, number, or binary"
+/// (`AttributeDefinition$AttributeType` names those three), so a statement that spells a
+/// `NULL`, a boolean, a document or a set for one of them has named no key the table could
+/// hold whatever the schema declares for the attribute. The sentence states the three types a
+/// key value may have, and then the attribute and the type the statement spelled, both read
+/// off the request. A value that IS one of the three and is not the one the schema declares
+/// for that attribute is the mismatch against the schema instead
+/// ([`check_pinned_key_types`] states that one).
+fn statement_key_value_type_unsupported(attribute: &str, supplied: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "Key value must be of type S, N, or B. Key name: {attribute}, Key type: {supplied}"
+    ))
+}
+
 /// The word a refusal names the KIND of an empty key value by, for the value
 /// types that can be empty at all (`S` and `B`); `None` for every other value,
 /// which cannot be empty in the sense the key rule speaks about.
 ///
-/// The one place the two words are chosen: [`empty_key_attribute`] and
+/// The one place the two words are chosen: [`empty_key_attribute`],
+/// [`statement_empty_key_attribute`] and
 /// [`empty_index_key_attribute`] state the same word for a table key and for a
 /// secondary-index key.
 fn empty_key_value_kind(value: &AttributeValue) -> Option<&'static str> {

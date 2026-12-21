@@ -499,10 +499,18 @@ fn select_items(
     // what the statement is charged for; the predicate is applied to each row the plan
     // read, and never narrows the read itself.
     //
-    // An equality the clause pins on a key attribute is held to the type the table
-    // declared for it FIRST: a value of another type addresses nothing the table can
-    // hold, so the statement is refused rather than planned as a scan that answers no
-    // rows.
+    // What the clause pins each key attribute of the SOURCE to is held to the statement
+    // surface's own rules first — the type a key value may have at all, and the non-emptiness
+    // an `S`/`B` one must have ([`crate::state::check_statement_pinned_key_values`]) — and
+    // then every attribute the table declares a type for is held to that type: a value of
+    // another type addresses nothing the table can hold, so the statement is refused rather
+    // than planned as a scan that answers no rows.
+    crate::state::check_statement_pinned_key_values(
+        table,
+        select.index.as_deref(),
+        select.filter.as_ref(),
+    )
+    .map_err(lift)?;
     crate::state::check_pinned_key_types(table, select.filter.as_ref()).map_err(lift)?;
     // A clause whose `OR` branches each ask for their own range of the source's keys
     // asks for ranges that overlap, which no one range read answers
@@ -997,6 +1005,10 @@ fn insert_item(
             ));
         }
         table.check_index_keys(&item).map_err(lift)?;
+        // The key values the statement SPELLED are held to the non-emptiness a key value
+        // must have, in this surface's own sentence
+        // ([`crate::state::check_statement_item_key_values`]).
+        crate::state::check_statement_item_key_values(table, &item).map_err(lift)?;
         table.key_of_statement_item(&item).map_err(lift)?
     };
     if store
