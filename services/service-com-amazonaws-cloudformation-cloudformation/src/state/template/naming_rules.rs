@@ -1569,6 +1569,16 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon ECR's `CreateRepositoryCreationTemplate` takes the namespace the template
+        // applies to as its `prefix` member — the handle every call of that registry on a
+        // template addresses it by, and the type's primary identifier — so
+        // `AWS::ECR::RepositoryCreationTemplate` publishes `Prefix`, where the type's last
+        // segment is `RepositoryCreationTemplate`: neither `RepositoryCreationTemplateName` nor
+        // `Name` finds it, and a generated `<stack>-<logical id>-<unique id>` would name a
+        // namespace the declaration never asked for.
+        crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE => {
+            Some(crate::state::provisioner::ECR_TEMPLATE_PREFIX_PROPERTY)
+        }
         // Amazon EC2 Auto Scaling's `PutScalingPolicy` takes the policy's own name as its
         // `PolicyName` member — "the name of the policy", the name `DescribePolicies`,
         // `ExecutePolicy` and `DeletePolicy` address a policy by beside the group that holds it

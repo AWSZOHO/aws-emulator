@@ -33,6 +33,7 @@
 
 use serde_json::{json, Value};
 
+use crate::provisioned_ecr_repository::repository;
 use crate::stack_lifecycle::{
     create_stack, describe_stack, resource_event_reason, router, xml_text, ACCOUNT_ID, REGION,
 };
@@ -189,6 +190,24 @@ fn model_validation_enum_message(property: &str) -> String {
     )
 }
 
+/// The sentence the schema validator states for a property whose value breaks one of the text
+/// constraints its type's schema publishes, at the location of that property in the validated
+/// document: the keyword it failed, the validator quoting no part of the value.
+fn model_validation_keyword_message(property: &str, keyword: &str) -> String {
+    model_validation_clauses(&[model_validation_keyword_clause(property, keyword)])
+}
+
+/// ONE clause of such a diagnostic about a broken keyword.
+fn model_validation_keyword_clause(property: &str, keyword: &str) -> String {
+    format!("#/{property}: failed validation constraint for keyword [{keyword}]")
+}
+
+/// The validator's own envelope around the clauses of one diagnostic, which it writes one to a
+/// line — so a value that broke SEVERAL constraints is reported as the several clauses it is.
+fn model_validation_clauses(clauses: &[String]) -> String {
+    format!("Model validation failed ({})", clauses.join("\n"))
+}
+
 /// One provider message in the envelope CloudFormation quotes it in, with `token` as this
 /// resource request's own.
 fn quoted(message: &str, token: &str) -> String {
@@ -338,6 +357,180 @@ async fn a_value_outside_the_published_set_fails_with_the_validators_enum_senten
         assert_eq!(
             reason, expected,
             "case {case:?}: expected the reason {expected:?}, got {reason:?}"
+        );
+    }
+}
+
+/// RULE: the SAME provider validation judges a property whose LENGTH or SPELLING its type's
+/// schema states — a declared value outside either fails THAT resource with the validator's own
+/// sentence for the constraint that failed, at the LOCATION of that property, in the same handler
+/// envelope and under the same `HandlerErrorCode` — and nothing is asked of the service that owns
+/// the type, so the resource reports no physical id at all.
+///
+/// The validator names the KEYWORD the value failed for every one of them — `minLength`,
+/// `maxLength` or `pattern` — and a value that breaks SEVERAL at once is reported with one clause
+/// each, written one to a line.
+///
+/// Why it matters: the value is one no resource of the type could ever carry, so what a client
+/// has to be told is WHICH schema keyword the declaration broke and at which property path. The
+/// owning API's own parameter refusal, relayed through the handler, carries neither in a form
+/// such a client can read.
+///
+/// `AWS::ECR::Repository$RepositoryName` is the property under test, whose schema states the
+/// bounds Amazon ECR publishes for the member the property is passed to
+/// (`smithy_query(query="operation", operation="CreateRepository")` — `repositoryName`,
+/// `@length(min: 2, max: 256)` and the lower-case `@pattern`). The rows differ along WHICH
+/// constraint the name breaks, and for the length legs along which side of which published bound
+/// the name falls on: one character short of the minimum, one past the maximum, and three
+/// spellings the expression does not admit. The POSITIVE CONTROL rows are the bounds themselves
+/// — exactly as short as the minimum admits, exactly as long as the maximum admits, and a name
+/// carrying every separator form the expression does admit — each of which must be DEPLOYED and
+/// readable back out of the registry.
+#[tokio::test]
+async fn a_name_outside_its_published_text_constraints_fails_with_the_validators_sentence() {
+    let router = router();
+    let resource_type = "AWS::ECR::Repository";
+    let property = "RepositoryName";
+    let logical_id = "Repo";
+    // (case, the name the declaration states, the sentence the validator must word).
+    let rows: [(&str, String, String); 5] = [
+        (
+            "a name one character short of the published minimum",
+            "a".to_string(),
+            model_validation_keyword_message(property, "minLength"),
+        ),
+        (
+            "a name one character past the published maximum",
+            "a".repeat(257),
+            model_validation_keyword_message(property, "maxLength"),
+        ),
+        (
+            "a name too short AND in a spelling the expression does not admit",
+            "A".to_string(),
+            model_validation_clauses(&[
+                model_validation_keyword_clause(property, "minLength"),
+                model_validation_keyword_clause(property, "pattern"),
+            ]),
+        ),
+        (
+            "a name opening with a separator",
+            "-model-validation-images".to_string(),
+            model_validation_keyword_message(property, "pattern"),
+        ),
+        (
+            "a name carrying a character the expression admits nowhere",
+            "model validation images".to_string(),
+            model_validation_keyword_message(property, "pattern"),
+        ),
+    ];
+
+    for (index, (case, declared, sentence)) in rows.into_iter().enumerate() {
+        let stack = format!("model-validation-repository-{index}");
+        let template = json!({"Resources": {logical_id: {
+            "Type": resource_type,
+            "Properties": {property: declared.clone()},
+        }}})
+        .to_string();
+        let (code, created) = create_stack(&router, &stack, &template, &[]).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateStack must be accepted — the refusal is the resource's — got \
+             {code} {created}"
+        );
+
+        let described = poll_to_terminal(&router, case, &stack).await;
+        assert_eq!(
+            xml_text(&described, "StackStatus").as_deref(),
+            Some(status::ROLLBACK_COMPLETE),
+            "case {case:?}: expected the failed create to be rolled back, got {described}"
+        );
+
+        let reason =
+            resource_event_reason(&router, &stack, logical_id, resource_status::CREATE_FAILED)
+                .await;
+        let token = served_token(case, &reason);
+        let expected = quoted(&sentence, &token);
+        assert_eq!(
+            reason, expected,
+            "case {case:?}: expected the reason {expected:?}, got {reason:?}"
+        );
+
+        // Nothing was asked of the registry that owns the type: the declaration was refused
+        // before any call, so Amazon ECR holds no repository under the name the template asked
+        // for and the resource reports no physical id at all.
+        let held = repository(&router, &declared).await;
+        assert!(
+            held.is_none(),
+            "case {case:?}: expected Amazon ECR to hold no repository for {declared:?}, got \
+             {held:?}"
+        );
+        let (code, resources) = crate::stack_lifecycle::call(
+            &router,
+            "DescribeStackResources",
+            &[
+                crate::stack_lifecycle::member("StackName", &stack),
+                crate::stack_lifecycle::member("LogicalResourceId", logical_id),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeStackResources answered {code}: {resources}"
+        );
+        assert_eq!(
+            xml_text(&resources, "PhysicalResourceId"),
+            None,
+            "case {case:?}: expected a refused create to mint no physical id, got {resources}"
+        );
+    }
+}
+
+/// The positive control for the rule above: a name ON each published bound, and one carrying
+/// every separator form the expression admits, are DEPLOYED and held by the registry.
+#[tokio::test]
+async fn a_name_the_published_constraints_admit_is_deployed() {
+    let router = router();
+    // (case, the name the declaration states).
+    let rows: [(&str, String); 3] = [
+        (
+            "a name exactly as short as the published minimum admits",
+            "ab".to_string(),
+        ),
+        (
+            "a name exactly as long as the published maximum admits",
+            "a".repeat(256),
+        ),
+        (
+            "a name carrying every separator form the expression admits",
+            "team/sub__team/images-1.0".to_string(),
+        ),
+    ];
+
+    for (index, (case, declared)) in rows.into_iter().enumerate() {
+        let stack = format!("model-validation-repository-held-{index}");
+        let template = json!({"Resources": {"Repo": {
+            "Type": "AWS::ECR::Repository",
+            "Properties": {"RepositoryName": declared.clone()},
+        }}})
+        .to_string();
+        let (code, created) = create_stack(&router, &stack, &template, &[]).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateStack must be accepted, got {code} {created}"
+        );
+        let described = poll_to_terminal(&router, case, &stack).await;
+        assert_eq!(
+            xml_text(&described, "StackStatus").as_deref(),
+            Some(status::CREATE_COMPLETE),
+            "case {case:?}: expected the admitted name to be deployed, got {described}"
+        );
+        let held = repository(&router, &declared).await;
+        assert_eq!(
+            held.as_ref()
+                .and_then(|held| held.get("repositoryName"))
+                .and_then(Value::as_str),
+            Some(declared.as_str()),
+            "case {case:?}: expected Amazon ECR to hold {declared:?}, got {held:?}"
         );
     }
 }

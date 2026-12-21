@@ -122,13 +122,21 @@ const ABSENT_GROUP_TEMPLATE: &str = r#"{"Resources":{
       "Engine":"mysql","DBInstanceClass":"db.t3.micro",
       "DBSubnetGroupName":"rds-diag-no-such-group"}}}}"#;
 
-/// The control row's template: a repository whose declared name Amazon ECR's own
-/// `RepositoryName` pattern does not admit (that pattern is lower case only). ECR refuses the
-/// create, and this emulator has no record of how that service's SDK words a diagnostic, so
-/// the reason carries that service's sentence and nothing more.
+/// The control row's template: a repository whose declared ENCRYPTION CONFIGURATION Amazon ECR
+/// will not take — a key named beside the encryption type that encrypts with Amazon S3-managed
+/// keys, which takes none. ECR refuses the create, and this emulator has no record of how that
+/// service's SDK words a diagnostic, so the reason carries that service's sentence and nothing
+/// more.
+///
+/// The NAME it declares is one that registry admits: a name outside the length or the spelling
+/// the type's schema publishes is refused by the resource provider's own model validation
+/// before any call is made, in CloudFormation's wording rather than ECR's
+/// (`crate::handler_model_validation`), so such a name reaches no owning service at all.
 const REFUSED_REPOSITORY_TEMPLATE: &str = r#"{"Resources":{
     "Registry":{"Type":"AWS::ECR::Repository","Properties":{
-      "RepositoryName":"RdsDiagRefusedImages"}}}}"#;
+      "RepositoryName":"rds-diag-refused-images",
+      "EncryptionConfiguration":{"EncryptionType":"AES256",
+        "KmsKey":"arn:aws:kms:us-east-1:000000000000:key/rds-diag"}}}}}"#;
 
 /// The class a refusal of the REQUEST falls in, and the class of one about a resource that is
 /// not there — both values of the model's `HandlerErrorCode` enum.
@@ -184,14 +192,14 @@ const ROWS: &[Row] = &[
         class: NOT_FOUND,
     },
     Row {
-        case: "a repository whose declared name the owning service will not take",
+        case: "a repository whose declared encryption the owning service will not take",
         stack: "rds-diag-unrecorded-wording",
         template: REFUSED_REPOSITORY_TEMPLATE,
         logical_id: "Registry",
         diagnostic: None,
         // That service's own sentence names the MEMBER the declaration got wrong, which is
         // what reaches the reason when no diagnostic is appended to it.
-        sentence: Some("at 'repositoryName' failed to satisfy constraint"),
+        sentence: Some("at 'encryptionConfiguration' failed to satisfy constraint"),
         class: INVALID_REQUEST,
     },
 ];

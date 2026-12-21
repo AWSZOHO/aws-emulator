@@ -35,6 +35,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         ECR_REPOSITORY => Some(Provisioner::EcrRepository),
         ECR_PULL_TIME_UPDATE_EXCLUSION => Some(Provisioner::EcrPullTimeUpdateExclusion),
         ECR_SIGNING_CONFIGURATION => Some(Provisioner::EcrSigningConfiguration),
+        ECR_REGISTRY_SCANNING_CONFIGURATION => {
+            Some(Provisioner::EcrRegistryScanningConfiguration)
+        }
+        ECR_REPOSITORY_CREATION_TEMPLATE => Some(Provisioner::EcrRepositoryCreationTemplate),
+        ECR_REGISTRY_POLICY => Some(Provisioner::EcrRegistryPolicy),
+        ECR_REPLICATION_CONFIGURATION => Some(Provisioner::EcrReplicationConfiguration),
         EC2_VPC => Some(Provisioner::Ec2Vpc),
         EC2_SUBNET => Some(Provisioner::Ec2Subnet),
         EC2_SECURITY_GROUP => Some(Provisioner::Ec2SecurityGroup),

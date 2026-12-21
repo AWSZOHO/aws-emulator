@@ -87,6 +87,22 @@ impl Provisioner {
             // That registry's own read of its signing configuration, which carries no
             // identifier: a registry holds one, and it is the resource the stack declared.
             Self::EcrSigningConfiguration => describe_signing_configuration(ctx, region).await,
+            // And that registry's own read of its scanning configuration, which carries no
+            // identifier either: a registry holds one, and it is the resource the stack declared.
+            Self::EcrRegistryScanningConfiguration => {
+                describe_registry_scanning_configuration(ctx, region).await
+            }
+            // The template the stack registered, read out of the listing that registry answers
+            // its templates in, narrowed to the prefix that is this resource's physical id.
+            Self::EcrRepositoryCreationTemplate => {
+                describe_repository_creation_template(ctx, region, physical_resource_id).await
+            }
+            // ...and that registry's own reads of its policy and of its replication
+            // configuration, neither of which carries an identifier: a registry holds one of each.
+            Self::EcrRegistryPolicy => describe_registry_policy(ctx, region).await,
+            Self::EcrReplicationConfiguration => {
+                describe_replication_configuration(ctx, region).await
+            }
 
             Self::Ec2Vpc => describe_ec2_vpc(ctx, region, physical_resource_id).await,
             Self::Ec2Subnet => describe_ec2_subnet(ctx, region, physical_resource_id).await,

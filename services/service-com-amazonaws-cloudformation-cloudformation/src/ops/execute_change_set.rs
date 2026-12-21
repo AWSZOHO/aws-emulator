@@ -1110,6 +1110,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // of again whatever the records say
                         // ([`crate::state::provisioning::Materialised::part_changed`]).
                         part_changed: materialised.part_changed.clone(),
+                        // ...and the resources whose REPLACEMENT the owning service refused,\
+                        // which this rollback reports as back the way they were without asking
+                        // that service for anything
+                        // ([`crate::state::provisioning::Materialised::blocked_replacements`]).
+                        blocked_replacements: materialised.blocked_replacements.clone(),
                         // ...and the resources whose change NO CALL of their owning service
                         // can make, whose rollback cannot be carried out either
                         // ([`crate::state::provisioning::Materialised::unappliable_change`]).

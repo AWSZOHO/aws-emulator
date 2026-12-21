@@ -184,7 +184,9 @@ use super::template::{
     CHATBOT_CUSTOM_ACTION,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
-    DLM_LIFECYCLE_POLICY, ECR_PULL_TIME_UPDATE_EXCLUSION, ECR_SIGNING_CONFIGURATION,
+    DLM_LIFECYCLE_POLICY, ECR_PULL_TIME_UPDATE_EXCLUSION,
+    ECR_REGISTRY_POLICY, ECR_REGISTRY_SCANNING_CONFIGURATION,
+    ECR_REPLICATION_CONFIGURATION, ECR_SIGNING_CONFIGURATION,
     GAMELIFT_ALIAS, GAMELIFT_BUILD, GAMELIFT_FLEET, GAMELIFT_GAME_SESSION_QUEUE,
     GAMELIFT_LOCATION, GAMELIFT_MATCHMAKING_CONFIGURATION, GAMELIFT_MATCHMAKING_RULE_SET,
     GAMELIFT_SCRIPT,
@@ -947,9 +949,19 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon ECR records no image pull time for, registered in that registry itself
     // (`super::provisioner`).
     ECR_PULL_TIME_UPDATE_EXCLUSION,
-    "AWS::ECR::RegistryPolicy",
-    "AWS::ECR::ReplicationConfiguration",
+    // The resource-based POLICY of that private registry, written in Amazon ECR itself
+    // (`super::provisioner`) through the one call that writes it.
+    ECR_REGISTRY_POLICY,
+    // The SCANNING configuration of that private registry, written in Amazon ECR itself
+    // (`super::provisioner`) through the call documented to create or update it.
+    ECR_REGISTRY_SCANNING_CONFIGURATION,
+    // ...and its REPLICATION configuration, written there through the one call that writes it.
+    ECR_REPLICATION_CONFIGURATION,
     "AWS::ECR::Repository",
+    // The standing instruction that configures every repository that registry creates for
+    // itself under one namespace prefix, registered there through that registry's own create
+    // (`super::provisioner`).
+    super::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE,
     // The signing configuration of that private registry, which this emulator creates in
     // Amazon ECR itself (`super::provisioner`) through the call documented to create or update
     // it.

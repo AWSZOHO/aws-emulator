@@ -104,6 +104,27 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
         let Some(stack) = store.resolve_mut(&owed.region, &owed.stack_id) else {
             continue;
         };
+        // ...and a resource whose REPLACEMENT the owning service refused is reported as back the
+        // way it was: nothing of it was changed there, so there is nothing to put back — and what
+        // a client reading the stream has to see is that the resource it had survived
+        // ([`StoredStack::reverted_without_a_call`]).
+        //
+        // It is an EVENT and nothing more. The resource itself keeps the failure that stopped the
+        // update as its `ResourceStatusReason` — the field a client parses to learn WHY the stack
+        // rolled back, and the status `ContinueUpdateRollback` reads — because nothing of this
+        // resource was put back for a new status to report, which is why these transitions are
+        // kept out of the status recorder below.
+        let reported_without_a_call = stack
+            .reverted_without_a_call(&outstanding.blocked_replacements, &reverted.transitions);
+        // The walk's own transitions and that report are ONE timeline: the scheduler lays out the
+        // whole walk at once and a second call would flush what the first one planned
+        // ([`StoredStack::schedule_resource_events`]), so they are scheduled together.
+        let scheduled: Vec<provisioning::ResourceTransition> = reverted
+            .transitions
+            .iter()
+            .cloned()
+            .chain(reported_without_a_call)
+            .collect();
         // A resource whose owning service accepted the revert without having carried it out
         // — or whose PROVIDER has been sent the request and has not answered — holds this
         // rollback open, exactly as it holds the operation being rolled back open: the
@@ -115,7 +136,7 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
         // GATED behind ([`StoredStack::schedule_resource_events`]), so nothing reports the
         // revert as complete until the answer that decides it has landed.
         stack.record_stabilisations(&reverted.stabilising, SystemTime::now());
-        stack.schedule_resource_events(&reverted.transitions);
+        stack.schedule_resource_events(&scheduled);
         stack.record_materialised_resources(reverted.resources);
         // What the rollback left each resource in, which is what a client reads back —
         // and what says which resource a resumed rollback may skip.
@@ -209,6 +230,65 @@ pub fn fail_unappliable_reverts(
 }
 
 impl StoredStack {
+    /// The transitions this rollback owes the resources whose REPLACEMENT the failed update could
+    /// not make.
+    ///
+    /// CloudFormation rolls a failed update "back to the previous stack configuration", and what
+    /// it reports for a resource it rolled back is that resource reaching `UPDATE_COMPLETE` again
+    /// under the identity it had before the update. For most failed resources the walk reports
+    /// that itself, because it really put the previous configuration back in the owning service
+    /// ([`OwedRollback::part_changed`]). A resource whose REPLACEMENT that service refused is the
+    /// case where it cannot: nothing of the resource that exists was touched — the only call made
+    /// was the CREATE of the replacement, which was refused — so the walk finds the record already
+    /// stating the configuration in force and asks for nothing.
+    ///
+    /// The resource is still a resource the rollback put back, and the event that says so is the
+    /// one a client reading the stream waits for before it retries: without it the stream ends on
+    /// the failure and nothing says the original survived. So it is recorded here, naming the
+    /// instance the record carries — which is the one in force, the resource the replacement could
+    /// not replace — and carrying no reason, as every completion CloudFormation has nothing to
+    /// explain does.
+    ///
+    /// `blocked` names those resources ([`OwedRollback::blocked_replacements`]) and `reported` is
+    /// what the walk already produced, so a resource it did report — one really put back, and one
+    /// it could not put back ([`fail_unappliable_reverts`]) — is left exactly as the walk left it.
+    ///
+    /// What this answers is reported as an EVENT only: the resource's own `ResourceStatusReason`
+    /// goes on carrying the failure that stopped the update, because nothing of this resource was
+    /// put back for a new status to report ([`settle_due_rollbacks`] keeps these out of the status
+    /// recorder).
+    pub fn reverted_without_a_call(
+        &self,
+        blocked: &::std::collections::BTreeSet<String>,
+        reported: &[provisioning::ResourceTransition],
+    ) -> Vec<provisioning::ResourceTransition> {
+        self.resources
+            .iter()
+            .filter(|deployed| blocked.contains(&deployed.resource.logical_id))
+            .filter(|deployed| {
+                !reported
+                    .iter()
+                    .any(|transition| transition.logical_id == deployed.resource.logical_id)
+            })
+            .map(|deployed| provisioning::ResourceTransition {
+                logical_id: deployed.resource.logical_id.clone(),
+                resource_type: deployed.resource.resource_type.clone(),
+                physical_resource_id: physical_resource_id(&deployed.resource),
+                status: resource_status::UPDATE_COMPLETE.to_string(),
+                // A completion CloudFormation has nothing to explain carries no reason.
+                reason: None,
+                // Nothing was configured, so there is no stage of a provisioning to report
+                // ([`detailed_status`]).
+                detailed_status: None,
+                resource_properties: deployed.resource.properties_blob(),
+                // A transition of the resource, not a Hook invocation against it.
+                hook: None,
+                // ...and a revert that had nothing to ask for, not a name conflict.
+                name_conflict: None,
+            })
+            .collect()
+    }
+
     /// Record what a LATER PASS of the operation in flight has applied in the services that own
     /// this stack's resources, so the rollback that operation owes runs against it.
     ///
@@ -270,6 +350,11 @@ pub struct OwedRollback {
     /// rollback therefore declares the previous configuration of again whatever the records
     /// say ([`provisioning::Materialised::part_changed`] records why a record is not enough).
     pub part_changed: ::std::collections::BTreeSet<String>,
+    /// The resources whose REPLACEMENT the owning service refused, which this rollback reports as
+    /// back the way they were without asking that service for anything
+    /// ([`provisioning::Materialised::blocked_replacements`] records why there is nothing to ask
+    /// for).
+    pub blocked_replacements: ::std::collections::BTreeSet<String>,
     /// The resources whose declared change the OWNING SERVICE cannot make at all, by the
     /// refusal its provider answered with: this rollback cannot carry such a change out either
     /// ([`provisioning::Materialised::unappliable_change`] records why).

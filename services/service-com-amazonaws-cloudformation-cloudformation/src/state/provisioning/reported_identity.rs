@@ -102,10 +102,14 @@ pub(super) fn forget_unassigned_identity(
 ///
 /// It is, for a type whose physical id is the resource's own NAME: CloudFormation decides that
 /// name before it calls anybody and the create carries it, so the identifier is in force from
-/// then on. Three things say it is not:
+/// then on. Four things say it is not:
 ///
 /// * a call NO service answered was issued to nobody at all ([`unanswered_call`]), so the
 ///   resource is in the position of one CloudFormation refused itself;
+/// * a declaration the type's PROVIDER refused on the MODEL it was handed
+///   ([`model_validation`]) was never sent anywhere either: that validation runs before the
+///   provider calls the owning service, so no create was issued under the identifier and the
+///   resource is in that same position;
 /// * a type whose physical id the owning service ASSIGNS
 ///   ([`crate::state::template::identity_is_service_assigned`]) has none until that service
 ///   answers one;
@@ -116,6 +120,7 @@ pub(super) fn forget_unassigned_identity(
 ///   for what that service would report ([`repoint_references`]).
 pub(super) fn issued_under_its_identity(resource: &StoredResource, refusal: &Refusal) -> bool {
     !unanswered_call(refusal)
+        && model_validation::refusal(&resource.resource_type, &resource.properties).is_none()
         && !crate::state::template::identity_is_service_assigned(&resource.resource_type)
         && !crate::state::template::identity_is_a_reported_address(&resource.resource_type)
         && !resource.physical_resource_id.starts_with(ARN_PREFIX)

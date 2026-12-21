@@ -2586,6 +2586,58 @@ pub(super) const ECR_SIGNING_CONFIGURATION_ATTRIBUTES: &[&str] = &[ECR_REGISTRY_
 /// to one resolves to.
 pub(crate) const ECR_REGISTRY_ID_ATTRIBUTE: &str = "RegistryId";
 
+/// The SCANNING CONFIGURATION of that same private registry, under the same namespace: the one
+/// configuration an account's registry holds, which `PutRegistryScanningConfiguration` is
+/// documented to create or update ("Creates or updates the scanning configuration for your
+/// private registry").
+///
+/// That call takes no identifier, and the read beside it answers the `registryId` the
+/// configuration belongs to — so the resource's identity is that REGISTRY rather than a name of
+/// its own, exactly as the registry's signing configuration ([`ECR_SIGNING_CONFIGURATION`]) is.
+pub const ECR_REGISTRY_SCANNING_CONFIGURATION: &str = "AWS::ECR::RegistryScanningConfiguration";
+
+/// Every `Fn::GetAtt` attribute an [`ECR_REGISTRY_SCANNING_CONFIGURATION`] publishes, in the
+/// sorted order a resource's own attribute map holds them in: the registry whose configuration it
+/// is — the `registryId` `GetRegistryScanningConfiguration` answers, which is also what this
+/// type's `Ref` returns.
+///
+/// It is a value these naming rules compute, as the signing configuration's is: a registry id is
+/// the owning account's id (`RegistryId`: `^[0-9]{12}$`), which is the one account this emulator
+/// mints.
+pub(super) const ECR_REGISTRY_SCANNING_CONFIGURATION_ATTRIBUTES: &[&str] =
+    &[ECR_REGISTRY_ID_ATTRIBUTE];
+
+/// The REGISTRY POLICY of that same private registry, under the same namespace: the one
+/// resource-based policy an account's registry holds, which `PutRegistryPolicy` writes and
+/// `DeleteRegistryPolicy` removes.
+///
+/// Neither call takes an identifier, and the three that report one answer the `registryId` the
+/// policy belongs to — so the resource's identity is that REGISTRY rather than a name of its own,
+/// exactly as the two configurations beside it are.
+pub const ECR_REGISTRY_POLICY: &str = "AWS::ECR::RegistryPolicy";
+
+/// The REPLICATION CONFIGURATION of that same registry, under the same namespace: the one
+/// configuration an account's registry holds, which `PutReplicationConfiguration` writes and
+/// `DescribeRegistry` reports beside the `registryId` it belongs to — the registry that is this
+/// resource's identity too.
+pub const ECR_REPLICATION_CONFIGURATION: &str = "AWS::ECR::ReplicationConfiguration";
+
+/// Every `Fn::GetAtt` attribute each of those two publishes, which is the registry whose document
+/// it is — the same one attribute the configurations beside them publish.
+pub(super) const ECR_REGISTRY_DOCUMENT_ATTRIBUTES: &[&str] = &[ECR_REGISTRY_ID_ATTRIBUTE];
+
+/// Every `Fn::GetAtt` attribute an `AWS::ECR::RepositoryCreationTemplate` publishes, in the sorted
+/// order a resource's own attribute map holds them in: the two instants that registry's own clock
+/// recorded for the template, which its own answers carry
+/// (`smithy_query(query="shape", shape="RepositoryCreationTemplate")` — `createdAt` and
+/// `updatedAt`).
+///
+/// They are values only that registry can produce, so each reaches the resource off the create's
+/// own answer rather than being computed here
+/// ([`crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE`]).
+pub(super) const ECR_REPOSITORY_CREATION_TEMPLATE_ATTRIBUTES: &[&str] =
+    &["CreatedAt", "UpdatedAt"];
+
 /// An AWS CodeBuild report group's resource type (CodeBuild's model:
 /// `awsService.cloudFormationName: CodeBuild`). This is the type `super::provisioning`
 /// creates in CodeBuild itself, through that service's own `CreateReportGroup`.

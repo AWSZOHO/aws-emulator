@@ -750,6 +750,9 @@ impl StoredStack {
             // declared again over and above what the records say
             // ([`OwedRollback::part_changed`]).
             part_changed: BTreeSet::new(),
+            // ...and no resource is known to have had a REPLACEMENT refused, so this rollback
+            // reports none back ([`OwedRollback::blocked_replacements`]).
+            blocked_replacements: BTreeSet::new(),
             // ...and nothing is known about a change the owning service cannot make either
             // ([`OwedRollback::unappliable_change`]).
             unappliable_change: ::std::collections::BTreeMap::new(),

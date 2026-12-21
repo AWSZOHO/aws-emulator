@@ -50,11 +50,14 @@
 //! at the LOCATION of that property, with the validator's own sentence for the constraint that
 //! failed ([`enum_reason`]) — so a value no resource of the type could ever have is refused by
 //! the provider rather than sent to the owning service or admitted as the template's business.
-//! A value outside a length or a pattern the schema states is the same class of failure and is
-//! left where that value is read, as the rest of this stage's partiality is. A value outside a
-//! numeric RANGE the schema states is judged here, by the third catalogue
+//! A value outside a numeric RANGE the schema states is judged here, by the third catalogue
 //! ([`BOUNDED_PROPERTIES`]): the sentence is the same one, naming the location of that property
-//! and the bound keyword that failed ([`range_reason`]).
+//! and the bound keyword that failed ([`range_reason`]). A value outside the LENGTH or the
+//! SPELLING the schema states for a TEXT property is the same question once more, judged by the
+//! fourth ([`TEXT_PROPERTIES`]) and reported in that same sentence, naming the keyword the value
+//! broke — `minLength`, `maxLength` or `pattern` — with one clause for each of them a value
+//! breaks at once ([`text_reason`]). A property no row of any of them names is left where that
+//! value is read, as the rest of this stage's partiality is.
 //!
 //! Both of those questions are asked a second time, of other types, by the PRE-DEPLOYMENT
 //! stage ([`crate::state::property_validation`]), which refuses the OPERATION rather than
@@ -621,6 +624,105 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
     },
 ];
 
+/// One property whose admitted TEXT its type's schema states: the LENGTH a value is held
+/// between and the SPELLING it has to be in.
+///
+/// A row carries the three keywords a JSON schema states those with, each `None` where the
+/// schema states none: the location and the KEYWORD are what the validator names for every one
+/// of them ([`keyword_clause`]), and a value that breaks SEVERAL is reported with one clause
+/// each ([`text_reason`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextProperty {
+    /// The resource type the property belongs to, as a template declares it.
+    pub(super) resource_type: &'static str,
+    /// The property's name, as a template spells it.
+    pub(super) property: &'static str,
+    /// The schema's `minLength`, the fewest characters the property admits.
+    pub(super) min_length: Option<usize>,
+    /// The schema's `maxLength`, the most it admits.
+    pub(super) max_length: Option<usize>,
+    /// The schema's `pattern`, the expression a value has to match, in the schema's own
+    /// spelling.
+    pub(super) pattern: Option<&'static str>,
+}
+
+/// The three JSON-schema keywords a text constraint is stated with, which are the names the
+/// validator's sentence carries for a value that broke one of them.
+const MIN_LENGTH_KEYWORD: &str = "minLength";
+const MAX_LENGTH_KEYWORD: &str = "maxLength";
+const PATTERN_KEYWORD: &str = "pattern";
+
+impl TextProperty {
+    /// Every clause the validator words about this row's value, in the order it checks the
+    /// keywords — the LENGTH bounds and then the SPELLING — and EMPTY for a value the row
+    /// admits.
+    ///
+    /// A value can break more than one of them at once, and the validator reports each clause it
+    /// found rather than the first: a name too short to be a name at all can be outside the
+    /// spelling as well, and what a client reads is both.
+    ///
+    /// A value that is no TEXT at all breaks a constraint this stage does not judge (the
+    /// schema's `type`), so it is left to the owning service, which is the authority on
+    /// everything here is not — and so is an expression no engine of this tree reads, which
+    /// admits every value ([`::service_common::unapplied_patterns::modelled_pattern_admits`],
+    /// the one evaluation of a published expression this tree holds).
+    fn broken_clauses(&self, declared: &Value) -> Vec<String> {
+        let Some(value) = declared.as_str() else {
+            return Vec::new();
+        };
+        // CHARACTERS, which is what a JSON schema's length keywords count.
+        let length = value.chars().count();
+        let mut clauses = Vec::new();
+        if self.min_length.is_some_and(|minimum| length < minimum) {
+            clauses.push(keyword_clause(self.property, MIN_LENGTH_KEYWORD));
+        }
+        if self.max_length.is_some_and(|maximum| length > maximum) {
+            clauses.push(keyword_clause(self.property, MAX_LENGTH_KEYWORD));
+        }
+        let outside_the_spelling = self.pattern.is_some_and(|pattern| {
+            !::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
+        });
+        if outside_the_spelling {
+            clauses.push(keyword_clause(self.property, PATTERN_KEYWORD));
+        }
+        clauses
+    }
+}
+
+/// The spelling an Amazon ECR repository name is admitted in, which the type's registry schema
+/// states as the property's `pattern` and the owning API publishes as the same expression on the
+/// member the property is passed to (`smithy_query(query="operation",
+/// operation="CreateRepository")` — `repositoryName`, `@length(min: 2, max: 256)` and this
+/// `@pattern`).
+const ECR_REPOSITORY_NAME_PATTERN: &str =
+    r"^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$";
+
+/// The properties whose value this stage holds to the LENGTH and the SPELLING its type's schema
+/// publishes.
+///
+/// A catalogue grown one row at a time and deliberately PARTIAL, for the reason the three above
+/// are: a property no row names is left to the service that owns the resource. A row belongs
+/// here where the length and the spelling are facts of the TYPE rather than of one request — the
+/// `MinLength`/`MaxLength`/`Pattern` the type's schema publishes for the property, which the
+/// owning API publishes as the same constraints on the member the property is passed to — so a
+/// value outside them can never name a resource that service would make.
+pub(super) const TEXT_PROPERTIES: &[TextProperty] = &[
+    // `AWS::ECR::Repository$RepositoryName` is the name the private registry's repository is
+    // created under, and the bounds its schema states are the ones Amazon ECR publishes for the
+    // member it is passed to ([`ECR_REPOSITORY_NAME_PATTERN`]). A name outside them names no
+    // repository that registry could hold, and it is THIS stage that judges it: a stack
+    // declaring one is ADMITTED and the repository's own resource is what fails, with the
+    // schema validator's sentence naming the keyword the name broke rather than the owning
+    // API's own parameter refusal.
+    TextProperty {
+        resource_type: crate::state::template::ECR_REPOSITORY,
+        property: "RepositoryName",
+        min_length: Some(2),
+        max_length: Some(256),
+        pattern: Some(ECR_REPOSITORY_NAME_PATTERN),
+    },
+];
+
 /// The error code a model-validation failure carries: the provider refused the REQUEST it was
 /// handed, which is the class CloudFormation reports such a failure under
 /// (`HandlerErrorCode: InvalidRequest`, per [`super::handler_error_code`]).
@@ -664,6 +766,12 @@ pub(super) fn refusal(resource_type: &str, properties: &Value) -> Option<Refusal
             message: range_reason(property, keyword),
         });
     }
+    if let Some(clauses) = text_outside_published_constraints(resource_type, properties) {
+        return Some(Refusal {
+            code: MODEL_VALIDATION_CODE.to_string(),
+            message: text_reason(&clauses),
+        });
+    }
     let outside = property_outside_published_set(resource_type, properties)?;
     Some(Refusal {
         code: MODEL_VALIDATION_CODE.to_string(),
@@ -688,6 +796,26 @@ fn property_outside_published_bounds(
                 .and_then(|declared| row.broken_keyword(declared))
                 .map(|keyword| (row.property, keyword))
         })
+}
+
+/// Every clause the validator words about the first property of `resource_type` whose declared
+/// value is outside the LENGTH or the SPELLING its schema publishes for it ([`TEXT_PROPERTIES`]);
+/// `None` where every such property the document carries states a value the row admits, and for a
+/// property the document does not carry at all.
+fn text_outside_published_constraints(
+    resource_type: &str,
+    properties: &Value,
+) -> Option<Vec<String>> {
+    TEXT_PROPERTIES
+        .iter()
+        .filter(|row| row.resource_type == resource_type)
+        .map(|row| {
+            properties
+                .get(row.property)
+                .map(|declared| row.broken_clauses(declared))
+                .unwrap_or_default()
+        })
+        .find(|clauses| !clauses.is_empty())
 }
 
 /// The first property of `resource_type` whose declared value is outside the set its schema
@@ -807,27 +935,54 @@ pub(super) fn one_of_reason(property: &str, subschemas: usize) -> String {
     )
 }
 
-/// How a resource provider's model validation reports a property whose declared value is
-/// outside the set its type's schema publishes: the schema validator's own sentence, around
-/// the LOCATION of that property in the validated document and the name of the constraint that
-/// failed — the same sentence shape as [`reason`], whose fixed text is the validator's.
-pub(super) fn enum_reason(property: &str) -> String {
-    format!(
-        "Model validation failed ({ROOT}/{property}: failed validation constraint for keyword \
-         [enum])"
-    )
+/// How a resource provider's model validation reports a property whose declared value breaks
+/// ONE of the constraints its type's schema states for it: the schema validator's own sentence,
+/// around the LOCATION of that property in the validated document and the NAME of the schema
+/// keyword that failed — the same sentence shape as [`reason`], whose fixed text is the
+/// validator's.
+///
+/// The ONE wording of that sentence in this stage, so the value questions below — a value
+/// outside a published set, outside a numeric range, and outside a published length or spelling
+/// — cannot come to word the same failure differently. The validator names the constraint it
+/// checked rather than the value it was given, which is why nothing of the declaration reaches
+/// it beyond the property's own name.
+pub(super) fn constraint_reason(property: &str, keyword: &str) -> String {
+    diagnostic(&[keyword_clause(property, keyword)])
 }
 
-/// How a resource provider's model validation reports a property whose declared value is
-/// outside the bounds its type's schema publishes: the same sentence [`enum_reason`] carries,
-/// around the LOCATION of that property and the name of the bound keyword that failed
-/// (`minimum` or `maximum`) — the validator names the constraint it checked rather than the
-/// value it was given.
+/// ONE clause of such a diagnostic: the location of the property and the keyword its value
+/// failed.
+fn keyword_clause(property: &str, keyword: &str) -> String {
+    format!("{ROOT}/{property}: failed validation constraint for keyword [{keyword}]")
+}
+
+/// The validator's own envelope around the clauses of one diagnostic, which it writes one to a
+/// line — so a value that broke SEVERAL constraints is reported as the several clauses it is.
+fn diagnostic(clauses: &[String]) -> String {
+    format!("Model validation failed ({})", clauses.join("\n"))
+}
+
+/// How that validation reports a property whose declared value is outside the set its type's
+/// schema publishes: [`constraint_reason`] for the keyword a published set is stated with.
+pub(super) fn enum_reason(property: &str) -> String {
+    constraint_reason(property, ENUM_KEYWORD)
+}
+
+/// The keyword a JSON schema states a published value set with, which is the name the
+/// validator's sentence carries for a value outside it.
+const ENUM_KEYWORD: &str = "enum";
+
+/// How it reports a property whose declared value is outside the bounds its type's schema
+/// publishes: the same sentence, around the name of the bound keyword that failed (`minimum` or
+/// `maximum`).
 pub(super) fn range_reason(property: &str, keyword: &str) -> String {
-    format!(
-        "Model validation failed ({ROOT}/{property}: failed validation constraint for keyword \
-         [{keyword}])"
-    )
+    constraint_reason(property, keyword)
+}
+
+/// The sentence a declared TEXT value's broken constraints are reported in: every clause the
+/// validator found, in the envelope it writes them in ([`diagnostic`]).
+pub(super) fn text_reason(clauses: &[String]) -> String {
+    diagnostic(clauses)
 }
 
 #[cfg(test)]
@@ -1350,6 +1505,178 @@ mod tests {
                 );
             }
             let rows = BOUNDED_PROPERTIES
+                .iter()
+                .filter(|other| {
+                    other.resource_type == row.resource_type && other.property == row.property
+                })
+                .count();
+            assert_eq!(
+                rows, 1,
+                "case {:?}: expected one row per type and property, got {rows}",
+                row.resource_type
+            );
+        }
+    }
+
+    /// RULE: a declared text value outside the LENGTH or the SPELLING its type's schema
+    /// publishes fails the resource with the validator's clause for EVERY constraint it broke,
+    /// and a value the schema admits is not refused here at all.
+    ///
+    /// The rows span what the rule generalises over: which keyword the value breaks
+    /// (`minLength`, `maxLength`, `pattern`), each published bound and the value one past it,
+    /// which character class the spelling is broken by (an upper-case letter, a leading
+    /// separator), a value that is no text at all, and a type this stage holds no row for.
+    #[test]
+    fn text_outside_its_published_constraints_is_refused_naming_the_constraint() {
+        /// (case, resource type, the declaration, the clauses the sentence must carry)
+        type TextCase = (&'static str, &'static str, Value, Vec<String>);
+        let repository = crate::state::template::ECR_REPOSITORY;
+        let name = "RepositoryName";
+        let spelling = keyword_clause(name, PATTERN_KEYWORD);
+        let cases: Vec<TextCase> = vec![
+            (
+                "a name one character short of the published minimum",
+                repository,
+                ::serde_json::json!({"RepositoryName": "a"}),
+                vec![keyword_clause(name, MIN_LENGTH_KEYWORD)],
+            ),
+            (
+                "a name exactly as short as the published minimum admits",
+                repository,
+                ::serde_json::json!({"RepositoryName": "ab"}),
+                Vec::new(),
+            ),
+            (
+                "a name exactly as long as the published maximum admits",
+                repository,
+                ::serde_json::json!({"RepositoryName": "a".repeat(256)}),
+                Vec::new(),
+            ),
+            (
+                "a name one character past the published maximum",
+                repository,
+                ::serde_json::json!({"RepositoryName": "a".repeat(257)}),
+                vec![keyword_clause(name, MAX_LENGTH_KEYWORD)],
+            ),
+            (
+                // Two constraints at once: too short to be a name, and in no admitted spelling.
+                "a name too short AND in a spelling the expression does not admit",
+                repository,
+                ::serde_json::json!({"RepositoryName": "A"}),
+                vec![
+                    keyword_clause(name, MIN_LENGTH_KEYWORD),
+                    spelling.clone(),
+                ],
+            ),
+            (
+                "a name carrying an upper-case letter",
+                repository,
+                ::serde_json::json!({"RepositoryName": "Images"}),
+                vec![spelling.clone()],
+            ),
+            (
+                "a name opening with a separator",
+                repository,
+                ::serde_json::json!({"RepositoryName": "-images"}),
+                vec![spelling.clone()],
+            ),
+            (
+                "a name whose namespace separators the expression admits",
+                repository,
+                ::serde_json::json!({"RepositoryName": "team/sub__team/images-1.0"}),
+                Vec::new(),
+            ),
+            (
+                // What it breaks is the schema's `type`, which this stage does not judge.
+                "a value that is no text at all",
+                repository,
+                ::serde_json::json!({"RepositoryName": {"Fn::Join": []}}),
+                Vec::new(),
+            ),
+            (
+                "a type this stage holds no text row for",
+                "AWS::SNS::Topic",
+                ::serde_json::json!({"RepositoryName": "Images"}),
+                Vec::new(),
+            ),
+        ];
+        for (case, resource_type, properties, clauses) in &cases {
+            let refused = refusal(resource_type, properties);
+            let expected = (!clauses.is_empty()).then(|| text_reason(clauses));
+            assert_eq!(
+                refused.as_ref().map(|refusal| refusal.message.clone()),
+                expected,
+                "case {case:?}: expected the failure {expected:?}, got {refused:?}"
+            );
+        }
+    }
+
+    /// The clause a broken text constraint carries, and the envelope several of them are written
+    /// in: the location of the property and the keyword its value failed, one clause to a line
+    /// where a value broke more than one.
+    #[test]
+    fn the_text_reasons_are_the_validators_own_wording() {
+        let name = "RepositoryName";
+        let too_short = keyword_clause(name, MIN_LENGTH_KEYWORD);
+        let spelling = keyword_clause(name, PATTERN_KEYWORD);
+        // (case, the clauses, the sentence the validator words for them)
+        let rows: &[(&str, Vec<String>, &str)] = &[
+            (
+                "a name shorter than the published minimum",
+                vec![too_short.clone()],
+                "Model validation failed (#/RepositoryName: failed validation constraint for \
+                 keyword [minLength])",
+            ),
+            (
+                "a name longer than the published maximum",
+                vec![keyword_clause(name, MAX_LENGTH_KEYWORD)],
+                "Model validation failed (#/RepositoryName: failed validation constraint for \
+                 keyword [maxLength])",
+            ),
+            (
+                "a spelling the expression does not admit",
+                vec![spelling.clone()],
+                "Model validation failed (#/RepositoryName: failed validation constraint for \
+                 keyword [pattern])",
+            ),
+            (
+                "a value that broke both",
+                vec![too_short, spelling],
+                "Model validation failed (#/RepositoryName: failed validation constraint for \
+                 keyword [minLength]\n#/RepositoryName: failed validation constraint for \
+                 keyword [pattern])",
+            ),
+        ];
+        for (case, clauses, expected) in rows {
+            let worded = text_reason(clauses);
+            assert_eq!(
+                &worded, expected,
+                "case {case:?}: expected the validator's own wording, got {worded:?}"
+            );
+        }
+    }
+
+    /// Every text row names a type once per property and states at least one constraint, with
+    /// the minimum length no greater than the maximum: a row stating none could never report
+    /// anything.
+    #[test]
+    fn every_text_row_states_a_constraint_it_can_judge() {
+        for row in TEXT_PROPERTIES {
+            assert!(
+                row.min_length.is_some() || row.max_length.is_some() || row.pattern.is_some(),
+                "case {:?}: expected the row to state a constraint for {:?}",
+                row.resource_type,
+                row.property
+            );
+            if let (Some(minimum), Some(maximum)) = (row.min_length, row.max_length) {
+                assert!(
+                    minimum <= maximum,
+                    "case {:?}: expected {minimum} <= {maximum} for {:?}",
+                    row.resource_type,
+                    row.property
+                );
+            }
+            let rows = TEXT_PROPERTIES
                 .iter()
                 .filter(|other| {
                     other.resource_type == row.resource_type && other.property == row.property

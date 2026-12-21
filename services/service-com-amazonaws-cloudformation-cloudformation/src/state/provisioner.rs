@@ -535,7 +535,9 @@ use super::template::{
     COGNITO_USER_POOL_GROUP, DEFAULT_SCHEDULE_GROUP, DLM_LIFECYCLE_POLICY, EC2_LAUNCH_TEMPLATE, EC2_SECURITY_GROUP,
     EC2_SUBNET,
     EC2_VOLUME, EC2_VPC,
-    ECR_PUBLIC_REPOSITORY, ECR_PULL_TIME_UPDATE_EXCLUSION, ECR_REPOSITORY,
+    ECR_PUBLIC_REPOSITORY, ECR_PULL_TIME_UPDATE_EXCLUSION,
+    ECR_REGISTRY_POLICY, ECR_REGISTRY_SCANNING_CONFIGURATION,
+    ECR_REPLICATION_CONFIGURATION, ECR_REPOSITORY,
     ECR_SIGNING_CONFIGURATION, ECS_CLUSTER, ECS_SERVICE,
     EKS_ACCESS_ENTRY,
     EKS_ADDON,
@@ -800,6 +802,32 @@ pub(super) enum Provisioner {
     /// takes an identifier: the resource is the registry's own configuration, so a deployment
     /// probes the registry before putting one ([`ecr_signing_configurations`]).
     EcrSigningConfiguration,
+    /// `AWS::ECR::RegistryScanningConfiguration`: the ONE scanning configuration that private
+    /// registry holds, which `PutRegistryScanningConfiguration` is documented to create or update
+    /// ("Creates or updates the scanning configuration for your private registry"). That put is
+    /// therefore this type's create and its update alike, and it takes no identifier: the resource
+    /// is the registry's own configuration. The registry publishes no call that takes one off, so
+    /// the removal puts it back to the configuration a registry with none defined reports
+    /// ([`ecr_registry_scanning_configurations`]).
+    EcrRegistryScanningConfiguration,
+    /// `AWS::ECR::RepositoryCreationTemplate`: the standing instruction that configures every
+    /// repository that registry creates FOR ITSELF under one namespace prefix — created by
+    /// `CreateRepositoryCreationTemplate` under the `Prefix` its declaration states, which is the
+    /// type's primary identifier and so its physical id, re-stated by
+    /// `UpdateRepositoryCreationTemplate` and removed by `DeleteRepositoryCreationTemplate`
+    /// ([`ecr_repository_creation_templates`]).
+    EcrRepositoryCreationTemplate,
+    /// `AWS::ECR::RegistryPolicy`: the ONE resource-based policy that private registry carries,
+    /// which `PutRegistryPolicy` writes — that call being this type's create and its update alike,
+    /// a registry holding exactly one — and `DeleteRegistryPolicy` removes. Neither takes an
+    /// identifier: the resource is the registry's own policy
+    /// ([`ecr_registry_documents`]).
+    EcrRegistryPolicy,
+    /// `AWS::ECR::ReplicationConfiguration`: the ONE replication configuration that registry
+    /// holds, which `PutReplicationConfiguration` writes and `DescribeRegistry` reports. That
+    /// registry publishes no call that takes one off, so the removal puts it back to the
+    /// configuration holding no rule ([`ecr_registry_documents`]).
+    EcrReplicationConfiguration,
     /// `AWS::EC2::VPC`: a VPC of Amazon EC2, whose `vpc-…` identifier that service assigns.
     Ec2Vpc,
     /// `AWS::EC2::Subnet`: a subnet of one of those VPCs, whose `subnet-…` identifier is
@@ -3659,6 +3687,13 @@ pub(in crate::state) use data_and_storage::{
 // through the same constant this arm addresses the bucket by, so one declaration cannot mean two
 // things.
 pub(in crate::state) use data_and_storage::{S3_BUCKET_POLICY, S3_BUCKET_POLICY_BUCKET_PROPERTY};
+// The `AWS::ECR::RepositoryCreationTemplate` type's own NAME and the property its prefix — its
+// primary identifier, and so its physical id — is declared under, re-exported for the catalogue
+// of declarable types and the naming rule that reads that property: the type's name lives beside
+// the arms that provision it, and one declaration cannot mean two things.
+pub(in crate::state) use data_and_storage::{
+    ECR_REPOSITORY_CREATION_TEMPLATE, ECR_TEMPLATE_PREFIX_PROPERTY,
+};
 use firehose_delivery_streams::*;
 use emr_resources::*;
 

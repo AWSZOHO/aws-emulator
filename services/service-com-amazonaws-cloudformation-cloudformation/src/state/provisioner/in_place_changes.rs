@@ -1553,6 +1553,34 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // And the registry's scanning configuration through the PUT that wrote it,
+            // documented "Creates or updates the scanning configuration for your private
+            // registry": the call that created it is the call that applies a changed declaration
+            // to it, and the registry holds one, so the configuration in force is replaced rather
+            // than doubled.
+            Self::EcrRegistryScanningConfiguration => {
+                put_registry_scanning_configuration(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            // A repository creation template takes a new value for every property but the prefix
+            // it is keyed by: `UpdateRepositoryCreationTemplate` carries all of them, so a changed
+            // declaration reaches the template the stack registered rather than replacing it.
+            Self::EcrRepositoryCreationTemplate => {
+                update_repository_creation_template(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            // ...and each registry-wide document through the PUT that wrote it, which is the one
+            // call that writes it: the document in force is replaced rather than doubled.
+            Self::EcrRegistryPolicy => put_registry_policy(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::EcrReplicationConfiguration => {
+                put_replication_configuration(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // `UpdateConfigurationManager` takes the `ManagerArn` Quick Setup minted together
             // with a new name and description — everything that call can change on a manager
             // that exists — so a changed declaration of either reaches the manager the stack

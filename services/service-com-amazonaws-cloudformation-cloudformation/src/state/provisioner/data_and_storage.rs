@@ -50,6 +50,24 @@ pub(in crate::state) use ecr_pull_time_update_exclusions::*;
 mod ecr_signing_configurations;
 pub(in crate::state) use ecr_signing_configurations::*;
 
+/// The `AWS::ECR::RegistryScanningConfiguration` arms — the ONE scanning configuration that same
+/// private registry holds, which decides whether an image pushed into one of its repositories is
+/// scanned at all — as one concern of their own beside it.
+mod ecr_registry_scanning_configurations;
+pub(in crate::state) use ecr_registry_scanning_configurations::*;
+
+/// The `AWS::ECR::RepositoryCreationTemplate` arms — the standing instruction that configures
+/// every repository that registry creates for itself under one namespace prefix — as one concern
+/// of their own.
+mod ecr_repository_creation_templates;
+pub(in crate::state) use ecr_repository_creation_templates::*;
+
+/// The `AWS::ECR::RegistryPolicy` and `AWS::ECR::ReplicationConfiguration` arms — the other two
+/// registry-wide documents that same private registry holds, each written by the one call that
+/// writes it and identified by the registry it belongs to — as one concern of their own.
+mod ecr_registry_documents;
+pub(in crate::state) use ecr_registry_documents::*;
+
 use bucket_access_controls::apply_access_controls;
 // The readings of a bucket's access-control settings and of its replication: the SAME ones the
 // create installs a declared configuration through, so the deployment that applies a CHANGED

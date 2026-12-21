@@ -74,6 +74,25 @@ impl Provisioner {
             // The delete takes the configuration away from the registry it belongs to, which
             // is the one this emulator serves: it carries no identifier at all.
             Self::EcrSigningConfiguration => delete_signing_configuration(ctx, region).await,
+            // That registry publishes no call that takes a scanning configuration off it — a
+            // registry always reports one — so the removal puts it back to the configuration a
+            // registry with none defined reports.
+            Self::EcrRegistryScanningConfiguration => {
+                reset_registry_scanning_configuration(ctx, region).await
+            }
+            // The delete addresses the template by the PREFIX it was registered under, which is
+            // this resource's physical id and the one handle that call takes.
+            Self::EcrRepositoryCreationTemplate => {
+                delete_repository_creation_template(ctx, region, physical_resource_id).await
+            }
+            // The registry's own policy is taken away by the call that carries no identifier,
+            // because the policy it removes is the one the registry holds; the replication
+            // configuration has no such call, so its removal puts the registry back to the
+            // configuration holding no rule.
+            Self::EcrRegistryPolicy => delete_registry_policy(ctx, region).await,
+            Self::EcrReplicationConfiguration => {
+                reset_replication_configuration(ctx, region).await
+            }
             Self::Ec2Vpc => delete_ec2_vpc(ctx, region, physical_resource_id).await,
             Self::Ec2Subnet => delete_ec2_subnet(ctx, region, physical_resource_id).await,
             Self::Ec2SecurityGroup => {

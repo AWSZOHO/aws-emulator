@@ -104,6 +104,28 @@ impl Provisioner {
             Self::EcrSigningConfiguration => {
                 create_signing_configuration(ctx, region, resource).await
             }
+            // The registry's scanning configuration publishes no `Tags` property either, and its
+            // put takes no tag member: it is that registry's own configuration rather than a
+            // named resource.
+            Self::EcrRegistryScanningConfiguration => {
+                put_registry_scanning_configuration(ctx, region, resource, &resource.properties)
+                    .await
+            }
+            // A repository creation template carries the `ResourceTags` it gives the
+            // repositories created under it, which are not the template's own tags: that
+            // registry publishes no call that tags a template, so no stack tag is propagated to
+            // one.
+            Self::EcrRepositoryCreationTemplate => {
+                create_repository_creation_template(ctx, region, resource).await
+            }
+            // Neither registry-wide document is a named resource either: the registry carries one
+            // of each, and neither put takes a tag member, so no tag is propagated to one.
+            Self::EcrRegistryPolicy => {
+                put_registry_policy(ctx, region, resource, &resource.properties).await
+            }
+            Self::EcrReplicationConfiguration => {
+                put_replication_configuration(ctx, region, resource, &resource.properties).await
+            }
             // An exclusion on the registry's pull-time recording is one entry of that
             // registry's own list rather than a named resource: the type publishes no `Tags`
             // property and `RegisterPullTimeUpdateExclusion` takes no tag member, so no tags

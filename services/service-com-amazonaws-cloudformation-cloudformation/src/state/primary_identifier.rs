@@ -409,6 +409,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // delete takes an identifier at all, and `registryId` is the one member the calls that
         // report one answer it against.
         ECR_SIGNING_CONFIGURATION => ECR_REGISTRY_ID_ATTRIBUTE,
+        // ...and that registry's own scanning configuration the same way: there is one per
+        // registry, its put takes no identifier, and the read beside it answers the `registryId`
+        // the configuration belongs to.
+        ECR_REGISTRY_SCANNING_CONFIGURATION => ECR_REGISTRY_ID_ATTRIBUTE,
+        // ...and that registry's own policy and replication configuration the same way: there is
+        // one of each per registry, neither put takes an identifier, and the calls that report one
+        // answer the `registryId` the document belongs to.
+        ECR_REGISTRY_POLICY | ECR_REPLICATION_CONFIGURATION => ECR_REGISTRY_ID_ATTRIBUTE,
         // An Application Insights application, identified by the ARN that type's `Ref` returns —
         // the `ApplicationARN` a client names one by — rather than by a name of its own, which
         // the type does not declare.

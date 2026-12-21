@@ -1279,6 +1279,16 @@ pub struct Materialised {
     /// CloudFormation itself refused — cannot be part-changed and is not here: there is
     /// nothing in any service to put back for it.
     pub part_changed: BTreeSet<String>,
+    /// The resources whose REPLACEMENT the owning service refused: the logical ids whose create
+    /// this walk issued for a resource the stack already had and that service would not make.
+    ///
+    /// Nothing of the resource that EXISTS was touched for one of these — the only call made was
+    /// the create of the replacement, which was refused — so the rollback of such a resource has
+    /// nothing to put back and asks its owning service for nothing. It is still a resource that
+    /// rollback put back, and the event that says so is the one a client reading the stream waits
+    /// for before it retries ([`super::outstanding_revert::OwedRollback::blocked_replacements`]
+    /// carries them to the rollback that reports it).
+    pub blocked_replacements: BTreeSet<String>,
     /// The resources whose declared change the OWNING SERVICE cannot make at all, by the
     /// refusal its provider answered with ([`CREATE_ONLY_PROPERTY`]).
     ///
@@ -3419,6 +3429,14 @@ pub async fn reconcile(
         });
         if let Some(reason) = collision {
             failed.push((resource.logical_id.clone(), reporting.action));
+            // A REPLACEMENT stopped here is one nothing was asked about either: the resource the
+            // stack HAS is untouched, so its rollback has nothing to put back and reports the
+            // resource as back the way it was ([`Materialised::blocked_replacements`]).
+            if replacing {
+                outcome
+                    .blocked_replacements
+                    .insert(resource.logical_id.clone());
+            }
             ResourceTransition::record_failed(
                 &mut outcome.transitions,
                 &resource,
@@ -3792,6 +3810,17 @@ pub async fn reconcile(
             }
             Err(refusal) => {
                 failed.push((resource.logical_id.clone(), reporting.action));
+                // ...and a REPLACEMENT the owning service refused is one this walk leaves the
+                // resource that exists untouched by: the only call it made was the create of the
+                // replacement, which that service would not make. Its rollback therefore has
+                // nothing to put back and asks that service for nothing, and the event that says
+                // the resource it had survived is recorded there
+                // ([`Materialised::blocked_replacements`]).
+                if replacing {
+                    outcome
+                        .blocked_replacements
+                        .insert(resource.logical_id.clone());
+                }
                 // A name already in use that THIS REGION's stacks are what hold is
                 // reported in CloudFormation's own words, naming the stack that manages
                 // it; everything else the owning service refused is reported as that

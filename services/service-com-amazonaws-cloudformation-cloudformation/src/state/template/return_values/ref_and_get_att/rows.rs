@@ -31,6 +31,9 @@ use crate::state::provisioner::devops_agent_resources;
 /// The AWS CodeBuild and AWS CodePipeline rows, carried in a file of their own for the same
 /// reason.
 mod developer_tools;
+/// The rows of the configurations the PRIVATE Amazon ECR registry itself holds, carried in a file
+/// of their own for the same reason.
+mod ecr_registry;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -3111,18 +3114,18 @@ pub(crate) fn return_values(
             }
             (arn, attributes)
         }
-        // The signing configuration an `AWS::ECR::SigningConfiguration` declares.
-        // `PutSigningConfiguration` keeps ONE configuration per registry ("Creates or updates
-        // the registry's signing configuration") and takes no identifier for it, while the two
-        // calls that report one answer the `registryId` it belongs to — so the resource's
-        // identity is that registry, not a name of its own, and a second declaration of the
-        // type in the same account names the same resource. The registry id is the owning
-        // account's id (`RegistryId`: `^[0-9]{12}$`), which this emulator mints, so the value
-        // is computed here rather than standing in for one Amazon ECR assigns.
-        ECR_SIGNING_CONFIGURATION => {
-            let registry_id = ::emulator_server::emulator_account_id().to_string();
-            attributes.insert(ECR_REGISTRY_ID_ATTRIBUTE.to_string(), registry_id.clone());
-            (registry_id, attributes)
+        // The two configurations the PRIVATE Amazon ECR registry itself holds — its signing
+        // configuration and its scanning configuration — and the two documents beside them — its
+        // resource-based policy and its replication configuration — each identified by that
+        // REGISTRY rather than by a name of its own, whose rows live beside each other
+        // ([`ecr_registry`]).
+        ECR_SIGNING_CONFIGURATION | ECR_REGISTRY_SCANNING_CONFIGURATION
+        | ECR_REGISTRY_POLICY | ECR_REPLICATION_CONFIGURATION => {
+            ecr_registry::registry_configuration_return_values(attributes)
+        }
+        // ...and the repository creation template, whose `Ref` is the prefix it applies to.
+        crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE => {
+            ecr_registry::creation_template_return_values(name, attributes)
         }
         // The account's own autoshift observer notification status, whose row lives beside the
         // others of its service ([`arc_zonal_shift`]) rather than inline here.

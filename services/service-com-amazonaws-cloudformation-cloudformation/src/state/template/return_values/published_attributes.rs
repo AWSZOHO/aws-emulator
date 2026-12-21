@@ -690,6 +690,20 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // The private Amazon ECR registry's own SIGNING CONFIGURATION publishes the registry it
         // belongs to, which these naming rules compute from the account this emulator mints.
         ECR_SIGNING_CONFIGURATION => ECR_SIGNING_CONFIGURATION_ATTRIBUTES,
+        // ...and that registry's own SCANNING CONFIGURATION publishes the same one, for the same
+        // reason: the resource is the configuration of a registry, so the registry it belongs to
+        // is what it reports.
+        ECR_REGISTRY_SCANNING_CONFIGURATION => ECR_REGISTRY_SCANNING_CONFIGURATION_ATTRIBUTES,
+        // ...and so do the registry's own POLICY and its REPLICATION CONFIGURATION, for the same
+        // reason: each is a document of a registry, so the registry it belongs to is what it
+        // reports.
+        ECR_REGISTRY_POLICY | ECR_REPLICATION_CONFIGURATION => ECR_REGISTRY_DOCUMENT_ATTRIBUTES,
+        // A repository creation template publishes the two instants that registry's own clock
+        // recorded for it, each read off its answer
+        // ([`crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE`]).
+        crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE => {
+            ECR_REPOSITORY_CREATION_TEMPLATE_ATTRIBUTES
+        }
         // The account's own AUTOSHIFT OBSERVER NOTIFICATION STATUS publishes the account and
         // the Region whose setting it is — the two parts of its identity, both values these
         // naming rules compute. (A ZONAL AUTOSHIFT CONFIGURATION publishes none: the records

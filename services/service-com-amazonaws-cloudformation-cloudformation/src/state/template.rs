@@ -3697,6 +3697,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The private registry's own signing configuration, publishing the one return value its
     // section names: the registry it belongs to.
     ECR_SIGNING_CONFIGURATION,
+    // ...and that registry's own scanning configuration, publishing the same one.
+    ECR_REGISTRY_SCANNING_CONFIGURATION,
+    // ...and the two documents beside them — the registry's resource-based policy and its
+    // replication configuration — each publishing that same registry.
+    ECR_REGISTRY_POLICY,
+    ECR_REPLICATION_CONFIGURATION,
+    // The repository creation template, publishing the two instants that registry's own clock
+    // recorded for it.
+    crate::state::provisioner::ECR_REPOSITORY_CREATION_TEMPLATE,
     ECS_CLUSTER,
     ECS_SERVICE,
     ECS_TASK_DEFINITION,
