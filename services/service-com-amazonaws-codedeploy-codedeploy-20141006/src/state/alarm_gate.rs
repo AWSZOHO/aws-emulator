@@ -27,13 +27,18 @@
 //! `PutMetricAlarm` writes, `SetAlarmState` forces and `DescribeAlarms` reads.
 //! Nothing about an alarm is copied into this service's store, so one alarm has
 //! one home and a deployment is never gated on a state the alarm no longer holds.
-//! An alarm whose state cannot be read there at all — one the account does not
-//! hold, or a CloudWatch that is not mounted beside this service — is the
-//! "status information can't be retrieved" case the configuration's own
-//! `ignorePollAlarmFailure` decides:
-//! "<code>false</code>: The deployment stops if alarm status information can't be
-//! retrieved from Amazon CloudWatch"
-//! (`smithy_query(query="shape",shape="AlarmConfiguration")`).
+//!
+//! A name CloudWatch holds no alarm under is NOT an alarm that is sounding, and
+//! it is not a failure to retrieve alarm status either: the poll answered, and it
+//! answered that nothing of that name is in `ALARM`. So a configuration naming an
+//! alarm that does not exist (one created later, or held in another account or
+//! Region) stops nothing, whatever `ignorePollAlarmFailure` says — that member is
+//! about status that "can't be retrieved from Amazon CloudWatch"
+//! (`smithy_query(query="shape",shape="AlarmConfiguration")`), which is what a
+//! poll the deployment's service role may not make is
+//! ([`super::service_role_permissions`]), not what an absent alarm is. The
+//! `ALARM_ACTIVE` code and its sentence are therefore reserved for alarms this
+//! poll found in the `ALARM` state.
 //!
 //! WHEN the gate is applied: [`poll_alarms`] runs before every handler reads the
 //! store ([`super::with_state`]) and before the clock settles a deployment, so a
@@ -76,23 +81,17 @@ struct Gate {
     /// The alarms it polls, in the order its configuration lists them, with
     /// duplicates and blank names dropped.
     alarms: Vec<String>,
-    /// Whether an alarm whose state cannot be retrieved leaves the deployment
-    /// running; see this module's documentation.
-    ignore_poll_alarm_failure: bool,
     /// Whether a stop also creates the rollback deployment, which is what the
     /// `DEPLOYMENT_STOP_ON_ALARM` event asks for.
     rolls_back: bool,
 }
 
-/// Why a gate stopped its deployment, carrying the alarms it stopped it for.
+/// Why a gate stopped its deployment: the alarms it polled that the poll found in
+/// the `ALARM` state, in the order its configuration lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Stop {
-    /// One or more of the polled alarms are in the `ALARM` state.
-    Activated(Vec<String>),
-    /// No polled alarm is sounding, but the state of one or more of them could
-    /// not be retrieved and the configuration did not ask for that to be
-    /// ignored.
-    Unpollable(Vec<String>),
+struct Stop {
+    /// The sounding alarms the stop is reported for.
+    activated: Vec<String>,
 }
 
 impl Stop {
@@ -104,19 +103,12 @@ impl Stop {
     /// of the sentence and the names inside them come from the configuration the
     /// gate polled.
     fn message(&self) -> String {
-        match self {
-            Self::Activated(alarms) => format!(
-                "One or more alarms have been activated according to the Amazon CloudWatch \
-                 metrics you selected, and the affected deployments have been stopped. \
-                 Activated alarms: {alarms}",
-                alarms = delimited(alarms)
-            ),
-            Self::Unpollable(alarms) => format!(
-                "The deployment was stopped because the state of the following alarms could \
-                 not be retrieved from Amazon CloudWatch: {alarms}",
-                alarms = delimited(alarms)
-            ),
-        }
+        format!(
+            "One or more alarms have been activated according to the Amazon CloudWatch \
+             metrics you selected, and the affected deployments have been stopped. \
+             Activated alarms: {alarms}",
+            alarms = delimited(&self.activated)
+        )
     }
 }
 
@@ -218,7 +210,6 @@ fn gate_of(
     Some(Gate {
         deployment_id: deployment.deployment_id.clone(),
         alarms,
-        ignore_poll_alarm_failure: configuration.ignore_poll_alarm_failure,
         rolls_back: rolls_back_on_alarm(state, deployment),
     })
 }
@@ -277,8 +268,9 @@ fn rolls_back_on_alarm(
     rollback::rolls_back_on(state, deployment, AUTO_ROLLBACK_EVENT_STOP_ON_ALARM)
 }
 
-/// The state CloudWatch holds for each alarm the armed gates poll; `None` for an
-/// alarm whose state could not be retrieved.
+/// The state CloudWatch holds for each alarm the armed gates poll; `None` for a
+/// name CloudWatch holds no alarm under, which is not a state and not a sounding
+/// alarm.
 ///
 /// ONE CloudWatch read for every gate, so a request costs one lock of that store
 /// rather than one per deployment. Call it with this service's own store guard
@@ -292,8 +284,8 @@ fn alarm_states<Eng: Send + Sync + 'static>(
         .flat_map(|gate| gate.alarms.iter().map(String::as_str))
         .collect();
     let Some(state) = cloudwatch::state::service_state(engine) else {
-        // No CloudWatch beside this service is the case where alarm status
-        // information cannot be retrieved at all.
+        // No CloudWatch beside this service holds no alarm of any name, which is
+        // the same answer as a name it holds no alarm under: nothing is sounding.
         return names
             .into_iter()
             .map(|name| (name.to_string(), None))
@@ -309,29 +301,21 @@ fn alarm_states<Eng: Send + Sync + 'static>(
 impl Gate {
     /// Whether the polled states stop this deployment, and what for.
     ///
-    /// A sounding alarm stops it whatever `ignorePollAlarmFailure` says — that
-    /// member is about state the poll could not RETRIEVE, not about the state it
-    /// retrieved — so the activated alarms are looked for first.
+    /// Only an alarm the poll found in the `ALARM` state stops it: a name
+    /// CloudWatch holds no alarm under is not sounding, so it leaves the
+    /// deployment running exactly as an alarm at `OK` does (see this module's
+    /// documentation).
     fn verdict(&self, polled: &HashMap<String, Option<String>>) -> Option<Stop> {
-        let state_of = |name: &String| polled.get(name).cloned().flatten();
-        let named = |predicate: &dyn Fn(&String) -> bool| -> Vec<String> {
-            self.alarms
-                .iter()
-                .filter(|name| predicate(name))
-                .cloned()
-                .collect()
-        };
-        let activated = named(&|name| {
-            state_of(name).as_deref() == Some(cloudwatch::state::ALARM_STATE_ALARM)
-        });
-        if !activated.is_empty() {
-            return Some(Stop::Activated(activated));
-        }
-        if self.ignore_poll_alarm_failure {
-            return None;
-        }
-        let unpollable = named(&|name| state_of(name).is_none());
-        (!unpollable.is_empty()).then_some(Stop::Unpollable(unpollable))
+        let activated: Vec<String> = self
+            .alarms
+            .iter()
+            .filter(|name| {
+                polled.get(*name).cloned().flatten().as_deref()
+                    == Some(cloudwatch::state::ALARM_STATE_ALARM)
+            })
+            .cloned()
+            .collect();
+        (!activated.is_empty()).then_some(Stop { activated })
     }
 }
 

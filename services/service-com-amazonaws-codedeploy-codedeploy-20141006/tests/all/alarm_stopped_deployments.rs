@@ -14,8 +14,9 @@
 //! `rollbackInfo` that links them.
 //!
 //! So the tables below drive the rule over a SET of inputs rather than the one
-//! case: the alarm's state (`ALARM`, `OK`, `INSUFFICIENT_DATA`, and an alarm whose
-//! state cannot be retrieved at all), how many alarms the configuration names and
+//! case: the alarm's state (`ALARM`, `OK`, `INSUFFICIENT_DATA`, and a name
+//! CloudWatch holds no alarm under at all), how many alarms the configuration
+//! names and
 //! which of them sound, whether polling is enabled, whether
 //! `ignorePollAlarmFailure` is set, where the configuration comes from (the group,
 //! or the deployment's override of it), the compute platform the deployment runs
@@ -195,8 +196,8 @@ struct Case {
     /// The deployment's `overrideAlarmConfiguration`, absent when `None`.
     override_alarms: Option<Value>,
     /// The alarms to create, with the state each is forced into. An alarm the
-    /// configuration names and this list does not is one the account does not
-    /// hold, so its state cannot be retrieved.
+    /// configuration names and this list does not is a name CloudWatch holds no
+    /// alarm under, which is nothing sounding rather than a failed poll.
     held_alarms: &'static [(&'static str, &'static str)],
     /// The terminal status the deployment must reach.
     expected_status: &'static str,
@@ -207,9 +208,9 @@ struct Case {
 
 /// RULE: a deployment in flight is stopped, with `ALARM_ACTIVE` naming the
 /// alarms, exactly when its effective alarm configuration is enabled and one of
-/// the alarms it names is in the `ALARM` state — or, for an alarm whose state
-/// cannot be retrieved, unless the configuration says to ignore that; otherwise
-/// the deployment completes as it would with no alarm configuration at all.
+/// the alarms it names is in the `ALARM` state; otherwise — including a name
+/// CloudWatch holds no alarm under, whatever `ignorePollAlarmFailure` says — the
+/// deployment completes as it would with no alarm configuration at all.
 #[tokio::test]
 async fn the_alarms_a_deployment_polls_decide_whether_it_is_stopped() {
     // Rows differ along the alarm's state, how many alarms are named and which of
@@ -303,17 +304,17 @@ async fn the_alarms_a_deployment_polls_decide_whether_it_is_stopped() {
             expected_named: &[],
         },
         Case {
-            case: "an alarm the account does not hold",
+            case: "an alarm CloudWatch does not hold",
             platform: "Lambda",
             group_extras: json!({}),
             group_alarms: Some(alarm_configuration(true, false, &["absent-alarm"])),
             override_alarms: None,
             held_alarms: &[],
-            expected_status: "Stopped",
-            expected_named: &["absent-alarm"],
+            expected_status: "Succeeded",
+            expected_named: &[],
         },
         Case {
-            case: "an alarm the account does not hold, ignoring poll failures",
+            case: "an alarm CloudWatch does not hold, ignoring poll failures",
             platform: "Lambda",
             group_extras: json!({}),
             group_alarms: Some(alarm_configuration(true, true, &["ignored-absent-alarm"])),
@@ -337,7 +338,7 @@ async fn the_alarms_a_deployment_polls_decide_whether_it_is_stopped() {
             platform: "Lambda",
             group_extras: json!({}),
             group_alarms: Some(alarm_configuration(true, false, &["overridden-alarm"])),
-            override_alarms: Some(json!({"enabled": false})),
+            override_alarms: Some(json!({"enabled": false, "alarms": []})),
             held_alarms: &[("overridden-alarm", STATE_ALARM)],
             expected_status: "Succeeded",
             expected_named: &[],

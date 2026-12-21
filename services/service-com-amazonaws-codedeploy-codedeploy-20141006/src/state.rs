@@ -1420,6 +1420,21 @@ impl AlarmQuota {
             _ => None,
         }
     }
+
+    /// Whether a configuration under this gate has to CARRY an alarm list at all.
+    ///
+    /// "The alarm list is null" is one of the causes
+    /// `InvalidAlarmConfigException` documents
+    /// (`smithy_query(query="doc",shape="InvalidAlarmConfigException")`), and a
+    /// deployment's own override is where it is refused: the override REPLACES
+    /// the alarms its deployment group monitors, so one that names no list at
+    /// all says nothing about which alarms the deployment runs under. A
+    /// deployment GROUP is the resource those alarms hang off, and a
+    /// configuration carrying no list leaves it monitoring none, so the group
+    /// operations accept it.
+    const fn requires_alarm_list(self) -> bool {
+        matches!(self, Self::Deployment)
+    }
 }
 
 /// The longest alarm name an alarm configuration may carry, from the model's
@@ -1449,15 +1464,24 @@ pub enum AlarmConfigurationRejection {
 /// Check an alarm configuration against the rules the model and the two alarm
 /// errors state, so every operation that accepts one refuses the same requests.
 ///
-/// `InvalidAlarmConfigException` documents the malformed cases: "The alarm name
-/// is empty or null or exceeds the limit of 255 characters. Two alarms with the
-/// same name have been specified. The alarm configuration is enabled, but the
-/// alarm list is empty." A DISABLED configuration with no alarms is accepted —
-/// that is how a caller turns alarm monitoring off.
+/// `InvalidAlarmConfigException` documents the malformed cases: "The alarm list
+/// is null. The alarm object is null. The alarm name is empty or null or exceeds
+/// the limit of 255 characters. Two alarms with the same name have been
+/// specified. The alarm configuration is enabled, but the alarm list is empty."
+/// A list that is ABSENT and one that is EMPTY are not the same request: a
+/// configuration carrying no list at all is refused wherever a list is required
+/// ([`AlarmQuota::requires_alarm_list`]), whatever `enabled` says, while a
+/// DISABLED configuration carrying an empty list is accepted everywhere — that is
+/// how a caller turns alarm monitoring off.
 pub fn validate_alarm_configuration(
     configuration: &AlarmConfiguration,
     quota: AlarmQuota,
 ) -> Result<(), AlarmConfigurationRejection> {
+    if quota.requires_alarm_list() && configuration.alarms.is_none() {
+        return Err(AlarmConfigurationRejection::Malformed(
+            ALARM_LIST_NULL.to_string(),
+        ));
+    }
     let alarms = configuration.alarms.as_deref().unwrap_or_default();
     // The COUNT is gated only where the operation gates it; the rules below are
     // about the configuration's FORM and hold wherever one is accepted.
@@ -1508,6 +1532,12 @@ pub fn validate_alarm_configuration(
 fn duplicate_alarm_name(name: &str, position: usize) -> String {
     format!("Name {name} of Alarm {position} already exists.")
 }
+
+/// `InvalidAlarmConfigException` (HTTP 400): the fixed sentence for an alarm
+/// configuration that carries no alarm list at all, which is the case the shape
+/// documents as "The alarm list is null". It states the member that is missing
+/// and nothing of the request.
+pub const ALARM_LIST_NULL: &str = "Alarm list cannot be null.";
 
 /// `InvalidAlarmConfigException` (HTTP 400): the fixed sentence for an alarm
 /// configuration that is monitored but lists no alarm, which is the case the
