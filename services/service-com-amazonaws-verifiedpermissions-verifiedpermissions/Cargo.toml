@@ -45,6 +45,15 @@ service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice 
 # in this same shared engine (`src/state/kms_key.rs`). Only which key an identifier names
 # is read, and nothing is written there.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# The STS store, for the identity an access key id speaks for: the principal
+# `sts:GetCallerIdentity` answers for the credentials a request signed with, which is the
+# principal this service's authorization gate (`src/service/authorization.rs`) judges and
+# a refusal names. Only read.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The IAM store, for the identity-based policy documents and the permissions boundary in
+# force on that principal, read through IAM's own accessors so a document
+# `iam:PutRolePolicy` wrote takes effect on the next call. Only read.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Hex codec for the opaque ListPolicies pagination cursor.
 hex = { workspace = true }
 # The Cedar policy language itself: parses the Cedar policy text this service

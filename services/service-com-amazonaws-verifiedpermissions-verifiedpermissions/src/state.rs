@@ -1934,6 +1934,27 @@ pub fn alias_arn(region: &str, alias_name: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, alias_name)
 }
 
+/// The ARN of the policy store `policy_store_id` names.
+///
+/// AWS publishes policy-store ARNs WITHOUT a region
+/// (`arn:aws:verifiedpermissions::<account>:policy-store/<id>`), which is also what
+/// the recorded responses carry, so the region segment is left empty — the one
+/// difference from [`alias_arn`], whose region is part of an alias's identity.
+///
+/// A pure function of the id, so the ARN a store was minted with
+/// (`CreatePolicyStore`) and the ARN a later request that NAMES that id addresses
+/// are one string, and the second can be stated without reading the store.
+pub fn policy_store_arn(policy_store_id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        "",
+        &format!("{RESOURCE_PATH_POLICY_STORE}{policy_store_id}"),
+    )
+}
+
+/// The resource path a policy-store ARN carries before the store's own id.
+pub const RESOURCE_PATH_POLICY_STORE: &str = "policy-store/";
+
 /// This service's ARN namespace, from the model's `aws.api#service` trait
 /// (`arnNamespace: verifiedpermissions`).
 pub const ARN_SERVICE: &str = "verifiedpermissions";

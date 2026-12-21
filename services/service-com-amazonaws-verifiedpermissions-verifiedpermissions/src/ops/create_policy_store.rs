@@ -302,12 +302,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let policy_store_id = state.mint_policy_store_id();
-        // Verified Permissions policy-store ARNs carry no region segment.
-        let arn = ::engine::emulator_arn(
-            "verifiedpermissions",
-            "",
-            &format!("policy-store/{policy_store_id}"),
-        );
+        // Verified Permissions policy-store ARNs carry no region segment, which is
+        // the one ARN builder every reader of a store's ARN shares
+        // ([`crate::state::policy_store_arn`]) — the authorization gate judges a
+        // request against the ARN of the store its input NAMES, so the ARN minted
+        // here and the one that gate states cannot drift.
+        let arn = crate::state::policy_store_arn(&policy_store_id);
         let created = crate::state::now();
         let store = crate::state::PolicyStore {
             policy_store_id: policy_store_id.clone(),

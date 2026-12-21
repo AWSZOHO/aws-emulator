@@ -21,8 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly, or serve the modelled one behind a decision taken in front of it.
+//!   This service serves every modelled operation behind the authorization
+//!   decision AWS takes ahead of a handler ([`authorization`]), reached through
+//!   the generated routing table so no operation is constructed twice.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words a broken model constraint itself
 //!   ([`validation_refusal`]) and keeps the framework's wording for every other
@@ -42,7 +44,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -50,6 +52,12 @@ use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::Violation;
 
 use crate::ops::types;
+use authorization::Addressing;
+
+/// Whether IAM lets the calling principal perform the action a request asks for, which
+/// every modelled operation of this service is served behind ([`authorization::Gated`],
+/// wired in [`Service::override_operation`]).
+pub mod authorization;
 
 pub mod member_constraints;
 
@@ -187,6 +195,10 @@ fn validation_refusal(violations: &[Violation]) -> Option<Refused> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One wrapper per modelled operation, keyed by the routing key the model names that
+    /// operation by: the authorization decision AWS takes in front of a handler
+    /// ([`gated_table`]).
+    gated: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -195,9 +207,78 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            gated: gated_table::<Eng>(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
+}
+
+/// Every modelled operation of this service behind [`authorization::Gated`], each with the
+/// member its own input binds the resource it addresses to ([`Addressing`], read off
+/// `smithy_query(query="shape", shape="<Operation>Input")`).
+///
+/// Whether the caller may perform the action is a property of the REQUEST rather than of
+/// what a handler goes on to do, so the decision is taken here for all of them at once: no
+/// handler can forget it and none of them takes it twice. Every operation is listed, because
+/// AWS takes the decision for every one of them. Each wrapper serves the operation the
+/// generated table already holds, so no operation is constructed a second time.
+fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
+    let mut table = OperationRoutingTable::new();
+    macro_rules! gated {
+        ($($module:ident :: $operation:ident => $addressing:expr),+ $(,)?) => {
+            $(
+                table.add_operation(
+                    <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                    Box::new(authorization::Gated::new(
+                        Arc::clone(engine),
+                        <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                        $addressing,
+                    )) as Box<dyn ErasedOperation>,
+                );
+            )+
+        };
+    }
+    gated!(
+        // `requests[].policyStoreId`: the stores are named per item rather than once for
+        // the call, so its input binds no single store ARN.
+        batch_get_policy::BatchGetPolicy => Addressing::NoResource,
+        batch_is_authorized::BatchIsAuthorized => Addressing::StoreReference,
+        batch_is_authorized_with_token::BatchIsAuthorizedWithToken => Addressing::StoreReference,
+        create_identity_source::CreateIdentitySource => Addressing::StoreReference,
+        create_policy::CreatePolicy => Addressing::StoreReference,
+        // The store is what this call CREATES, so it names none.
+        create_policy_store::CreatePolicyStore => Addressing::NoResource,
+        create_policy_store_alias::CreatePolicyStoreAlias => Addressing::StoreIdAndAlias,
+        create_policy_template::CreatePolicyTemplate => Addressing::StoreReference,
+        delete_identity_source::DeleteIdentitySource => Addressing::StoreReference,
+        delete_policy::DeletePolicy => Addressing::StoreReference,
+        delete_policy_store::DeletePolicyStore => Addressing::StoreReference,
+        delete_policy_store_alias::DeletePolicyStoreAlias => Addressing::AliasName,
+        delete_policy_template::DeletePolicyTemplate => Addressing::StoreReference,
+        get_identity_source::GetIdentitySource => Addressing::StoreReference,
+        get_policy::GetPolicy => Addressing::StoreReference,
+        get_policy_store::GetPolicyStore => Addressing::StoreReference,
+        get_policy_store_alias::GetPolicyStoreAlias => Addressing::AliasName,
+        get_policy_template::GetPolicyTemplate => Addressing::StoreReference,
+        get_schema::GetSchema => Addressing::StoreReference,
+        is_authorized::IsAuthorized => Addressing::StoreReference,
+        is_authorized_with_token::IsAuthorizedWithToken => Addressing::StoreReference,
+        list_identity_sources::ListIdentitySources => Addressing::StoreReference,
+        list_policies::ListPolicies => Addressing::StoreReference,
+        // The two listings are over the whole account, so neither names a resource.
+        list_policy_store_aliases::ListPolicyStoreAliases => Addressing::NoResource,
+        list_policy_stores::ListPolicyStores => Addressing::NoResource,
+        list_policy_templates::ListPolicyTemplates => Addressing::StoreReference,
+        list_tags_for_resource::ListTagsForResource => Addressing::ResourceArn,
+        put_schema::PutSchema => Addressing::StoreReference,
+        tag_resource::TagResource => Addressing::ResourceArn,
+        untag_resource::UntagResource => Addressing::ResourceArn,
+        update_identity_source::UpdateIdentitySource => Addressing::StoreReference,
+        update_policy::UpdatePolicy => Addressing::StoreReference,
+        update_policy_store::UpdatePolicyStore => Addressing::StoreReference,
+        update_policy_template::UpdatePolicyTemplate => Addressing::StoreReference,
+    );
+    table
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -222,12 +303,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — behind [`authorization::Gated`],
+        // so whether IAM lets the caller perform the action is decided before the operation
+        // reads or writes anything, and a refused request reaches no handler at all. Every
+        // operation this service publishes is in that table; a key the model does not name
+        // resolves to `None` here, so the router's routing-error path is untouched.
+        self.entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.gated.get(key))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

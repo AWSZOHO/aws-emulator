@@ -494,12 +494,22 @@ fn as_str(what: &str, body: &Value, member: &str) -> String {
 /// CloudFormation, each running as a role whose inline document grants it only the authorization
 /// calls its own handler makes.
 fn template(store_arn: &str) -> String {
-    let granted = |actions: Value| {
+    // What the probe's grant has to cover beside the store itself: the handler deliberately
+    // reads a store id nothing was created under, and AWS decides a request at the IAM layer
+    // BEFORE the service looks for the record, so a grant naming only the store that exists
+    // would have that read refused for want of a grant instead of by the authorization
+    // service's own not-found answer, which is what the rows assert.
+    let absent_store_arn = store_arn.rsplit_once('/').map_or_else(
+        || store_arn.to_string(),
+        |(prefix, _)| format!("{prefix}/{ABSENT_STORE}"),
+    );
+    let granted_on = |actions: Value, resource: Value| {
         json!([{
             "Version": "2012-10-17",
-            "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": store_arn }],
+            "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resource }],
         }])
     };
+    let granted = |actions: Value| granted_on(actions, json!(store_arn));
     let function = |source: &str, environment: Value, policies: Value| {
         json!({
             "Type": "AWS::Serverless::Function",
@@ -535,10 +545,13 @@ fn template(store_arn: &str) -> String {
             PROBE_RESOURCE: function(
                 PROBE_HANDLER,
                 json!({}),
-                granted(json!([
-                    "verifiedpermissions:GetPolicyStore",
-                    "verifiedpermissions:IsAuthorized",
-                ])),
+                granted_on(
+                    json!([
+                        "verifiedpermissions:GetPolicyStore",
+                        "verifiedpermissions:IsAuthorized",
+                    ]),
+                    json!([store_arn, absent_store_arn]),
+                ),
             ),
         },
     })
