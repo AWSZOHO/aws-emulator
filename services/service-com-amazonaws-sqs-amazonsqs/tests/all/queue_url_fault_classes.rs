@@ -10,10 +10,13 @@
 //! is refused `QueueDoesNotExist` (HTTP 400, legacy code
 //! `AWS.SimpleQueueService.NonExistentQueue`) with AWS's fixed sentence, whatever else its
 //! path carries. Anything else is no address this endpoint serves — a path naming another
-//! account's id or no account id at all, a url naming an endpoint with no queue path under
-//! it, a lone value shaped like no queue name — and is refused `InvalidAddress` (HTTP 404,
-//! legacy code `InvalidAddress`) reading "The address <where the value points> is not valid
-//! for this endpoint."**
+//! account's id or no account id at all, a lone value shaped like no queue name — and is
+//! refused `InvalidAddress` (HTTP 404, legacy code `InvalidAddress`) reading "The address
+//! <where the value points> is not valid for this endpoint." A url naming an ENDPOINT with no
+//! queue path under it at all is the one form whose class is decided by what the call DOES
+//! with the path: a SEND, which delivers to the queue that path names, was handed no queue to
+//! deliver to, and an operation answering about a queue's own configuration was handed an
+//! address this endpoint does not serve.**
 //!
 //! The two classes carry different statuses (404 against 400) and opposite remediations: a
 //! caller told its queue is gone goes looking for a deleted or recreatable queue, while a
@@ -335,6 +338,94 @@ async fn a_refused_address_leaves_the_queue_it_nearly_named_alone() {
         "case the live queue: expected it to report {live_arn:?} before and after the table, \
          got {before:?} and {after:?}"
     );
+}
+
+/// RULE, for the ONE form whose class is decided by what the call DOES with the path it was
+/// handed: a value naming an endpoint with no queue path under it is refused
+/// `QueueDoesNotExist` by a SEND — the delivery is addressed to the queue the path names, and
+/// that value named none — and `InvalidAddress` by an operation that answers ABOUT a queue's
+/// own configuration. Every other form earns the same class at both, so the value's own fault
+/// is what the classification reads everywhere else.
+///
+/// The rows span the forms the two could disagree on: this account's address of an absent
+/// queue, another account's address, a url naming no account id, a queue ARN, the endpoint
+/// root, and no text at all.
+#[tokio::test]
+async fn the_endpoint_root_is_classified_by_what_the_call_does_with_the_path() {
+    let router = live_queue_emulator().await;
+    let live_arn = expected_arn_in(REGION, LIVE_QUEUE_NAME);
+    let endpoint = host_in(REGION);
+    let root = format!("https://{endpoint}/");
+
+    // (case, the value, the class a send earns, the class an attribute read earns)
+    let rows: Vec<(&str, String, Fault, Fault)> = vec![
+        (
+            "this account's url of a name no queue carries",
+            expected_url_in(REGION, "url-fault-never-created"),
+            Fault::AbsentQueue,
+            Fault::AbsentQueue,
+        ),
+        (
+            "another account's url of the live queue's name",
+            format!("https://{endpoint}/{OTHER_ACCOUNT}/{LIVE_QUEUE_NAME}"),
+            Fault::NotAnAddress(root.clone()),
+            Fault::NotAnAddress(root.clone()),
+        ),
+        (
+            "a url naming no account id at all",
+            format!("https://{endpoint}/{LIVE_QUEUE_NAME}"),
+            Fault::NotAnAddress(root.clone()),
+            Fault::NotAnAddress(root.clone()),
+        ),
+        (
+            "the live queue's own ARN",
+            live_arn.clone(),
+            Fault::NotAnAddress(live_arn.clone()),
+            Fault::NotAnAddress(live_arn),
+        ),
+        (
+            "an endpoint root with no queue path under it",
+            root.clone(),
+            Fault::AbsentQueue,
+            Fault::NotAnAddress(root),
+        ),
+        (
+            "a value carrying no text at all",
+            String::new(),
+            Fault::AbsentQueue,
+            Fault::AbsentQueue,
+        ),
+    ];
+
+    for (case, value, sending, reading) in rows {
+        for (operation, body, fault) in [
+            (
+                "SendMessage",
+                json!({"QueueUrl": value, "MessageBody": "classified by the call"}),
+                sending,
+            ),
+            ("GetQueueAttributes", request("GetQueueAttributes", &value), reading),
+        ] {
+            let (status, shape, sentence, report) = expected_json(&fault);
+            let (answered, headers, parsed) = call_with_headers(&router, operation, &body).await;
+            assert_eq!(
+                (
+                    answered,
+                    error_shape(&parsed),
+                    message_of(&parsed),
+                    header_of(&headers, QUERY_ERROR_HEADER),
+                ),
+                (
+                    status,
+                    shape.to_string(),
+                    sentence.clone(),
+                    Some(report.to_string()),
+                ),
+                "case {operation} on {case} ({value:?}): expected {status} {shape} reading \
+                 {sentence:?} reported as {report:?}, got {answered} with {parsed}"
+            );
+        }
+    }
 }
 
 /// The ARN the live queue reports through the url the create minted.

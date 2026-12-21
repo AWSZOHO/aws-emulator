@@ -38,23 +38,19 @@ pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 /// Why a create or an update naming an instance profile this account holds none of is
 /// refused.
 ///
-/// A refused parameter value takes one of TWO renderings, and which one it takes is a property
-/// of the refusal CLASS — the member resolved and the requirement reported at the call site —
-/// not of the service, which states both. The classes recorded in the SENTENCE rendering `The
-/// value supplied for parameter '<member>' is not valid. <requirement>`
-/// (`::service_common::validation_message::parameter_value_mismatch`) are a modelled
+/// A refused parameter value is stated in the SENTENCE rendering `The value supplied for
+/// parameter '<member>' is not valid. <requirement>`
+/// (`::service_common::validation_message::parameter_value_mismatch`), the rendering this
+/// service's recordings carry for every class of refused parameter value: a modelled
 /// constraint, a document the request carried, an opaque token, the component source
-/// ([`super::COMPONENT_URI_MEMBER`]) that resolves to nothing, and the topic a configuration
-/// names ([`super::missing_sns_topic_message`]). THIS class — the instance profile the account
-/// has to already hold — is recorded in the COLON rendering `Invalid parameter value for
-/// <member>: <requirement>`
-/// (`::service_common::validation_message::invalid_parameter_value`), so it is stated in that
-/// one. The member
+/// ([`super::COMPONENT_URI_MEMBER`]) that resolves to nothing, the topic a configuration names
+/// ([`super::missing_sns_topic_message`]) and THIS class — the instance profile the account
+/// has to already hold. The member
 /// the value arrived in is the only variable part: nothing of the name the request carried,
 /// and no id, ARN or timestamp, appears in it, and the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
-    ::service_common::validation_message::invalid_parameter_value(
+    ::service_common::validation_message::parameter_value_mismatch(
         member,
         MISSING_INSTANCE_PROFILE_REQUIREMENT,
     )
@@ -123,9 +119,10 @@ mod tests {
     use super::*;
 
     /// RULE: the refusal of a name this account holds no instance profile under names the
-    /// member the value arrived in in the COLON rendering this class is recorded in — `Invalid
-    /// parameter value for <member>: ` — then the requirement that value had to satisfy, the
-    /// member being the only variable part.
+    /// member the value arrived in inside the SENTENCE rendering this service states every
+    /// refused parameter value in — `The value supplied for parameter '<member>' is not
+    /// valid. ` — then the requirement that value had to satisfy, the member being the only
+    /// variable part.
     #[test]
     fn the_member_is_the_only_variable_part_of_the_refusal() {
         // The member a request carries such a value in is read from the request, so the
@@ -138,7 +135,8 @@ mod tests {
         for (case, member) in rows {
             let stated = missing_instance_profile_message(member);
             let expected = format!(
-                "Invalid parameter value for {member}: {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
+                "The value supplied for parameter '{member}' is not valid. \
+                 {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
             );
             assert_eq!(
                 stated, expected,
@@ -147,8 +145,8 @@ mod tests {
             // A client recovers the refused member by splitting the fixed opening off the
             // front and the requirement off the back.
             let named = stated
-                .strip_prefix("Invalid parameter value for ")
-                .and_then(|rest| rest.split_once(": "))
+                .strip_prefix("The value supplied for parameter '")
+                .and_then(|rest| rest.split_once("' is not valid. "))
                 .map(|(named, _)| named);
             assert_eq!(
                 named,
@@ -159,15 +157,15 @@ mod tests {
         }
     }
 
-    /// RULE, the other half: the rendering is a property of the CLASS, so the class this
-    /// service records in the sentence rendering keeps it — the two renderings hold at once,
-    /// for the same member as well as for different ones.
+    /// RULE, the other half: the rendering is a property of the refusal rather than of the
+    /// member, so two classes of the SAME member are stated in the same opening and differ
+    /// only in the requirement each reports.
     #[test]
     fn the_rendering_follows_the_class_and_not_the_member() {
         let member = INSTANCE_PROFILE_NAME_MEMBER;
         let absent_profile = missing_instance_profile_message(member);
         // The same member refused for a requirement of the REQUEST — the expression its value
-        // had to match — is a class recorded in the sentence rendering.
+        // had to match.
         let pattern_requirement =
             ::service_common::validation_message::must_match_pattern(member, r"^[\w+=,.@-]+$");
         let inadmissible_value = ::service_common::validation_message::parameter_value_mismatch(
@@ -175,14 +173,14 @@ mod tests {
             &pattern_requirement,
         );
         // The refusal of the topic a configuration names: the other resource another service
-        // owns, whose class is recorded in the sentence rendering.
+        // owns.
         let absent_topic = super::super::missing_sns_topic_message("snsTopicArn");
         // (case, the message, the fixed opening its class is recorded with)
         let rows: &[(&str, &str, &str)] = &[
             (
                 "the instance profile the account has to already hold",
                 &absent_profile,
-                "Invalid parameter value for ",
+                "The value supplied for parameter '",
             ),
             (
                 "a value the member's own expression does not admit",
@@ -203,7 +201,7 @@ mod tests {
         }
         assert_ne!(
             absent_profile, inadmissible_value,
-            "the two classes of the same member must not be stated in one rendering, got \
+            "the two classes of the same member must report their own requirements, got \
              {absent_profile:?} for both"
         );
     }

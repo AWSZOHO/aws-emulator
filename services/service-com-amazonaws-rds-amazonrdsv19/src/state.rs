@@ -3829,37 +3829,7 @@ pub fn db_cluster_arn(region: &str, identifier: &str) -> String {
     )
 }
 
-/// The ARN resource types of the resources that CARRY pending maintenance actions: a DB
-/// instance's ([`DB_INSTANCE_ARN_RESOURCE_TYPE`]) and a DB cluster's
-/// ([`DB_CLUSTER_ARN_RESOURCE_TYPE`]).
-///
-/// `ApplyPendingMaintenanceAction` applies an action "to a resource (for example, to a DB
-/// instance)" and `DescribePendingMaintenanceActions` selects its report by `db-instance-id`
-/// or `db-cluster-id`, so these two types are the resources a maintenance action is ever
-/// pending on — and an ARN of one of them is a REFERENCE to such a resource whether or not
-/// this endpoint holds it ([`addressed_maintained_resource_identifier`]).
-pub const MAINTAINED_ARN_RESOURCE_TYPES: [&str; 2] =
-    [DB_INSTANCE_ARN_RESOURCE_TYPE, DB_CLUSTER_ARN_RESOURCE_TYPE];
-
-/// The resource identifier `value` ADDRESSES as a resource that carries pending maintenance
-/// actions, when `value` is an ARN of this service whose resource type is one of
-/// [`MAINTAINED_ARN_RESOURCE_TYPES`] and which carries an identifier after it.
-///
-/// `None` for everything else — an ARN of another vendor, of a resource type that carries no
-/// maintenance action, one whose resource field carries no identifier, and a value that is no
-/// ARN at all — so a caller that addresses such a resource is answered about that resource,
-/// and a value that addresses none is answered as whatever it is instead. The ARN is read
-/// through this crate's one reader of its own resource ARNs ([`parse_rds_resource_arn`]), so
-/// which resource a value names is decided here exactly as every other member that takes an
-/// ARN decides it.
-pub fn addressed_maintained_resource_identifier(value: &str) -> Option<&str> {
-    let arn = parse_rds_resource_arn(value)?;
-    MAINTAINED_ARN_RESOURCE_TYPES
-        .contains(&arn.resource_type)
-        .then_some(arn.identifier)
-}
-
-/// The resource `named` names: `named` itself, or the RESOURCE part of it when it is an
+/// The resource identifier `named` names: `named` itself, or the RESOURCE part of it when it is an
 /// ARN.
 ///
 /// An RDS resource ARN carries the resource it names in its last colon-separated field

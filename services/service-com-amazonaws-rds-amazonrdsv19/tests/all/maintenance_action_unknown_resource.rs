@@ -4,15 +4,14 @@
 //! depends on nothing but the value: not on what the store holds, and not on how often it is
 //! asked.
 //!
-//! RULE: a value that resolves to no resource of this endpoint and addresses no maintained
-//! resource is refused as a PARAMETER VALUE — `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by that value, whole — whatever form the value takes, while one
-//! that ADDRESSES a DB instance or a DB cluster of the request's own Region and account is
-//! reported as the missing resource it addresses: `ResourceNotFoundFault` (HTTP 404) and
-//! `Resource not found: ` followed by the resource identifier the ARN carries. Either way it is an
+//! RULE: a value that resolves to no resource of this endpoint is refused as a PARAMETER VALUE
+//! — `InvalidParameterValue` (HTTP 400) and
+//! `Unknown resource: ` followed by that value, whole — whatever form the value takes, an ARN
+//! that ADDRESSES a DB instance or a DB cluster of the request's own Region and account
+//! included. It is an
 //! answer that creates nothing, and the SAME answer whether the account holds no resource at all
 //! or several.
-//! (The shapes each class covers are the sibling suite
+//! (The shapes the rule covers are the sibling suite
 //! `all/maintenance_action_absent_resource.rs`.)
 //!
 //! What this suite varies is everything AROUND the value: the store (empty, then holding
@@ -67,26 +66,31 @@ async fn expect_unknown(router: &MultiServiceRouter, case: &str, resource: &str)
 }
 
 /// Assert the answer a DB instance ARN of this endpoint that this store does not hold earns: the
-/// modelled not-found fault, naming the identifier the ARN addresses rather than the whole ARN.
+/// same parameter refusal, echoing the whole ARN rather than the identifier inside it.
 async fn expect_absent(router: &MultiServiceRouter, case: &str) {
     let arn = absent_instance_arn();
     let body = expect_error(
         case,
         apply(router, &arn).await,
-        404,
-        RESOURCE_NOT_FOUND_FAULT,
+        400,
+        INVALID_PARAMETER_VALUE,
     );
     let message = text(&body, "Message");
     assert_eq!(
         message,
-        format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
-        "case {case:?}: expected the fault to name the instance {ABSENT_INSTANCE:?}, got \
-         {message:?}"
+        format!("{UNKNOWN_RESOURCE}{arn}"),
+        "case {case:?}: expected the refusal to echo the whole ARN {arn:?}, got {message:?}"
     );
     assert_ne!(
         message,
-        format!("{RESOURCE_NOT_FOUND}{arn}"),
-        "case {case:?}: expected the identifier and not the whole ARN {arn:?}, got {message:?}"
+        format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
+        "case {case:?}: expected the parameter refusal and not the not-found sentence, got \
+         {message:?}"
+    );
+    assert!(
+        !body.contains(RESOURCE_NOT_FOUND_FAULT),
+        "case {case:?}: expected the parameter refusal and not the modelled not-found fault, \
+         got {body}"
     );
 }
 

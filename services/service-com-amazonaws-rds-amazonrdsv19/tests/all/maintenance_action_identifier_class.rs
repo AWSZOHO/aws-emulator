@@ -3,17 +3,16 @@
 //! Which error CLASS `ApplyPendingMaintenanceAction` answers an unresolvable
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
-//! RULE: the class FOLLOWS what the value addresses. An ARN of this service whose resource type
-//! is a DB instance's (`db`) or a DB cluster's (`cluster`) ADDRESSES a resource this call acts on,
-//! so one naming a resource this endpoint does not hold is answered with the operation's modelled
+//! RULE: an unresolvable `ResourceIdentifier` is judged as a PARAMETER VALUE, whatever it
+//! addresses: HTTP 400 with
+//! the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the
+//! value the member carried, WHOLE. An ARN of this service whose resource type
+//! is a DB instance's (`db`) or a DB cluster's (`cluster`) — the resources this call acts on —
+//! reads exactly as an ARN of a type that carries no maintenance action, another
+//! vendor's ARN or a value that is no ARN at all; the operation's modelled
 //! `ResourceNotFoundFault`
 //! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404 with awsQueryError code `ResourceNotFoundFault`) and the fixed text
-//! `Resource not found: ` followed by the resource identifier the ARN carries. Every other
-//! unresolvable value — an ARN of a type that carries no maintenance action, another
-//! vendor's ARN, a value that is no ARN at all — is judged as a PARAMETER VALUE: HTTP 400 with
-//! the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the
-//! value the member carried, WHOLE.
+//! httpError 404 with awsQueryError code `ResourceNotFoundFault`) is not what this path answers.
 //!
 //! The rows differ along what the rule generalises over: the ARN resource type (`db`, `cluster`
 //! and the types that carry no maintenance action), the partition, region and account the ARN
@@ -62,11 +61,10 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// RULE: an unresolvable value that ADDRESSES a DB instance or a DB cluster is the modelled
-/// not-found fault naming that resource; every other unresolvable value — whatever resource type
-/// its ARN names, and whether it is an ARN at all — is refused as the value it carried at HTTP 400.
+/// RULE: every unresolvable value — whatever resource its ARN addresses, whatever resource type
+/// it names, and whether it is an ARN at all — is refused as the value it carried at HTTP 400.
 #[tokio::test]
-async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
+async fn an_unresolvable_identifier_is_refused_as_the_value_it_carried() {
     let router = emulator();
     create_available_cluster(&router, STORED_CLUSTER, "aurora-postgresql", &[]).await;
     expect_ok(
@@ -84,107 +82,89 @@ async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
     );
     wait_for_settle();
 
-    // (case, the value the request carries, the resource identifier it ADDRESSES when its ARN
-    // names a maintained resource, else the resource identifier inside it — the part a parameter
-    // refusal's sentence must NOT shrink to — and whether it addresses a maintained resource)
-    let rows: Vec<(&str, String, Option<&str>, bool)> = vec![
+    // (case, the value the request carries, the resource identifier inside it — the part the
+    // refusal's sentence must NOT shrink to)
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
         (
             "a DB instance ARN for an instance that was never created",
             instance_arn("emu-maint-class-absent"),
             Some("emu-maint-class-absent"),
-            true,
         ),
         (
             "a DB cluster ARN for a cluster that was never created",
             cluster_arn("emu-maint-class-absent-cluster"),
             Some("emu-maint-class-absent-cluster"),
-            true,
         ),
         (
             "the stored instance's identifier under the cluster resource type",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_INSTANCE}"),
             Some(STORED_INSTANCE),
-            true,
         ),
         (
             "the stored instance's ARN in another region",
             format!("arn:aws:rds:eu-west-1:{ACCOUNT}:db:{STORED_INSTANCE}"),
             Some(STORED_INSTANCE),
-            true,
         ),
         (
             "the stored cluster's ARN in another account",
             format!("arn:aws:rds:{REGION}:210987654321:cluster:{STORED_CLUSTER}"),
             Some(STORED_CLUSTER),
-            true,
         ),
         (
             "a DB instance ARN in the China partition",
             format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:db:emu-maint-class-cn"),
             Some("emu-maint-class-cn"),
-            true,
         ),
         (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-class-snap"),
             Some("emu-maint-class-snap"),
-            false,
         ),
         (
             "another vendor's ARN",
             format!("arn:aws:ec2:{REGION}:{ACCOUNT}:instance:i-0a1b2c3d4e5f60718"),
             None,
-            false,
         ),
         (
             "the stored instance's bare identifier, which is no ARN",
             STORED_INSTANCE.to_string(),
             None,
-            false,
         ),
         (
             "a value of no identifier shape at all",
             "?".to_string(),
             None,
-            false,
         ),
     ];
 
-    for (case, resource, inner, addresses_a_maintained_resource) in &rows {
+    for (case, resource, inner) in &rows {
         let answered = apply(&router, resource).await;
-        let body = if *addresses_a_maintained_resource {
-            let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
-            let message = text(&body, "Message");
-            let addressed = inner.expect("such an ARN carries the identifier it addresses");
-            let expected = format!("{RESOURCE_NOT_FOUND}{addressed}");
-            assert_eq!(
-                message, expected,
-                "case {case:?}: expected {expected:?}, got {message:?}"
+        let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
+        let message = text(&body, "Message");
+        let expected = format!("{UNKNOWN_RESOURCE}{resource}");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        if let Some(inner) = inner {
+            assert_ne!(
+                message,
+                format!("{UNKNOWN_RESOURCE}{inner}"),
+                "case {case:?}: expected the whole value and not the identifier {inner:?}, \
+                 got {message:?}"
             );
-            body
-        } else {
-            let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
-            let message = text(&body, "Message");
-            let expected = format!("{UNKNOWN_RESOURCE}{resource}");
-            assert_eq!(
-                message, expected,
-                "case {case:?}: expected {expected:?}, got {message:?}"
+            assert_ne!(
+                message,
+                format!("{RESOURCE_NOT_FOUND}{inner}"),
+                "case {case:?}: expected the parameter refusal and not the not-found \
+                 sentence, got {message:?}"
             );
-            if let Some(inner) = inner {
-                assert_ne!(
-                    message,
-                    format!("{UNKNOWN_RESOURCE}{inner}"),
-                    "case {case:?}: expected the whole value and not the identifier {inner:?}, \
-                     got {message:?}"
-                );
-            }
-            assert!(
-                !body.contains(RESOURCE_NOT_FOUND_FAULT),
-                "case {case:?}: expected the parameter refusal and not the modelled not-found \
-                 fault, got {body}"
-            );
-            body
-        };
+        }
+        assert!(
+            !body.contains(RESOURCE_NOT_FOUND_FAULT),
+            "case {case:?}: expected the parameter refusal and not the modelled not-found \
+             fault, got {body}"
+        );
         assert_eq!(
             text(&body, "Type"),
             "Sender",

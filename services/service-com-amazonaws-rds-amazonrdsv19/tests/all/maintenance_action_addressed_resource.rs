@@ -3,25 +3,25 @@
 //! Which form a `ResourceIdentifier` takes, and which part of that form moves the answer
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
-//! RULE: what moves the answer is WHICH RESOURCE the value addresses, and nothing else. An ARN of
-//! this service whose resource type is a DB cluster's (`cluster`) or a DB instance's (`db`)
-//! addresses a resource that carries pending maintenance actions, so a value of either form naming
-//! none of this store is answered with the operation's modelled `ResourceNotFoundFault`
-//! (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") over the resource identifier
-//! the ARN carries. Every other value this store holds no resource for — an ARN of any other type
-//! or vendor, or no ARN at all — is judged as a parameter VALUE: the Query API's
+//! RULE: a value that resolves to no resource of this endpoint is judged as a parameter VALUE,
+//! whichever resource it addresses: the Query API's
 //! `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: ` followed by that
-//! value, whole. Neither the Region, nor the account, nor the partition the ARN names moves either
-//! answer.
+//! value, whole. That holds for an ARN of
+//! this service whose resource type is a DB cluster's (`cluster`) or a DB instance's (`db`) — the
+//! resources that carry pending maintenance actions — exactly as for an ARN of any other type
+//! or vendor and for a value that is no ARN at all; the operation's modelled
+//! `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") is not what this path
+//! answers. Neither the Region, nor the account, nor the partition the ARN names moves the
+//! answer either.
 //!
 //! What the table varies is the FORM of the value: each row takes one absent resource identifier
 //! and asks for it under BOTH maintained resource types — and, for each, in several partitions,
 //! Regions and accounts — then asks for the SAME identifier in the forms that address no
 //! maintained resource at all (a resource type that carries none, another vendor's ARN, the bare
-//! identifier). So one identifier is asked for in every form and only the addressed resource moves
-//! the answer. The rows span both resource kinds, an identifier at each end of the length the
+//! identifier). So one identifier is asked for in every form and none of them moves the
+//! answer. The rows span both resource kinds, an identifier at each end of the length the
 //! member admits, and a store that holds a resource of each kind, which the controls at the end
 //! resolve through.
 
@@ -74,26 +74,31 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
 }
 
 /// Assert the answer for an ARN ADDRESSING a maintained resource that names none of this store:
-/// the modelled not-found fault, naming the resource identifier the ARN addresses and never the
-/// whole ARN.
+/// the parameter refusal, echoing the value whole — never the identifier the ARN carries, and
+/// never the modelled not-found fault.
 async fn expect_absent(router: &MultiServiceRouter, case: &str, resource: &str, identifier: &str) {
     let body = expect_error(
         case,
         apply(router, resource).await,
-        404,
-        RESOURCE_NOT_FOUND_FAULT,
+        400,
+        INVALID_PARAMETER_VALUE,
     );
     let message = text(&body, "Message");
-    let expected = format!("{RESOURCE_NOT_FOUND}{identifier}");
+    let expected = format!("{UNKNOWN_RESOURCE}{resource}");
     assert_eq!(
         message, expected,
         "case {case:?}: expected {expected:?}, got {message:?}"
     );
     assert_ne!(
         message,
-        format!("{RESOURCE_NOT_FOUND}{resource}"),
-        "case {case:?}: expected the identifier the ARN carries and not the whole value, got \
-         {message:?}"
+        format!("{RESOURCE_NOT_FOUND}{identifier}"),
+        "case {case:?}: expected the whole value and not the not-found sentence over the \
+         identifier the ARN carries, got {message:?}"
+    );
+    assert!(
+        !body.contains(RESOURCE_NOT_FOUND_FAULT),
+        "case {case:?}: expected the parameter refusal and not the modelled not-found fault, got \
+         {body}"
     );
 }
 
@@ -130,11 +135,10 @@ fn longest_identifier() -> String {
     identifier
 }
 
-/// RULE: for one and the same absent resource identifier, the answer follows the RESOURCE the
-/// value addresses — the DB instance and DB cluster ARNs are the modelled not-found fault, every
-/// other form the value it carried.
+/// RULE: for one and the same absent resource identifier, every form of the value earns the same
+/// answer — the parameter refusal echoing what the caller sent.
 #[tokio::test]
-async fn only_the_resource_an_arn_addresses_moves_the_answer_it_earns() {
+async fn no_field_of_an_unresolvable_value_moves_the_answer_it_earns() {
     let router = emulator();
     expect_ok(
         "the instance the controls resolve against",
@@ -203,8 +207,8 @@ async fn only_the_resource_an_arn_addresses_moves_the_answer_it_earns() {
             expect_absent(&router, &case, &resource, identifier).await;
         }
 
-        // And every ARN naming a DB CLUSTER: the same fields are varied, and each is the missing
-        // resource the value addresses, exactly as the DB instance ARNs above are.
+        // And every ARN naming a DB CLUSTER: the same fields are varied, and each is refused for
+        // the value it carries, exactly as the DB instance ARNs above are.
         for (form, resource) in [
             (
                 "as a DB cluster of this Region and account",
@@ -242,8 +246,8 @@ async fn only_the_resource_an_arn_addresses_moves_the_answer_it_earns() {
     }
 
     // Each stored resource's identifier under the OTHER kind's resource type: the identifier of a
-    // resource this account DOES hold names nothing under the other type, and is reported as the
-    // resource that type addresses.
+    // resource this account DOES hold names nothing under the other type, and is refused for the
+    // value the request carried.
     expect_absent(
         &router,
         "the stored instance's identifier under the cluster resource type",

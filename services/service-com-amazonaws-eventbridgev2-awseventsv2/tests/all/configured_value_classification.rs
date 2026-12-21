@@ -139,8 +139,8 @@ impl Member {
 /// the sentence a client reads.
 fn not_an_expression(path: &str) -> String {
     format!(
-        "{path} is not a valid JSONata expression. It must be wrapped in {{% %}} delimiters and \
-         parse as JSONata."
+        "{path} is not a valid JSONata expression. It must be wrapped in {{% %}} delimiters with \
+         no surrounding whitespace and parse as JSONata."
     )
 }
 

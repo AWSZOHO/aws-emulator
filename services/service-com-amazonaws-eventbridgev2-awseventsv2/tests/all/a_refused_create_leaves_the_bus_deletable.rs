@@ -385,7 +385,7 @@ fn rows(bus: &str) -> Vec<Row> {
             INVALID_INPUT_EXCEPTION,
             400,
             "SqsParameters.DelaySeconds is not a valid JSONata expression. It must be wrapped in \
-             {% %} delimiters and parse as JSONata."
+             {% %} delimiters with no surrounding whitespace and parse as JSONata."
                 .to_string(),
         ),
         refused(

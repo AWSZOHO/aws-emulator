@@ -7,14 +7,13 @@
 //! request:
 //!
 //! * `ApplyPendingMaintenanceAction` acts on the resource its `ResourceIdentifier` names, and
-//!   reports a value that names none by WHAT IT ADDRESSES: an ARN of this service whose resource
-//!   type is a DB cluster's (`cluster`) or a DB instance's (`db`) addresses a resource that carries
-//!   pending maintenance actions, so one naming a resource this endpoint does not hold earns the
-//!   modelled `ResourceNotFoundFault` (HTTP 404) with the fixed text
-//!   `Resource not found: ` followed by the resource identifier the ARN carries, while every other
-//!   such value — an ARN of another resource type or vendor, and a value that is no
-//!   ARN at all — earns the Query API's `InvalidParameterValue` (HTTP 400) with the fixed text
-//!   `Unknown resource: ` followed by the value the member carried, WHOLE.
+//!   refuses a value that names none as the parameter VALUE it is: the Query API's
+//!   `InvalidParameterValue` (HTTP 400) with the fixed text
+//!   `Unknown resource: ` followed by the value the member carried, WHOLE. That covers an ARN of
+//!   this service whose resource type is a DB cluster's (`cluster`) or a DB instance's (`db`) —
+//!   the resources that carry pending maintenance actions — as well as an ARN of another resource
+//!   type or vendor and a value that is no ARN at all; the modelled `ResourceNotFoundFault`
+//!   (HTTP 404) is not what this path answers.
 //!   The identifier RESOLVES when it is the ARN a DB cluster or a DB instance of the request's
 //!   region reports for itself, which is what the rows below vary: the resource kind, the ARN's
 //!   account, region and resource type, and a value that is no ARN at all.
@@ -47,15 +46,14 @@ const ACCOUNT: &str = "000000000000";
 /// The code an identifier that resolves to no resource of this endpoint is refused with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The code the operation's modelled not-found fault renders with, which a value ADDRESSING a
-/// maintained resource this endpoint does not hold is answered with.
+/// The code the operation's modelled not-found fault would render with, which this path does NOT
+/// answer: every row asserts the refusal is not it.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 
 /// The fixed text each refusal carries, written out here rather than read from the code
 /// under test: the wording is part of what this suite pins, so a drift away from it must
 /// fail.
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
-const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// What an identifier that resolves to nothing earns — the status, the code and the whole
 /// sentence — so each row's assertion is the requirement in full.
@@ -68,8 +66,8 @@ struct Refusal {
     message: String,
 }
 
-/// The refusal an identifier that addresses no resource carrying pending maintenance actions
-/// earns: the parameter refusal, echoing the value the request carried.
+/// The refusal an identifier that resolves to no resource of this endpoint earns: the parameter
+/// refusal, echoing the value the request carried.
 fn unknown_resource(value: &str) -> Refusal {
     Refusal {
         status: 400,
@@ -78,14 +76,10 @@ fn unknown_resource(value: &str) -> Refusal {
     }
 }
 
-/// The answer an identifier ADDRESSING a maintained resource this endpoint does not hold earns: the
-/// modelled not-found fault, naming the resource identifier the ARN carries.
-fn resource_not_found(identifier: &str) -> Refusal {
-    Refusal {
-        status: 404,
-        code: RESOURCE_NOT_FOUND_FAULT,
-        message: format!("{RESOURCE_NOT_FOUND}{identifier}"),
-    }
+/// The same refusal, named for the rows about a value that ADDRESSES a maintained resource this
+/// endpoint does not hold: it is refused for the value it carried, not reported as the resource.
+fn resource_refused_for_its_value(value: &str) -> Refusal {
+    unknown_resource(value)
 }
 
 /// The ARN a stored DB instance of [`REGION`] reports for itself (`db` is the resource type
@@ -142,7 +136,7 @@ async fn apply(
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses() {
+async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value() {
     let router = emulator();
 
     // One cluster and one instance that DO resolve, so every row below fails for the
@@ -155,9 +149,8 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
     // publish, so no row can pass on one pairing being special — and the last row carries an
     // action AWS does not publish, which pins that the identifier is decided FIRST. The rows
     // differ along the resource TYPE the identifier names, along the ARN's account and region,
-    // and along whether the value is an ARN of this service at all: what moves the answer is
-    // only the RESOURCE the value addresses, so each row carries the answer its own value
-    // earns.
+    // and along whether the value is an ARN of this service at all: none of that moves the
+    // answer, so every row carries the same refusal over its own value.
     //
     // (case, the identifier, ApplyAction, OptInType, what it earns)
     let rows: Vec<(&str, String, &str, &str, Refusal)> = vec![
@@ -166,14 +159,14 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
             instance_arn("emu-maint-guard-absent"),
             "system-update",
             "immediate",
-            resource_not_found("emu-maint-guard-absent"),
+            resource_refused_for_its_value(&instance_arn("emu-maint-guard-absent")),
         ),
         (
             "a DB cluster ARN for a cluster that was never created",
             cluster_arn("emu-maint-guard-absent-cluster"),
             "db-upgrade",
             "next-maintenance",
-            resource_not_found("emu-maint-guard-absent-cluster"),
+            resource_refused_for_its_value(&cluster_arn("emu-maint-guard-absent-cluster")),
         ),
         (
             "a value that is no ARN at all",
@@ -187,7 +180,9 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"),
             "hardware-maintenance",
             "immediate",
-            resource_not_found("emu-maint-guard-instance"),
+            resource_refused_for_its_value(&format!(
+                "arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"
+            )),
         ),
         (
             "a DB snapshot ARN, which carries no maintenance action",
@@ -203,21 +198,27 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
             format!("arn:aws:rds:{REGION}:210987654321:db:emu-maint-guard-instance"),
             "system-update",
             "immediate",
-            resource_not_found("emu-maint-guard-instance"),
+            resource_refused_for_its_value(&format!(
+                "arn:aws:rds:{REGION}:210987654321:db:emu-maint-guard-instance"
+            )),
         ),
         (
             "the stored instance's ARN in another region",
             "arn:aws:rds:eu-west-1:000000000000:db:emu-maint-guard-instance".to_string(),
             "db-upgrade",
             "immediate",
-            resource_not_found("emu-maint-guard-instance"),
+            resource_refused_for_its_value(
+                "arn:aws:rds:eu-west-1:000000000000:db:emu-maint-guard-instance",
+            ),
         ),
         (
             "the stored cluster's ARN in another region",
             "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster".to_string(),
             "db-upgrade",
             "immediate",
-            resource_not_found("emu-maint-guard-cluster"),
+            resource_refused_for_its_value(
+                "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster",
+            ),
         ),
         (
             "another service's ARN",
@@ -233,7 +234,7 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
             instance_arn("emu-maint-guard-absent-too"),
             "reboot-now",
             "immediate",
-            resource_not_found("emu-maint-guard-absent-too"),
+            resource_refused_for_its_value(&instance_arn("emu-maint-guard-absent-too")),
         ),
     ];
 
@@ -261,6 +262,11 @@ async fn an_unknown_maintenance_action_resource_is_reported_by_what_it_addresses
         assert!(
             !text(&body, "RequestId").is_empty(),
             "case {case:?}: expected the error envelope to carry a RequestId, got {body}"
+        );
+        assert!(
+            !body.contains(RESOURCE_NOT_FOUND_FAULT),
+            "case {case:?}: expected the parameter refusal and not the modelled not-found \
+             fault, got {body}"
         );
     }
 

@@ -926,7 +926,9 @@ async fn an_address_resolves_in_the_region_the_call_was_made_in() {
 /// Every form of value that is NO queue address this endpoint serves, with the ADDRESS the
 /// refusal of it must name: where the value POINTS — the endpoint root its own url carries,
 /// the endpoint the request was sent to for a value carrying only a path, and the value
-/// itself for one that points at no endpoint at all.
+/// itself for one that points at no endpoint at all. The last field is whether a value is one
+/// a DELIVERY reads as naming no queue instead: a url naming an endpoint with no queue path
+/// under it at all, which a send is refused for the QUEUE it named none of.
 ///
 /// The rows span how a value can fail to be an address this endpoint serves: a path naming
 /// no account id (one segment only, a word, an account number one digit short), a path
@@ -939,12 +941,13 @@ async fn an_address_resolves_in_the_region_the_call_was_made_in() {
 /// RECORDED: a `GetQueueAttributes` whose `QueueUrl` is a well-formed queue url under
 /// another account's id is refused naming that url's endpoint ROOT, the path it carried
 /// dropped; a `SetQueueAttributes` whose `QueueUrl` is the queue's ARN is refused naming
-/// that ARN verbatim; and a `ListQueueTags` whose `QueueUrl` is a path whose first segment
-/// is a word is refused naming the service endpoint the request reached.
+/// that ARN verbatim; a `ListQueueTags` whose `QueueUrl` is a path whose first segment
+/// is a word is refused naming the service endpoint the request reached; and a `SendMessage`
+/// whose `QueueUrl` is an endpoint root is refused for the queue rather than for the address.
 fn is_no_queue_address_this_endpoint_serves(
     held: &str,
     held_arn: &str,
-) -> Vec<(&'static str, String, String)> {
+) -> Vec<(&'static str, String, String, bool)> {
     let endpoint = host_in(REGION);
     let root = format!("https://{endpoint}/");
     vec![
@@ -952,57 +955,73 @@ fn is_no_queue_address_this_endpoint_serves(
             "a url carrying a path prefix but no account segment",
             format!("https://{endpoint}/{held}"),
             root.clone(),
+            false,
         ),
         (
             "a url whose account segment is not an account number",
             format!("https://{endpoint}/not-an-account/{held}"),
             root.clone(),
+            false,
         ),
         (
             "a url whose account segment is one digit short of an account number",
             format!("https://{endpoint}/{}/{held}", "1".repeat(11)),
             root.clone(),
+            false,
         ),
         (
             "a url on another scheme and endpoint with a one-segment path",
             format!("http://127.0.0.1:40193/{held}"),
             "http://127.0.0.1:40193/".to_string(),
+            false,
         ),
         (
             "a path-only address whose first segment is a word, not an account",
             format!("/queue-owner/{held}"),
             root.clone(),
+            false,
         ),
         (
             "another account's queue address",
             format!("https://{endpoint}/{OTHER_ACCOUNT}/{held}"),
             root.clone(),
+            false,
         ),
         (
             "another account's address with no endpoint before it",
             format!("{OTHER_ACCOUNT}/{held}"),
             root.clone(),
+            false,
         ),
-        ("an endpoint root with a trailing slash", root.clone(), root.clone()),
+        (
+            "an endpoint root with a trailing slash",
+            root.clone(),
+            root.clone(),
+            true,
+        ),
         (
             "an endpoint root with no path at all",
             format!("https://{endpoint}"),
             root,
+            true,
         ),
         (
             "another endpoint's root, on another scheme and port",
             "http://127.0.0.1:40193/".to_string(),
             "http://127.0.0.1:40193/".to_string(),
+            true,
         ),
         (
             "the queue's own ARN",
             held_arn.to_string(),
             held_arn.to_string(),
+            false,
         ),
         (
             "a lone value holding characters no queue name admits",
             "address fault!".to_string(),
             "address fault!".to_string(),
+            false,
         ),
     ]
 }
@@ -1090,12 +1109,31 @@ async fn a_value_that_is_no_address_of_this_endpoint_is_refused() {
          emulator's"
     );
 
-    for (case, address, named) in
+    for (case, address, named, delivered_as_absent) in
         is_no_queue_address_this_endpoint_serves(held, &expected_arn_in(REGION, held))
     {
         for operation in ADDRESSED_OPERATIONS.iter().copied() {
             let request = addressed_request(operation, &address);
             let (status, headers, parsed) = call_with_headers(&router, operation, &request).await;
+            if delivered_as_absent && operation == "SendMessage" {
+                // A DELIVERY is addressed to the queue the value's path names, and this value
+                // names none: the send is refused for the queue rather than for the address.
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&parsed).as_str(),
+                        parsed.get("message").and_then(Value::as_str),
+                    ),
+                    (
+                        400,
+                        "QueueDoesNotExist",
+                        Some("The specified queue does not exist."),
+                    ),
+                    "case {operation} on {case} ({address:?}): expected a 400 \
+                     QueueDoesNotExist, got {status} with {parsed}"
+                );
+                continue;
+            }
             let expected_message = format!("The address {named} is not valid for this endpoint.");
             assert_eq!(
                 (

@@ -437,8 +437,9 @@ pub fn configured_expression_fault(invoke_configuration: &InvokeConfiguration) -
 /// when it is.
 ///
 /// The sentence states what is asked of a value written AS an expression — the
-/// delimiters around it, and a text the language admits between them — and
-/// nothing about a literal, of which nothing is asked.
+/// delimiters directly around it, with nothing between them and the value's own
+/// ends, and a text the language admits between them — and nothing about a
+/// literal, of which nothing is asked.
 fn configured_value_fault(path: &str, value: &str) -> Option<String> {
     let open = super::EXPRESSION_OPEN;
     let close = super::EXPRESSION_CLOSE;
@@ -448,7 +449,7 @@ fn configured_value_fault(path: &str, value: &str) -> Option<String> {
     super::expression_parse_failure(value).map(|_| {
         format!(
             "{path} is not a valid JSONata expression. It must be wrapped in {open} {close} \
-             delimiters and parse as JSONata."
+             delimiters with no surrounding whitespace and parse as JSONata."
         )
     })
 }

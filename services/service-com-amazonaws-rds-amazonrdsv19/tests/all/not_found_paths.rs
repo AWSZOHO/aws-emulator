@@ -483,9 +483,9 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
     }
 
     // And the instance's own ARN resolves to no resource in the other region either: the
-    // maintenance-action front door reports a `ResourceIdentifier` that ADDRESSES a DB instance it
-    // holds none of as the missing resource (see `all/maintenance_action_resource_guard.rs` for
-    // the rule), naming the identifier the ARN carries — still a statement about the REGION and
+    // maintenance-action front door refuses a `ResourceIdentifier` that resolves to nothing as the
+    // parameter value it is (see `all/maintenance_action_resource_guard.rs` for
+    // the rule), echoing the value whole — still a statement about the REGION and
     // not about the name.
     expect_error(
         "ApplyPendingMaintenanceAction from another region",
@@ -503,8 +503,8 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
             ],
         )
         .await,
-        404,
-        "ResourceNotFoundFault",
+        400,
+        "InvalidParameterValue",
     );
 
     // In its own region the same name resolves, which is what makes the rows above a

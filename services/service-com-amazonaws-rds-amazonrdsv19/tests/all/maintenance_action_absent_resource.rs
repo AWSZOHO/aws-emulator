@@ -3,25 +3,23 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no resource of
 //! the account.
 //!
-//! RULE: which resource the value ADDRESSES decides how a miss on it is reported. An ARN of this
-//! service whose resource type is a DB instance's (`db`) or a DB cluster's (`cluster`) — the two
-//! resources that carry pending maintenance actions — addresses a resource this call acts on, so
-//! one naming none this endpoint holds is reported as the resource it is: the operation's modelled
+//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is judged as a
+//! PARAMETER VALUE, whatever it addresses: HTTP 400 with the Query API's
+//! `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the value the
+//! member carried, WHOLE and in the caller's own spelling. The operation's modelled
 //! `ResourceNotFoundFault` (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found"), with the fixed text
-//! `Resource not found: ` followed by the resource identifier the ARN carries — never the whole
-//! ARN. EVERY OTHER value that resolves to nothing addresses no such resource at all and is judged
-//! as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the fixed text
-//! `Unknown resource: ` followed by the value the member carried, WHOLE and in the caller's own
-//! spelling.
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") is bound to the operation
+//! and is NOT what this path answers: the parameter is refused before any resource is reported
+//! missing, so an ARN of a DB instance or a DB cluster the account does not hold reads the same
+//! as a value that is no ARN at all.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources, over the fields AROUND that type (partition, Region, account, the length and case of
-//! the identifier) and over the forms that are no ARN of this service at all. Every row of the
-//! parameter-value class asserts both halves of its sentence — that it echoes the value whole, and
-//! that it is not the bare identifier an ARN carries — and every row of the not-found class the
-//! mirror of it. The second test holds the value fixed and varies everything AROUND the call: what
+//! the identifier) and over the forms that are no ARN of this service at all. Every row asserts
+//! both halves of the sentence — that it echoes the value whole, and that it is neither the bare
+//! identifier an ARN carries nor the not-found fault's own wording. The second test holds the
+//! value fixed and varies everything AROUND the call: what
 //! the store holds, how often the call is repeated, and whether a resolving value is still served
 //! afterwards.
 //!
@@ -49,14 +47,14 @@ use crate::db_instances::{
 /// either.
 pub(crate) const ACCOUNT: &str = "000000000000";
 
-/// The code and the fixed half of the sentence a value that addresses no maintained resource is
-/// refused with, written out here rather than read off the crate under test.
+/// The code and the fixed half of the sentence a value that resolves to no resource is refused
+/// with, written out here rather than read off the crate under test.
 pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 pub(crate) const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
 
-/// The code and the fixed half of the sentence a value ADDRESSING a maintained resource this
-/// service holds nothing under is reported with, written out here for the same reason: the model
-/// lists the fault at HTTP 404 with the awsQuery code `ResourceNotFoundFault`.
+/// The modelled fault and the sentence this path does NOT answer, written out here for the same
+/// reason: the model lists that fault at HTTP 404 with the awsQuery code `ResourceNotFoundFault`,
+/// and every row below asserts the refusal is not it.
 pub(crate) const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
@@ -83,86 +81,50 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
     "snapshot",
 ];
 
-/// Which class a row expects: how the value it carries is reported when it resolves to nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    /// The Query API's `InvalidParameterValue` (HTTP 400), echoing the value whole.
-    ParameterValue,
-    /// The modelled `ResourceNotFoundFault` (HTTP 404), naming the resource the ARN addresses.
-    ResourceNotFound,
-}
-
-/// Assert that `resource` is reported in `class`, and answer the body it was reported with.
+/// Assert that `resource` is refused as the parameter value it is, and answer the body it was
+/// refused with.
 ///
 /// `identifier` is the resource identifier the value carries inside it, when it is an ARN: the
-/// parameter-value class must NOT shrink its sentence to it, and the not-found class names exactly
-/// it and never the whole ARN.
+/// sentence must NOT shrink to it, and must not be the modelled not-found fault's either.
 pub(crate) async fn assert_reported(
     router: &MultiServiceRouter,
     case: &str,
     resource: &str,
     identifier: Option<&str>,
-    class: Class,
 ) -> String {
     let answered = apply(router, resource).await;
-    let body = match class {
-        Class::ParameterValue => {
-            let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
-            let message = text(&body, "Message");
-            assert_eq!(
-                message,
-                format!("{UNKNOWN_RESOURCE}{resource}"),
-                "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
-            );
-            if let Some(identifier) = identifier {
-                assert_ne!(
-                    message,
-                    format!("{UNKNOWN_RESOURCE}{identifier}"),
-                    "case {case:?}: expected the whole value and not the identifier \
-                     {identifier:?}, got {message:?}"
-                );
-            }
-            assert!(
-                !body.contains(RESOURCE_NOT_FOUND_FAULT),
-                "case {case:?}: expected the parameter refusal and not the modelled not-found \
-                 fault, got {body}"
-            );
-            body
-        }
-        Class::ResourceNotFound => {
-            let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
-            let message = text(&body, "Message");
-            let addressed =
-                identifier.expect("a maintained resource ARN carries the identifier it addresses");
-            assert_eq!(
-                message,
-                format!("{RESOURCE_NOT_FOUND}{addressed}"),
-                "case {case:?}: expected the not-found fault to name {addressed:?}, got \
-                 {message:?}"
-            );
-            assert_ne!(
-                message,
-                format!("{RESOURCE_NOT_FOUND}{resource}"),
-                "case {case:?}: expected the resource identifier and not the whole value \
-                 {resource:?}, got {message:?}"
-            );
-            body
-        }
-    };
+    let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
+    let message = text(&body, "Message");
+    assert_eq!(
+        message,
+        format!("{UNKNOWN_RESOURCE}{resource}"),
+        "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
+    );
+    if let Some(identifier) = identifier {
+        assert_ne!(
+            message,
+            format!("{UNKNOWN_RESOURCE}{identifier}"),
+            "case {case:?}: expected the whole value and not the identifier \
+             {identifier:?}, got {message:?}"
+        );
+        assert_ne!(
+            message,
+            format!("{RESOURCE_NOT_FOUND}{identifier}"),
+            "case {case:?}: expected the parameter refusal and not the not-found sentence, \
+             got {message:?}"
+        );
+    }
+    assert!(
+        !body.contains(RESOURCE_NOT_FOUND_FAULT),
+        "case {case:?}: expected the parameter refusal and not the modelled not-found \
+         fault, got {body}"
+    );
     let fault_type = text(&body, "Type");
     assert_eq!(
         fault_type, "Sender",
         "case {case:?}: expected a Sender fault, got {fault_type:?} in {body}"
     );
     body
-}
-
-/// The class the ARN resource type `resource_type` earns when the resource it names is not there.
-fn class_of(resource_type: &str) -> Class {
-    match MAINTAINED_RESOURCE_TYPES.contains(&resource_type) {
-        true => Class::ResourceNotFound,
-        false => Class::ParameterValue,
-    }
 }
 
 /// The DB instance and the DB cluster this suite stands up, so every row below fails for the
@@ -242,36 +204,32 @@ async fn seed(router: &MultiServiceRouter) {
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn an_identifier_that_names_no_resource_is_reported_by_what_it_addresses() {
+async fn an_identifier_that_names_no_resource_is_refused_as_a_parameter_value() {
     let router = emulator();
     seed(&router).await;
 
     let longest = longest_identifier();
     let past_the_bound = identifier_of_length(64);
-    // (case, the value the request carries, the resource identifier inside it, its class)
-    let mut rows: Vec<(String, String, Option<String>, Class)> = Vec::new();
+    // (case, the value the request carries, the resource identifier inside it)
+    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
 
     // One identifier, asked for under every resource type an RDS ARN can carry: the two types that
-    // address a maintained resource are the modelled not-found fault; the ten others are the
-    // parameter refusal.
+    // address a maintained resource read exactly as the ten others do.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let identifier = "emu-maint-absent-by-type";
         rows.push((
             format!("an ARN of resource type {resource_type} naming nothing"),
             own_arn(resource_type, identifier),
             Some(identifier.to_string()),
-            class_of(resource_type),
         ));
     }
 
     // The fields AROUND the resource type, over the two types this operation does act on: another
     // Region, another account, each other partition, an identifier at each end of the length a DB
     // identifier admits and one character past it, a near-miss of a stored resource, a stored
-    // resource's identifier under the OTHER type — which moves the class with the type, because the
-    // class follows the resource the value ADDRESSES and not the record the account happens to
-    // hold — and an upper-case spelling of a stored identifier, which names no resource either.
+    // resource's identifier under the OTHER type, and an upper-case spelling of a stored
+    // identifier, which names no resource either.
     for resource_type in MAINTAINED_RESOURCE_TYPES {
-        let class = class_of(resource_type);
         for (field, value, identifier) in [
             (
                 "another Region",
@@ -345,78 +303,67 @@ async fn an_identifier_that_names_no_resource_is_reported_by_what_it_addresses()
                 format!("a {resource_type} ARN with {field}"),
                 value,
                 Some(identifier),
-                class,
             ));
         }
     }
     // Each stored resource's identifier under the OTHER maintained type, which names no resource of
-    // that type and is still reported as the resource it addresses.
+    // that type and is refused for the value it is.
     rows.push((
         "the stored instance's identifier under the cluster resource type".to_string(),
         own_arn("cluster", STORED),
         Some(STORED.to_string()),
-        Class::ResourceNotFound,
     ));
     rows.push((
         "the stored cluster's identifier under the DB instance resource type".to_string(),
         own_arn("db", STORED_CLUSTER),
         Some(STORED_CLUSTER.to_string()),
-        Class::ResourceNotFound,
     ));
-    // And the forms that address no maintained resource at all, each judged as the value it is.
+    // And the forms that address no maintained resource at all, judged the same way.
     rows.extend([
         (
             "another vendor's ARN, which is no ARN of this service".to_string(),
             format!("arn:aws:ec2:{REGION}:{ACCOUNT}:instance:i-0a1b2c3d4e5f60718"),
             None,
-            Class::ParameterValue,
         ),
         (
             "a DB instance ARN with no identifier after its resource type".to_string(),
             own_arn("db", ""),
             None,
-            Class::ParameterValue,
         ),
         (
             "a cluster ARN with no identifier after its resource type".to_string(),
             own_arn("cluster", ""),
             None,
-            Class::ParameterValue,
         ),
         (
             "an ARN whose account field is no account".to_string(),
             rds_arn("aws", REGION, "not-an-account", "db", STORED),
             None,
-            Class::ParameterValue,
         ),
         (
             "the stored instance's bare identifier, which is no ARN".to_string(),
             STORED.to_string(),
             None,
-            Class::ParameterValue,
         ),
         (
             "the stored cluster's bare identifier, which is no ARN either".to_string(),
             STORED_CLUSTER.to_string(),
             None,
-            Class::ParameterValue,
         ),
         (
             "a near-miss of the stored instance's name, which is no ARN".to_string(),
             format!("{STORED}-2"),
             None,
-            Class::ParameterValue,
         ),
         (
             "a word of no identifier shape at all".to_string(),
             "not an rds resource?".to_string(),
             None,
-            Class::ParameterValue,
         ),
     ]);
 
-    for (case, resource, identifier, class) in &rows {
-        let body = assert_reported(&router, case, resource, identifier.as_deref(), *class).await;
+    for (case, resource, identifier) in &rows {
+        let body = assert_reported(&router, case, resource, identifier.as_deref()).await;
         // A value the caller influences is ENCODED for the envelope it is carried in rather than
         // pasted into it, so the document a client parses still has one `Message` element whose
         // text is the value.
@@ -453,29 +400,27 @@ const PROBE: &str = "emu-maint-absent-probe";
 #[tokio::test]
 async fn the_answer_depends_on_the_value_alone_and_creates_nothing() {
     let router = emulator();
-    // (case, the value, the identifier it addresses, the class it earns)
-    let asked: [(&str, String, Option<String>, Class); 2] = [
+    // (case, the value, the identifier it addresses)
+    let asked: [(&str, String, Option<String>); 2] = [
         (
             "a DB instance ARN naming nothing",
             own_arn("db", PROBE),
             Some(PROBE.to_string()),
-            Class::ResourceNotFound,
         ),
         (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
             own_arn("snapshot", PROBE),
             None,
-            Class::ParameterValue,
         ),
     ];
 
-    // An EMPTY store: the answer is already the one the value's kind earns rather than a complaint
+    // An EMPTY store: the answer is already the one the value earns rather than a complaint
     // about an account that holds nothing. Asked again, the same answers: a refused call leaves
     // nothing behind that a later call could resolve.
     for round in ["an empty store", "the same call a second time"] {
-        for (case, resource, identifier, class) in &asked {
+        for (case, resource, identifier) in &asked {
             let case = format!("{case} against {round}");
-            assert_reported(&router, &case, resource, identifier.as_deref(), *class).await;
+            assert_reported(&router, &case, resource, identifier.as_deref()).await;
         }
     }
 
@@ -483,9 +428,9 @@ async fn the_answer_depends_on_the_value_alone_and_creates_nothing() {
     // answers do not move.
     seed(&router).await;
     for round in ["a store holding other resources", "that store, asked again"] {
-        for (case, resource, identifier, class) in &asked {
+        for (case, resource, identifier) in &asked {
             let case = format!("{case} against {round}");
-            assert_reported(&router, &case, resource, identifier.as_deref(), *class).await;
+            assert_reported(&router, &case, resource, identifier.as_deref()).await;
         }
     }
 

@@ -20,7 +20,9 @@
 //! operations and two classes of value fault, each answered for the address.
 //!
 //! The refusal itself is the one every operation that resolves a `QueueUrl` already answers
-//! ([`crate::state::unresolved_queue_address`]): `QueueDoesNotExist` for an address whose queue
+//! ([`crate::state::unresolved_queue_address`], and
+//! [`crate::state::unresolved_send_address`] for the operations that deliver a message to the
+//! queue the address names): `QueueDoesNotExist` for an address whose queue
 //! is absent and `InvalidAddress` for a value that is no queue address of this endpoint, each
 //! with that classification's own sentence. Nothing about the answer changes by being decided
 //! here — only WHEN it is decided — and each handler keeps resolving its own url, since a
@@ -45,13 +47,18 @@ const INVALID_ADDRESS_STATUS: u16 = 404;
 const QUEUE_DOES_NOT_EXIST_STATUS: u16 = 400;
 
 /// The answer a request addressing a queue this endpoint does not hold is given, or `None`
-/// when it addresses one it holds — and for a request that addresses no queue at all, which
+/// when it addresses one it holds — and for a request that addresses no address at all, which
 /// has no address to resolve (an account-wide listing, a create, a lookup by name, a message
 /// movement task named by ARN).
+///
+/// `operation` is the operation the request named, as the wrapper that called this already
+/// resolved it through the protocol's own routing key: WHICH refusal an unresolved address
+/// earns is the operation's own ([`crate::state::delivers_to_the_addressed_queue`]).
 pub(super) fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
     ctx: &OperationContext<'_>,
+    operation: Option<&str>,
 ) -> Option<RtResponse> {
     let addressed = addressed_queue_url(req)?;
     // A queue url resolves in the region the request addressed: the same url against another
@@ -63,7 +70,7 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     if holds {
         return None;
     }
-    Some(refusal_response(req, &addressed, ctx.parts()))
+    Some(refusal_response(req, &addressed, ctx.parts(), operation))
 }
 
 /// The `QueueUrl` the request SUPPLIED, read out of the body the request arrived in, or `None`
@@ -97,10 +104,21 @@ fn addressed_queue_url(req: &RtRequest) -> Option<String> {
 /// a caller asked for ([`super::query_json::answered_as_asked`]), or the JSON wire's own with
 /// this endpoint's envelope completed on it ([`super::completing_the_envelope`], which states
 /// the class in full and reports its legacy query code beside it).
-fn refusal_response(req: &RtRequest, url: &str, parts: &::http::request::Parts) -> RtResponse {
+fn refusal_response(
+    req: &RtRequest,
+    url: &str,
+    parts: &::http::request::Parts,
+    operation: Option<&str>,
+) -> RtResponse {
     use crate::state::UnresolvedQueueAddress;
 
-    let (class, status, message) = match crate::state::unresolved_queue_address(url, parts) {
+    let unresolved = match operation {
+        Some(operation) if crate::state::delivers_to_the_addressed_queue(operation) => {
+            crate::state::unresolved_send_address(url, parts)
+        }
+        _ => crate::state::unresolved_queue_address(url, parts),
+    };
+    let (class, status, message) = match unresolved {
         UnresolvedQueueAddress::NotForThisEndpoint(error) => (
             INVALID_ADDRESS,
             INVALID_ADDRESS_STATUS,

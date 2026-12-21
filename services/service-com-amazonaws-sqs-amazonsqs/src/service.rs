@@ -609,8 +609,20 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
             // so a request naming no queue of this endpoint is refused for the queue it named
             // before anything it carries is judged — which is why a receive with an
             // out-of-range batch size and a read naming an attribute that does not exist are
-            // both answered for the absent queue ([`queue_address_admission`]).
-            if let Some(refused) = queue_address_admission::refusal(&*self.engine, req, ctx) {
+            // both answered for the absent queue ([`queue_address_admission`]). WHICH of the
+            // two refusals an unresolved address earns is the operation's own, so the
+            // operation is read here, through the same routing key this service routes on.
+            let named = {
+                let definition = svc.definition();
+                definition
+                    .protocol()
+                    .routing_key(req)
+                    .ok()
+                    .map(|key| key.to_string())
+            };
+            if let Some(refused) =
+                queue_address_admission::refusal(&*self.engine, req, ctx, named.as_deref())
+            {
                 return refused;
             }
             // The definition is read and dropped inside this one statement: the operation

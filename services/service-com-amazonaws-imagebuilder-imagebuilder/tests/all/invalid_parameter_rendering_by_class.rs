@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for WHICH of the two renderings an invalid-parameter-value refusal of
-//! this service carries, decided by the refusal CLASS rather than by the service, the member or
-//! the operation.
+//! End-to-end HTTP tests for the WORDS an invalid-parameter-value refusal of this service
+//! carries, and for what the refusal CLASS contributes to them rather than the service, the
+//! member or the operation.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, this service's front door, the modelled-constraint walk and the handlers —
@@ -15,19 +15,16 @@
 //! `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
 //! `@httpError` 400) naming the parameter as the API addresses it and the requirement its value
-//! had to satisfy, with the value itself withheld — and that refusal takes one of TWO
-//! renderings, chosen by the CLASS that established it:
+//! had to satisfy, with the value itself withheld — and the refusal is stated in ONE rendering,
+//! `The value supplied for parameter '<member>' is not valid. <requirement>`, whichever CLASS
+//! established it: a modelled constraint, a document the request carried, an opaque page token,
+//! the Amazon SNS topic a configuration names, and the instance profile the ACCOUNT has to
+//! already hold.
 //!
-//! * `Invalid parameter value for <member>: <requirement>` for the class reporting the instance
-//!   profile the ACCOUNT has to already hold;
-//! * `The value supplied for parameter '<member>' is not valid. <requirement>` for the classes
-//!   recorded in that sentence — a modelled constraint, a document the request carried, an
-//!   opaque page token, and the Amazon SNS topic a configuration names.
-//!
-//! Both hold at once, which is why the rendering cannot be one sentence shared by every refused
-//! parameter value of the service: the SAME member, `instanceProfileName`, takes the colon
-//! rendering when the lookup places it and the sentence rendering when its own modelled
-//! `@pattern` does, so the rendering follows neither the member nor the operation.
+//! What the class contributes is the REQUIREMENT behind that opening, not the opening: the SAME
+//! member, `instanceProfileName`, reports the lookup's requirement when the lookup places it and
+//! its own expression when its modelled `@pattern` does, so the requirement follows the class
+//! while the sentence follows neither the member nor the operation.
 //!
 //! The rows span what the rule generalises over: which class established the refusal (an IAM
 //! lookup, an Amazon SNS lookup, a modelled `@pattern`, an opaque page token), which operation
@@ -92,13 +89,8 @@ const EC2_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Ef
 /// The configuration every update row replaces.
 const UPDATED_CONFIGURATION: &str = "rendering-probe-config";
 
-/// The colon rendering: the member named bare, then the requirement, introduced by a colon.
-/// Spelled out here rather than taken from the crate, so a reworded refusal fails.
-fn colon_rendering(member: &str, requirement: &str) -> String {
-    format!("Invalid parameter value for {member}: {requirement}")
-}
-
 /// The sentence rendering: the member quoted inside the opening sentence, then the requirement.
+/// Spelled out here rather than taken from the crate, so a reworded refusal fails.
 fn sentence_rendering(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
 }
@@ -319,7 +311,7 @@ fn rows() -> Vec<Row> {
             method: "PUT",
             uri: "/CreateInfrastructureConfiguration",
             body: create_body("rendering-probe-row-0", ABSENT_PROFILE, None, "rtok-0"),
-            message: Some(colon_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
+            message: Some(sentence_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
             submitted: ABSENT_PROFILE.to_string(),
         },
         Row {
@@ -327,7 +319,7 @@ fn rows() -> Vec<Row> {
             method: "PUT",
             uri: "/UpdateInfrastructureConfiguration",
             body: update_body(ABSENT_PROFILE, None, "rtok-1"),
-            message: Some(colon_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
+            message: Some(sentence_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
             submitted: ABSENT_PROFILE.to_string(),
         },
         Row {
@@ -403,10 +395,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: each refusal class states its own rendering, and both renderings hold at once in one
-/// store — for the same member as well as for different members and operations.
+/// RULE: each refusal class states its own requirement inside the one parameter-value
+/// sentence, and every class holds at once in one store — for the same member as well as for
+/// different members and operations.
 #[tokio::test]
-async fn each_invalid_parameter_class_states_the_rendering_it_is_recorded_in() {
+async fn each_invalid_parameter_class_states_the_requirement_it_is_recorded_with() {
     let router = emulator();
     stage_iam(&router).await;
     let held_topic = stage_topic(&router).await;
@@ -522,11 +515,11 @@ async fn each_invalid_parameter_class_states_the_rendering_it_is_recorded_in() {
     );
 }
 
-/// RULE, read the way a CLIENT reads it: whichever rendering a refusal carries, the parameter it
-/// names is recoverable from it by that rendering's own reading, so automation recovers WHICH
+/// RULE, read the way a CLIENT reads it: whichever class established a refusal, the parameter
+/// it names is recoverable from the sentence it carries, so automation recovers WHICH
 /// input was rejected without having seen the refusal before.
 #[tokio::test]
-async fn a_client_recovers_the_refused_member_from_either_rendering() {
+async fn a_client_recovers_the_refused_member_from_the_refusal_sentence() {
     let router = emulator();
     stage_iam(&router).await;
 
@@ -537,8 +530,8 @@ async fn a_client_recovers_the_refused_member_from_either_rendering() {
             "the instance profile the account has to already hold",
             create_body("reading-row-0", ABSENT_PROFILE, None, "rdtok-0"),
             PROFILE_MEMBER,
-            "Invalid parameter value for ",
-            ": ",
+            "The value supplied for parameter '",
+            "' is not valid. ",
         ),
         (
             "a value the member's own pattern does not admit",

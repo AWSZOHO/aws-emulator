@@ -7,17 +7,15 @@
 //! resource that the pending maintenance action applies to",
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
 //! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
-//! holds, or about how often the call is repeated, moves the answer. WHICH resource the value
-//! addresses decides the class: a `db` or `cluster` ARN of this service addresses a resource that
-//! carries pending maintenance actions, so one naming a resource this endpoint does not hold earns
-//! the operation's modelled `ResourceNotFoundFault`
+//! holds, or about how often the call is repeated, moves the answer. A value that resolves to no
+//! resource of this endpoint is judged as a PARAMETER VALUE: HTTP 400 with the Query API's
+//! `InvalidParameterValue` and the message `Unknown resource: ` followed by the value the member
+//! carried, whole and in the caller's own spelling. A `db` or `cluster` ARN of this service
+//! addresses a resource that carries pending maintenance actions, and one naming a resource this
+//! endpoint does not hold is refused exactly that way too — whatever its Region, account or
+//! partition; the operation's modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404, awsQueryError code `ResourceNotFoundFault`) with the message
-//! `Resource not found: ` followed by the resource identifier the ARN carries, and every OTHER
-//! value that resolves to nothing — whatever its Region, account or partition — is judged as a
-//! PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the message
-//! `Unknown resource: ` followed by the value the member carried, whole and in the caller's own
-//! spelling.
+//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is not what this path answers.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded
@@ -71,8 +69,8 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
 ];
 
 /// Assert the parameter refusal for `resource`: the status, the code, the whole sentence, that the
-/// sentence did not shrink to some field parsed out of the value, and that the modelled not-found
-/// fault is nowhere in the envelope.
+/// sentence did not shrink to some field parsed out of the value, and that neither the modelled
+/// not-found fault nor its sentence is anywhere in the envelope.
 async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resource: &str) {
     let body = expect_error(
         case,
@@ -95,7 +93,7 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
         );
     }
     assert!(
-        !body.contains(RESOURCE_NOT_FOUND_FAULT),
+        !body.contains(RESOURCE_NOT_FOUND_FAULT) && !message.starts_with(RESOURCE_NOT_FOUND),
         "case {case:?}: expected the parameter refusal and not the modelled not-found fault, got \
          {body}"
     );
@@ -106,44 +104,22 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
     );
 }
 
-/// Assert the modelled not-found fault for a value ADDRESSING the maintained resource
-/// `identifier`: the status, the code and the sentence naming that resource.
-async fn expect_resource_not_found(
-    router: &MultiServiceRouter,
-    case: &str,
-    resource: &str,
-    identifier: &str,
-) {
-    let body = expect_error(
-        case,
-        apply(router, resource).await,
-        404,
-        RESOURCE_NOT_FOUND_FAULT,
-    );
-    let message = text(&body, "Message");
-    let expected = format!("{RESOURCE_NOT_FOUND}{identifier}");
-    assert_eq!(
-        message, expected,
-        "case {case:?}: expected {expected:?}, got {message:?}"
-    );
-    assert_eq!(
-        text(&body, "Type"),
-        "Sender",
-        "case {case:?}: expected a Sender fault, got {body}"
-    );
-}
-
-/// Assert whichever answer `resource` earns: the not-found fault when it addresses the maintained
-/// resource `addressed`, else the parameter refusal.
+/// Assert whichever answer `resource` earns: the parameter refusal, whichever maintained
+/// resource `addressed` the value names — the sentence states the value and never that
+/// identifier.
 async fn expect_reported(
     router: &MultiServiceRouter,
     case: &str,
     resource: &str,
     addressed: Option<&str>,
 ) {
-    match addressed {
-        Some(identifier) => expect_resource_not_found(router, case, resource, identifier).await,
-        None => expect_unknown_resource(router, case, resource).await,
+    expect_unknown_resource(router, case, resource).await;
+    if let Some(identifier) = addressed {
+        assert_ne!(
+            resource, identifier,
+            "case {case:?}: a row that addresses {identifier:?} must carry the value it was \
+             written with"
+        );
     }
 }
 
@@ -166,7 +142,7 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE: every value that resolves to nothing earns the answer its own ADDRESSED resource earns,
+/// RULE: every value that resolves to nothing is refused as the value it carried,
 /// whatever resource type its ARN names and whatever surrounds that type.
 #[tokio::test]
 async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone() {
@@ -174,8 +150,8 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
     seed(&router).await;
 
     // One identifier, asked for under every resource type an RDS ARN can carry: the `db` and
-    // `cluster` types address a resource this operation acts on and are the modelled not-found
-    // fault; the ten others are the parameter refusal.
+    // `cluster` types address a resource this operation acts on, and are refused for the value
+    // they carry exactly as the ten others are.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let case = format!("an ARN of resource type {resource_type} naming nothing");
         let resource =

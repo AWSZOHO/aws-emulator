@@ -26,10 +26,14 @@
 //! so an address whose path names THAT account is one of its own: when it holds no queue of
 //! the name, the queue is what is missing, and the caller has one to create or stop
 //! addressing. A value that is no address of this endpoint — one naming another account's
-//! id, one naming no account at all, a url naming an endpoint with no queue path under it,
-//! or a lone value shaped like no queue name, a queue ARN being the common one — names no
+//! id, one naming no account at all, or a lone value shaped like no queue name, a queue ARN
+//! being the common one — names no
 //! queue of this endpoint to be absent, so what the caller has to fix is the address itself,
-//! and the refusal names where that value points.
+//! and the refusal names where that value points. A url naming an ENDPOINT with no queue path
+//! under it at all is read by what the call DOES with that path: an operation that delivers a
+//! message to the queue the path names was handed no queue to deliver to, and one that answers
+//! about a queue's own configuration was handed an address it does not serve
+//! ([`unresolved_send_address`]).
 //!
 //! # The region a url addresses
 //!
@@ -120,8 +124,15 @@ pub enum QueueAddress<'a> {
     /// — it answers for exactly one account's addresses, so no queue can stand at one
     /// ([`super::queue_url_of_account`]).
     OfAnotherAccount,
-    /// NO queue address at all: a path naming no account id anywhere, a url naming an
-    /// ENDPOINT with no queue path under it, or a lone value shaped like no `QueueName` —
+    /// A url naming an ENDPOINT with no queue path under it at all: it addresses the service
+    /// and names no queue of any account there.
+    ///
+    /// Which fault that is depends on what the call DOES with the path it was given, which
+    /// is why it is its own variant ([`unresolved_queue_address`] against
+    /// [`unresolved_send_address`]).
+    EndpointWithNoQueuePath,
+    /// NO queue address at all: a path naming no account id anywhere, or a lone value shaped
+    /// like no `QueueName` —
     /// a queue ARN supplied where a url belongs being the common one. Nothing in it names
     /// a queue of any account, so there is no queue of it to be absent.
     NotAnAddress,
@@ -171,7 +182,7 @@ pub fn queue_address(value: &str) -> QueueAddress<'_> {
         // under it names an endpoint and no queue of it.
         Some((_, after_scheme)) => match after_scheme.split_once('/') {
             Some((_, path)) => (path, true),
-            None => return QueueAddress::NotAnAddress,
+            None => return QueueAddress::EndpointWithNoQueuePath,
         },
         // No scheme: the value is the path itself, rooted at an endpoint or relative to it.
         None => match trimmed.strip_prefix('/') {
@@ -279,7 +290,9 @@ pub fn holding_region<Eng: Send + Sync + 'static>(
 /// look like a missing queue forever.
 #[derive(Debug)]
 pub enum UnresolvedQueueAddress {
-    /// The value is no queue address at all ([`QueueAddress::NotAnAddress`]), so there is no
+    /// The value is no queue address of this endpoint ([`QueueAddress::NotAnAddress`],
+    /// [`QueueAddress::OfAnotherAccount`], and [`QueueAddress::EndpointWithNoQueuePath`] at
+    /// the operations that answer about a queue), so there is no
     /// queue of it to be absent.
     NotForThisEndpoint(InvalidAddress),
     /// A queue ADDRESS whose queue this region does not hold — one naming no queue of any
@@ -320,7 +333,9 @@ pub fn unresolved_queue_address(
     parts: &::http::request::Parts,
 ) -> UnresolvedQueueAddress {
     match queue_address(value) {
-        QueueAddress::NotAnAddress | QueueAddress::OfAnotherAccount => {
+        QueueAddress::NotAnAddress
+        | QueueAddress::OfAnotherAccount
+        | QueueAddress::EndpointWithNoQueuePath => {
             UnresolvedQueueAddress::NotForThisEndpoint(invalid_queue_address(value, parts))
         }
         // An address this endpoint does serve, naming a queue that is not here.
@@ -328,6 +343,45 @@ pub fn unresolved_queue_address(
             UnresolvedQueueAddress::NoSuchQueue(super::queue_does_not_exist(parts))
         }
     }
+}
+
+/// How a `QueueUrl` that resolved no queue is refused at an operation that DELIVERS a message
+/// to the queue the value's path names.
+///
+/// [`unresolved_queue_address`] with one difference, which is the difference the recordings
+/// draw: a value naming an endpoint with no queue path under it at all
+/// ([`QueueAddress::EndpointWithNoQueuePath`]) is refused as a queue that is not here rather
+/// than as an address this endpoint does not serve. A delivery is made to the queue its
+/// value's path names, so a value carrying no path named no queue to deliver to, while an
+/// operation that answers ABOUT a queue's own configuration answers for the address it was
+/// handed. Every other form classifies the same way at both, so the ARN a caller supplied
+/// where a url belongs stays an address fault wherever it is supplied.
+///
+/// RECORDED: a `SendMessage` whose `QueueUrl` is this service's endpoint root alone is
+/// refused `QueueDoesNotExist`, where a `GetQueueAttributes` carrying the same value is
+/// refused `InvalidAddress`.
+pub fn unresolved_send_address(
+    value: &str,
+    parts: &::http::request::Parts,
+) -> UnresolvedQueueAddress {
+    match queue_address(value) {
+        QueueAddress::EndpointWithNoQueuePath => {
+            UnresolvedQueueAddress::NoSuchQueue(super::queue_does_not_exist(parts))
+        }
+        _ => unresolved_queue_address(value, parts),
+    }
+}
+
+/// Whether `operation` delivers a message to the queue its `QueueUrl`'s path names, and so
+/// refuses an unresolved address through [`unresolved_send_address`] rather than through
+/// [`unresolved_queue_address`].
+///
+/// The send of one message and the send of a batch of them are the same delivery, so the
+/// pair answers alike; every other operation of this API answers about a queue rather than
+/// delivering to one.
+#[must_use]
+pub fn delivers_to_the_addressed_queue(operation: &str) -> bool {
+    matches!(operation, "SendMessage" | "SendMessageBatch")
 }
 
 /// The modelled refusal of a value that is no queue address this endpoint serves, worded as
@@ -519,7 +573,7 @@ mod tests {
             (
                 "an endpoint root",
                 "https://sqs.us-east-1.amazonaws.com/".to_string(),
-                QueueAddress::NotAnAddress,
+                QueueAddress::EndpointWithNoQueuePath,
             ),
             (
                 "the queue's ARN",
@@ -537,6 +591,110 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {case} ({value:?}): expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: WHICH of the two faults an unresolved `QueueUrl` earns is the value's own at
+    /// every form but one — a url naming an endpoint with no queue path under it, which an
+    /// operation that DELIVERS to the queue the path names reports as a queue that is not
+    /// here and one that answers ABOUT a queue reports as an address this endpoint does not
+    /// serve.
+    ///
+    /// The rows span every form a value takes: this account's addresses, another account's,
+    /// the forms carrying no path, and the endpoint root the two classifications differ on.
+    #[test]
+    fn the_endpoint_root_is_the_one_form_a_delivery_reads_differently() {
+        let account = ::engine::emulator_account_id();
+        let name = "addressing-unit";
+        let parts = ::http::Request::builder()
+            .uri("https://sqs.us-east-1.amazonaws.com/")
+            .body(())
+            .expect("a request to read the reached endpoint from")
+            .into_parts()
+            .0;
+        // (case, the value, whether an operation ABOUT a queue reports no such queue,
+        // whether a DELIVERY reports no such queue)
+        let rows: Vec<(&str, String, bool, bool)> = vec![
+            (
+                "this account's url of a queue that is not here",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}"),
+                true,
+                true,
+            ),
+            (
+                "this account's url with a further path segment",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}/inbound"),
+                true,
+                true,
+            ),
+            (
+                "another account's url",
+                format!("https://sqs.us-east-1.amazonaws.com/111122223333/{name}"),
+                false,
+                false,
+            ),
+            (
+                "a url naming no account id at all",
+                format!("https://sqs.us-east-1.amazonaws.com/{name}"),
+                false,
+                false,
+            ),
+            (
+                "the queue's ARN",
+                format!("arn:aws:sqs:us-east-1:{account}:{name}"),
+                false,
+                false,
+            ),
+            (
+                "the endpoint root alone",
+                "https://sqs.us-east-1.amazonaws.com/".to_string(),
+                false,
+                true,
+            ),
+            (
+                "no text at all",
+                String::new(),
+                true,
+                true,
+            ),
+        ];
+        for (case, value, about_a_queue, delivering) in &rows {
+            let read = matches!(
+                unresolved_queue_address(value, &parts),
+                UnresolvedQueueAddress::NoSuchQueue(_)
+            );
+            let sent = matches!(
+                unresolved_send_address(value, &parts),
+                UnresolvedQueueAddress::NoSuchQueue(_)
+            );
+            assert_eq!(
+                (read, sent),
+                (*about_a_queue, *delivering),
+                "case {case} ({value:?}): expected (no such queue when read about, when \
+                 delivered to) {:?}, got {:?}",
+                (*about_a_queue, *delivering),
+                (read, sent)
+            );
+        }
+        // And WHICH operations read it as a delivery: the send of one message and the send
+        // of a batch of them, and nothing that answers about a queue.
+        for operation in ["SendMessage", "SendMessageBatch"] {
+            assert!(
+                delivers_to_the_addressed_queue(operation),
+                "case {operation}: expected a delivery to the addressed queue"
+            );
+        }
+        for operation in [
+            "GetQueueAttributes",
+            "SetQueueAttributes",
+            "ReceiveMessage",
+            "DeleteMessage",
+            "PurgeQueue",
+        ] {
+            assert!(
+                !delivers_to_the_addressed_queue(operation),
+                "case {operation}: expected an operation that answers about a queue"
             );
         }
     }
