@@ -170,12 +170,37 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
                            stuffing and known bad bots, and the research team updates them \
                            without a redeploy. A rule can be run in count mode first, and \
                            every decision is sampled to the buyer's own log bucket.",
-        use_cases: &[UseCaseSeed {
-            value: "edge-protection",
-            display_name: "Edge protection",
-            description: "Put maintained rules in front of a public web tier without writing \
-                          them.",
-        }],
+        // A record that states MORE use cases than a listing summary can name: `useCases` on
+        // the detail view is `@length(..100)` while `UseCaseSummary$useCases` is
+        // `@length(max 3)` ([`super::USE_CASE_SUMMARY_LIMIT`]), so the catalog holds a record
+        // of this form too — otherwise a client reading a summary would never meet a listing
+        // whose detail view states use cases the summary does not name.
+        use_cases: &[
+            UseCaseSeed {
+                value: "edge-protection",
+                display_name: "Edge protection",
+                description: "Put maintained rules in front of a public web tier without \
+                              writing them.",
+            },
+            UseCaseSeed {
+                value: "credential-stuffing-defence",
+                display_name: "Credential stuffing defence",
+                description: "Throttle and challenge sign-in attempts replayed from stolen \
+                              password lists.",
+            },
+            UseCaseSeed {
+                value: "bot-traffic-triage",
+                display_name: "Bot traffic triage",
+                description: "Tell scrapers and scanners apart from the customers a tier is \
+                              meant to serve.",
+            },
+            UseCaseSeed {
+                value: "blocked-request-evidence",
+                display_name: "Blocked request evidence",
+                description: "Hand an auditor sampled evidence of what was refused and which \
+                              rule refused it.",
+            },
+        ],
         promotional_media: &[PromotionalImageSeed {
             title: "Rule console",
             description: "A rule group running in count mode before it blocks anything.",

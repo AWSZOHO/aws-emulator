@@ -29,6 +29,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::catalog_drilldown::{array, ok, router, text, whole_catalog};
+// The bound `UseCaseSummary$useCases` places on a summarised use-case list, declared once
+// for the whole test target in the suite whose subject it is.
+use crate::stated_use_cases::SUMMARY_LIMIT;
 
 /// The page size the pages below are read at: small, so each row reads the head of the
 /// ordering and then the head of the page a continuation token leads to.
@@ -275,10 +278,18 @@ async fn assert_restates_its_own_record(
         .filter_map(|entry| entry.get("useCase").cloned())
         .map(|use_case| (text(&use_case, "value"), text(&use_case, "displayName")))
         .collect();
+    // `UseCaseSummary$useCases` is `@length(max 3)` where the detail view's list is
+    // `@length(..100)`, so a summary names the use cases the record stated first, bounded to
+    // [`SUMMARY_LIMIT`].
+    let named: Vec<(String, String)> = stated_use_cases
+        .iter()
+        .take(SUMMARY_LIMIT)
+        .cloned()
+        .collect();
     assert_eq!(
-        summarised_use_cases, stated_use_cases,
+        summarised_use_cases, named,
         "case {case} {listing_id} useCaseSummary: the summary must name the use cases this \
-         listing states, expected {stated_use_cases:?}, got {summarised_use_cases:?}"
+         listing states, expected {named:?}, got {summarised_use_cases:?}"
     );
 
     (stated_sources.len(), stated_use_cases.len())

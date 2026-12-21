@@ -211,6 +211,15 @@ pub const VISIBILITY_PRIVATE: &str = "PRIVATE";
 /// The visibility scope of a purchase option every buyer sees.
 pub const VISIBILITY_PUBLIC: &str = "PUBLIC";
 
+/// How many use cases a listing SUMMARY names, at most.
+///
+/// Source: `UseCaseSummary$useCases` holds the use cases "in the order the seller defined
+/// them" and is `@length(max 3)`, while the detail view's `GetListingOutput$useCases` is
+/// `@length(..100)` (`smithy_query(query="shape",shape="UseCaseSummary,ListingSummary")`) —
+/// so a record may state more use cases than a summary of it can name, and the summary names
+/// the ones the seller defined first.
+pub const USE_CASE_SUMMARY_LIMIT: usize = 3;
+
 /// Seconds in a day, for the seeded catalog's relative timestamps.
 const DAY: i64 = 24 * 60 * 60;
 
@@ -1070,6 +1079,11 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                 use_cases: listing
                     .use_cases
                     .iter()
+                    // The summary names at most the first [`USE_CASE_SUMMARY_LIMIT`] of them,
+                    // in the record's own order: `UseCaseSummary$useCases` is bounded where
+                    // the detail view's list is not, so a record that states more reports
+                    // every one of them to `GetListing` and the first few here.
+                    .take(USE_CASE_SUMMARY_LIMIT)
                     .map(|entry| UseCaseSummaryEntry {
                         // `UseCaseSummaryEntry` carries the name and the identifier of a
                         // use case and no description, which is the one member

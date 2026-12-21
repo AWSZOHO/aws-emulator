@@ -17,7 +17,8 @@
 //! * the catalog holds records of both forms — records that state use cases and records that
 //!   state none — so the empty form a client branches on is reachable through the API;
 //! * the summary a search result carries names the same use cases as the detail view of the
-//!   same record, for both forms;
+//!   same record, for both forms, up to the three `UseCaseSummary$useCases` is bounded to
+//!   ([`SUMMARY_LIMIT`]);
 //! * what is DERIVED from a record's use cases follows the record: the case studies
 //!   `ListListingAttributes` pages over are one per use case stated, and a record that states
 //!   none reports no case study and no case-study summary;
@@ -38,6 +39,15 @@ use crate::detail_view_own_record::whole_catalog_paged;
 /// The page size a read that is not testing pagination asks for: `MaxResults` is
 /// `@range(1..100)`, so one page carries every attribute of a listing.
 const WHOLE_PAGE: i64 = 100;
+
+/// How many use cases a listing SUMMARY names, at most.
+///
+/// Source: `UseCaseSummary$useCases` is `@length(max 3)` and holds the use cases "in the
+/// order the seller defined them", while the detail view's `useCases` is `@length(..100)`
+/// (`smithy_query(query="shape",shape="UseCaseSummary,ListingSummary")`). Declared here, in
+/// the suite whose subject the rule is, and read by the sibling suites that assert a summary
+/// against the record it restates.
+pub(crate) const SUMMARY_LIMIT: usize = 3;
 
 /// The `value` of each use case a detail view reports, in the order it reports them.
 fn stated_values(listing: &Value) -> Vec<String> {
@@ -118,11 +128,15 @@ async fn a_record_reports_only_the_use_cases_it_states() {
             );
         }
 
+        let summarised = summarised_values(summary);
+        let named: Vec<String> = stated_values(&listing)
+            .into_iter()
+            .take(SUMMARY_LIMIT)
+            .collect();
         assert_eq!(
-            summarised_values(summary),
-            stated_values(&listing),
-            "case {listing_id}: the summary must name the use cases the record states, got \
-             {summary}"
+            summarised, named,
+            "case {listing_id}: the summary must name the use cases the record states, \
+             expected {named:?}, got {summarised:?}"
         );
 
         match stated_values(&listing).is_empty() {
@@ -159,6 +173,90 @@ async fn a_record_reports_only_the_use_cases_it_states() {
             "case {listing_id}: a second read must report the same use cases"
         );
     }
+}
+
+/// RULE: a summary names at most the three use cases `UseCaseSummary$useCases` is bounded
+/// to, in the record's own order, while the detail view states every one of them — so a
+/// record stating more than three reports all of them to `GetListing` and the first three to
+/// a search result, each named by its value and display name and carrying no description.
+///
+/// Rows: every listing the catalog holds, grouped by how many use cases its record states —
+/// none, fewer than the bound, and more than the bound — which is what the rule generalises
+/// over; the assertion at the end requires the catalog to serve all three forms.
+#[tokio::test]
+async fn a_summary_names_at_most_the_use_cases_the_bound_allows() {
+    let router = router();
+    let summaries = whole_catalog_paged(&router).await;
+
+    let mut none = 0_usize;
+    let mut within = 0_usize;
+    let mut beyond = 0_usize;
+    for summary in &summaries {
+        let listing_id = text(summary, "listingId");
+        let listing = ok(
+            &router,
+            "getListing",
+            &json!({ "listingId": listing_id.clone() }),
+        )
+        .await;
+        let stated = stated_values(&listing);
+        let summarised = summarised_values(summary);
+
+        assert!(
+            summarised.len() <= SUMMARY_LIMIT,
+            "case {listing_id}: a summary names at most {SUMMARY_LIMIT} use cases, got {} in \
+             {summary}",
+            summarised.len()
+        );
+        let named: Vec<String> = stated.iter().take(SUMMARY_LIMIT).cloned().collect();
+        assert_eq!(
+            summarised, named,
+            "case {listing_id}: the summary names the use cases the record stated first, \
+             expected {named:?} of {stated:?}, got {summarised:?}"
+        );
+
+        // The summary names each use case by the two members `UseCaseInformation` carries,
+        // and no description: that member belongs to the detail view's `UseCase`.
+        assert!(
+            summary.get("useCaseSummary").is_some(),
+            "case {listing_id}: the summary of a record's use cases is reported for every \
+             record, empty where it states none, got {summary}"
+        );
+        let entries = summary
+            .get("useCaseSummary")
+            .map(|summarised| array(summarised, "useCases"))
+            .unwrap_or_default();
+        for entry in &entries {
+            let use_case = entry
+                .get("useCase")
+                .unwrap_or_else(|| panic!("case {listing_id}: an entry carries its use case"));
+            for member in ["value", "displayName"] {
+                assert!(
+                    !text(use_case, member).trim().is_empty(),
+                    "case {listing_id}: {member} is required of a summarised use case, got \
+                     {use_case}"
+                );
+            }
+            assert!(
+                use_case.get("description").is_none(),
+                "case {listing_id}: a summarised use case carries no description, got \
+                 {use_case}"
+            );
+        }
+
+        match stated.len() {
+            0 => none += 1,
+            counted if counted <= SUMMARY_LIMIT => within += 1,
+            _ => beyond += 1,
+        }
+    }
+
+    assert!(
+        none > 0 && within > 0 && beyond > 0,
+        "case setup: the catalog must hold records stating no use case, fewer than the bound \
+         and more than it, so each form a client meets is served, got {none}, {within} and \
+         {beyond}"
+    );
 }
 
 /// RULE: what is derived from a record's use cases follows the record — one case study per
