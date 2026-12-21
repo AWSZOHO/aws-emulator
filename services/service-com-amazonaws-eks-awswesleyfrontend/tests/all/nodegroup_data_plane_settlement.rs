@@ -105,7 +105,7 @@ fn launched_instances(row: &Row) -> Vec<NodeInstance> {
 
 /// The nodes the cluster serves, read at the address it published for its Kubernetes
 /// API the way a client reads them.
-async fn served_nodes(config: &Kubeconfig, case: &str) -> (ApiAnswer, Vec<Value>) {
+pub(crate) async fn served_nodes(config: &Kubeconfig, case: &str) -> (ApiAnswer, Vec<Value>) {
     let listed = dial(config, case, "GET", "/api/v1/nodes", None).await;
     assert_eq!(
         listed.status, 200,
@@ -116,7 +116,7 @@ async fn served_nodes(config: &Kubeconfig, case: &str) -> (ApiAnswer, Vec<Value>
 }
 
 /// The `Ready` condition of a node document, which is the one a client waits on.
-fn ready_condition(case: &str, node: &Value) -> Value {
+pub(crate) fn ready_condition(case: &str, node: &Value) -> Value {
     node["status"]["conditions"]
         .as_array()
         .and_then(|conditions| {
