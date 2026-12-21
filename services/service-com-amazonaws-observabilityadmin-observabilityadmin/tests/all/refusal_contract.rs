@@ -1044,9 +1044,52 @@ async fn a_manifest_put_that_loses_the_version_race_is_refused_and_writes_nothin
     );
 }
 
+/// EVERY operation that resolves a `ConnectorIdentifier`, with the other members the
+/// model requires of it filled in, so each request below is refused for the identifier
+/// alone rather than for a member it left out. The required-member sets are the
+/// model's: `smithy_query(query="operation",operation="GetConnector,DeleteConnector,\
+/// GetConnectorTelemetryManifest,GetConnectorTelemetrySetup,\
+/// PutConnectorTelemetryManifest,ListResourcesByConnector")` — `Manifest` is
+/// `PutConnectorTelemetryManifest`'s second required member, `Selector` is
+/// `ListResourcesByConnector`'s, and the other four take the identifier alone.
+///
+/// `query` names one variant of `AzureConnectorQuery`, so a row can ask the listing for
+/// a different kind of inventory than the row before it.
+fn connector_identifier_requests(identifier: &str, query: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("/GetConnector", json!({ "ConnectorIdentifier": identifier })),
+        (
+            "/DeleteConnector",
+            json!({ "ConnectorIdentifier": identifier }),
+        ),
+        (
+            "/GetConnectorTelemetryManifest",
+            json!({ "ConnectorIdentifier": identifier }),
+        ),
+        (
+            "/GetConnectorTelemetrySetup",
+            json!({ "ConnectorIdentifier": identifier }),
+        ),
+        (
+            "/PutConnectorTelemetryManifest",
+            json!({ "ConnectorIdentifier": identifier, "Manifest": manifest("Metrics") }),
+        ),
+        (
+            "/ListResourcesByConnector",
+            json!({
+                "ConnectorIdentifier": identifier,
+                "Selector": { "Azure": { query: {} } },
+            }),
+        ),
+    ]
+}
+
 /// Every connector operation refuses an identifier that names no stored connector in
-/// the region the request was signed for with the same fixed sentence and the same
-/// `ResourceType`, whichever of the two forms `ConnectorIdentifier` admits it took.
+/// the region the request was signed for with the same fixed sentence, the same
+/// `ResourceType` and the identifier the request carried in `ResourceId`, whichever of
+/// the two forms `ConnectorIdentifier` admits it took and whatever else the body asked
+/// for — the reporting reads, the delete, the manifest write and the inventory listing
+/// alike.
 #[tokio::test]
 async fn an_identifier_that_names_no_connector_is_a_404_everywhere() {
     let emulator = emulator();
@@ -1055,42 +1098,53 @@ async fn an_identifier_that_names_no_connector_is_a_404_everywhere() {
         format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:connector/azure/{id}");
 
     // The rows differ in which field of the handle names nothing: the id, the region,
-    // the account, the partition, or the resource type.
-    let identifiers: Vec<(&str, String, &str)> = vec![
-        ("an id nothing was created under", "f".repeat(32), HOME_REGION),
-        ("the connector's own id from another region", id.clone(), OTHER_REGION),
-        ("the connector's own ARN from another region", arn.clone(), OTHER_REGION),
+    // the account, the partition, or the resource type. Each also carries a different
+    // `Selector` variant, so the sentence is shown not to follow from one body either;
+    // the variants are the model's
+    // (`smithy_query(query="shape",shape="AzureConnectorQuery")`) and every member
+    // inside each of them is optional.
+    let identifiers: Vec<(&str, String, &str, &str)> = vec![
+        (
+            "an id nothing was created under",
+            "f".repeat(32),
+            HOME_REGION,
+            "ManagementGroups",
+        ),
+        (
+            "the connector's own id from another region",
+            id.clone(),
+            OTHER_REGION,
+            "Subscriptions",
+        ),
+        (
+            "the connector's own ARN from another region",
+            arn.clone(),
+            OTHER_REGION,
+            "ResourceTypes",
+        ),
         (
             "an ARN naming the id in another region",
             format!("arn:aws:observabilityadmin:{OTHER_REGION}:{ACCOUNT}:connector/azure/{id}"),
             HOME_REGION,
+            "Regions",
         ),
         (
             "an ARN of another account",
             format!("arn:aws:observabilityadmin:{HOME_REGION}:000000000001:connector/azure/{id}"),
             HOME_REGION,
+            "ResourceIds",
         ),
         (
             "an ARN of another partition",
             format!("arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:connector/azure/{id}"),
             HOME_REGION,
+            "EventHubs",
         ),
     ];
 
-    for (case, identifier, region) in identifiers {
-        for uri in [
-            "/GetConnector",
-            "/DeleteConnector",
-            "/GetConnectorTelemetryManifest",
-            "/GetConnectorTelemetrySetup",
-        ] {
-            let (status, response) = call(
-                &emulator,
-                region,
-                uri,
-                &json!({ "ConnectorIdentifier": identifier }),
-            )
-            .await;
+    for (case, identifier, region, query) in identifiers {
+        for (uri, body) in connector_identifier_requests(&identifier, query) {
+            let (status, response) = call(&emulator, region, uri, &body).await;
             assert_eq!(
                 status, 404,
                 "case {case:?} at {uri}: expected 404, got {status} {response:?}"
@@ -1117,18 +1171,6 @@ async fn an_identifier_that_names_no_connector_is_a_404_everywhere() {
                  {response:?}"
             );
         }
-        let (status, response) = call(
-            &emulator,
-            region,
-            "/PutConnectorTelemetryManifest",
-            &json!({ "ConnectorIdentifier": identifier, "Manifest": manifest("Metrics") }),
-        )
-        .await;
-        assert_eq!(
-            status, 404,
-            "case {case:?} at /PutConnectorTelemetryManifest: expected 404, got {status} \
-             {response:?}"
-        );
     }
 
     // The format the provider does not support is a different refusal: a 400 on a
