@@ -24,8 +24,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    date_time, form_output, latest_data_point_forms, name_sort_key, term_relations_output,
-    term_usage_restrictions, Asset, Domain, Glossary, GlossaryTerm,
+    date_time, form_output, governed_glossary_terms_view, latest_data_point_forms, name_sort_key,
+    term_relations_output, term_usage_restrictions, Asset, Domain, Glossary, GlossaryTerm,
 };
 use crate::ops::types::{
     AssetItem, AssetItemAdditionalAttributes, DataProductItemAdditionalAttributes, Filter,
@@ -287,9 +287,10 @@ fn asset_entry(domain: &Domain, asset: &Asset, additional: &[String]) -> Option<
             .then(|| revision.glossary_terms.clone()),
         owning_project_id: asset.owning_project_id.clone(),
         additional_attributes,
-        // Governed terms are attached by `AssociateGovernedTerms`, which this emulator
-        // does not serve yet, so no asset carries any.
-        governed_glossary_terms: None,
+        // The restricted glossary terms associated with the asset by
+        // `AssociateGovernedTerms`, as every operation reporting an asset by term id
+        // reports them ([`governed_glossary_terms_view`]).
+        governed_glossary_terms: governed_glossary_terms_view(asset),
     };
     let mut entry = InventoryEntry {
         id: asset.id.clone(),

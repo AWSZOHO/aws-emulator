@@ -256,9 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             first_revision_created_by: Some(first.created_by.clone()),
             glossary_terms: (!revision.glossary_terms.is_empty())
                 .then(|| revision.glossary_terms.clone()),
-            // Governed glossary terms are attached by `AssociateGovernedTerms`, which
-            // this emulator does not serve yet, so no asset carries any.
-            governed_glossary_terms: None,
+            // The restricted glossary terms associated with the asset by
+            // `AssociateGovernedTerms`, as every operation reporting an asset by term id
+            // reports them (`crate::state::governed_glossary_terms_view`): they belong to
+            // the asset, so they are reported whichever revision is read.
+            governed_glossary_terms: crate::state::governed_glossary_terms_view(asset),
             owning_project_id: asset.owning_project_id.clone(),
             domain_id: asset.domain_id.clone(),
             // An asset is published into the catalog by `CreateListingChangeSet`, which

@@ -81,6 +81,14 @@ pub use user_principals::*;
 mod asset_ownership;
 pub use asset_ownership::*;
 
+/// The restricted ("governed") glossary terms an asset carries: which terms may be
+/// associated with one, and how every operation that reports an asset reports them. A
+/// concern of its own, so it lives in its own module beside this one; everything it declares
+/// is re-exported here, so a handler reaches it as `crate::state::…` like the rest of the
+/// store.
+mod governed_terms;
+pub use governed_terms::*;
+
 /// WHO an entity owner is: the DataZone profile an ownership change resolves the principal
 /// it names to, and the unique id an IAM principal's profile reports for that principal. A
 /// concern of its own, so it lives in its own module beside this one; everything it declares
@@ -1449,6 +1457,7 @@ pub fn detailed_glossary_terms(
 /// reported as the `forms` string [`listing_forms`] renders; the glossary terms are the
 /// ones the change set resolved ([`listing_glossary_terms`]).
 pub fn listing_item(
+    domain: &Domain,
     listing: &Listing,
     revision: &ListingRevision,
 ) -> crate::ops::types::ListingItem {
@@ -1480,9 +1489,11 @@ pub fn listing_item(
         // published entity's series holds now.
         latest_time_series_data_point_forms: Some(Vec::new()),
         glossary_terms: Some(detailed_glossary_terms(&revision.glossary_terms)),
-        // Governed glossary terms are attached by `AssociateGovernedTerms`, which is
-        // still a scaffold, so no published entity carries any.
-        governed_glossary_terms: Some(Vec::new()),
+        // The RESTRICTED terms the published asset carries NOW ([`governed_detailed_terms`]):
+        // a governed term is associated with the asset itself rather than recorded on one of
+        // its revisions, so it is resolved on this read rather than snapshotted into the
+        // revision the way the entity's own `glossaryTerms` are.
+        governed_glossary_terms: Some(governed_detailed_terms(domain, &listing.entity_id)),
         owning_project_id: Some(revision.owning_project_id.clone()),
     })
 }
@@ -2372,6 +2383,13 @@ pub struct Asset {
     /// smithy_query operation="PostTimeSeriesDataPoints"), so adding a revision neither
     /// duplicates nor drops one — and the series goes with the asset when it is deleted.
     pub time_series: EntityTimeSeries,
+    /// The RESTRICTED glossary terms associated with this asset, in the order they were
+    /// first associated, by the rule [`governed_terms_after_association`] states. Kept on
+    /// the ASSET rather than on a revision: `AssociateGovernedTerms` names no revision, so
+    /// recording one neither duplicates nor drops a governed term. Bounded by
+    /// [`MAX_GOVERNED_TERMS_PER_ASSET`], which is what every report of the member can
+    /// carry.
+    pub governed_glossary_terms: Vec<String>,
 }
 
 impl Asset {

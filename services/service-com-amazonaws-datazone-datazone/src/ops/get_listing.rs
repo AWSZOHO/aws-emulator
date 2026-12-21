@@ -200,20 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let listing = store
-            .live_domain(&input.domain_identifier)
-            .ok_or_else(|| {
-                GetListingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: ResourceKind::Domain.not_found_message(),
-                })
-            })?
-            .listings
-            .get(&input.identifier)
-            .ok_or_else(|| {
-                GetListingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: ResourceKind::Listing.not_found_message(),
-                })
-            })?;
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetListingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        let listing = domain.listings.get(&input.identifier).ok_or_else(|| {
+            GetListingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Listing.not_found_message(),
+            })
+        })?;
         // The modelled `@default` is `latest`, so a request that names no revision
         // arrives carrying it; an empty one names nothing and is read the same way.
         let revision = if input.listing_revision.is_empty()
@@ -261,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: Some(listing.created_by.clone()),
             updated_at: Some(date_time(listing.updated_at_ms)),
             updated_by: Some(listing.updated_by.clone()),
-            item: Some(listing_item(listing, revision)),
+            item: Some(listing_item(domain, listing, revision)),
             name: Some(revision.name.clone()),
             description: revision.description.clone(),
             status: Some(listing.status.clone()),

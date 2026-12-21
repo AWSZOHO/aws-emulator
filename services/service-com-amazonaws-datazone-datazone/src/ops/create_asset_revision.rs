@@ -459,9 +459,11 @@ fn revision_output(
         first_revision_created_by: Some(first.created_by.clone()),
         glossary_terms: (!revision.glossary_terms.is_empty())
             .then(|| revision.glossary_terms.clone()),
-        // Governed glossary terms are attached by `AssociateGovernedTerms`, never by a
-        // revision of the asset.
-        governed_glossary_terms: None,
+        // The restricted glossary terms the stored asset carries, as every operation
+        // reporting an asset by term id reports them
+        // (`crate::state::governed_glossary_terms_view`): a governed term is associated
+        // with the asset, so recording a revision neither adds one nor drops one.
+        governed_glossary_terms: crate::state::governed_glossary_terms_view(asset),
         owning_project_id: asset.owning_project_id.clone(),
         domain_id: asset.domain_id.clone(),
         // The catalog record the asset already has, if `CreateListingChangeSet`

@@ -405,6 +405,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Time series data points are imported by `PostTimeSeriesDataPoints`; a
             // freshly created asset has no series yet.
             time_series: crate::state::EntityTimeSeries::default(),
+            // Restricted glossary terms are associated by `AssociateGovernedTerms`, which
+            // this create names no member for (`CreateAssetInput` carries no
+            // `governedGlossaryTerms`, smithy_query operation="CreateAsset"), so a freshly
+            // created asset carries none.
+            governed_glossary_terms: Vec::new(),
         };
 
         // The domain was proved present above, but the lookup is answered rather than
@@ -483,9 +488,10 @@ fn asset_output(
         first_revision_created_by: Some(first.created_by.clone()),
         glossary_terms: (!revision.glossary_terms.is_empty())
             .then(|| revision.glossary_terms.clone()),
-        // Governed glossary terms are attached by `AssociateGovernedTerms`, never by
-        // the create call.
-        governed_glossary_terms: None,
+        // The restricted glossary terms the stored asset carries, as every operation
+        // reporting an asset by term id reports them
+        // (`crate::state::governed_glossary_terms_view`).
+        governed_glossary_terms: crate::state::governed_glossary_terms_view(asset),
         owning_project_id: asset.owning_project_id.clone(),
         domain_id: asset.domain_id.clone(),
         // An asset is published into the catalog by `CreateListingChangeSet`, so a
