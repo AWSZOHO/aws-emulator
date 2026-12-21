@@ -339,6 +339,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 
+        // "Composite alarms can take the following actions: Notify Amazon SNS topics. Invoke
+        // Lambda functions. Create OpsItems in Systems Manager Ops Center. Create incidents in
+        // Systems Manager Incident Manager." (`PutCompositeAlarm`) — every type a composite
+        // alarm takes is a message to a target, where the types left out act on the resource
+        // the alarm's own METRIC names, which a composite alarm has none of. Asked after the
+        // readings above, so an ARN of such a type that is not even written in the form its
+        // vendor publishes is answered by that form's refusal, as it was before this one.
+        if let Some(message) =
+            crate::state::unsupported_composite_action_error(input.action_lists())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
         // The two tag-key lists of one tag propagation select the tags to propagate in opposing
         // directions, so a request naming both names no one set of tags the alarm's notifications
         // could carry: refused before the write, like every precondition here.

@@ -4,10 +4,14 @@
 //!
 //! "Auto Scaling policy:
 //! arn:aws:autoscaling:region:account-id:scalingPolicy:policy-id:autoScalingGroupName/group-friendly-name:policyName/policy-friendly-name"
-//! (`PutMetricAlarmInput$AlarmActions`, and the same for `OKActions`,
-//! `InsufficientDataActions` and every action list of `PutCompositeAlarm`) — so an alarm whose
+//! (`PutMetricAlarmInput$AlarmActions`, and the same for `OKActions` and
+//! `InsufficientDataActions`) — so an alarm whose
 //! transition fires one of these ARNs hands the transition to the scaling service that owns
 //! the policy, and that service applies the policy to the resource it scales.
+//!
+//! A COMPOSITE alarm carries none of them: the types it takes are the ones its own action
+//! members document, and a scaling policy is not among them
+//! ([`super::unsupported_composite_action_error`], the refusal the composite writer makes).
 //!
 //! Because that sentence publishes the FORM the relative id of an ARN of this vendor is
 //! written in, an ARN of it whose relative id is written some other way names no policy any

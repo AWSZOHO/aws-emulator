@@ -1306,11 +1306,11 @@ pub fn remove_policy_alarms<Eng: Send + Sync + 'static>(
         }
     }
 
-    // A policy ARN is an action of ANY of an alarm's three lists and of an alarm of any
-    // kind: "Auto Scaling policy: arn:aws:autoscaling:…:scalingPolicy:…"
-    // (`PutMetricAlarmInput$AlarmActions`, "and the same for OKActions,
-    // InsufficientDataActions and every action list of PutCompositeAlarm"), so every one of
-    // them is where a deleted policy is dropped from.
+    // A policy ARN is an action of ANY of an alarm's three lists: "Auto Scaling policy:
+    // arn:aws:autoscaling:…:scalingPolicy:…" (`PutMetricAlarmInput$AlarmActions`, "and the same
+    // for OKActions and InsufficientDataActions"), so every one of them is where a deleted
+    // policy is dropped from — on every alarm this store holds, since which kinds of alarm may
+    // carry such an action is CloudWatch's own rule to apply rather than this service's.
     let deleted: Vec<&str> = policies
         .values()
         .map(|policy| policy.policy_arn.as_str())

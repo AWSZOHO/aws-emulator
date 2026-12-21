@@ -19,8 +19,14 @@
 //!    the deleted policy no longer among the actions it acts through, and every other action
 //!    it held still there. The table spans the action list the policy sits in (an Auto
 //!    Scaling policy is a documented action of all three of `AlarmActions`, `OKActions` and
-//!    `InsufficientDataActions`), the kind of alarm that holds it, and the type of the policy
-//!    deleted.
+//!    `InsufficientDataActions`) and the type of the policy deleted.
+//! 3. A policy this service mints is an action of a METRIC alarm and of no composite one:
+//!    "Composite alarms can take the following actions: Notify Amazon SNS topics. Invoke
+//!    Lambda functions. Create OpsItems in Systems Manager Ops Center. Create incidents in
+//!    Systems Manager Incident Manager." (CloudWatch's `PutCompositeAlarm`) — so CloudWatch
+//!    refuses a composite alarm carrying one, in any of the three action lists, and there is
+//!    no such action for a later delete to drop. That is why rule 2's table is over metric
+//!    alarms.
 
 use std::sync::Arc;
 
@@ -415,7 +421,73 @@ async fn a_deleted_policy_retires_only_the_alarms_it_holds() {
     }
 }
 
-/// Which kind of alarm a client created over a policy.
+/// The refusal CloudWatch answers a composite alarm carrying a scaling-policy action with: the
+/// action type in brackets, then fixed text — nothing of the request is interpolated.
+const UNSUPPORTED_ACTION_REFUSAL: &str =
+    "[Auto Scaling] action type(s) not supported for Composite Alarms";
+
+/// RULE 3: a policy this service mints is an action of a metric alarm and of no composite one,
+/// in any of the three action lists — so a composite alarm never holds one for a delete to drop.
+#[tokio::test]
+async fn a_composite_alarm_cannot_act_through_a_policy_this_service_mints() {
+    let router = router();
+    let group = "composite-acting";
+    create_group(&router, group).await;
+    // The ARN this service mints for a policy: the very value a metric alarm acts through
+    // above, read off the service that owns the policy rather than written out here.
+    let (policy_arn, _) = put_policy(&router, group, "doomed", &step_policy()).await;
+
+    let (writer, kind, field) = AlarmKind::Composite.writer();
+    for (index, list) in ACTION_LISTS.iter().enumerate() {
+        let label = format!("a policy in a composite alarm's {list}");
+        let alarm_name = format!("composite-watch-{index}");
+        // "TRUE" is a rule that needs no child alarm to be evaluated
+        // (`PutCompositeAlarmInput$AlarmRule`), so the action is the only thing under test.
+        let mut request = json!({"AlarmName": alarm_name, "AlarmRule": "TRUE"});
+        request[*list] = json!([policy_arn]);
+        let (status, answer) = json_rpc(
+            &router,
+            CLOUDWATCH_SIGNING_NAME,
+            CLOUDWATCH_TARGET_PREFIX,
+            CLOUDWATCH_JSON_VERSION,
+            writer,
+            request,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {label:?}: CloudWatch {writer} must refuse the policy action, got {status} with \
+             {answer}"
+        );
+        assert_eq!(
+            answer.get("message").and_then(Value::as_str),
+            Some(UNSUPPORTED_ACTION_REFUSAL),
+            "case {label:?}: expected {UNSUPPORTED_ACTION_REFUSAL:?}, got {answer}"
+        );
+
+        let stored = described(
+            &router,
+            &label,
+            json!({"AlarmNames": [alarm_name.clone()], "AlarmTypes": [kind]}),
+            field,
+        )
+        .await;
+        assert!(
+            stored.is_empty(),
+            "case {label:?}: a refused write must store no composite alarm, got {stored:?}"
+        );
+    }
+
+    // The policy is still this service's own, and still an action a METRIC alarm acts through:
+    // what CloudWatch refused is the kind of alarm, not the ARN.
+    let remaining = reported_policies(&router, group).await;
+    assert_eq!(
+        remaining,
+        vec!["doomed".to_string()],
+        "the policy must be untouched by the refused alarm writes, got {remaining:?}"
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AlarmKind {
     /// A metric alarm, written by `PutMetricAlarm`.
@@ -469,12 +541,6 @@ async fn an_alarm_a_client_created_outlives_the_policy_it_acted_through() {
             kind: AlarmKind::Metric,
             list: "InsufficientDataActions",
             doomed: scaling_in_policy,
-        },
-        ActionCase {
-            case: "a step policy fired by a composite alarm's ALARM actions",
-            kind: AlarmKind::Composite,
-            list: "AlarmActions",
-            doomed: step_policy,
         },
     ];
 

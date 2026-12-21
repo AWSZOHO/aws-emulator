@@ -281,6 +281,72 @@ pub fn unknown_action_relative_id_error(actions: [Option<&[String]>; 3]) -> Opti
     })
 }
 
+/// How CloudWatch names the type of a SCALING POLICY action, for either service that mints one
+/// under that vendor ([`scaling_policy_actions`]).
+const AUTO_SCALING_ACTION_TYPE: &str = "Auto Scaling";
+
+/// How CloudWatch names the type of an EC2 INSTANCE action, in either of the two forms one is
+/// written in ([`ec2_instance_actions`]).
+const EC2_ACTION_TYPE: &str = "EC2";
+
+/// Why no COMPOSITE alarm can carry one of the actions in `actions` — it is of an action TYPE
+/// composite alarms do not take — or `None` when every one of them is of a type they do.
+///
+/// "Composite alarms can take the following actions: Notify Amazon SNS topics. Invoke Lambda
+/// functions. Create OpsItems in Systems Manager Ops Center. Create incidents in Systems Manager
+/// Incident Manager." (`smithy_query(query="operation",operation="PutCompositeAlarm")`, and
+/// `PutCompositeAlarmInput$AlarmActions` lists those targets and the operational-investigation
+/// group, where the metric writer's own member lists two further types) — every type a composite
+/// alarm takes is a MESSAGE to a target, and the two it does not are the ones CloudWatch carries
+/// out ITSELF against the resource the alarm's own metric names (the EC2 instance actions) or
+/// hands to the service that scales that resource (a scaling policy). A composite alarm is
+/// evaluated over other alarms' states rather than over a metric, so there is no such resource
+/// for either type to act on and an action of one could never be carried out: the whole write is
+/// refused before anything is stored, so no composite alarm of that name is created and one the
+/// call would have replaced keeps the actions it had. A METRIC alarm takes the very same ARNs,
+/// whose types its own members document.
+///
+/// Read through the SAME readings the execution of each type does
+/// ([`scaling_policy_actions::of_action_arn`], [`ec2_instance_actions::of_action_arn`]), so a
+/// type a composite alarm is refused for is exactly one this service would otherwise have had to
+/// carry out, and asked of all three action lists ([`ConfiguredActions`]), whose members
+/// document the same action values.
+#[must_use]
+pub fn unsupported_composite_action_error(actions: [Option<&[String]>; 3]) -> Option<String> {
+    actions
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|action| unsupported_composite_action_type(action))
+        .map(unsupported_composite_action_refusal)
+}
+
+/// The name CloudWatch gives the TYPE of `action` when a composite alarm cannot carry it, or
+/// `None` when a composite alarm can.
+///
+/// The one reading of which types those are ([`unsupported_composite_action_error`] states why
+/// these two): an ARN of any other type names a target a message is delivered to, which is what
+/// every type a composite alarm takes is.
+fn unsupported_composite_action_type(action: &str) -> Option<&'static str> {
+    if scaling_policy_actions::of_action_arn(action).is_some() {
+        Some(AUTO_SCALING_ACTION_TYPE)
+    } else if ec2_instance_actions::of_action_arn(action).is_some() {
+        Some(EC2_ACTION_TYPE)
+    } else {
+        None
+    }
+}
+
+/// How CloudWatch states that an action of `action_type` is none of the types a composite alarm
+/// takes: the type in brackets, then fixed text.
+///
+/// Nothing of the request is interpolated — what is wrong is the TYPE of the action rather than
+/// the policy, instance action or alarm the request named — so a caller branching on the
+/// sentence reads the same one whichever ARN of that type it sent.
+fn unsupported_composite_action_refusal(action_type: &str) -> String {
+    format!("[{action_type}] action type(s) not supported for Composite Alarms")
+}
+
 /// One INVOCATION of the actions the state an alarm reports names.
 ///
 /// An alarm invokes those actions when it MOVES into that state — "the actions to execute when
