@@ -30,6 +30,14 @@
 //! also drives a request its rule does not match, so every assertion is about the answer the
 //! WEB ACL decided rather than the origin's.
 //!
+//! A third table spans the one dimension the first two hold fixed: WHICH PART of the web ACL's
+//! evaluation terminated the request — a named rule of the web ACL, a named rule reached only
+//! after a non-terminating `Count` rule matched the same request, the web ACL's own
+//! `DefaultAction`, and a rule inside a rule group the web ACL references — and so which
+//! dimension WAF attributes the block to. The bytes served are the same document for every one
+//! of them, and each row reads the attribution back from the sample WAF recorded
+//! (`GetSampledRequests`, keyed by "the metric name assigned to the Rule or RuleGroup").
+//!
 //! Every call goes the real wire path: the api, its stages and its gateway-response
 //! customization through API Gateway's own control plane, the web ACLs through WAFv2's, and
 //! the requests are unsigned calls to the api's own invoke host — both services mounted on ONE
@@ -817,5 +825,416 @@ async fn a_custom_responses_served_body_is_the_web_acls_content_whole() {
             row.case,
             refused.header("content-type")
         );
+    }
+}
+
+/// The names the attribution rows give the rules they write, and the METRIC NAME each rule's
+/// own `VisibilityConfig` declares — deliberately different from the rule's name, because the
+/// dimension WAF attributes an action to is the metric name rather than the rule name
+/// (`GetSampledRequests$RuleMetricName` is "the metric name assigned to the Rule or
+/// RuleGroup", `smithy_query(query="operation",operation="GetSampledRequests")`).
+const BLOCKING_RULE: &str = "refuse";
+const BLOCKING_RULE_METRIC: &str = "blocked-by-the-rule";
+const COUNTING_RULE: &str = "note";
+const COUNTING_RULE_METRIC: &str = "counted-by-the-rule";
+const PASSING_RULE: &str = "pass";
+const PASSING_RULE_METRIC: &str = "allowed-by-the-rule";
+const GROUP_RULE: &str = "refuse-in-group";
+const GROUP_RULE_METRIC: &str = "blocked-inside-the-group";
+const GROUP_REFERENCE_RULE: &str = "the-group";
+const GROUP_REFERENCE_METRIC: &str = "blocked-by-the-group";
+
+/// The `Capacity` the referenced rule group declares: "the web ACL capacity units (WCUs)
+/// required for this rule group" (`smithy_query(query="shape",shape="RuleGroup")`), which a
+/// create is refused for if the rules cost more. One byte-match rule costs a small fraction of
+/// this.
+const GROUP_CAPACITY: u32 = 100;
+
+/// The action values a sample reports (`SampledHTTPRequest$Action`) for the two actions the
+/// attribution rows apply.
+const BLOCK_ACTION: &str = "BLOCK";
+const COUNT_ACTION: &str = "COUNT";
+
+/// Which part of the web ACL's evaluation TERMINATED the request, and so which dimension WAF
+/// attributes the block to.
+#[derive(Clone, Copy, Debug)]
+enum Terminator {
+    /// A named rule of the web ACL itself: the block is attributed to that rule's own metric
+    /// name and not to the web ACL's.
+    NamedRule,
+    /// A named rule reached only after a preceding non-terminating `Count` rule matched the
+    /// SAME request, so two dimensions acted on it and the block belongs to the second.
+    NamedRuleAfterACount,
+    /// The web ACL's own `DefaultAction`, "the action to perform if none of the Rules contained
+    /// in the WebACL match" (`smithy_query(query="shape",shape="WebACL")`): the block is
+    /// attributed to the web ACL's own metric name.
+    DefaultAction,
+    /// A rule inside a rule group the web ACL REFERENCES: the referencing rule's dimension
+    /// records it, naming the group-local rule that decided
+    /// (`SampledHTTPRequest$RuleNameWithinRuleGroup`).
+    RuleGroupRule,
+}
+
+impl Terminator {
+    /// The web ACL's `DefaultAction`: blocking only for the row the default action itself
+    /// terminates, so every other row reaches its block through a rule.
+    fn default_action(self) -> Value {
+        match self {
+            Self::DefaultAction => json!({ "Block": {} }),
+            Self::NamedRule | Self::NamedRuleAfterACount | Self::RuleGroupRule => {
+                json!({ "Allow": {} })
+            }
+        }
+    }
+
+    /// The web ACL's `Rules`, with a referenced rule group created first — a rule group is a
+    /// resource of its own, so the referencing rule is written against the ARN it was created
+    /// under. `name` names the row's own resources.
+    async fn rules(self, edge: &Edge, name: &str) -> Value {
+        match self {
+            Self::NamedRule => json!([rule_on_path(
+                BLOCKING_RULE,
+                BLOCKING_RULE_METRIC,
+                0,
+                ORIGIN_PART,
+                json!({ "Block": {} }),
+            )]),
+            Self::NamedRuleAfterACount => json!([
+                rule_on_path(
+                    COUNTING_RULE,
+                    COUNTING_RULE_METRIC,
+                    0,
+                    ORIGIN_PART,
+                    json!({ "Count": {} }),
+                ),
+                rule_on_path(
+                    BLOCKING_RULE,
+                    BLOCKING_RULE_METRIC,
+                    1,
+                    ORIGIN_PART,
+                    json!({ "Block": {} }),
+                ),
+            ]),
+            // The default action blocks, so the row's ONE rule is what lets the sibling
+            // request through to the origin.
+            Self::DefaultAction => json!([rule_on_path(
+                PASSING_RULE,
+                PASSING_RULE_METRIC,
+                0,
+                SIBLING_PART,
+                json!({ "Allow": {} }),
+            )]),
+            Self::RuleGroupRule => {
+                let created = edge
+                    .waf_ok(
+                        "CreateRuleGroup",
+                        json!({
+                            "Name": group_name(name),
+                            "Scope": SCOPE,
+                            "Capacity": GROUP_CAPACITY,
+                            "VisibilityConfig": visibility(GROUP_RULE_METRIC),
+                            "Rules": [rule_on_path(
+                                GROUP_RULE,
+                                GROUP_RULE_METRIC,
+                                0,
+                                ORIGIN_PART,
+                                json!({ "Block": {} }),
+                            )],
+                        }),
+                    )
+                    .await;
+                let arn = created["Summary"]["ARN"].as_str().expect("Summary.ARN");
+                // A rule that runs a rule group states an `OverrideAction` rather than an
+                // `Action`: the group's own rules decide, and this rule only says whether
+                // their decisions stand.
+                json!([{
+                    "Name": GROUP_REFERENCE_RULE,
+                    "Priority": 0,
+                    "Statement": { "RuleGroupReferenceStatement": { "ARN": arn } },
+                    "OverrideAction": { "None": {} },
+                    "VisibilityConfig": visibility(GROUP_REFERENCE_METRIC),
+                }])
+            }
+        }
+    }
+
+    /// The metric name WAF attributes this row's block to, given the web ACL's own
+    /// `acl_metric`.
+    fn attributed_metric(self, acl_metric: &str) -> String {
+        match self {
+            Self::NamedRule | Self::NamedRuleAfterACount => BLOCKING_RULE_METRIC.to_string(),
+            Self::DefaultAction => acl_metric.to_string(),
+            Self::RuleGroupRule => GROUP_REFERENCE_METRIC.to_string(),
+        }
+    }
+
+    /// A dimension of the same web ACL the block is NOT attributed to, which therefore holds no
+    /// record of it: the web ACL's own dimension for a block a rule terminated, and a rule's for
+    /// the block the default action terminated.
+    fn unattributed_metric(self, acl_metric: &str) -> String {
+        match self {
+            Self::DefaultAction => BLOCKING_RULE_METRIC.to_string(),
+            Self::NamedRule | Self::NamedRuleAfterACount | Self::RuleGroupRule => {
+                acl_metric.to_string()
+            }
+        }
+    }
+
+    /// The rule the sample of the block names within its rule group, in the form that member
+    /// documents — "for your own rule groups, the format for this name is `<rule group
+    /// name>#<rule name>`. If the rule is not in a rule group, this field is absent"
+    /// (`smithy_query(query="shape",shape="SampledHTTPRequest",member="RuleNameWithinRuleGroup")`)
+    /// — and `None` where no rule group decided it. `name` names the row's own resources, which
+    /// is what its rule group was created under.
+    fn inner_rule(self, name: &str) -> Option<String> {
+        match self {
+            Self::RuleGroupRule => Some(format!("{}#{GROUP_RULE}", group_name(name))),
+            Self::NamedRule | Self::NamedRuleAfterACount | Self::DefaultAction => None,
+        }
+    }
+
+    /// The dimension of a rule that acted on this row's request WITHOUT terminating the
+    /// evaluation, and `None` for a row whose request one dimension alone acted on.
+    fn counted_metric(self) -> Option<&'static str> {
+        match self {
+            Self::NamedRuleAfterACount => Some(COUNTING_RULE_METRIC),
+            Self::NamedRule | Self::DefaultAction | Self::RuleGroupRule => None,
+        }
+    }
+}
+
+/// The `ByteMatchStatement` matching a request addressed at the api resource `part`: the URI
+/// path the edge inspects is `/{stage}/{resource-path}`, so the resource is its ending.
+fn path_statement(part: &str) -> Value {
+    byte_match(json!({ "UriPath": {} }), &format!("/{part}"), "ENDS_WITH")
+}
+
+/// The name of the rule group the row `name` references, which is also the first segment of
+/// the qualified rule name a sample of a decision inside it reports.
+fn group_name(name: &str) -> String {
+    format!("{name}-group")
+}
+
+/// One rule named `name` at `priority`, applying `action` to the requests addressing the api
+/// resource `part`, reported under its own dimension `metric`.
+fn rule_on_path(name: &str, metric: &str, priority: u32, part: &str, action: Value) -> Value {
+    json!({
+        "Name": name,
+        "Priority": priority,
+        "Statement": path_statement(part),
+        "Action": action,
+        "VisibilityConfig": visibility(metric),
+    })
+}
+
+/// Create the web ACL `name`, reported under `acl_metric`, whose evaluation is terminated by
+/// `terminator`. Answers its ARN.
+async fn attributed_web_acl(
+    edge: &Edge,
+    name: &str,
+    acl_metric: &str,
+    terminator: Terminator,
+) -> String {
+    let rules = terminator.rules(edge, name).await;
+    let created = edge
+        .waf_ok(
+            "CreateWebACL",
+            json!({
+                "Name": name,
+                "Scope": SCOPE,
+                "DefaultAction": terminator.default_action(),
+                "VisibilityConfig": visibility(acl_metric),
+                "Rules": rules,
+            }),
+        )
+        .await;
+    created["Summary"]["ARN"]
+        .as_str()
+        .expect("Summary.ARN")
+        .to_string()
+}
+
+/// The requests WAF recorded under the dimension `metric` of the web ACL `arn`, as
+/// `GetSampledRequests` draws them.
+///
+/// The window spans the minutes around the call rather than a fixed instant, because the
+/// records are stamped with the moment the edge decided each request.
+async fn sampled_under(edge: &Edge, arn: &str, metric: &str) -> Vec<Value> {
+    let now = ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs() as i64;
+    let report = edge
+        .waf_ok(
+            "GetSampledRequests",
+            json!({
+                "WebAclArn": arn,
+                "RuleMetricName": metric,
+                "Scope": SCOPE,
+                "TimeWindow": { "StartTime": now - 300, "EndTime": now + 300 },
+                // `ListMaxItems` is `@range(min: 1, max: 500)`
+                // (`smithy_query(query="operation",operation="GetSampledRequests")`).
+                "MaxItems": 500,
+            }),
+        )
+        .await;
+    report["SampledRequests"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The samples of `samples` whose `SampledHTTPRequest$Action` is `action`.
+fn acted(samples: &[Value], action: &str) -> Vec<Value> {
+    samples
+        .iter()
+        .filter(|sample| sample["Action"].as_str() == Some(action))
+        .cloned()
+        .collect()
+}
+
+/// One row of the attribution table: which part of the web ACL's evaluation terminates the
+/// blocked request, and so which dimension WAF attributes the block to.
+struct Attributed {
+    case: &'static str,
+    /// The row's own stage, api name and web ACL name.
+    stage: &'static str,
+    terminator: Terminator,
+}
+
+/// RULE: a `Block` carrying no `CustomResponse` is answered with the protected resource's own
+/// rendering of its refusal WHOLE — the same status and the same body bytes, ending at the
+/// document the rendering produced, under the length the answer announces — whichever part of
+/// the web ACL's evaluation terminated the request, and so whichever dimension WAF attributes
+/// the block to. The attribution decides which metric and which sample the block is reported
+/// under; it contributes nothing to the bytes.
+#[tokio::test]
+async fn a_default_blocks_body_is_one_document_whichever_dimension_it_is_attributed_to() {
+    // Rows differ along WHICH part of the evaluation terminated the request — a named rule of
+    // the web ACL, a named rule reached after a non-terminating `Count` rule matched the same
+    // request, the web ACL's own `DefaultAction`, and a rule inside a referenced rule group —
+    // and so along the dimension the block is reported under and whether the sample names a
+    // group-local rule.
+    let rows = [
+        Attributed {
+            case: "a named rule of the web ACL, attributed to the rule's own metric name",
+            stage: "attr-rule",
+            terminator: Terminator::NamedRule,
+        },
+        Attributed {
+            case: "a named rule reached after a Count rule matched the same request",
+            stage: "attr-count",
+            terminator: Terminator::NamedRuleAfterACount,
+        },
+        Attributed {
+            case: "the web ACL's own default action, attributed to the ACL's metric name",
+            stage: "attr-default",
+            terminator: Terminator::DefaultAction,
+        },
+        Attributed {
+            case: "a rule inside a rule group the web ACL references",
+            stage: "attr-group",
+            terminator: Terminator::RuleGroupRule,
+        },
+    ];
+
+    let edge = Edge::new();
+    for row in &rows {
+        let api = deployed_api(
+            &edge,
+            &format!("waf-attribution-{}", row.stage),
+            row.stage,
+            // No gateway-response customization: the body asserted is API Gateway's own
+            // default rendering of `WAF_FILTERED`, which is what a blocked caller is answered
+            // when nothing customizes it.
+            None,
+        )
+        .await;
+        let acl_metric = format!("{}-acl", row.stage);
+        let arn = attributed_web_acl(&edge, row.stage, &acl_metric, row.terminator).await;
+        edge.waf_ok(
+            "AssociateWebACL",
+            json!({ "WebACLArn": arn, "ResourceArn": stage_arn(&api, row.stage) }),
+        )
+        .await;
+
+        let blocked = edge
+            .invoke(&api, "GET", &format!("/{}/{ORIGIN_PART}", row.stage), &[])
+            .await;
+        assert_framed(row.case, &blocked, DEFAULT_STATUS, DEFAULT_BODY);
+
+        // The sibling resource, which this row's web ACL lets through: it is what makes the
+        // refusal above the web ACL's decision rather than the stage's own answer to the call.
+        let served = edge
+            .invoke(&api, "GET", &format!("/{}/{SIBLING_PART}", row.stage), &[])
+            .await;
+        assert_eq!(
+            served.status, 200,
+            "case {:?}: the request the web ACL lets through is served by the origin, got {} \
+             with {:?}",
+            row.case,
+            served.status,
+            served.text()
+        );
+        assert_eq!(
+            served.body,
+            SIBLING_BODY.as_bytes(),
+            "case {:?}: the request the web ACL lets through is answered by the integration, \
+             got {:?}",
+            row.case,
+            served.text()
+        );
+
+        // The attribution itself, read back from what WAF recorded: the block belongs to the
+        // dimension that TERMINATED the evaluation, which is what makes these rows four
+        // different inputs rather than one.
+        let attributed = row.terminator.attributed_metric(&acl_metric);
+        let blocks = acted(&sampled_under(&edge, &arn, &attributed).await, BLOCK_ACTION);
+        assert_eq!(
+            blocks.len(),
+            1,
+            "case {:?}: the dimension {attributed:?} records the one blocked request, got {:?}",
+            row.case,
+            blocks
+        );
+        assert_eq!(
+            blocks[0]["RuleNameWithinRuleGroup"].as_str(),
+            row.terminator.inner_rule(row.stage).as_deref(),
+            "case {:?}: expected the group-local rule {:?}, got {:?}",
+            row.case,
+            row.terminator.inner_rule(row.stage),
+            blocks[0]["RuleNameWithinRuleGroup"]
+        );
+        let unattributed = row.terminator.unattributed_metric(&acl_metric);
+        let elsewhere = acted(
+            &sampled_under(&edge, &arn, &unattributed).await,
+            BLOCK_ACTION,
+        );
+        assert!(
+            elsewhere.is_empty(),
+            "case {:?}: the dimension {unattributed:?} did not terminate the request and \
+             records no block of it, got {elsewhere:?}",
+            row.case
+        );
+
+        // The row whose request TWO dimensions acted on: the preceding `Count` rule counted it
+        // under its own dimension and did not terminate the evaluation, so that dimension
+        // records the request as counted and never as blocked.
+        if let Some(counting) = row.terminator.counted_metric() {
+            let samples = sampled_under(&edge, &arn, counting).await;
+            let counts = acted(&samples, COUNT_ACTION);
+            assert_eq!(
+                counts.len(),
+                1,
+                "case {:?}: the dimension {counting:?} records the request as counted, got {:?}",
+                row.case,
+                samples
+            );
+            assert!(
+                acted(&samples, BLOCK_ACTION).is_empty(),
+                "case {:?}: a counting dimension never records a block, got {samples:?}",
+                row.case
+            );
+        }
     }
 }
