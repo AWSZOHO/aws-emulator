@@ -349,6 +349,41 @@ impl Emulator {
         );
     }
 
+    /// Attach `target_group_arn` to the ECS service a `service/<cluster>/<service>` resource
+    /// id names, in the store of the service that OWNS the attachment.
+    ///
+    /// A service's load balancers are what "route traffic to the tasks in the service"
+    /// (`CreateServiceRequest$loadBalancers`), each naming the `targetGroupArn` its tasks are
+    /// registered into. Written straight into the ECS store for the reason
+    /// [`Emulator::seed_metric_data`] writes a service-authored metric there: creating the
+    /// attachment over the wire would stand up a load balancer, a listener and the subnets
+    /// they need in two more services, none of which the rule asserted here is about.
+    pub fn given_ecs_target_group(&self, resource_id: &str, target_group_arn: &str) {
+        use service_com_amazonaws_ecs_amazonec2containerservicev20141113 as ecs;
+
+        let (cluster, service) = resource_id
+            .strip_prefix("service/")
+            .and_then(|rest| rest.split_once('/'))
+            .unwrap_or_else(|| {
+                panic!("case {resource_id:?}: expected service/<cluster>/<service>")
+            });
+        let store = ecs::state::service_state(&*self.engine)
+            .expect("the ECS store is mounted on this engine");
+        let mut store = store.lock();
+        let record = store
+            .services
+            .get_mut(&(cluster.to_string(), service.to_string()))
+            .unwrap_or_else(|| {
+                panic!("case {resource_id:?}: expected the ECS service to have been created")
+            });
+        record.load_balancers.push(ecs::ops::types::LoadBalancer {
+            target_group_arn: Some(target_group_arn.to_string()),
+            container_name: Some("web".to_string()),
+            container_port: Some(80),
+            ..Default::default()
+        });
+    }
+
     /// Register ONE container instance into `cluster`, the way the ECS agent does: the EC2
     /// instance identity document it reads off its own instance metadata, beside the
     /// signature it presents with it.

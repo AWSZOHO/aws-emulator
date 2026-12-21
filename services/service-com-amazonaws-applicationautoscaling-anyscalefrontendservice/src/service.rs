@@ -43,11 +43,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{constraints, ProtocolError};
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The error code a constraint failure is named by: the one the framework's own refusal
@@ -135,6 +137,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// it is handed the violations alone, never the request they came from — so the restoring
 /// step happens here, per operation, where the input can be re-read.
 ///
+/// The same request answers the other half of a clause stated at a COLLECTION member: a
+/// constraint one of a list's ELEMENTS broke is reported by the framework at that element and
+/// by AWS at the list, whose clause quotes the whole list the member held — which no violation
+/// carries ([`refusal_message`]).
+///
 /// The other difference this wrapper restores is in the REQUIREMENT half, and is about the
 /// member's constraint rather than about the request: a `@pattern` is quoted as the service
 /// publishes the expression ([`as_published`]).
@@ -157,8 +164,7 @@ struct WithSubmittedValues<O, Eng> {
     engine: Arc<Eng>,
 }
 
-/// `violation` with a `@pattern` requirement quoting the expression this service PUBLISHES,
-/// and every other violation unchanged.
+/// A `@pattern` requirement quoted as the expression this service PUBLISHES.
 ///
 /// A Smithy `@pattern` is a find, so a model that requires the whole value to match writes
 /// the expression with `^` and `$` around it; those anchors are the model's wrapping and not
@@ -166,17 +172,10 @@ struct WithSubmittedValues<O, Eng> {
 /// them ([`service_common::validation::unanchored`], which is where that one reading lives).
 /// The CHECK is still against the pattern as the model declares it: only the rendering
 /// changes, and it changes for EVERY `@pattern` member of this service rather than for one
-/// operation's.
-fn as_published(violation: &constraints::Violation) -> constraints::Violation {
-    let constraints::ViolationKind::Pattern(declared) = &violation.kind else {
-        return violation.clone();
-    };
-    constraints::Violation {
-        path: violation.path.clone(),
-        kind: constraints::ViolationKind::Pattern(service_common::validation::unanchored(declared)),
-        value: violation.value.clone(),
-        sensitive: violation.sensitive,
-    }
+/// operation's — the one a member the walk reported broke, and the one nested in the
+/// constraint set a COLLECTION member's clause states.
+fn as_published(declared: &str) -> String {
+    service_common::validation::unanchored(declared)
 }
 
 impl<O, Eng> WithSubmittedValues<O, Eng> {
@@ -201,13 +200,14 @@ where
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
             // await below would make this future non-`Send`.
-            let refused = service_common::validation::refusing_violations::<O>(
-                svc.definition().protocol(),
-                req,
-            );
-            let refused: Vec<constraints::Violation> =
-                refused.iter().map(as_published).collect();
-            if let Some(message) = refusal_message(req, &refused) {
+            let (refused, submitted_lists) =
+                service_common::validation::refusing_violations_with_lists::<O>(
+                    svc.definition().protocol(),
+                    req,
+                );
+            if let Some(message) =
+                refusal_message(req, &refused, O::INPUT_SCHEMA, &submitted_lists)
+            {
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(refused),
                     Some(Refused {
@@ -250,7 +250,23 @@ const TAGS_MEMBER: &str = "tags";
 /// to. A tag map is therefore judged here, by the one reading of `TagKey`'s and `TagValue`'s
 /// lengths this service has ([`crate::state::tag_constraints`]), and its clauses are stated
 /// beside whatever else the walk found, inside the one envelope both use.
-fn refusal_message(req: &RtRequest, refused: &[constraints::Violation]) -> Option<String> {
+///
+/// The walk's own clauses are grouped before they are stated: a constraint one ELEMENT of a
+/// list-valued member broke is reported by the walk at that element
+/// (`<member>.<position>.member`) with the one constraint that failed, where AWS states it at
+/// the LIST member, quotes the whole list the member held and nests the element shape's WHOLE
+/// declared constraint set. `submitted_lists` is that rendering, read from the same walk the
+/// violations came from, and the element set is read off `input_schema`; both the grouping and
+/// the sentence are the shared ones
+/// ([`service_common::validation_message::aws_validation_clauses_over_collections_quoting`]),
+/// which is also where the clause this service's own tag-key list refusal states comes from, so
+/// one collection cannot be worded two ways.
+fn refusal_message(
+    req: &RtRequest,
+    refused: &[constraints::Violation],
+    input_schema: &'static Schema,
+    submitted_lists: &HashMap<String, String>,
+) -> Option<String> {
     let tags = submitted_tags(req);
     let tag_clauses = crate::state::tag_constraints::tag_map_length_clauses(
         TAGS_MEMBER,
@@ -258,11 +274,19 @@ fn refusal_message(req: &RtRequest, refused: &[constraints::Violation]) -> Optio
     );
     // A violation the walk found INSIDE the tag map is one of the clauses above, stated as
     // the member rather than as the entry, so it is not stated twice.
-    let mut clauses: Vec<String> = refused
+    let walked: Vec<constraints::Violation> = refused
         .iter()
         .filter(|violation| !names_a_tag_entry(&violation.path.to_string()))
-        .map(constraints::Violation::message)
+        .cloned()
         .collect();
+    let mut clauses =
+        service_common::validation_message::aws_validation_clauses_over_collections_quoting(
+            &Refusal::Invalid(walked),
+            &[input_schema],
+            as_published,
+            |collection| submitted_lists.get(collection).cloned(),
+            |_| None,
+        );
     clauses.extend(tag_clauses);
     service_common::validation_message::envelope_over(&clauses)
 }

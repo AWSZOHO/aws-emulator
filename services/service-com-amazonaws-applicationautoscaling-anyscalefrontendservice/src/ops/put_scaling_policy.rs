@@ -287,6 +287,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 &key.target,
             );
+        // And the load-balancer target groups that resource is registered with, which is what
+        // says whether a predefined predictive metric specification's `ResourceLabel` names a
+        // target group this resource publishes a series for
+        // ([`crate::state::predictive_target_groups`]). Read here for the same reason, before
+        // this service's store is locked.
+        let attached_target_groups =
+            crate::state::predictive_target_groups::attached_target_groups(
+                &*self.engine,
+                &key.target,
+            );
 
         let mut state = state.lock();
 
@@ -375,6 +385,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(config) = predictive_config.as_ref() {
             check_predictive_config(config)?;
+            // And its predefined metric specifications have to name target groups THIS
+            // resource is registered with: a target group the resource is not attached to
+            // publishes no series for it, so the policy could never be forecast from one.
+            // Only where the attachments were resolved at all — a resource whose owning store
+            // this emulator cannot read resolves none, and refuses nothing.
+            if let Some(attached) = attached_target_groups.as_deref() {
+                if let Some(target_group) =
+                    crate::state::predictive_target_groups::unattached_target_group(
+                        config, attached,
+                    )
+                {
+                    return Err(validation(
+                        crate::state::predictive_target_groups::target_group_not_attached_message(
+                            &target_group,
+                            &input.resource_id,
+                        ),
+                    ));
+                }
+            }
         }
         // And it has to hold together for THIS scalable dimension: the metric it names has
         // to be one this dimension is scaled on, with a target value inside the window

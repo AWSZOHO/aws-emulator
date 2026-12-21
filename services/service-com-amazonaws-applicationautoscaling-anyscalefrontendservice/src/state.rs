@@ -78,6 +78,10 @@ pub mod high_resolution_metrics;
 /// the ARNs this service has minted.
 pub mod tag_target_arns;
 
+/// The load-balancer target group a predictive scaling metric specification's `ResourceLabel`
+/// names, and whether the scaled resource is registered with it.
+pub mod predictive_target_groups;
+
 /// The natural AWS identity of a scalable target, and the prefix of a scaling policy's
 /// and a scheduled action's identity.
 ///
