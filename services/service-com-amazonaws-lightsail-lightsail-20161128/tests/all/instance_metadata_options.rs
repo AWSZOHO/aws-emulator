@@ -662,7 +662,6 @@ const NEW_HOP_LIMIT: i64 = 2;
 /// See [`NEW_TOKENS`].
 const NEW_PROTOCOL_IPV6: &str = "enabled";
 
-
 /// One state the clock is still moving an instance through, with the request
 /// made while the instance is there.
 struct Transient {
@@ -1044,4 +1043,78 @@ async fn a_partial_update_leaves_every_member_it_does_not_name_alone() {
             reported_settings(&entry["metadataOptions"])
         );
     }
+}
+
+/// RULE, in the form a caller meets it: successive partial updates ACCUMULATE —
+/// each one leaves the settings it does not name where the one before it put
+/// them — so configuring the four settings one request at a time ends at the
+/// same configuration as naming all four at once.
+#[tokio::test]
+async fn successive_partial_updates_accumulate() {
+    let emulator = Emulator::new();
+    // The configuration both instances must end at: the hardened token state, a
+    // closed endpoint, a hop limit that is not the as-created one, and the IPv6
+    // endpoint this Region's instances have.
+    let target: Settings = ("required", "disabled", 11, "enabled");
+
+    // One instance reaches the target in four partial calls, each naming one
+    // setting; the other reaches it in a single call naming all four.
+    let piecewise = "metadata-accumulate-piecewise";
+    running_instance(&emulator, piecewise).await;
+    for (case, body) in [
+        (
+            "the token state alone",
+            update_body(piecewise, Some(target.0), None, None, None),
+        ),
+        (
+            "the endpoint alone",
+            update_body(piecewise, None, Some(target.1), None, None),
+        ),
+        (
+            "the hop limit alone",
+            update_body(piecewise, None, None, Some(target.2), None),
+        ),
+        (
+            "the IPv6 endpoint alone",
+            update_body(piecewise, None, None, None, Some(target.3)),
+        ),
+    ] {
+        emulator.ok("UpdateInstanceMetadataOptions", body).await;
+        let applied = wait_for_applied(&emulator, piecewise).await;
+        assert_eq!(
+            applied["state"].as_str(),
+            Some(APPLIED),
+            "case {case}: expected the step to settle, got {applied:?}"
+        );
+    }
+
+    let at_once = "metadata-accumulate-at-once";
+    running_instance(&emulator, at_once).await;
+    emulator
+        .ok(
+            "UpdateInstanceMetadataOptions",
+            update_body(
+                at_once,
+                Some(target.0),
+                Some(target.1),
+                Some(target.2),
+                Some(target.3),
+            ),
+        )
+        .await;
+    wait_for_applied(&emulator, at_once).await;
+
+    let piecewise_options = metadata_options(&emulator, piecewise).await;
+    let at_once_options = metadata_options(&emulator, at_once).await;
+    assert_eq!(
+        piecewise_options, at_once_options,
+        "case four partial updates versus one whole update: expected the same configuration, \
+         got {piecewise_options:?} and {at_once_options:?}"
+    );
+    assert_eq!(
+        reported_settings(&piecewise_options),
+        expected_settings(target),
+        "case four partial updates: expected {target:?}, got {:?}",
+        reported_settings(&piecewise_options)
+    );
 }

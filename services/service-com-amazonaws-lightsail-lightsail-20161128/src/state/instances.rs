@@ -115,11 +115,10 @@ pub const HTTP_TOKENS_OPTIONAL: &str = "optional";
 /// The `HttpTokens` value a metadata request must carry a signed token under,
 /// and the value an instance's metadata service is CREATED with.
 ///
-/// SOURCE: recorded behaviour. The modelled `httpTokens` documents only what an
-/// UPDATE that names no value means ([`HTTP_TOKENS_OPTIONAL`]); a Lightsail
-/// instance nobody has configured is recorded serving its metadata with a signed
-/// token required, which is the hardened default the instance metadata service
-/// is created with and what a hardening audit reads off a new instance.
+/// SOURCE: recorded behaviour. A Lightsail instance nobody has configured is
+/// recorded serving its metadata with a signed token required, which is the
+/// hardened default the instance metadata service is created with and what a
+/// hardening audit reads off a new instance.
 pub const HTTP_TOKENS_REQUIRED: &str = "required";
 
 /// The `HttpEndpoint` value an instance's metadata endpoint answers on, which is
