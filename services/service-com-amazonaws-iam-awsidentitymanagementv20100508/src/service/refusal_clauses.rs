@@ -15,17 +15,19 @@
 //!   are named per member, where the other per-member readings of a refusal live
 //!   ([`crate::state::clause_quotes_the_submitted_value`]), and keep the framework's clause
 //!   whole;
-//! * a `@pattern` requirement on a member of the input ITSELF quotes the expression the way
-//!   AWS publishes one for a member: without the pair of anchors the model writes around a
-//!   whole-value expression ([`::service_common::validation::unanchored`]). The CHECK still
-//!   runs the model's pattern as written; only the rendering drops the pair. A `@pattern`
-//!   requirement about a value reached INSIDE one of the input's collections keeps the
-//!   framework's own clause instead — the value it carried and the expression as the model
-//!   writes it — which is the clause this service answers one with
+//! * a `@pattern` requirement about a value reached OUTSIDE every collection of the input —
+//!   a member of the input itself, or one reached through the structures and unions it nests
+//!   — quotes the expression the way AWS publishes one for the member's shape
+//!   ([`quoted_pattern`]: without the pair of anchors the model writes around a whole-value
+//!   expression, except for the expressions this service publishes as the model declares
+//!   them). The CHECK still runs the model's pattern as written; only the rendering drops the
+//!   pair. A `@pattern` requirement about a value reached INSIDE one of the input's
+//!   COLLECTIONS keeps the framework's own clause instead — the value it carried and the
+//!   expression as the model writes it — which is the clause this service answers one with
 //!   (`tests/all/nested_member_clause_wording.rs`,
 //!   `tests/all/server_certificate_untag_input_bounds.rs`). A value outside an enumerated
-//!   SET is split the same way, for the same reason: the value is dropped for a member of
-//!   the input itself and kept for a value reached inside one of its collections
+//!   SET is split the same way, for the same reason: the value is dropped outside a
+//!   collection and kept for a value reached inside one
 //!   (`tests/all/nested_enum_clause_wording.rs`);
 //! * an enumerated set is stated in the order IAM publishes for that enum
 //!   ([`PUBLISHED_ENUM_ORDERS`]) rather than the model's declaration order, wherever the
@@ -240,49 +242,90 @@ fn absent_member_clause(violation: &Violation) -> Option<String> {
     without_the_value(violation)
 }
 
-/// Whether `path` names a member reached at the TOP of an operation's input, rather than a
-/// value nested inside one of its collections or structures.
+/// The segment a member path takes from a COLLECTION into one of its elements: a list element
+/// names its 1-based position and then this step, a map entry its key and then this step
+/// (`aws_smithy_schema_server::constraints::path`, which spells every path this service reads).
+const COLLECTION_STEP: &str = "member";
+
+/// Whether `path` names a value reached OUTSIDE every collection of an operation's input: a
+/// member of the input itself, or one reached through the structures and unions the input
+/// nests.
 ///
-/// A validation path spells nesting with `.`, so a single segment is a member of the input
-/// itself and anything longer is a value reached through it (`tagKeys.1.member` is one key of
-/// a list).
-fn names_a_top_level_member(path: &str) -> bool {
-    !path.contains('.')
+/// A validation path spells nesting with `.`, and the one step it spells for a collection is
+/// [`COLLECTION_STEP`] — so `tagKeys.1.member` and `tags.2.member.value` are values reached
+/// through a list, while `arn` and `outboundSigner.x509.accountId` are not: a member reached
+/// through a structure or a union is a member the request supplied for the input itself, one
+/// nesting level down.
+fn names_a_value_outside_a_collection(path: &str) -> bool {
+    !path.split('.').any(|segment| segment == COLLECTION_STEP)
+}
+
+/// The `@pattern` expressions this service publishes EXACTLY as the model writes them, the
+/// pair of anchors included — keyed by the EXPRESSION, because what a service publishes
+/// belongs to the SHAPE and so holds for every member targeting it, in any operation and at
+/// any position of an input.
+///
+/// SOURCE, for adding an expression: AWS's own refusal of a value outside it, quoting the
+/// expression with the pair the model writes around it. ONE shape of this model is published
+/// that way — `workloadIdentityCertificateAuthorityIdType`, the certificate authority an
+/// outbound signer names (`smithy_query(query="shape",
+/// shape="workloadIdentityCertificateAuthorityIdType")`, `^[a-zA-Z0-9_-]+$`). Every other
+/// expression of this model is published without that pair, which is the rendering the shared
+/// reading drops: `accountIdType`'s `^\d{12}$` is recorded quoted as `\d{12}` on the sibling
+/// member of that very structure, and `accessKeyIdType`'s `^[\w]+$` as `[\w]+`.
+const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9_-]+$"];
+
+/// How a clause of this service quotes a `@pattern` back: the expression this service
+/// publishes for the member's shape ([`PUBLISHED_AS_DECLARED`], read through the tree's one
+/// statement of that rule). The CHECK always ran the model's pattern as written, so this is
+/// only how the expression is quoted.
+///
+/// Read by the clause stated at a COLLECTION member as well ([`super::element_clauses`]),
+/// whose nested set states an enumerated element's published expression: what is published
+/// belongs to the shape, so it is the same wherever the expression is stated.
+pub(super) fn quoted_pattern(pattern: &str) -> String {
+    ::service_common::validation::unanchored_unless_published_as_declared(
+        pattern,
+        PUBLISHED_AS_DECLARED,
+    )
 }
 
 /// The clause for a value outside its member's `@pattern`: the member and the expression,
 /// with the expression quoted as AWS publishes it and nothing of the value.
 ///
-/// The restatement is for a member of the input ITSELF. A value reached inside one of the
-/// input's collections keeps the framework's own clause — the value it carried and the
-/// model's expression as written — which is the clause this service answers one with
+/// The restatement is for a value reached OUTSIDE every collection of the input
+/// ([`names_a_value_outside_a_collection`]) — a member of the input itself, or one reached
+/// through the structures and unions it nests. A value reached inside one of the input's
+/// COLLECTIONS keeps the framework's own clause — the value it carried and the model's
+/// expression as written — which is the clause this service answers one with
 /// (`tests/all/nested_member_clause_wording.rs` pins that class across the collections,
 /// positions and operations that carry it, `tests/all/server_certificate_untag_input_bounds.rs`
 /// one key of one list, and `tests/all/validation_error_clauses.rs` with
-/// `tests/all/range_refusal_wording.rs` the restated form over the input's own members). A
-/// map's KEYS are not reached by the walk at all, so the clause a key gets is the
-/// operation's own ([`crate::state::account_property_key_refusal`]).
+/// `tests/all/range_refusal_wording.rs` the restated form over the input's own members;
+/// `tests/all/clause_value_half_by_position.rs` is the table for a member reached through a
+/// structure or a union). A map's KEYS are not reached by the walk at all, so the clause a key
+/// gets is the operation's own ([`crate::state::account_property_key_refusal`]).
 fn pattern_clause(violation: &Violation, pattern: &str) -> Option<String> {
-    if !names_a_top_level_member(&violation.path) {
+    if !names_a_value_outside_a_collection(&violation.path) {
         return None;
     }
     let stated = without_the_value(violation)?;
     // The value half is already gone, so the only occurrence left is the requirement's own
     // quoting of the expression.
-    Some(stated.replace(pattern, &::service_common::validation::unanchored(pattern)))
+    Some(stated.replace(pattern, &quoted_pattern(pattern)))
 }
 
 /// The clause for a value outside an enumerated set: the member and the set in the order IAM
-/// publishes it, with nothing of the value for a member of the input ITSELF and the value as
-/// the framework states it for a value reached inside one of the input's collections.
+/// publishes it, with nothing of the value for a value reached OUTSIDE every collection of the
+/// input and the value as the framework states it for one reached inside a collection.
 ///
 /// The split is the one the `@pattern` class is restated under ([`pattern_clause`]): the two
-/// classes whose requirement states the admissible FORM of a value are restated for an
-/// input's own member alone, and a value reached through one of its collections keeps the
-/// framework's clause, the value it carried included. The published ORDER of the set is a
-/// property of the enum, so it is stated either way.
+/// classes whose requirement states the admissible FORM of a value are restated for a value
+/// reached outside every collection of the input, and a value reached through one of its
+/// collections keeps the framework's clause, the value it carried included. The published
+/// ORDER of the set is a property of the enum, so it is stated either way.
 fn enum_clause(violation: &Violation, allowed: &[String]) -> Option<String> {
-    let stated = if names_a_top_level_member(&violation.path) {
+    let stated = if names_a_value_outside_a_collection(&violation.path) {
         without_the_value(violation)?
     } else {
         violation.message()

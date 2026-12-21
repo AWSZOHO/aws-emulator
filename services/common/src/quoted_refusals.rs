@@ -273,6 +273,52 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::over_restoring_elided_values_and_collections`] for a service whose quoted
+    /// collection holds STRUCTURE (or union) elements and is declared longer than the shared
+    /// walk's own ceilings.
+    ///
+    /// Two things the mode above cannot do, and a service whose recordings show a clause
+    /// quoting such a collection needs both out of ONE read of the request:
+    ///
+    /// * an element of structure type is rendered under the shape its own members declare,
+    ///   with a member the request left unset printed as `null` — the form the validation
+    ///   layer in front of a service prints a modelled structure in, where the mode above
+    ///   renders only what a scalar element renders
+    ///   ([`crate::validation::refusing_violations_with_declared_echoes_rendering_up_to`]
+    ///   states the limits of that recovery);
+    /// * the POSITIONS the walk may visit and the bytes ONE composite's rendering is kept up
+    ///   to are the SERVICE's, because a composite renders only from children the walk
+    ///   reached: a list the model admits a couple of hundred structure elements in needs
+    ///   more of both than the shared defaults, which are sized for the members most models
+    ///   declare. Both ceilings are read from the collection's own declared maximum, so they
+    ///   are MODEL constants and no response is sized by the request, and past either of them
+    ///   the framework's own count summary stands — the fail-safe direction.
+    ///
+    /// Everything else is [`Self::over_restoring_elided_values_and_collections`]'s: one
+    /// collecting walk, the same violations, the same two restoring rules applied in turn, and
+    /// the same wording through the service's own refusal channel.
+    ///
+    /// The ceilings are named FIRST, so a caller spells them and leaves the operation they are
+    /// collected against to be named after them.
+    pub fn over_restoring_elided_values_and_declared_collections_rendering_up_to<
+        const MAX_POSITIONS: usize,
+        const MAX_RENDER: usize,
+        S: Operation,
+    >(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
+        Self {
+            operation,
+            collect: Collect::Restoring(
+                restoring_elided_values_and_declared_collections_rendering_up_to::<
+                    S,
+                    MAX_POSITIONS,
+                    MAX_RENDER,
+                >,
+            ),
+        }
+    }
+
     /// [`Self::over_restoring_elided_values`] for a service whose clause states NO value at a
     /// member the validating walk WITHHELD one for.
     ///
@@ -396,6 +442,32 @@ fn restoring_elided_values_and_collections_quoting_up_to<O: Operation, const MAX
     restored_values_and_collections(
         crate::validation::refusing_violations_with_echoes_quoting_up_to::<O>(
             protocol, req, MAX_ECHO,
+        ),
+    )
+}
+
+/// [`restoring_elided_values_and_collections`], with a STRUCTURE element rendered over the
+/// members its shape declares and both of the walk's own ceilings stated by the SERVICE
+/// ([`QuotedRefusals::over_restoring_elided_values_and_declared_collections_rendering_up_to`]).
+///
+/// A function rather than a closure because a restoring mode travels as a plain function
+/// pointer ([`Collect`]), so the two ceilings travel as const generic arguments of it. The
+/// restoring step is the shared one, so a service that states its own ceilings words its
+/// clauses exactly as one that does not.
+fn restoring_elided_values_and_declared_collections_rendering_up_to<
+    O: Operation,
+    const MAX_POSITIONS: usize,
+    const MAX_RENDER: usize,
+>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    restored_values_and_collections(
+        crate::validation::refusing_violations_with_declared_echoes_rendering_up_to::<O>(
+            protocol,
+            req,
+            MAX_POSITIONS,
+            MAX_RENDER,
         ),
     )
 }

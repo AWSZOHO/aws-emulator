@@ -1187,10 +1187,10 @@ async fn a_report_pages_through_its_services_and_entities_exactly_once() {
     }
 }
 
-/// RULE: a value that is not the ARN of one of the resources a report is generated for is
-/// refused as an invalid input, an ARN naming no such resource of this account is the
-/// modelled not-found, and so is a job id the account holds no report under — and a refused
-/// generate records nothing.
+/// RULE: a value that READS as an ARN and is not the ARN of one of the resources a report is
+/// generated for is refused as an invalid input, an ARN naming no such resource of this
+/// account is the modelled not-found, and so is a job id the account holds no report under —
+/// and a refused generate records nothing.
 #[tokio::test]
 async fn an_arn_or_job_id_naming_nothing_is_refused() {
     // The engine is held beside the router so the suite can seed the report of ANOTHER
@@ -1198,10 +1198,11 @@ async fn an_arn_or_job_id_naming_nothing_is_refused() {
     let (router, engine) = router_with_engine();
     let account = account_id();
 
-    // Rows spanning the ways a value fails to be the ARN of a user, group, role or managed
-    // policy: another service's resource, another IAM resource type, and a value that is
-    // no ARN at all (past `arnType`'s 20-character minimum, so the boundary validator
-    // passes it).
+    // Rows spanning the ways a value that IS an ARN fails to be the ARN of a user, group,
+    // role or managed policy: another service's resource, another IAM resource type, and an
+    // IAM resource naming no type at all. A value IAM's ARN parser cannot read at all is a
+    // different answer — the unreadable-ARN refusal `tests/all/report_arn_reading.rs` is the
+    // table for.
     for (what, arn) in [
         (
             "another service's resource",
@@ -1215,7 +1216,6 @@ async fn an_arn_or_job_id_naming_nothing_is_refused() {
             "an IAM resource with no resource type",
             format!("arn:aws:iam::{account}:a-user"),
         ),
-        ("no ARN at all", "not-an-arn-but-long-enough".to_string()),
     ] {
         let (status, body) = call(
             &router,

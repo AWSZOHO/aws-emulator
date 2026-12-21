@@ -201,18 +201,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.arn,
         )?;
 
+        // IAM reads the ARN ITSELF before anything is said about the resource it names, and
+        // which refusal a value earns follows from the reading that rejected it — the two
+        // layers every member of this service documented as an ARN is taken in
+        // (`crate::state::is_arn`). A value its ARN parser cannot read at all — one that is
+        // not an ARN frame (`arn:<partition>:<service>:<region>:<account>:<resource>`), or
+        // one whose identifier is past the length IAM publishes for the resource it
+        // addresses, which names no resource that could ever exist
+        // (`crate::state::arn_identifier_past_published_length`) — never reaches IAM's own
+        // reading of the member: it is the query protocol's service-common validation fault,
+        // stated in the crate's ONE unparseable-ARN sentence, which quotes nothing of the
+        // value.
+        if !crate::state::is_arn(&input.arn)
+            || crate::state::arn_identifier_past_published_length(&input.arn)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::ARN_UNPARSEABLE,
+            ));
+        }
+
         // "The ARN of the IAM resource (user, group, role, or managed policy) used to
-        // generate information about when the resource was last used": a value that is
-        // none of those four ARNs names nothing a report can be generated for, which is
-        // an invalid input rather than a missing entity — the separation
-        // `ListPoliciesGrantingServiceAccess` makes for the ARN it is addressed by. A
-        // value whose identifier is past the length IAM publishes for the resource it
-        // names is one of those: it names no identity
-        // (`crate::state::entity_arn_names_no_identity`) and no policy
-        // (`crate::state::policy_arn_identifier_past_published_length`) that could exist.
+        // generate information about when the resource was last used": a value that READS as
+        // an ARN and is none of those four ARNs names nothing a report can be generated for,
+        // which is an invalid input rather than a missing entity — the separation
+        // `ListPoliciesGrantingServiceAccess` makes for the ARN it is addressed by.
         let names_an_identity = !crate::state::entity_arn_names_no_identity(&input.arn);
-        let names_a_policy = crate::state::parse_policy_arn(&input.arn).is_some()
-            && !crate::state::policy_arn_identifier_past_published_length(&input.arn);
+        let names_a_policy = crate::state::parse_policy_arn(&input.arn).is_some();
         if !names_an_identity && !names_a_policy {
             return Err(
                 GenerateServiceLastAccessedDetailsErrorModeled::InvalidInputException(

@@ -85,24 +85,41 @@ fn max_entity_name_characters(kind: EntityKind) -> usize {
     }
 }
 
-/// Whether `value` names NO ONE IAM identity: it cannot be read as a user's, a group's or a
-/// role's ARN at all ([`parse_entity_arn`]), or it states an identifier past the length IAM
+/// Whether `value` carries an IAM identity's ARN whose IDENTIFIER is outside the length IAM
 /// publishes for the kind of identity it names — a friendly name past
 /// [`max_entity_name_characters`] or a path past [`MAX_ENTITY_PATH_CHARACTERS`].
 ///
-/// The question every member that must name one identity asks of its value, after the one
-/// about a value standing for a SET of names ([`names_no_single_entity`]). An ARN's own
-/// member bound (`arnType`, 20..2048) is about the ARN as a STRING and is taken by the
-/// model-level walk; this is about the identity the ARN addresses, which is held under a path
-/// and a friendly name with published lengths of their own — so an ARN stating a longer one
-/// names no identity that could ever exist, and is not an identity that happens to be
-/// missing. The same reading a managed policy's ARN is taken by before any lookup
-/// ([`policy_arn_identifier_past_published_length`]).
-pub fn entity_arn_names_no_identity(value: &str) -> bool {
-    parse_entity_arn(value).is_none_or(|parsed| {
+/// An ARN's own member bound (`arnType`, 20..2048) is about the ARN as a STRING; this is about
+/// the identity the ARN addresses, which is held under a path and a friendly name with
+/// published lengths of their own — so an ARN stating a longer one names no identity that
+/// could ever exist, and is not an identity that happens to be missing. Such a value is one
+/// IAM's ARN parser cannot read, which is the FIRST reading an operation taking the member
+/// makes and the one whose refusal quotes nothing of the value ([`ARN_UNPARSEABLE`]); exactly
+/// the reading a managed policy's ARN ([`policy_arn_identifier_past_published_length`]) and a
+/// role template's ([`role_template_arn_identity_past_published_length`]) are taken by before
+/// any lookup.
+///
+/// A value that is not an identity's ARN at all answers `false`: whether such a value is an
+/// ARN, and whether the resource it names is one the member can address, are the readings the
+/// operations do next, each with its own refusal.
+pub fn entity_arn_identifier_past_published_length(value: &str) -> bool {
+    parse_entity_arn(value).is_some_and(|parsed| {
         parsed.name.chars().count() > max_entity_name_characters(parsed.kind)
             || parsed.path.chars().count() > MAX_ENTITY_PATH_CHARACTERS
     })
+}
+
+/// Whether `value` names NO ONE IAM identity: it cannot be read as a user's, a group's or a
+/// role's ARN at all ([`parse_entity_arn`]), or it states an identifier past the length IAM
+/// publishes for the kind of identity it names
+/// ([`entity_arn_identifier_past_published_length`]).
+///
+/// The question every member that must name one identity asks of its value, after the one
+/// about a value standing for a SET of names ([`names_no_single_entity`]). It answers `true`
+/// for BOTH readings of the member, so an operation whose refusal is worded differently by
+/// which reading rejected the value asks that reading first.
+pub fn entity_arn_names_no_identity(value: &str) -> bool {
+    parse_entity_arn(value).is_none() || entity_arn_identifier_past_published_length(value)
 }
 
 /// How `ListPoliciesGrantingServiceAccess` refuses an `Arn` naming no identity whose
@@ -128,6 +145,67 @@ mod tests {
             kind.resource_type(),
             "n".repeat(characters)
         )
+    }
+
+    /// RULE: the two readings a member taking an identity's ARN makes are separate questions —
+    /// an identifier past a published length is one the ARN PARSER cannot read, while a value
+    /// that is no identity ARN at all answers only the question about naming an identity, so an
+    /// operation worded by which reading rejected the value can tell them apart.
+    #[test]
+    fn an_over_long_identifier_is_told_from_a_value_that_is_no_identity_arn() {
+        let account = ::engine::emulator_account_id();
+        // Rows: the value, whether its IDENTIFIER is past a published length, and whether it
+        // names no identity — spanning a name past its length, a path past its length, a value
+        // that is no ARN, an ARN of another resource type, and one that reads as an identity.
+        let rows: Vec<(&str, String, bool, bool)> = vec![
+            (
+                "a user name one past the published maximum",
+                entity_arn(EntityKind::User, "/", MAX_USER_NAME_CHARACTERS + 1),
+                true,
+                true,
+            ),
+            (
+                "a path one past the published maximum",
+                entity_arn(
+                    EntityKind::User,
+                    &format!("/{}/", "p".repeat(MAX_ENTITY_PATH_CHARACTERS - 1)),
+                    1,
+                ),
+                true,
+                true,
+            ),
+            (
+                "a value that is no ARN at all",
+                "not-an-arn-but-long-enough".to_string(),
+                false,
+                true,
+            ),
+            (
+                "an ARN naming another resource type",
+                format!("arn:aws:iam::{account}:policy/readable"),
+                false,
+                true,
+            ),
+            (
+                "an identity's own ARN",
+                entity_arn(EntityKind::Role, "/", MAX_ROLE_NAME_CHARACTERS),
+                false,
+                false,
+            ),
+        ];
+        for (case, value, past_a_length, names_no_identity) in rows {
+            assert_eq!(
+                entity_arn_identifier_past_published_length(&value),
+                past_a_length,
+                "case {case:?}: expected past_a_published_length: {past_a_length}, got the \
+                 opposite"
+            );
+            assert_eq!(
+                entity_arn_names_no_identity(&value),
+                names_no_identity,
+                "case {case:?}: expected names_no_identity: {names_no_identity}, got the opposite"
+            );
+        }
     }
 
     /// RULE: an identity ARN's identifier is its path and its friendly name, each inside the

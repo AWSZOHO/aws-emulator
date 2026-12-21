@@ -425,6 +425,95 @@ macro_rules! audited_quoting_the_submitted_value {
     }};
 }
 
+/// Serve one operation of this service audited, exactly as
+/// [`audited_quoting_the_submitted_value`] does, with the clause about a COLLECTION member
+/// quoting the collection the request carried as well.
+///
+/// It is for the rows carrying a member whose clause quotes a LIST of structures: the
+/// framework's own walk checks a `@length` on the member before it descends into the
+/// elements, so the only rendering it has for the rejected value is its own `<n> items` size
+/// summary — wire text no caller sent — where AWS states the list itself, each element under
+/// the shape its own members declare. The restoring is the shared wrapper's, the wording
+/// stays [`super::stated_refusal`]'s, and WHICH members' clauses carry a value at all is
+/// still the per-member table ([`crate::state::clause_quotes_the_submitted_value`]), so a
+/// clause about any other member of these operations is unchanged.
+///
+/// Both ceilings the walk is given are read off the model
+/// ([`MAX_RENDERED_POSITIONS`], [`MAX_RENDERED_COLLECTION`]), because a composite renders
+/// only from the children the walk reached and the largest collection this input declares is
+/// past the shared defaults.
+macro_rules! audited_quoting_the_submitted_collection {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                $kind(),
+                |audited, _| {
+                    XmlCarriageReturns::new(
+                        QuotedRefusals::over_restoring_elided_values_and_declared_collections_rendering_up_to::<
+                            MAX_RENDERED_POSITIONS,
+                            MAX_RENDERED_COLLECTION,
+                            crate::ops::$module::$operation<Eng>,
+                        >(::std::boxed::Box::new(audited)),
+                    )
+                },
+            );
+        )*
+    }};
+}
+
+/// How many members the element of the largest bounded collection whose clause quotes it
+/// declares: a `PolicyIdentifier` is a union of three (`PolicyType`, `PolicyArn`,
+/// `InlinePolicyIdentifier`), and the structure one of them carries declares three of its own
+/// (`PolicyName`, `AttachmentType`, `AttachmentName`) — so six positions beside the element
+/// itself (`smithy_query(query="shape",
+/// shape="PolicyIdentifier,InlinePolicyIdentifierType")`).
+const EXCLUSION_MEMBERS: usize = 6;
+
+/// The most elements a refused `PolicyExclusionList` can hold: the maximum the model
+/// publishes for it (`PolicyExclusionsListType`, len 0..256) plus the one element that breaks
+/// that maximum, which is the smallest request the bound refuses.
+const MAX_EXCLUSION_ELEMENTS: usize = 256 + 1;
+
+/// The text ONE element's printed form carries BESIDE the values: the two shape names
+/// (`PolicyIdentifier`, `InlinePolicyIdentifierType`), the member names the form writes
+/// (`inlinePolicyIdentifier`, `policyName`, `attachmentType`, `attachmentName`) and the `(`,
+/// `=`, `, ` and `)` between them — under 160 characters together, with room for a model that
+/// renames one of them. The one figure here not read off a declared maximum, and the
+/// direction past it is fail-safe: a rendering over the ceiling leaves the validating walk's
+/// own count summary standing.
+const MAX_RENDERED_ELEMENT_FRAME: usize = 160;
+
+/// The longest text ONE element of that collection renders to: the frame
+/// ([`MAX_RENDERED_ELEMENT_FRAME`]) plus a value at each member held to the maximum the MODEL
+/// declares for it — a `PolicyArn` (`arnType`) len 20..2048, a `PolicyName` and an
+/// `AttachmentName` len 1..128 each, and an `AttachmentType` whose longest published value is
+/// under 32 characters.
+const MAX_RENDERED_EXCLUSION: usize = MAX_RENDERED_ELEMENT_FRAME + 2048 + 2 * 128 + 32;
+
+/// The ceiling the rendering of ONE refused collection is kept up to: every element a refused
+/// list can hold ([`MAX_EXCLUSION_ELEMENTS`]) at [`MAX_RENDERED_EXCLUSION`].
+///
+/// Read off the model's own maxima, so the text one refusal carries is bounded by the MODEL
+/// rather than by the request. Past it the validating walk's own count summary stands and the
+/// clause states no value, which is the fail-safe direction.
+const MAX_RENDERED_COLLECTION: usize = MAX_EXCLUSION_ELEMENTS * MAX_RENDERED_EXCLUSION;
+
+/// How many member positions that walk may visit before it stops: a composite renders only
+/// from children the walk reached, so the largest bounded collection needs one position per
+/// element plus one per member that element carries, and the rest of the input needs the
+/// slack beside it. A request that fills it leaves the clause stating the walk's own summary,
+/// the same fail-safe direction.
+const MAX_RENDERED_POSITIONS: usize =
+    MAX_EXCLUSION_ELEMENTS * (EXCLUSION_MEMBERS + 1) + POSITION_SLACK;
+
+/// The positions the members BESIDE the bounded collection are given, so a request carrying
+/// the whole collection is still rendered when the input holds other members and other lists.
+const POSITION_SLACK: usize = 256;
+
 /// Every operation this service serves, each constructed from the shared engine and served
 /// behind the audit recorder.
 ///
@@ -664,6 +753,12 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
     audited_quoting_the_submitted_value!(
         table, engine,
         get_context_keys_for_principal_policy::GetContextKeysForPrincipalPolicy => reports,
+    );
+    // The one operation carrying a member whose clause quotes a LIST the request carried
+    // (`PolicyExclusionList`) as well as the `PolicySourceArn` above, so its refusals are
+    // worded over a read of the request that renders both.
+    audited_quoting_the_submitted_collection!(
+        table, engine,
         simulate_principal_policy::SimulatePrincipalPolicy => reports,
     );
     table.finish()

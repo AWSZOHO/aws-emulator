@@ -2618,6 +2618,22 @@ pub fn delegation_request_console_link(delegation_request_id: &str) -> String {
 /// cannot word that refusal two ways.
 pub const ARN_UNPARSEABLE: &str = "Invalid ARN:  Could not be parsed!";
 
+/// Whether `value` is an ARN whose IDENTIFIER is past the length IAM publishes for the
+/// resource it addresses, whichever of the resources a member taking an ARN can be given —
+/// an identity ([`entity_arn_identifier_past_published_length`]) or a managed policy
+/// ([`policy_arn_identifier_past_published_length`]).
+///
+/// The reading that comes FIRST wherever one member admits an ARN of more than one resource
+/// kind, stated once here so such a member cannot read the two kinds differently. A value
+/// past a published identifier length names no resource that could ever exist, so it is one
+/// IAM's ARN parser cannot read — the refusal quoting nothing of it ([`ARN_UNPARSEABLE`]) —
+/// rather than an ARN that reads and names a resource the member cannot address, which is the
+/// operation's own modelled client-input error.
+pub fn arn_identifier_past_published_length(value: &str) -> bool {
+    entity_arn_identifier_past_published_length(value)
+        || policy_arn_identifier_past_published_length(value)
+}
+
 /// How IAM refuses a value that IS a well-formed ARN but names a resource the member
 /// cannot address — a resource of another service, or of another type in the same service
 /// than the one the member's documentation names.

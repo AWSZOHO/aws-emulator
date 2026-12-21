@@ -87,9 +87,10 @@ const WALK_TAKEN_MEMBERS: &[&str] = &["instanceProfileName"];
 /// Which half a clause carries is per member, exactly as which members IAM takes itself is
 /// ([`WALK_TAKEN_MEMBERS`]), and only a recorded refusal shows it: the member a simulation
 /// names the principal whose policies it reads by (`SimulatePrincipalPolicy`,
-/// `GetContextKeysForPrincipalPolicy`) is recorded refused with the value quoted, where
-/// `maxSessionDuration`, `description`, `roleName`, `pathPrefix` and every other recorded
-/// refusal of this service states no value at all.
+/// `GetContextKeysForPrincipalPolicy`) and the member it names the policies to LEAVE OUT by
+/// (`SimulatePrincipalPolicy$PolicyExclusionList`) are recorded refused with the value
+/// quoted, where `maxSessionDuration`, `description`, `roleName`, `pathPrefix` and every
+/// other recorded refusal of this service states no value at all.
 ///
 /// SOURCE, for adding a member: AWS's own refusal of a value outside one of that member's
 /// declared constraints, showing the submitted value inside the clause. A member nobody has
@@ -97,10 +98,14 @@ const WALK_TAKEN_MEMBERS: &[&str] = &["instanceProfileName"];
 /// other one with (`tests/all/range_refusal_wording.rs`,
 /// `tests/all/validation_error_clauses.rs` read those back).
 ///
+/// A COLLECTION member named here needs the collection itself in the clause, which the
+/// framework's walk renders only as its own size summary: the operations carrying one are
+/// served behind the layer that restores it (`crate::service::management_events`).
+///
 /// The member is named by the path a refusal names it by (lowerCamel, as
 /// `aws_smithy_schema_server::constraints::path::member` builds it), so ONE entry answers for
 /// every operation that carries that member.
-const VALUE_QUOTING_MEMBERS: &[&str] = &["policySourceArn"];
+const VALUE_QUOTING_MEMBERS: &[&str] = &["policySourceArn", "policyExclusionList"];
 
 /// Whether the clause the model-level walk states for the member `path` names QUOTES the
 /// value the request supplied ([`VALUE_QUOTING_MEMBERS`]).

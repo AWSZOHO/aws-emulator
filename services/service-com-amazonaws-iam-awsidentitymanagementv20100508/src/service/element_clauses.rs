@@ -20,8 +20,8 @@
 //! The grouping, the nesting and the clause itself are the tree's shared ones
 //! ([`::service_common::validation_message`]). What is IAM's own is read here: the set comes
 //! off this model's own schemas ([`SHAPES_DECLARING_A_LIST_OF_SCALARS`]), a `@pattern` is
-//! quoted as AWS publishes one for a member (without the pair of anchors the model writes
-//! around a whole-value expression), an enumerated set is stated in the order IAM publishes
+//! quoted as AWS publishes one for the member's shape
+//! ([`super::refusal_clauses::quoted_pattern`]), an enumerated set is stated in the order IAM publishes
 //! for that enum, and every element also has to be PRESENT, which is the requirement a list
 //! that is not `@sparse` carries for its elements.
 
@@ -115,9 +115,11 @@ pub(super) fn stated_clause(violation: &Violation) -> Option<String> {
 /// enumerated set in the order IAM publishes for that enum.
 fn stated_requirement(kind: ViolationKind) -> String {
     let stated = match kind {
-        // The CHECK ran the model's pattern as written; only the rendering drops the pair.
+        // The CHECK ran the model's pattern as written; only the rendering quotes the
+        // expression this service publishes for the shape
+        // ([`super::refusal_clauses::quoted_pattern`], which owns that one reading).
         ViolationKind::Pattern(pattern) => {
-            ViolationKind::Pattern(::service_common::validation::unanchored(&pattern))
+            ViolationKind::Pattern(super::refusal_clauses::quoted_pattern(&pattern))
         }
         ViolationKind::EnumValue(allowed) => ViolationKind::EnumValue(
             match super::refusal_clauses::published_enum_order(&allowed) {
