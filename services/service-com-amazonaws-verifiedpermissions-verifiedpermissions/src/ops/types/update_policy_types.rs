@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#UpdatePolicyInput")]
+// `skip_validation = ["policyStoreId", "policyId"]`: both members NAME a resource of
+// this service, which this service judges itself — see `get_policy_store_types` for the
+// whole reason.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#UpdatePolicyInput",
+    skip_validation = ["policyStoreId", "policyId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdatePolicyInput {
     pub policy_store_id: String,
@@ -27,7 +33,12 @@ pub enum UpdatePolicyDefinition {
     Static(UpdateStaticPolicyDefinition),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#UpdateStaticPolicyDefinition")]
+// `skip_validation = ["description"]` for the reason given on `StaticPolicyDefinition`
+// in `create_policy_types`: the same `StaticPolicyDescription` on the UPDATE path.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#UpdateStaticPolicyDefinition",
+    skip_validation = ["description"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateStaticPolicyDefinition {
     pub description: Option<String>,

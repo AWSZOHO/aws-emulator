@@ -96,6 +96,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before the alias is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::alias_name(&input.alias_name)])
+        {
+            return Err(GetPolicyStoreAliasErrorModeled::ValidationException(invalid).into());
+        }
         // The member's own documented prefix is a request-SHAPE rule, so it is
         // answered before state is consulted: an unprefixed name is not a name
         // this service could hold, and reporting it as an absent alias would say

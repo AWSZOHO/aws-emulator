@@ -100,7 +100,16 @@ pub struct EntityItem {
     pub tags: Option<std::collections::HashMap<String, CedarTagValue>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#EntityIdentifier")]
+// `skip_validation = ["entityType", "entityId"]`: both members are `@sensitive`, so
+// neither value may be echoed back — the API reports the LENGTH of the value it refused
+// and the member's whole declared range, and names the member in `fieldList`, none of
+// which the pre-handler walk can state. Every request member that carries an entity
+// identifier reaches the one check that judges them
+// (`crate::state::cedar::check_entity_identifier`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#EntityIdentifier",
+    skip_validation = ["entityType", "entityId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct EntityIdentifier {
     pub entity_type: String,
@@ -139,7 +148,13 @@ pub enum CedarTagValue {
     Duration(String),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#ActionIdentifier")]
+// `skip_validation = ["actionType", "actionId"]` for the reason given on
+// `EntityIdentifier`: an action is an entity too, and both of its members are
+// `@sensitive` and bounded (`crate::state::cedar::check_action_identifier`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#ActionIdentifier",
+    skip_validation = ["actionType", "actionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ActionIdentifier {
     pub action_type: String,

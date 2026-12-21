@@ -72,13 +72,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-ver
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.verifiedpermissions#DeletePolicyTemplate",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum DeletePolicyTemplateErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -150,6 +151,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Both members NAME a resource of this service, so both are judged against
+        // their own modelled types before anything is looked up, in the order the
+        // model declares them ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) = crate::ops::invalid_identifiers([
+            crate::ops::ids::policy_store(&input.policy_store_id),
+            crate::ops::ids::policy_template(&input.policy_template_id),
+        ]) {
+            return Err(DeletePolicyTemplateErrorModeled::ValidationException(invalid).into());
+        }
         let store_not_found = || {
             DeletePolicyTemplateErrorModeled::ResourceNotFoundException(
                 crate::state::policy_store_reference(&input.policy_store_id).not_found(),

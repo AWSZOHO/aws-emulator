@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#CreatePolicyTemplateInput")]
+// `skip_validation = ["policyStoreId"]`: the member NAMES a resource of this service,
+// which this service judges itself — see `get_policy_store_types` for the whole reason.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#CreatePolicyTemplateInput",
+    skip_validation = ["policyStoreId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreatePolicyTemplateInput {
     pub client_token: Option<String>,

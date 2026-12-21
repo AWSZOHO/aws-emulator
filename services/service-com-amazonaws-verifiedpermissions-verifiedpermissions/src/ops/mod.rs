@@ -4,6 +4,15 @@
 
 include!(concat!(env!("OUT_DIR"), "/com_amazonaws_verifiedpermissions_verifiedpermissions_ops_generated.rs"));
 
+/// The identifier members a request carries, and the ONE reading that judges
+/// them: every operation taking a member that names a resource of this service
+/// reaches [`crate::service::member_constraints::invalid_identifiers`] through
+/// this re-export, with the member named by the function in [`ids`] that carries
+/// the type the model declares for it.
+pub use crate::service::member_constraints::invalid_identifiers;
+/// The identifier members themselves, each naming its own modelled type.
+pub use crate::service::member_constraints::members as ids;
+
 /// The SUMMARY sentence a `ValidationException` this service raises carries in
 /// its required `message` when the refusal has no sentence of its own.
 ///
@@ -54,6 +63,17 @@ pub struct InvalidInput {
     /// the caller has to be told is which reference resolved to nothing, and the
     /// answer carries `message` and no `fieldList` at all.
     pub names_the_member: bool,
+    /// For a refusal whose SENTENCE names the member it is about — a broken
+    /// `@length` or `@pattern`, whose clause carries the pointer inside the text
+    /// ([`crate::service::member_constraints::Measured::clause`]) — what was
+    /// measured about the value.
+    ///
+    /// Kept so the sentence can be composed again from the member's FINAL
+    /// pointer: a check written for one element of a list or one request of a
+    /// batch is re-rooted by the walk that found it ([`Self::within`]), and a
+    /// sentence composed before that would address a member the request has not
+    /// got.
+    pub measured: Option<crate::service::member_constraints::Measured>,
 }
 
 impl InvalidInput {
@@ -64,6 +84,7 @@ impl InvalidInput {
             reason: reason.into(),
             message: None,
             names_the_member: true,
+            measured: None,
         }
     }
 
@@ -103,6 +124,15 @@ impl InvalidInput {
     /// than at each call site.
     pub fn within(mut self, member_path: &str) -> Self {
         self.path.insert_str(0, member_path);
+        // A sentence that NAMES the member carries the pointer inside its text, so
+        // it is composed again from the pointer this re-rooting just completed.
+        if let Some(measured) = self.measured {
+            let clause = measured.clause(&self.path);
+            self.message = Some(crate::service::member_constraints::one_clause_envelope(
+                &clause,
+            ));
+            self.reason = clause;
+        }
         self
     }
 
@@ -381,6 +411,9 @@ pub fn page_entries<'entries, Entry: 'entries, Item>(
 pub mod paths {
     /// `CreatePolicy`/`UpdatePolicy`'s Cedar policy text.
     pub const STATIC_STATEMENT: &str = "/definition/static/statement";
+    /// `CreatePolicy`/`UpdatePolicy`'s static policy description — the sibling of
+    /// the statement above, under the same member.
+    pub const STATIC_DESCRIPTION: &str = "/definition/static/description";
     /// `CreatePolicy`/`UpdatePolicy`'s policy definition as a whole — the member
     /// whose CONTENT the store's schema validates, whichever arm of the union it
     /// carries. A refusal by that schema names this member; a refusal of the
@@ -434,6 +467,11 @@ pub mod paths {
     /// pointer numbers an array element from (RFC 6901).
     pub const COGNITO_CLIENT_IDS_IN_CONFIGURATION: &str =
         "/cognitoUserPoolConfiguration/clientIds";
+    /// The client ids an OIDC configuration accepts identity tokens for, WITHIN
+    /// the member that carries the configuration: the same element type as the
+    /// Cognito list above, reached through the token selection's own arm.
+    pub const OIDC_CLIENT_IDS_IN_CONFIGURATION: &str =
+        "/openIdConnectConfiguration/tokenSelection/identityTokenOnly/clientIds";
     /// An authorization request's `principal`.
     pub const PRINCIPAL: &str = "/principal";
     /// The access token an authorization call takes its principal from.
@@ -459,6 +497,8 @@ pub mod paths {
     pub const ENTITY_LIST: &str = "/entities/entityList";
     /// An entity item's attribute map, WITHIN the item that carries it.
     pub const ENTITY_ITEM_ATTRIBUTES: &str = "/attributes";
+    /// An entity item's own identifier, WITHIN the item that carries it.
+    pub const ENTITY_ITEM_IDENTIFIER: &str = "/identifier";
     /// An entity item's parent list, WITHIN the item that carries it.
     pub const ENTITY_ITEM_PARENTS: &str = "/parents";
     /// An entity item's tag map, WITHIN the item that carries it.
@@ -474,6 +514,11 @@ pub mod paths {
     /// A batch operation's request list. One member of one request in it is
     /// named by [`super::InvalidInput::within_batch_request`].
     pub const REQUESTS: &str = "/requests";
+
+    /// The entity a `ListPolicies` filter narrows the principal position by.
+    pub const FILTER_PRINCIPAL: &str = "/filter/principal";
+    /// The entity that filter narrows the resource position by.
+    pub const FILTER_RESOURCE: &str = "/filter/resource";
 }
 
 /// What a WRITE of an identity source says about the identity provider it points
@@ -731,6 +776,78 @@ impl DescribesIdentityProvider for types::UpdateConfiguration {
     }
 }
 
+/// Refuse a static policy's `description` that is outside the bounds the model
+/// declares for it — `Ok(())` when the request carried none, which is a member it
+/// may omit.
+///
+/// Both writers of a static policy reach this ONE check — `CreatePolicy` with its
+/// `StaticPolicyDefinition` and `UpdatePolicy` with its
+/// `UpdateStaticPolicyDefinition` — so the same value earns the same answer from
+/// either, and both spell the member the same way: the two shapes declare it
+/// under the same name, inside the same `definition.static` member.
+///
+/// `StaticPolicyDescription` is `@sensitive`, so the description is not echoed
+/// back: the clause reports the LENGTH the submitted value had and the member's
+/// whole declared range, whose minimum is 0
+/// ([`crate::service::member_constraints`]).
+pub fn check_static_policy_description(description: Option<&str>) -> Result<(), InvalidInput> {
+    use crate::service::member_constraints as constraints;
+
+    match description.and_then(|description| {
+        constraints::length_refusal(
+            paths::STATIC_DESCRIPTION,
+            description,
+            constraints::sensitive::STATIC_POLICY_DESCRIPTION,
+        )
+    }) {
+        Some(invalid) => Err(invalid),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a `clientIds` list, or one of its elements, that is outside the bounds
+/// the model declares for it.
+///
+/// Both writers of an identity source and both provider kinds that take such a
+/// list reach this ONE check, which is why the member it addresses is a parameter:
+/// the element type is the same `ClientId` wherever the list appears, so the
+/// bounds and the sentence are too, and only the member carrying the list differs.
+/// The list's own entry count is judged first — a list past its maximum is not
+/// described element by element — and the elements after it, in order, each
+/// addressed by its own 0-based position (RFC 6901).
+///
+/// `path` is the pointer rooted at the REQUEST BODY, not at the configuration:
+/// the clause a length refusal states NAMES the member inside the sentence, so
+/// the pointer has to be whole before the sentence is composed and re-rooting the
+/// refusal afterwards ([`InvalidInput::within`]) would leave the sentence
+/// addressing a member the request has not got.
+///
+/// `ClientId` is `@sensitive`, so neither the list nor an element is echoed back:
+/// the clause reports the LENGTH the submitted value had
+/// ([`crate::service::member_constraints`]).
+fn check_client_ids(client_ids: Option<&[String]>, path: &str) -> Result<(), InvalidInput> {
+    use crate::service::member_constraints as constraints;
+
+    let Some(client_ids) = client_ids else {
+        return Ok(());
+    };
+    if let Some(invalid) =
+        constraints::measured_refusal(path, client_ids.len(), constraints::sensitive::CLIENT_IDS)
+    {
+        return Err(invalid);
+    }
+    for (index, client_id) in client_ids.iter().enumerate() {
+        if let Some(invalid) = constraints::length_refusal(
+            &format!("{path}/{index}"),
+            client_id,
+            constraints::sensitive::CLIENT_ID,
+        ) {
+            return Err(invalid);
+        }
+    }
+    Ok(())
+}
+
 /// A list member a write did not carry, stored as the EMPTY list: the member is
 /// optional on the request and a read reports `clientIds`/`audiences` as a list,
 /// so "the request named none" and "the request named an empty list" are one
@@ -789,6 +906,17 @@ pub fn persisted_identity_source_configuration<
             client_ids,
             group_entity_type,
         } => {
+            // Every member of the configuration is judged against the bounds the
+            // model declares for it BEFORE any reference it carries is resolved,
+            // which is the order the request is read in: a value outside its own
+            // member's bounds is no reference to anything, so it is refused as the
+            // bad request it is rather than looked up. The `userPoolArn` is judged
+            // by the pre-handler walk, which still carries that member's
+            // constraints, and so is refused earlier still.
+            check_client_ids(
+                client_ids,
+                &[C::MEMBER_PATH, paths::COGNITO_CLIENT_IDS_IN_CONFIGURATION].concat(),
+            )?;
             let (region, user_pool_id) =
                 crate::state::resolve_user_pool_arn(engine, user_pool_arn, request_region)
                     .map_err(|invalid| invalid.within(C::MEMBER_PATH))?;
@@ -837,10 +965,19 @@ pub fn persisted_identity_source_configuration<
                 OpenIdConnectTokenDescription::IdentityTokenOnly {
                     principal_id_claim,
                     client_ids,
-                } => crate::state::OpenIdConnectTokens::IdentityToken {
-                    principal_id_claim: principal_id_claim.to_string(),
-                    client_ids: listed(client_ids),
-                },
+                } => {
+                    // The same element type as a Cognito configuration's list,
+                    // so the same bounds and the same refusal — only the member
+                    // the pointer names differs.
+                    check_client_ids(
+                        client_ids,
+                        &[C::MEMBER_PATH, paths::OIDC_CLIENT_IDS_IN_CONFIGURATION].concat(),
+                    )?;
+                    crate::state::OpenIdConnectTokens::IdentityToken {
+                        principal_id_claim: principal_id_claim.to_string(),
+                        client_ids: listed(client_ids),
+                    }
+                }
             };
             Ok(crate::state::IdentitySourceConfiguration::OpenIdConnect(
                 crate::state::OpenIdConnectSource {
@@ -1515,10 +1652,23 @@ pub fn supplied_triple(
     ),
     InvalidInput,
 > {
-    let principal = crate::state::cedar::request_entity(principal)
-        .ok_or_else(|| required_for_evaluation(paths::PRINCIPAL))?;
+    let principal = supplied_entity(paths::PRINCIPAL, principal)?;
     let (action, resource) = supplied_action_and_resource(action, resource)?;
     Ok((principal, action, resource))
+}
+
+/// ONE member of the triple that carries an entity identifier: refused when the
+/// request did not carry it, and refused again when the identifier it carried is
+/// outside the bounds the model declares for its members
+/// ([`crate::state::cedar::check_entity_identifier`]) — which this service judges
+/// itself for every member that carries one.
+fn supplied_entity(
+    path: &'static str,
+    identifier: Option<&self::types::EntityIdentifier>,
+) -> Result<crate::state::ScopeEntity, InvalidInput> {
+    let identifier = identifier.ok_or_else(|| required_for_evaluation(path))?;
+    crate::state::cedar::check_entity_identifier(path, identifier)?;
+    Ok(crate::state::cedar::supplied_scope_entity(identifier))
 }
 
 /// The two members of the triple a request whose PRINCIPAL comes from a token
@@ -1532,10 +1682,10 @@ pub fn supplied_action_and_resource(
     action: Option<&self::types::ActionIdentifier>,
     resource: Option<&self::types::EntityIdentifier>,
 ) -> Result<(crate::state::ScopeEntity, crate::state::ScopeEntity), InvalidInput> {
-    let action = crate::state::cedar::request_action(action)
-        .ok_or_else(|| required_for_evaluation(paths::ACTION))?;
-    let resource = crate::state::cedar::request_entity(resource)
-        .ok_or_else(|| required_for_evaluation(paths::RESOURCE))?;
+    let action = action.ok_or_else(|| required_for_evaluation(paths::ACTION))?;
+    crate::state::cedar::check_action_identifier(paths::ACTION, action)?;
+    let action = crate::state::cedar::supplied_scope_action(action);
+    let resource = supplied_entity(paths::RESOURCE, resource)?;
     Ok((action, resource))
 }
 

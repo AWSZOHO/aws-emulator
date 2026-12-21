@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#CreateIdentitySourceInput")]
+// `skip_validation = ["policyStoreId"]`: the member NAMES a resource of this service,
+// which this service judges itself — see `get_policy_store_types` for the whole reason.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#CreateIdentitySourceInput",
+    skip_validation = ["policyStoreId"]
+)]
 #[derive(Debug, Clone)]
 pub struct CreateIdentitySourceInput {
     pub client_token: Option<String>,
@@ -28,7 +33,16 @@ pub enum Configuration {
     openIdConnectConfiguration(OpenIdConnectConfiguration),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#CognitoUserPoolConfiguration")]
+// `skip_validation = ["clientIds"]`: the list and its elements are judged by the
+// HANDLER, in the one place both writers of an identity source read a client-id list
+// (`crate::ops::check_client_ids`). `ClientId` is `@sensitive`, so the API reports the
+// LENGTH of the value it refused and the member's whole declared range, and names the
+// member in `fieldList` — none of which the pre-handler walk can state. It drops only
+// this member's constraint traits; `userPoolArn` keeps its own, which that walk judges.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#CognitoUserPoolConfiguration",
+    skip_validation = ["clientIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CognitoUserPoolConfiguration {
     pub user_pool_arn: String,
@@ -73,7 +87,13 @@ pub struct OpenIdConnectAccessTokenConfiguration {
     pub audiences: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#OpenIdConnectIdentityTokenConfiguration")]
+// `skip_validation = ["clientIds"]` for the reason given on
+// `CognitoUserPoolConfiguration`: the same `ClientId` element type, judged by the same
+// handler-side check.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#OpenIdConnectIdentityTokenConfiguration",
+    skip_validation = ["clientIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct OpenIdConnectIdentityTokenConfiguration {
     pub principal_id_claim: String,

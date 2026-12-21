@@ -51,6 +51,8 @@ use aws_smithy_schema_server::Violation;
 
 use crate::ops::types;
 
+pub mod member_constraints;
+
 /// The error code this service answers a boundary constraint refusal with — the
 /// `ValidationException` its model declares on every operation, which is also the
 /// code the framework's own default picks on this protocol. It travels with the
@@ -171,15 +173,7 @@ fn clause(violation: &Violation) -> String {
 /// nothing to state, which keeps the framework's wording.
 fn validation_refusal(violations: &[Violation]) -> Option<Refused> {
     let clauses: Vec<String> = violations.iter().map(clause).collect();
-    let message = match clauses.as_slice() {
-        [] => return None,
-        [only] => format!("1 validation error detected. {only}"),
-        many => format!(
-            "{} validation errors detected. {}",
-            many.len(),
-            many.join("; ")
-        ),
-    };
+    let message = member_constraints::validation_envelope(&clauses)?;
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
         message,

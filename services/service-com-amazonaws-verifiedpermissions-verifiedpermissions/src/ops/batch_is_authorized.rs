@@ -162,6 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before anything is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(BatchIsAuthorizedErrorModeled::ValidationException(invalid).into());
+        }
         let _ = ctx;
         let not_found = || {
             BatchIsAuthorizedErrorModeled::ResourceNotFoundException(

@@ -51,7 +51,9 @@
 //! * `ServiceQuotaExceededException` (HTTP 402) — the account is at
 //!   [`crate::state::MAX_POLICY_STORE_ALIASES`] aliases.
 //! * `ValidationException` (HTTP 400) — the name does not carry the documented
-//!   prefix, so no `policyStoreId` member could ever reference it.
+//!   prefix, so no `policyStoreId` member could ever reference it; or either
+//!   member is no identifier of this service at all, which is the one fixed
+//!   refusal every operation taking one answers with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -162,6 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the service state store is unavailable".to_string(),
             })
         };
+
+        // Both members NAME a resource of this service, so both are judged against
+        // their own modelled types first, in the order the model declares them: a
+        // value outside its identifier type is no reference and no name, which is
+        // the one fixed refusal every operation taking an identifier answers with
+        // ([`crate::ops::invalid_identifiers`]) — not a store that was searched for
+        // and not found, and not the documented-prefix refusal below, which is
+        // about a name the type itself admits.
+        if let Some(invalid) = crate::ops::invalid_identifiers([
+            crate::ops::ids::alias_name(&input.alias_name),
+            crate::ops::ids::policy_store(&input.policy_store_id),
+        ]) {
+            return Err(CreatePolicyStoreAliasErrorModeled::ValidationException(invalid).into());
+        }
 
         // An alias name is scoped to the account AND Region, so the Region the
         // request was signed for is part of the alias's identity: it keys the

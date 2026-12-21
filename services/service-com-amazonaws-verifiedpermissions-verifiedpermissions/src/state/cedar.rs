@@ -456,14 +456,6 @@ pub fn parse_static_policy(statement: &str) -> Result<StaticScope, InvalidInput>
     Ok(scope)
 }
 
-/// The inclusive `@length` bounds the API's own entity-type members carry, which
-/// are the bounds every entity type NAMED IN CEDAR TEXT is held to as well
-/// (`smithy_query(query="shape", shape="EntityType,ActionType")` — both are
-/// `@length` 1..200).
-pub const MIN_ENTITY_TYPE_LENGTH: usize = 1;
-/// The upper bound of that range.
-pub const MAX_ENTITY_TYPE_LENGTH: usize = 200;
-
 /// The shape a refusal names for an entity type in the principal or resource
 /// position of a scope — the API's own `EntityType`, which is the member an
 /// entity type arrives in everywhere the API takes one directly.
@@ -551,21 +543,27 @@ fn push_entity_types(
 /// Refuse Cedar text whose scope names an entity type outside the bounds the
 /// API's entity-type members carry.
 ///
-/// The members of this API that take an entity type directly are bounded by the
-/// model, and the boundary validator enforces those bounds before a handler runs;
-/// an entity type inside submitted Cedar TEXT reaches state through a member the
+/// The members of this API that take an entity type directly are judged against
+/// those bounds by [`check_entity_identifier`], wherever a request carries one; an
+/// entity type inside submitted Cedar TEXT reaches state through a member the
 /// model bounds only in bytes, so the same bounds are applied here, to the types
 /// the parser read out of the text. `statement_path` is the pointer of the member
 /// that carried the text, and the entry addresses the position within it and the
 /// shape the type is an instance of, so a caller is told which entity type of
 /// which position it has to fix.
+///
+/// The bounds and the requirement they state are the ones
+/// [`crate::service::member_constraints`] holds for the member itself, so the two
+/// readings of one modelled bound cannot drift; only the SUBJECT differs, because
+/// the value this refuses arrived inside text rather than in a member of its own.
 fn check_scope_entity_types(
     statement_path: &str,
     types: Vec<(&'static str, &'static str, String)>,
 ) -> Result<(), InvalidInput> {
+    let bounds = crate::service::member_constraints::sensitive::ENTITY_TYPE;
     for (position, shape, entity_type) in types {
         let length = entity_type.chars().count();
-        if (MIN_ENTITY_TYPE_LENGTH..=MAX_ENTITY_TYPE_LENGTH).contains(&length) {
+        if bounds.admits(length) {
             continue;
         }
         let member = shape.rsplit('#').next().unwrap_or(shape);
@@ -573,8 +571,8 @@ fn check_scope_entity_types(
             format!("{statement_path}/{position}/{member}"),
             format!(
                 "Invalid pattern: Value with length {length} provided for '{shape}' failed to \
-                 satisfy constraint: Member must have length between {MIN_ENTITY_TYPE_LENGTH} \
-                 and {MAX_ENTITY_TYPE_LENGTH}, inclusive"
+                 satisfy constraint: {}",
+                bounds.requirement()
             ),
         ));
     }
@@ -1430,24 +1428,109 @@ pub fn authorize(
     )?)
 }
 
+/// Refuse an `EntityIdentifier` whose `entityType` or `entityId` is outside the
+/// bounds the model declares for it — `path` is the JSON pointer of the member
+/// that CARRIES the identifier, and each refusal addresses the member of the
+/// identifier at fault beneath it.
+///
+/// Every request member that carries an entity identifier reaches this one check
+/// — an authorization request's `principal` and `resource`, an entity item's own
+/// identifier and each of its parents, an entity reference inside an attribute or
+/// a tag value, a template-linked policy's bound entities and a policy filter's —
+/// so the same value earns the same answer wherever it arrives, and the pointer
+/// the refusal names is the one the request really carries.
+///
+/// The members are read in the order the model declares them on
+/// `EntityIdentifier` (`entityType`, then `entityId`), and both are `@sensitive`,
+/// so neither value is echoed: the clause reports the LENGTH the submitted value
+/// had ([`crate::service::member_constraints`]).
+pub fn check_entity_identifier(path: &str, entity: &EntityIdentifier) -> Result<(), InvalidInput> {
+    use crate::service::member_constraints as constraints;
+
+    let refusal = constraints::length_refusal(
+        &format!("{path}/entityType"),
+        &entity.entity_type,
+        constraints::sensitive::ENTITY_TYPE,
+    )
+    .or_else(|| {
+        constraints::length_refusal(
+            &format!("{path}/entityId"),
+            &entity.entity_id,
+            constraints::sensitive::ENTITY_ID,
+        )
+    });
+    match refusal {
+        Some(invalid) => Err(invalid),
+        None => Ok(()),
+    }
+}
+
+/// [`check_entity_identifier`] for an `ActionIdentifier`: an action is an entity
+/// too, whose type and id arrive as `actionType`/`actionId` and carry bounds of
+/// their own — and whose TYPE carries a `@pattern` that restricts its form to an
+/// action's, which is judged here beside the bounds.
+pub fn check_action_identifier(path: &str, action: &ActionIdentifier) -> Result<(), InvalidInput> {
+    use crate::service::member_constraints as constraints;
+
+    let action_type = format!("{path}/actionType");
+    let refusal = constraints::length_refusal(
+        &action_type,
+        &action.action_type,
+        constraints::sensitive::ACTION_TYPE,
+    )
+    .or_else(|| {
+        // The bounds are judged before the form, the order the boundary walk
+        // judges a member's constraints in, so a value that is both too long and
+        // of the wrong form is reported as the boundary walk would report it.
+        constraints::form_refusal(
+            &action_type,
+            &action.action_type,
+            constraints::sensitive::ACTION_TYPE_PATTERN,
+            constraints::sensitive::action_type_form,
+        )
+    })
+    .or_else(|| {
+        constraints::length_refusal(
+            &format!("{path}/actionId"),
+            &action.action_id,
+            constraints::sensitive::ACTION_ID,
+        )
+    });
+    match refusal {
+        Some(invalid) => Err(invalid),
+        None => Ok(()),
+    }
+}
+
 /// An `EntityIdentifier` request member as a state scope entity. `None` for an
 /// absent member: an authorization request is evaluated as a complete Cedar
 /// triple, so every caller refuses an absent one by naming the member rather
 /// than answering with a deny.
 pub fn request_entity(identifier: Option<&EntityIdentifier>) -> Option<ScopeEntity> {
-    identifier.map(|e| ScopeEntity {
-        entity_type: e.entity_type.clone(),
-        entity_id: e.entity_id.clone(),
-    })
+    identifier.map(supplied_scope_entity)
+}
+
+/// The conversion [`request_entity`] performs for a member that IS there, so a
+/// caller that has already read the member does not have to re-wrap it.
+pub fn supplied_scope_entity(identifier: &EntityIdentifier) -> ScopeEntity {
+    ScopeEntity {
+        entity_type: identifier.entity_type.clone(),
+        entity_id: identifier.entity_id.clone(),
+    }
 }
 
 /// An `ActionIdentifier` request member as a state scope entity: an action is a
 /// Cedar entity too, whose type and id arrive as `actionType`/`actionId`.
 pub fn request_action(action: Option<&ActionIdentifier>) -> Option<ScopeEntity> {
-    action.map(|a| ScopeEntity {
-        entity_type: a.action_type.clone(),
-        entity_id: a.action_id.clone(),
-    })
+    action.map(supplied_scope_action)
+}
+
+/// The conversion [`request_action`] performs for a member that IS there.
+pub fn supplied_scope_action(action: &ActionIdentifier) -> ScopeEntity {
+    ScopeEntity {
+        entity_type: action.action_type.clone(),
+        entity_id: action.action_id.clone(),
+    }
 }
 
 /// Build a Cedar entity uid from an `entityType`/`entityId` pair. `path` is the
@@ -1654,42 +1737,88 @@ impl DescribesCedarValue for CedarTagValue {
 /// `__extn` escapes, so Cedar parses them as the value they denote rather than as
 /// a record that happens to look like one.
 ///
-/// `depth` is this value's nesting level and `path` is the JSON pointer of the
-/// member that carries it, which a refusal names; a set or record recurses one
-/// level deeper and is refused at [`MAX_VALUE_DEPTH`], and its length is bounded
-/// by [`MAX_COLLECTION_LEN`].
+/// `depth` is this value's nesting level, and the value's position is carried as
+/// TWO pointers, because the two classes of refusal raised here are about
+/// different elements:
+///
+/// * `carrier` is the request member that carries the value — the `contextMap`,
+///   the `attributes` or the `tags` map — and it is what a refusal about WHAT THE
+///   VALUE IS names: a value nested past [`MAX_VALUE_DEPTH`] or a collection past
+///   [`MAX_COLLECTION_LEN`] is refused about the submitted value as a whole, not
+///   about the innermost level the walk happened to reach.
+/// * `pointer` is this value's own position inside that member, extended a
+///   segment per step as the walk descends. A refusal about a member INSIDE the
+///   value — an entity reference's `entityType` or `entityId` — names that member,
+///   so the pointer resolves against the request body the caller sent.
 pub fn value_to_cedar_json<V: DescribesCedarValue>(
     value: &V,
     depth: usize,
-    path: &str,
+    carrier: &str,
+    pointer: &str,
 ) -> Result<serde_json::Value, InvalidInput> {
-    check_depth(depth, path)?;
+    check_depth(depth, carrier)?;
     Ok(match value.value_description() {
         CedarValueDescription::Boolean(b) => serde_json::Value::Bool(b),
         CedarValueDescription::Long(n) => serde_json::Value::from(n),
         CedarValueDescription::String(s) => serde_json::Value::String(s.to_string()),
         CedarValueDescription::Set(items) => {
-            check_len(items.len(), path)?;
+            check_len(items.len(), carrier)?;
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(value_to_cedar_json(item, depth + 1, path)?);
+            for (index, item) in items.iter().enumerate() {
+                out.push(value_to_cedar_json(
+                    item,
+                    depth + 1,
+                    carrier,
+                    // The arm that carried the collection is part of the pointer:
+                    // a value is one arm of a union, so the element inside it is
+                    // addressed through the arm the request wrote.
+                    &format!("{pointer}/set/{index}"),
+                )?);
             }
             serde_json::Value::Array(out)
         }
         CedarValueDescription::Record(members) => {
-            check_len(members.len(), path)?;
+            check_len(members.len(), carrier)?;
             let mut out = serde_json::Map::new();
             for (key, member) in members {
-                out.insert(key.clone(), value_to_cedar_json(member, depth + 1, path)?);
+                out.insert(
+                    key.clone(),
+                    value_to_cedar_json(
+                        member,
+                        depth + 1,
+                        carrier,
+                        &keyed(&format!("{pointer}/record"), key),
+                    )?,
+                );
             }
             serde_json::Value::Object(out)
         }
-        CedarValueDescription::Entity(entity) => entity_ref_json(entity),
+        CedarValueDescription::Entity(entity) => {
+            // The reference is an entity identifier of its own, so it is judged by
+            // the one check every carrier of one reaches — addressed under the
+            // union arm that carried it, which is where the request body holds it.
+            check_entity_identifier(&format!("{pointer}/entityIdentifier"), entity)?;
+            entity_ref_json(entity)
+        }
         CedarValueDescription::Extension {
             extension,
             argument,
         } => extn_json(extension.cedar_function(), argument),
     })
+}
+
+/// The pointer of the entry `key` names inside the collection at `path`.
+///
+/// A map entry is addressed by the key the CALLER sent, with the two characters a
+/// pointer segment gives a meaning of their own escaped — the one spelling every
+/// service of this tree shares ([`service_common::json_pointer::escaped_segment`])
+/// and the one a refusal of a modelled constraint on the same member already
+/// carries.
+fn keyed(path: &str, key: &str) -> String {
+    format!(
+        "{path}/{}",
+        service_common::json_pointer::escaped_segment(key)
+    )
 }
 
 /// `{"__entity": {"type": T, "id": I}}` — Cedar's escape for an entity reference.
@@ -1760,7 +1889,10 @@ pub fn context_to_cedar_json(
             check_len(map.len(), path)?;
             let mut out = serde_json::Map::new();
             for (key, value) in map {
-                out.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
+                out.insert(
+                    key.clone(),
+                    value_to_cedar_json(value, 1, path, &keyed(path, key))?,
+                );
             }
             Ok(serde_json::Value::Object(out))
         }
@@ -1969,6 +2101,10 @@ fn entity_item_members_to_cedar_json(
     item: &EntityItem,
 ) -> Result<serde_json::Value, InvalidInput> {
     let mut entity = serde_json::Map::new();
+    // The item's own identifier is judged first: it is the member the whole entity
+    // is keyed by, so an identifier outside its bounds is refused before anything
+    // the item carries under it is read.
+    check_entity_identifier(paths::ENTITY_ITEM_IDENTIFIER, &item.identifier)?;
     entity.insert(
         "uid".to_string(),
         serde_json::json!({
@@ -1982,7 +2118,10 @@ fn entity_item_members_to_cedar_json(
         let path = paths::ENTITY_ITEM_ATTRIBUTES;
         check_len(given.len(), path)?;
         for (key, value) in given {
-            attrs.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
+            attrs.insert(
+                key.clone(),
+                value_to_cedar_json(value, 1, path, &keyed(path, key))?,
+            );
         }
     }
     entity.insert("attrs".to_string(), serde_json::Value::Object(attrs));
@@ -1990,7 +2129,13 @@ fn entity_item_members_to_cedar_json(
     let mut parents = Vec::new();
     if let Some(given) = item.parents.as_ref() {
         check_len(given.len(), paths::ENTITY_ITEM_PARENTS)?;
-        for parent in given {
+        for (index, parent) in given.iter().enumerate() {
+            // A parent is an entity identifier of its own, addressed by its 0-based
+            // position in the list that carries it.
+            check_entity_identifier(
+                &format!("{}/{index}", paths::ENTITY_ITEM_PARENTS),
+                parent,
+            )?;
             parents.push(serde_json::json!({
                 "type": parent.entity_type,
                 "id": parent.entity_id,
@@ -2004,7 +2149,10 @@ fn entity_item_members_to_cedar_json(
         check_len(given.len(), path)?;
         let mut tags = serde_json::Map::new();
         for (key, value) in given {
-            tags.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
+            tags.insert(
+                key.clone(),
+                value_to_cedar_json(value, 1, path, &keyed(path, key))?,
+            );
         }
         entity.insert("tags".to_string(), serde_json::Value::Object(tags));
     }

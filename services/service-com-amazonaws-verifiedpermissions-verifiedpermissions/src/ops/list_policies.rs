@@ -139,6 +139,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before anything is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(ListPoliciesErrorModeled::ValidationException(invalid).into());
+        }
         let _ = ctx;
         let not_found = || {
             ListPoliciesErrorModeled::ResourceNotFoundException(
@@ -174,6 +182,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 invalid,
             ]))
         })?;
+
+        // The filter's own entity references are judged next: each is an entity
+        // identifier of the request, so each reaches the one check every carrier of
+        // one reaches ([`crate::state::cedar::check_entity_identifier`]).
+        if let Some(filter) = input.filter.as_ref() {
+            for (path, reference) in [
+                (crate::ops::paths::FILTER_PRINCIPAL, filter.principal.as_ref()),
+                (crate::ops::paths::FILTER_RESOURCE, filter.resource.as_ref()),
+            ] {
+                if let Some(EntityReference::Identifier(identifier)) = reference {
+                    crate::state::cedar::check_entity_identifier(
+                        &format!("{path}/identifier"),
+                        identifier,
+                    )
+                    .map_err(|invalid| {
+                        ListPoliciesErrorModeled::ValidationException(
+                            crate::ops::validation_exception([invalid]),
+                        )
+                    })?;
+                }
+            }
+        }
 
         // A `policyTemplateId` the caller writes is a REFERENCE to a template,
         // not necessarily its id, so it is resolved against this store before it

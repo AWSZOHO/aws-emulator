@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#UpdateIdentitySourceInput")]
+// `skip_validation = ["policyStoreId", "identitySourceId"]`: both members NAME a
+// resource of this service, which this service judges itself — see
+// `get_policy_store_types` for the whole reason. `clientIds` below is judged by the
+// handler too, for a reason of its own.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#UpdateIdentitySourceInput",
+    skip_validation = ["policyStoreId", "identitySourceId"]
+)]
 #[derive(Debug, Clone)]
 pub struct UpdateIdentitySourceInput {
     pub policy_store_id: String,
@@ -28,7 +35,13 @@ pub enum UpdateConfiguration {
     openIdConnectConfiguration(UpdateOpenIdConnectConfiguration),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#UpdateCognitoUserPoolConfiguration")]
+// `skip_validation = ["clientIds"]` for the reason given on
+// `CognitoUserPoolConfiguration` in `create_identity_source_types`: the same
+// `ClientId` element type on the UPDATE path, judged by the same handler-side check.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#UpdateCognitoUserPoolConfiguration",
+    skip_validation = ["clientIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateCognitoUserPoolConfiguration {
     pub user_pool_arn: String,
@@ -73,7 +86,12 @@ pub struct UpdateOpenIdConnectAccessTokenConfiguration {
     pub audiences: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#UpdateOpenIdConnectIdentityTokenConfiguration")]
+// `skip_validation = ["clientIds"]` for the reason given on
+// `CognitoUserPoolConfiguration` in `create_identity_source_types`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#UpdateOpenIdConnectIdentityTokenConfiguration",
+    skip_validation = ["clientIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateOpenIdConnectIdentityTokenConfiguration {
     pub principal_id_claim: String,

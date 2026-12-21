@@ -91,13 +91,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-ver
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.verifiedpermissions#UpdatePolicyStore",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum UpdatePolicyStoreErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -148,6 +149,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before anything is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(UpdatePolicyStoreErrorModeled::ValidationException(invalid).into());
+        }
         let not_found = || {
             UpdatePolicyStoreErrorModeled::ResourceNotFoundException(
                 crate::state::policy_store_reference(&input.policy_store_id).not_found(),

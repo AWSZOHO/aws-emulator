@@ -174,6 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Both members NAME a resource of this service, so both are judged against
+        // their own modelled types before anything is looked up, in the order the
+        // model declares them ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) = crate::ops::invalid_identifiers([
+            crate::ops::ids::policy_store(&input.policy_store_id),
+            crate::ops::ids::identity_source(&input.identity_source_id),
+        ]) {
+            return Err(UpdateIdentitySourceErrorModeled::ValidationException(invalid).into());
+        }
         // Both references this operation resolves name the resource KIND that
         // does not exist, as every operation on a policy store's identity
         // sources words it ([`crate::state::resource_kind_does_not_exist`]).

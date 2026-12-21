@@ -30,7 +30,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#GetPolicyStoreInput")]
+// `skip_validation = ["policyStoreId"]`: a member that NAMES a resource of this service
+// is judged by the handler, through the one reading every operation taking one reaches
+// (`crate::ops::invalid_identifiers`). The API answers a value outside the identifier's
+// own type with the fixed summary and one `fieldList` entry naming the member — not with
+// the clause-by-clause envelope the pre-handler walk states, which also carries no
+// `fieldList`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#GetPolicyStoreInput",
+    skip_validation = ["policyStoreId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetPolicyStoreInput {
     pub policy_store_id: String,

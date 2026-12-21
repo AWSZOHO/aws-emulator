@@ -58,12 +58,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-ver
 // hand-authored handlers do: it is what answers an unreachable state store.
 #[smithy_macros::operation_error(
     "com.amazonaws.verifiedpermissions#GetSchema",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum GetSchemaErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -113,6 +114,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before anything is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(GetSchemaErrorModeled::ValidationException(invalid).into());
+        }
         // Reporting only: nothing here writes.
         let _ = ctx;
         let store_not_found = || {

@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#CreatePolicyInput")]
+// `skip_validation = ["policyStoreId"]`: the member NAMES a resource of this service,
+// which this service judges itself — see `get_policy_store_types` for the whole reason.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#CreatePolicyInput",
+    skip_validation = ["policyStoreId"]
+)]
 #[derive(Debug, Clone)]
 pub struct CreatePolicyInput {
     pub client_token: Option<String>,
@@ -28,7 +33,16 @@ pub enum PolicyDefinition {
     templateLinked(TemplateLinkedPolicyDefinition),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#StaticPolicyDefinition")]
+// `skip_validation = ["description"]`: `StaticPolicyDescription` is `@sensitive`, so the
+// API reports the LENGTH of the value it refused rather than the value, and its range
+// starts at 0 — neither of which the pre-handler walk can state, and that walk's answer
+// carries no `fieldList` either. The member is judged where this operation reads the
+// definition's payload (`crate::ops::create_policy`). `statement` keeps its own
+// constraints, which that walk judges.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#StaticPolicyDefinition",
+    skip_validation = ["description"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StaticPolicyDefinition {
     pub description: Option<String>,

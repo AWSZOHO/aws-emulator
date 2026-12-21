@@ -190,6 +190,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The member NAMES a resource of this service, so it is judged against its
+        // own modelled type before anything is looked up
+        // ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(CreatePolicyErrorModeled::ValidationException(invalid).into());
+        }
         let not_found = || {
             CreatePolicyErrorModeled::ResourceNotFoundException(
                 crate::state::policy_store_reference(&input.policy_store_id).not_found(),
@@ -323,6 +331,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after the `clientToken` replay, exactly where
         // `CreatePolicyTemplate` parses its statement.
         if let PolicyDefinition::Static(def) = &input.definition {
+            crate::ops::check_static_policy_description(def.description.as_deref())
+                .map_err(invalid)?;
             crate::state::cedar::check_statement_size(&def.statement).map_err(invalid)?;
         }
 
@@ -382,6 +392,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .policy_templates
                         .get(&template_id)
                         .ok_or_else(template_not_found)?;
+                    // Both entities the link binds are entity identifiers of the
+                    // request, so each is judged by the one check every carrier of
+                    // one reaches, in the order the model declares them.
+                    if let Some(principal) = def.principal.as_ref() {
+                        crate::state::cedar::check_entity_identifier(
+                            crate::ops::paths::TEMPLATE_LINKED_PRINCIPAL,
+                            principal,
+                        )
+                        .map_err(invalid)?;
+                    }
+                    if let Some(resource) = def.resource.as_ref() {
+                        crate::state::cedar::check_entity_identifier(
+                            crate::ops::paths::TEMPLATE_LINKED_RESOURCE,
+                            resource,
+                        )
+                        .map_err(invalid)?;
+                    }
                     // What the policy would be: the template it follows and the
                     // entities it binds that template's placeholders to. The
                     // link is what `link_template` checks against the template's

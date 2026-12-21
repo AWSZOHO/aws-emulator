@@ -29,6 +29,8 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — no such policy store.
+//! * `ValidationException` (HTTP 400) — `policyStoreId` is no identifier of this
+//!   service: outside `PolicyStoreId`'s own bounds or alphabet.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -38,12 +40,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-ver
 /// The operation's MODELED errors.
 #[smithy_macros::operation_error(
     "com.amazonaws.verifiedpermissions#GetPolicyStore",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum GetPolicyStoreErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it.
@@ -88,6 +91,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The reference this request carries is judged against its own modelled
+        // type BEFORE it is looked up: a value outside `PolicyStoreId` names no
+        // store and never could, so it is the bad request this service's one
+        // reading of an identifier member answers ([`crate::ops::invalid_identifiers`]),
+        // not a store that was searched for and not found.
+        if let Some(invalid) =
+            crate::ops::invalid_identifiers([crate::ops::ids::policy_store(&input.policy_store_id)])
+        {
+            return Err(GetPolicyStoreErrorModeled::ValidationException(invalid).into());
+        }
         // The reference this request named goes in `resourceId`, which the model
         // makes required for exactly that, so the message is the constant every
         // `ResourceNotFoundException` of this service carries — see

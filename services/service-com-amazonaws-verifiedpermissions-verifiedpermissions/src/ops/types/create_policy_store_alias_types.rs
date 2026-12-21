@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-verifiedpermissions-verifiedpermissions.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#CreatePolicyStoreAliasInput")]
+// `skip_validation = ["aliasName", "policyStoreId"]`: both members NAME a resource of
+// this service, so both are judged by the handler through the one reading every
+// operation taking an identifier reaches (`crate::ops::invalid_identifiers`) — see
+// `get_policy_store_types` for why that reading and not the pre-handler walk.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#CreatePolicyStoreAliasInput",
+    skip_validation = ["aliasName", "policyStoreId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreatePolicyStoreAliasInput {
     pub alias_name: String,

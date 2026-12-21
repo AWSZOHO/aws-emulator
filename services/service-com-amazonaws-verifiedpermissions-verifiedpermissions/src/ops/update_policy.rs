@@ -186,6 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Both members NAME a resource of this service, so both are judged against
+        // their own modelled types before anything is looked up, in the order the
+        // model declares them ([`crate::ops::invalid_identifiers`]).
+        if let Some(invalid) = crate::ops::invalid_identifiers([
+            crate::ops::ids::policy_store(&input.policy_store_id),
+            crate::ops::ids::policy(&input.policy_id),
+        ]) {
+            return Err(UpdatePolicyErrorModeled::ValidationException(invalid).into());
+        }
         let store_not_found = || {
             UpdatePolicyErrorModeled::ResourceNotFoundException(
                 crate::state::policy_store_reference(&input.policy_store_id).not_found(),
@@ -278,6 +287,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // caller-sized statement reaches the parser or the validator. It
                 // reads the request's PAYLOAD, so it runs here — after the store
                 // and the policy the request references have been resolved.
+                // The description is judged first, against the bounds the model
+                // declares for it: both writers of a static policy reach the one
+                // check ([`crate::ops::check_static_policy_description`]).
+                crate::ops::check_static_policy_description(def.description.as_deref())
+                    .map_err(invalid)?;
                 crate::state::cedar::check_statement_size(&def.statement).map_err(invalid)?;
 
                 // "You can directly update only static policies. To change a
