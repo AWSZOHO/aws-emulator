@@ -274,16 +274,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Some(requested) => {
                     let Some(image) = store.image(&region, &input.image_identifier) else {
-                        // No image resolved, so there is no ARN to name the version
-                        // against: a call addressed at BOTH an image and one version of
-                        // it reports the whole address it was given, which is the
-                        // sentence the version-addressed reads answer for an image this
-                        // account holds no record of
-                        // (`crate::state::version_address_image_not_found_message`).
-                        return Err(version_address_image_not_found(
-                            &input.image_identifier,
-                            requested,
-                        ));
+                        // No image resolved, so the version the launch was pinned to
+                        // resolves to no version record: the launch reports THAT — its
+                        // own version-resolution failure, naming the identifier the
+                        // request carried and the version it asked for
+                        // (`crate::state::no_version_found_message`) — rather than the
+                        // sentence the version READ answers for an unresolvable address,
+                        // which is that operation's own.
+                        return Err(no_version_found(&input.image_identifier, requested));
                     };
                     let image_arn = image.image_arn.clone();
                     match image.versions.get(requested) {
@@ -531,11 +529,12 @@ fn version_not_found(image: &str, image_version: &str) -> RunMicrovmError {
 }
 
 /// 404: the launch pinned a version of an image this account holds no record of, so the
-/// refusal reports the whole address it was given — the identifier the request carried and
-/// the version — rather than a version of a record that does not exist.
-fn version_address_image_not_found(identifier: &str, image_version: &str) -> RunMicrovmError {
+/// version it was pinned to resolves to no version record at all — the refusal reports the
+/// launch's own version-resolution failure, built from the identifier the request carried
+/// and the version it asked for.
+fn no_version_found(identifier: &str, image_version: &str) -> RunMicrovmError {
     RunMicrovmErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::version_address_image_not_found_message(identifier, image_version),
+        message: crate::state::no_version_found_message(identifier, image_version),
         resource_type: None,
         resource_id: None,
     })

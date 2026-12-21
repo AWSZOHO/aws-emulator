@@ -14,7 +14,10 @@
 //! ([`crate::state::image_state_admits_update`]) — the request carries the whole
 //! configuration, so a failed build is repaired by re-stating a corrected one. An image
 //! still being written, and one being deleted, are refused with the modelled
-//! `ValidationException` before anything is written.
+//! `ValidationException` before anything is written — as is an `imageIdentifier` that
+//! resolves to no image this account holds, which is one more reference of the
+//! configuration this request cannot be accepted with rather than a resource a later
+//! caller might find ([`image_not_found`]).
 //!
 //! ## Shape of an operation
 //!
@@ -324,10 +327,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let crate::state::ImageReference::Resolved(name) = reference else {
-            return Err(not_found(&input.image_identifier));
+            return Err(image_not_found(&input.image_identifier));
         };
         let Some(image) = store.image_named(&region, &name) else {
-            return Err(not_found(&input.image_identifier));
+            return Err(image_not_found(&input.image_identifier));
         };
 
         // An image whose CURRENT state admits no update is not a record this call can
@@ -479,19 +482,20 @@ fn validation(message: String) -> UpdateMicrovmImageError {
     .into()
 }
 
-/// The modelled 404 for an `imageIdentifier` that resolves to no image this account
+/// The modelled 400 for an `imageIdentifier` that resolves to no image this account
 /// holds, built from the identifier the request carried.
 ///
-/// `ResourceNotFoundException` models `message` as its only required member;
-/// `resourceType` and `resourceId` are optional and this service leaves them unset, so
-/// the message is the whole envelope.
-fn not_found(identifier: &str) -> UpdateMicrovmImageError {
-    UpdateMicrovmImageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::image_not_found_message(identifier),
-        resource_type: None,
-        resource_id: None,
-    })
-    .into()
+/// This operation carries the WHOLE configuration and resolves every reference in it
+/// before anything is written, so an identifier naming no image of this account is one
+/// more reference this request cannot be accepted with rather than a resource a later
+/// caller might find: it is classified with the modelled `ValidationException` (HTTP 400,
+/// `smithy_query(query="operation", operation="UpdateMicrovmImage")`) and NOT with the
+/// 404 the image-addressed reads answer, which is what keeps a client's "the resource may
+/// appear later" branch off a configuration the service rejected. The sentence is the one
+/// AWS words this condition with on the image's write paths
+/// ([`crate::state::absent_image_refusal_message`]).
+fn image_not_found(identifier: &str) -> UpdateMicrovmImageError {
+    validation(crate::state::absent_image_refusal_message(identifier))
 }
 
 /// The image and version `client_token` already minted on THIS operation, if it minted

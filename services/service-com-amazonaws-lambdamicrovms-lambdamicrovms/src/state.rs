@@ -419,14 +419,20 @@ pub const VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL: &str =
 pub const LAST_IMAGE_VERSION_REFUSAL: &str =
     "This is the last version. Please delete the entire image";
 
-/// The `message` of the 404 the DELETE path answers for an `imageIdentifier` that
-/// resolves to no record, built from the identifier the request carried.
+/// The `message` a call that WRITES a MicroVM image answers for an `imageIdentifier`
+/// that resolves to no image record of the calling account, built from the identifier the
+/// request carried.
 ///
-/// The delete of a resource that is already gone names the resource it was asked to
-/// delete in its own words rather than reusing the read path's wording
-/// ([`image_not_found_message`]): the two are distinct messages of the same error
-/// class.
-pub fn delete_image_not_found_message(identifier: &str) -> String {
+/// The fixed text is AWS's own for this condition — `MicroVM image not found: ` — and the
+/// identifier is named in the form the request spelled it. It is the sentence of the image
+/// DELETE's not-found and of the configuration UPDATE's refusal alike, each carrying the
+/// status AWS classifies its own condition under: the delete reports a resource that is
+/// not there (404), while the update, which carries a whole configuration and resolves
+/// every reference in it before anything is written, reports a request it cannot accept
+/// (400). Neither reuses the wording the image-addressed READS answer
+/// ([`image_not_found_message`]): the two are distinct messages of the same condition
+/// (recorded AWS behaviour).
+pub fn absent_image_refusal_message(identifier: &str) -> String {
     format!("MicroVM image not found: {identifier}")
 }
 
@@ -1129,6 +1135,21 @@ pub fn microvm_terminated_message(microvm_id: &str) -> String {
 /// image, and the one whose remediation is to publish or wait for a version.
 pub fn no_active_version_message(image: &str) -> String {
     format!("No active version found for MicroVM image {image}")
+}
+
+/// The `message` of the 404 `RunMicrovm` answers when the `imageVersion` the request
+/// pinned the launch to resolves to no version record because this account holds no image
+/// under the `imageIdentifier` the request carried.
+///
+/// The sentence is AWS's own for this error class: the fixed text `No version found for
+/// MicroVmImage ` and ` and version `, with the identifier the request carried and the
+/// version it asked for as the two variable parts (recorded AWS behaviour). The launch
+/// words its OWN version-resolution failure rather than reusing the sentence the version
+/// READ answers for an unresolvable address
+/// ([`version_address_image_not_found_message`], which stays
+/// `GetMicrovmImageVersion`'s).
+pub fn no_version_found_message(image: &str, image_version: &str) -> String {
+    format!("No version found for MicroVmImage {image} and version {image_version}")
 }
 
 /// The `message` of the 404 `RunMicrovm` answers when the version it resolved holds no

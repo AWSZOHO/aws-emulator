@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the message is the whole envelope.
 fn not_found(identifier: &str) -> DeleteMicrovmImageError {
     DeleteMicrovmImageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::delete_image_not_found_message(identifier),
+        message: crate::state::absent_image_refusal_message(identifier),
         resource_type: None,
         resource_id: None,
     })

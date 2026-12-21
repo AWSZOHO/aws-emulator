@@ -437,25 +437,28 @@ fn changing_calls(identifier: &str) -> Vec<Changing> {
 }
 
 /// What a call that does NOT take the authorization verdict on this identifier must
-/// answer: the modelled 404 its own suite pins for an identifier that resolves to no
-/// record this account holds — never a success, and never the denial this suite words,
-/// because a 403 `AccessDeniedException` here would be an authorization answer with no
-/// authorization rule behind it.
+/// answer: the refusal its own suite pins for an identifier that resolves to no record this
+/// account holds — never a success, and never the denial this suite words, because a 403
+/// `AccessDeniedException` here would be an authorization answer with no authorization rule
+/// behind it.
 ///
-/// The SENTENCE of that 404 belongs to the suite that owns the operation
-/// (`gone_image_delete_refusal` for the delete, `microvm_lifecycle` for the launch); what
-/// is asserted here is only that the answer is that refusal and not this one.
+/// The STATUS and the SENTENCE of that refusal belong to the suite that owns the operation
+/// (`gone_image_delete_refusal` for the delete, which reports a resource that is not there;
+/// `image_absence_classification` for the configuration update, which resolves the whole
+/// configuration it carries and reports a request it cannot accept; `microvm_lifecycle` and
+/// `image_absence_classification` for the launch); what is asserted here is only that the
+/// answer is a refusal of the REQUEST or the RESOURCE and not this one.
 fn assert_not_an_authorization_refusal(status: u16, body: &Value, case: &str) {
-    assert_eq!(
-        status, 404,
-        "case {case}: an identifier this account holds no record of is the modelled \
-         not-found here, got {status} {body}"
+    assert!(
+        (400..500).contains(&status) && status != 403,
+        "case {case}: an identifier this account holds no record of is refused on the \
+         request or the resource here, got {status} {body}"
     );
-    assert_eq!(
+    assert_ne!(
         body["__type"].as_str(),
-        Some("ResourceNotFoundException"),
-        "case {case}: expected the resource answer rather than an authorization one, got \
-         {body}"
+        Some("AccessDeniedException"),
+        "case {case}: expected the request or resource answer rather than an authorization \
+         one, got {body}"
     );
 }
 
@@ -561,8 +564,8 @@ async fn a_denied_write_or_launch_names_the_caller_and_what_it_was_refused() {
 
 /// RULE: the sentence is built from the request and the calling identity alone, so it
 /// carries nothing a later caller can see change: asking twice gets the same sentence, and
-/// a denial of an own-namespace identifier the build read refuses still names that
-/// identifier rather than anything the store holds.
+/// a denial of an ungranted identifier the build read refuses still names that identifier
+/// rather than anything the store holds.
 #[tokio::test]
 async fn a_denial_is_stable_and_changes_nothing() {
     let router = emulator();
@@ -570,15 +573,17 @@ async fn a_denial_is_stable_and_changes_nothing() {
     let held = "held-image";
     create_image(&router, held).await;
 
-    // The build read refuses an identifier it cannot resolve to an image of this account,
-    // which includes a well-formed ARN of this account's own namespace nobody created —
-    // so its refusal is the action-and-resource form naming that identifier.
-    let never_created = expected_image_arn("never-created");
+    // The build read refuses an identifier OUTSIDE this account's own image namespace,
+    // whether or not it names anything — another account's ARN here — so its refusal is
+    // the action-and-resource form naming that identifier. (An identifier OF this
+    // account's own namespace naming no image here is answered about the records instead,
+    // which `image_absence_classification` owns.)
+    let ungranted = format!("arn:aws:lambda:{REGION}:210987654321:microvm-image:never-created");
     let uri = format!(
         "/2025-09-09/microvm-images/{}/versions/{FIRST_IMAGE_VERSION}/builds/{PROBE_BUILD_ID}",
-        as_uri_value(&never_created)
+        as_uri_value(&ungranted)
     );
-    let expected = action_denial_sentence("GetMicrovmImageBuild", &never_created);
+    let expected = action_denial_sentence("GetMicrovmImageBuild", &ungranted);
 
     // Asked twice: a refusal is not a consumable, so the second answer is the first.
     for poll in 1..=2 {
@@ -586,7 +591,7 @@ async fn a_denial_is_stable_and_changes_nothing() {
         assert_denied(
             status,
             &response,
-            &format!("GetMicrovmImageBuild on {never_created} poll {poll}"),
+            &format!("GetMicrovmImageBuild on {ungranted} poll {poll}"),
             &expected,
         );
     }

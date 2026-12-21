@@ -173,18 +173,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.materialize_due(::std::time::Instant::now());
 
-        // The build plane's AUTHORIZATION verdict, decided before anything is looked
-        // up: a caller may read the builds of an image its own account holds, so an
-        // identifier that resolves to no image of this account — an AWS-owned managed
-        // base image, another account's, or one nobody created — is DENIED rather than
-        // reported missing, and a value that is no identifier this API can address at
-        // all is a request that can never succeed (400).
+        // What this read answers for a `MicrovmImageIdentifier`, decided AUTHORIZATION
+        // FIRST and at the ACCOUNT's scope (`crate::state::resolve_image_access`, the
+        // same verdict every other image-addressed read of this service takes): an
+        // identifier OUTSIDE the calling account's own image namespace — AWS's own
+        // catalogue, another account's, another partition's, another vendor's — names
+        // nothing any policy of this account can grant, so it is DENIED whether or not it
+        // names anything, and a value that is no identifier this API can address at all
+        // is a request that can never succeed (400).
         //
-        // Deciding this before the lookup is the point: a 404 here would tell a caller
-        // with no permission on the identifier whether it exists.
-        let image_name = match store.resolve_image_reference(&region, &input.image_identifier) {
-            crate::state::ImageReference::Resolved(name) => name,
-            crate::state::ImageReference::Absent => {
+        // An identifier OF that namespace is answered about the RECORDS instead: the
+        // account is permitted to ask about it, so an address holding no build here is
+        // reported as the absence it is rather than as a permission problem. Deciding
+        // access before the lookup is what keeps the 404 from telling a caller with no
+        // grant on an identifier whether it exists.
+        let image = match store.resolve_image_access(&region, &input.image_identifier) {
+            crate::state::ImageAccess::Granted(name) => store.image_named(&region, &name),
+            crate::state::ImageAccess::Absent => None,
+            crate::state::ImageAccess::Denied => {
                 return Err(GetMicrovmImageBuildErrorModeled::AccessDeniedException(
                     AccessDeniedException {
                         message: Some(crate::state::image_access_denied_message(
@@ -195,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            crate::state::ImageReference::Malformed => {
+            crate::state::ImageAccess::Malformed => {
                 return Err(GetMicrovmImageBuildErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(crate::state::invalid_arn_format_message(
@@ -207,11 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Past the verdict the lookup is an own-account one, so a version or a build
-        // this account's own image does not hold is the modelled 404.
-        let Some(image) = store.image_named(&region, &image_name) else {
-            return Err(not_found(crate::state::image_not_found_message(
+        // Past the verdict the lookup is an own-account one, so an address this account's
+        // own namespace holds no build at is the modelled 404 naming the whole address the
+        // request carried — the build is what was asked for, and an identifier naming no
+        // image here holds no build either.
+        let Some(image) = image else {
+            return Err(not_found(crate::state::image_build_not_found_message(
                 &input.image_identifier,
+                &input.image_version,
+                &input.build_id,
             )));
         };
         let Some(version) = image.versions.get(&input.image_version) else {

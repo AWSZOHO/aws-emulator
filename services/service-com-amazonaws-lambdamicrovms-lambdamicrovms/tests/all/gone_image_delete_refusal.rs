@@ -16,7 +16,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    delete_image_not_found_message, invalid_arn_format_message, IMAGE_IN_USE_REFUSAL,
+    absent_image_refusal_message, invalid_arn_format_message, IMAGE_IN_USE_REFUSAL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -111,7 +111,7 @@ async fn a_delete_of_a_record_that_is_gone_is_refused() {
         );
         assert_eq!(
             gone["message"].as_str(),
-            Some(delete_image_not_found_message(&arn).as_str()),
+            Some(absent_image_refusal_message(&arn).as_str()),
             "case {case:?}: expected the delete path's own message for {arn}, got {:?}",
             gone["message"]
         );
@@ -304,7 +304,7 @@ async fn an_identifier_that_resolves_to_no_record_is_refused_however_it_fails() 
         let (expected_type, expected_message) = match expected_status {
             404 => (
                 "ResourceNotFoundException",
-                delete_image_not_found_message(&identifier),
+                absent_image_refusal_message(&identifier),
             ),
             _ => (
                 "ValidationException",

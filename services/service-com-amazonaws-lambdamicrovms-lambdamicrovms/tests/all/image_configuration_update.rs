@@ -14,8 +14,8 @@
 //! `ValidationException`, while an image whose own build has SETTLED admits one whether
 //! that build succeeded or FAILED — which is how a failed build is repaired; a request
 //! whose build inputs cannot resolve is refused the same way; a well-formed identifier
-//! naming no image of this account is HTTP 404, a value that is no identifier of this API
-//! is HTTP 400, and an identifier of the AWS-owned namespace is HTTP 403 before any
+//! naming no image of this account is HTTP 400 too, as is a value that is no identifier of
+//! this API, and an identifier of the AWS-owned namespace is HTTP 403 before any
 //! lookup.
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
@@ -27,7 +27,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    base_image_not_found_message, default_log_group, image_not_found_message,
+    absent_image_refusal_message, base_image_not_found_message, default_log_group,
     image_not_updatable_message, invalid_arn_format_message,
     latest_managed_base_image_version_label, managed_base_image_arn,
     managed_network_connector_arn, next_image_version, service_state,
@@ -544,10 +544,11 @@ async fn assert_update_refused_in_flight(
 
 /// RULE: the identifier is resolved against the images THIS ACCOUNT holds, by either
 /// form `MicrovmImageIdentifier` accepts: an identifier of the AWS-OWNED namespace is
-/// HTTP 403 before any lookup, a well-formed identifier of this account's namespace
-/// naming no image of it — one the clock has already removed included — is HTTP 404
-/// `ResourceNotFoundException`, and a value that is no identifier of this API at all is
-/// HTTP 400 `ValidationException`.
+/// HTTP 403 before any lookup, while a well-formed identifier of this account's namespace
+/// naming no image of it — one the clock has already removed included — and a value that
+/// is no identifier of this API at all are both HTTP 400 `ValidationException`, because
+/// this call carries a whole configuration and every reference in it is resolved before
+/// anything is written.
 #[tokio::test]
 async fn an_identifier_naming_no_image_of_this_account_is_refused() {
     let router = emulator();
@@ -570,23 +571,23 @@ async fn an_identifier_naming_no_image_of_this_account_is_refused() {
         (
             "an ARN for a name never created",
             never_created.clone(),
-            404,
-            "ResourceNotFoundException",
-            image_not_found_message(&never_created),
+            400,
+            "ValidationException",
+            absent_image_refusal_message(&never_created),
         ),
         (
             "another region's ARN for a held name",
             other_region.clone(),
-            404,
-            "ResourceNotFoundException",
-            image_not_found_message(&other_region),
+            400,
+            "ValidationException",
+            absent_image_refusal_message(&other_region),
         ),
         (
             "another account's ARN for a held name",
             other_account.clone(),
-            404,
-            "ResourceNotFoundException",
-            image_not_found_message(&other_account),
+            400,
+            "ValidationException",
+            absent_image_refusal_message(&other_account),
         ),
         (
             "a name no image of this account carries",
@@ -624,8 +625,8 @@ async fn an_identifier_naming_no_image_of_this_account_is_refused() {
         );
     }
 
-    // An image the clock has removed answers the lookup's own 404, not the refusal a
-    // deletion in flight answers.
+    // An image the clock has removed answers the same refusal as an identifier nothing was
+    // ever created under, not the refusal a deletion in flight answers.
     let (status, deleted) = delete_image(&router, "held").await;
     assert_eq!(status, 200, "the delete got {status} {deleted}");
     let held_arn = expected_image_arn("held");
@@ -640,13 +641,13 @@ async fn an_identifier_naming_no_image_of_this_account_is_refused() {
     .await;
     let (status, body) = update_image(&router, &held_arn, update_body(json!({}))).await;
     assert_eq!(
-        status, 404,
+        status, 400,
         "a removed image is no record to update, got {status} {body}"
     );
     assert_eq!(
         body["message"].as_str(),
-        Some(image_not_found_message(&held_arn).as_str()),
-        "the removed image answers the lookup's own 404, got {body}"
+        Some(absent_image_refusal_message(&held_arn).as_str()),
+        "the removed image answers the update's own refusal, got {body}"
     );
 }
 

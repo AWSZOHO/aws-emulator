@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::ops::types::MICROVM_IMAGE_STATE_VALUES;
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     image_not_updatable_message, invalid_arn_format_message,
-    managed_base_image_arn, service_state, version_address_image_not_found_message,
+    managed_base_image_arn, no_version_found_message, service_state,
     FIRST_IMAGE_VERSION, MANAGED_BASE_IMAGE_IDS, VERSION_STATUS_INACTIVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -109,10 +109,11 @@ fn expected_version_not_found(image_arn: &str, image_version: &str) -> String {
     format!("MicroVM image version not found: {image_arn}, version: {image_version}")
 }
 
-/// AWS's sentence for `GetMicrovmImageVersion`'s not-found, spelled out here for the same
+/// `GetMicrovmImageVersion`'s own not-found sentence, spelled out here for the same
 /// reason: the fixed text `MicroVMImage not found for MicroVMImage: ` and `, Version: `
 /// — capital V, and no relation to the sentence above — with the `imageIdentifier` in the
-/// form the request spelled it and the `imageVersion` it carried.
+/// form the request spelled it and the `imageVersion` it carried. It is that READ's alone:
+/// no other call addressed at a version answers it.
 fn expected_version_address_not_found(identifier: &str, image_version: &str) -> String {
     format!("MicroVMImage not found for MicroVMImage: {identifier}, Version: {image_version}")
 }
@@ -212,8 +213,8 @@ async fn a_build_the_version_does_not_hold_is_refused_in_awss_words() {
 /// same whichever of those operations resolved the version and whichever form of
 /// `MicrovmImageIdentifier` the request addressed the image by; `GetMicrovmImageVersion`
 /// words its own ([`expected_version_address_not_found`]), naming the address the request
-/// gave, and a call whose IMAGE half resolves to nothing has no ARN to name and reports
-/// the whole address it was given instead.
+/// gave, and `RunMicrovm` whose IMAGE half resolves to nothing reports its own
+/// version-resolution failure instead.
 #[tokio::test]
 async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
     let router = emulator();
@@ -363,11 +364,10 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
         );
     }
 
-    // The OTHER half of the address: with no image resolved there is no ARN to name a
-    // version against, so a launch pinned to a version of an image this account holds no
-    // record of reports the whole address it was given — the same sentence the
-    // version-addressed reads answer for an unresolvable image
-    // (`version_address_image_not_found_message`), not the version sentence above.
+    // The OTHER half of the address: with no image resolved the version the launch was
+    // pinned to resolves to no version record at all, so the launch reports its OWN
+    // version-resolution failure (`no_version_found_message`) — not the sentence the
+    // version READ answers for an unresolvable address, which stays that operation's.
     let absent = expected_image_arn("never-created");
     for (version_form, image_version) in &versions {
         let (status, body) = run_microvm(
@@ -382,9 +382,9 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(version_address_image_not_found_message(&absent, image_version).as_str()),
-            "case {case:?}: a launch with no image resolved names the address it was given, \
-             got {:?}",
+            Some(no_version_found_message(&absent, image_version).as_str()),
+            "case {case:?}: a launch with no image resolved reports its own \
+             version-resolution failure, got {:?}",
             body["message"]
         );
     }
