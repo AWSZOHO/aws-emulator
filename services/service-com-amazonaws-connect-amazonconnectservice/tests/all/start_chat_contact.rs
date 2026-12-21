@@ -767,6 +767,8 @@ fn seeded_chat(id: &str, running: bool, now: SystemTime) -> ChatContactRecord {
         participant_id: format!("{id}-participant"),
         participant_token: format!("{id}-token"),
         display_name: "Seeded Customer".to_string(),
+        // Seeded with no flow of its own: what this row drives is the chat's own window.
+        contact_flow_id: None,
         attributes: std::collections::BTreeMap::new(),
         segment_attributes: std::collections::BTreeMap::new(),
         customer_id: None,

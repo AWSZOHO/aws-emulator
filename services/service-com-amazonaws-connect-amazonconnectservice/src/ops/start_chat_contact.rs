@@ -357,16 +357,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         // The chat is started by a flow of the instance, so an identifier that names no
-        // flow starts nothing.
-        if instance
+        // flow starts nothing. The flow it resolves to is what ROUTES the contact — the queue
+        // a metric report counts this contact under is read off that flow's own content
+        // (`crate::state::InstanceRecord::routing_queue`) — so the resolved identifier is
+        // recorded on the contact rather than only checked here.
+        let contact_flow_id = instance
             .contact_flow_for_label(&input.contact_flow_id)
-            .is_none()
-        {
-            return Err(StartChatContactErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-            .into());
-        }
+            .map(|flow| flow.id.clone())
+            .ok_or_else(|| {
+                StartChatContactErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
 
         // A repeat of a request reports the contact that request already started: "When
         // you retry a request with the same ClientToken, the response repeats the
@@ -449,6 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             participant_id,
             participant_token: participant_token.clone(),
             display_name: input.participant_details.display_name.clone(),
+            contact_flow_id: Some(contact_flow_id),
             attributes: crate::state::tags_in(input.attributes.clone()),
             segment_attributes: input
                 .segment_attributes

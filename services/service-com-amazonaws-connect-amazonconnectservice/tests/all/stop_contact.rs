@@ -497,6 +497,8 @@ fn seeded_chat(id: &str, started_at: SystemTime, ends_at: SystemTime) -> ChatCon
         participant_id: format!("{id}-participant"),
         participant_token: format!("{id}-token"),
         display_name: "Seeded Customer".to_string(),
+        // Seeded with no flow of its own: what this row drives is the stop of the contact.
+        contact_flow_id: None,
         attributes: BTreeMap::new(),
         segment_attributes: BTreeMap::new(),
         customer_id: None,

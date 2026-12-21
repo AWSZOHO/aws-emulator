@@ -220,6 +220,9 @@ fn seeded_chat(id: &str, started: u64, ends: u64, subtype: Option<&str>) -> Chat
         participant_id: format!("{id}-participant"),
         participant_token: format!("{id}-token"),
         display_name: "Seeded Customer".to_string(),
+        // Seeded with no flow of its own: a contact this service recorded no flow for waits in
+        // its instance's default queue, which is the queue every report below narrows by.
+        contact_flow_id: None,
         attributes: BTreeMap::new(),
         segment_attributes,
         customer_id: None,

@@ -105,6 +105,11 @@ pub struct ChatContactRecord {
     pub participant_token: String,
     /// `ParticipantDetails$DisplayName`: the name that participant's chat items carry.
     pub display_name: String,
+    /// The flow this chat was started through: `ContactFlowId` as the instance resolved it,
+    /// or `None` for a chat recorded with no flow of this instance. It is what routes the
+    /// contact, so the queue a report counts the contact under is read off it
+    /// ([`super::InstanceRecord::routing_queue`]).
+    pub contact_flow_id: Option<String>,
     /// The contact's `Attributes`, in deterministic order.
     pub attributes: BTreeMap<String, String>,
     /// The contact's `SegmentAttributes`, in deterministic order.

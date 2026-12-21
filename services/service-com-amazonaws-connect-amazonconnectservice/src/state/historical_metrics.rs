@@ -25,13 +25,12 @@
 //!   holds rather than by the resources the request names. With no grouping there is the one
 //!   summary result of the whole scope the operation documents, carrying no dimensions.
 //!
-//!   The queue a contact is counted under is NARROWED to one per instance: this service records
-//!   no routing decision on a contact, so every contact of an instance is reported in that
-//!   instance's default queue ([`super::InstanceRecord::default_queue`]) — the queue AWS
-//!   provisions a new instance with and its sample inbound flow transfers a contact to. An
-//!   instance holding several queues still reports every contact under that one; recording the
-//!   queue on the contact, once an operation of this service resolves a flow's routing, is what
-//!   would widen it.
+//!   The queue a contact is counted under is the queue the FLOW it was started through routes
+//!   it to ([`super::InstanceRecord::routing_queue`]): every start of a contact names the flow
+//!   that runs it, and a flow's stored content names the queue its queue-setting action transfers
+//!   the contact to. A flow that names no queue of its instance leaves the contact in the queue
+//!   that instance's own sample inbound flow transfers one to — its default queue — so an
+//!   instance whose flows route nowhere still counts its contacts in one place.
 //! * THE VALUES ([`MetricBasis`]). What this service records about a contact is that it arrived
 //!   and that it was disconnected, so the metrics counting arrivals and disconnections carry
 //!   those counts and their waiting time; every metric that measures what an AGENT did with a
@@ -59,7 +58,7 @@ use crate::ops::types::{
 };
 
 use super::metric_requests::names_anything as named;
-use super::{ChatContactRecord, InstanceRecord};
+use super::{ChatContactRecord, InstanceRecord, TaskContactRecord};
 
 /// The interval a historical window's bounds fall on, from the operation's own input members:
 /// "The time must be specified using an interval of 5 minutes, such as 11:00, 11:05, 11:10"
@@ -581,8 +580,8 @@ pub fn metric_page_cursor(
 
 /// One contact of an instance, as both metric endpoints count it: the queue it is waiting in,
 /// the channel it was started on, the channel subtype its segment attributes name, when it
-/// arrived and when its own window closed. A routing profile and an agent are no member of it,
-/// because no operation of this service hands a contact to one.
+/// arrived and when it disconnected, if it has. A routing profile and an agent are no member of
+/// it, because no operation of this service hands a contact to one.
 ///
 /// It is reached by the real-time endpoint beside this one
 /// ([`super::current_metrics`]) as well, so the two count ONE set of facts off one set of
@@ -590,12 +589,15 @@ pub fn metric_page_cursor(
 #[derive(Debug, Clone)]
 pub(super) struct ContactFacts {
     /// The queue this contact is waiting in, or `None` for an instance holding no queue it
-    /// could be waiting in (`super::InstanceRecord::default_queue`).
+    /// could be waiting in (`super::InstanceRecord::routing_queue`).
     queue: Option<QueueFacts>,
     channel: &'static str,
     subtype: Option<String>,
     arrived_at: SystemTime,
-    disconnected_at: SystemTime,
+    /// When this contact disconnected, or `None` for one that has not: a task no call has
+    /// ended has no window of its own for the clock to close, so nothing has disconnected it
+    /// however long ago it was started (`super::TaskContactRecord`).
+    disconnected_at: Option<SystemTime>,
 }
 
 /// The queue a report counts a contact under, as both the filter and the dimension name it:
@@ -608,29 +610,63 @@ struct QueueFacts {
 }
 
 impl QueueFacts {
+    /// The facts of `queue`, as a report names and reports it.
+    fn of(queue: &super::QueueRecord) -> Self {
+        Self {
+            id: queue.id.clone(),
+            arn: queue.arn.clone(),
+        }
+    }
+
     /// Whether `named` names this queue, in either of the two forms a filter may name it in.
     fn is_named(&self, named: &str) -> bool {
         named == self.id || named == self.arn
     }
 }
 
+/// The channel subtype `segment_attributes` name, or `None` for a contact started without one.
+///
+/// One rule for every contact of this service, whatever start recorded it: the subtype travels
+/// in the segment attribute the starts publish it under
+/// ([`CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE`]).
+fn subtype_named_by(
+    segment_attributes: &BTreeMap<String, crate::ops::types::SegmentAttributeValue>,
+) -> Option<String> {
+    segment_attributes
+        .get(CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE)
+        .and_then(|attribute| attribute.value_string.clone())
+}
+
 impl ContactFacts {
     /// The facts of one chat contact: `StartChatContact` started it, so its channel is
     /// [`CHAT_CHANNEL`], its subtype is the one its segment attributes name, and `queue` is the
     /// queue of its own instance it is waiting in.
-    fn of_chat(record: &ChatContactRecord, queue: Option<&super::QueueRecord>) -> Self {
+    fn of_chat(record: &ChatContactRecord, queue: Option<QueueFacts>) -> Self {
         Self {
-            queue: queue.map(|queue| QueueFacts {
-                id: queue.id.clone(),
-                arn: queue.arn.clone(),
-            }),
+            queue,
             channel: CHAT_CHANNEL,
-            subtype: record
-                .segment_attributes
-                .get(CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE)
-                .and_then(|attribute| attribute.value_string.clone()),
+            subtype: subtype_named_by(&record.segment_attributes),
             arrived_at: record.started_at,
-            disconnected_at: record.disconnected_at(),
+            disconnected_at: Some(record.disconnected_at()),
+        }
+    }
+
+    /// The facts of one task contact: `StartTaskContact` started it, so its channel is
+    /// `TASK` ([`super::TASK_CHANNEL`]), its subtype is the one its segment attributes name,
+    /// and `queue` is the queue its own flow routes it to.
+    ///
+    /// It ARRIVED when the flow that routes it was asked to start running — the instant
+    /// `ScheduledTime` named for a task that named one, and otherwise the instant the start
+    /// itself arrived, which is what `Contact$InitiationTimestamp` documents for a contact
+    /// initiated by `API` — and it has DISCONNECTED only if a call ended it, because a task
+    /// has no window of its own that the clock closes.
+    fn of_task(record: &TaskContactRecord, queue: Option<QueueFacts>) -> Self {
+        Self {
+            queue,
+            channel: super::TASK_CHANNEL,
+            subtype: subtype_named_by(&record.segment_attributes),
+            arrived_at: record.scheduled_at.unwrap_or(record.started_at),
+            disconnected_at: record.stopped.as_ref().map(|stopped| stopped.at),
         }
     }
 
@@ -640,15 +676,18 @@ impl ContactFacts {
     }
 
     /// Whether this contact was disconnected inside `window` by the time `now` — a contact
-    /// whose window the clock has not closed yet has not been disconnected at all.
+    /// whose window the clock has not closed yet, and one nothing has ended at all, has not
+    /// been disconnected.
     fn disconnected_in(&self, window: MetricWindow, now: SystemTime) -> bool {
-        self.disconnected_at <= now && window.holds(self.disconnected_at)
+        self.disconnected_at
+            .is_some_and(|at| at <= now && window.holds(at))
     }
 
-    /// How long this contact waited before it was disconnected, in seconds.
+    /// How long this contact waited before it was disconnected, in seconds. Zero for one that
+    /// has not disconnected, since no wait of it has ended.
     fn waited(&self) -> f64 {
         self.disconnected_at
-            .duration_since(self.arrived_at)
+            .and_then(|at| at.duration_since(self.arrived_at).ok())
             .unwrap_or_default()
             .as_secs_f64()
     }
@@ -658,7 +697,7 @@ impl ContactFacts {
     /// endpoint counts, so it is derived from the same two stored instants the historical
     /// endpoint counts off.
     pub(super) fn waiting_at(&self, now: SystemTime) -> bool {
-        self.arrived_at <= now && self.disconnected_at > now
+        self.arrived_at <= now && self.disconnected_at.is_none_or(|at| at > now)
     }
 
     /// How long this contact has been waiting at `now`, in seconds. Zero for a contact that has
@@ -961,6 +1000,12 @@ impl InstanceRecord {
 
     /// The contacts of this instance `filters` admits.
     ///
+    /// EVERY contact the instance holds is counted, whichever start recorded it — the chats
+    /// `StartChatContact` started and the tasks `StartTaskContact` started — each on the channel
+    /// its own start reached the contact center on, and each under the queue the flow it was
+    /// started through routes it to ([`InstanceRecord::routing_queue`]). A reader that went to
+    /// one of the maps would report no data at all for the contacts of the other.
+    ///
     /// A filter list the request carries narrows the report to the resources it names ("Metric
     /// data is retrieved only for the resources associated with the queues or channels included
     /// in the filter"), so a contact has to be one of them for every list the request carried:
@@ -983,34 +1028,54 @@ impl InstanceRecord {
         {
             return Vec::new();
         }
-        let queue = self.default_queue();
-        self.chat_contacts
-            .values()
-            .map(|record| ContactFacts::of_chat(record, queue))
-            .filter(|contact| SUPPORTED_METRIC_CHANNELS.contains(&contact.channel))
-            .filter(|contact| {
-                filters.queues.as_ref().is_none_or(|queues| {
+        // The queue a flow routes to is resolved once per flow rather than once per contact, so
+        // an instance holding many contacts of one flow reads that flow once.
+        let mut routed: BTreeMap<String, Option<QueueFacts>> = BTreeMap::new();
+        let mut contacts: Vec<ContactFacts> = Vec::new();
+        for record in self.chat_contacts.values() {
+            let queue = self.routed_queue(record.contact_flow_id.as_deref(), &mut routed);
+            contacts.push(ContactFacts::of_chat(record, queue));
+        }
+        for record in self.task_contacts.values() {
+            let queue = self.routed_queue(Some(&record.contact_flow_id), &mut routed);
+            contacts.push(ContactFacts::of_task(record, queue));
+        }
+        contacts.retain(|contact| {
+            SUPPORTED_METRIC_CHANNELS.contains(&contact.channel)
+                && filters.queues.as_ref().is_none_or(|queues| {
                     queues.is_empty()
                         || contact
                             .queue
                             .as_ref()
                             .is_some_and(|queue| queues.iter().any(|named| queue.is_named(named)))
                 })
-            })
-            .filter(|contact| {
-                filters.channels.as_ref().is_none_or(|channels| {
+                && filters.channels.as_ref().is_none_or(|channels| {
                     channels.is_empty() || channels.iter().any(|named| named == contact.channel)
                 })
-            })
-            .filter(|contact| {
-                filters.subtypes.as_ref().is_none_or(|subtypes| {
+                && filters.subtypes.as_ref().is_none_or(|subtypes| {
                     subtypes.is_empty()
                         || subtypes
                             .iter()
                             .any(|named| Some(named.as_str()) == contact.subtype.as_deref())
                 })
-            })
-            .collect()
+        });
+        contacts
+    }
+
+    /// The queue a contact started through the flow `flow_label` waits in, resolved once per
+    /// flow and remembered in `routed` for the rest of this report.
+    fn routed_queue(
+        &self,
+        flow_label: Option<&str>,
+        routed: &mut BTreeMap<String, Option<QueueFacts>>,
+    ) -> Option<QueueFacts> {
+        let key = flow_label.unwrap_or_default();
+        if let Some(resolved) = routed.get(key) {
+            return resolved.clone();
+        }
+        let resolved = self.routing_queue(flow_label).map(QueueFacts::of);
+        routed.insert(key.to_string(), resolved.clone());
+        resolved
     }
 }
 
@@ -1249,7 +1314,7 @@ mod tests {
             channel: CHAT_CHANNEL,
             subtype: None,
             arrived_at: instant(CALLED_AT - 200),
-            disconnected_at: instant(CALLED_AT - 100),
+            disconnected_at: Some(instant(CALLED_AT - 100)),
         };
         let counted = CountedContacts::of(std::slice::from_ref(&contact), window, now);
 
@@ -1274,11 +1339,18 @@ mod tests {
             );
         }
 
-        // A contact whose own window the clock has not closed yet was not disconnected at all.
-        let running = [ContactFacts {
-            disconnected_at: instant(CALLED_AT + 500),
-            ..contact
-        }];
+        // A contact whose own window the clock has not closed yet was not disconnected at all,
+        // and neither was one nothing ends.
+        let running = [
+            ContactFacts {
+                disconnected_at: Some(instant(CALLED_AT + 500)),
+                ..contact.clone()
+            },
+            ContactFacts {
+                disconnected_at: None,
+                ..contact
+            },
+        ];
         let window = MetricWindow {
             start: instant(CALLED_AT - 300),
             end: instant(CALLED_AT + 600),

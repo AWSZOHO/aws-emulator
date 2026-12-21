@@ -170,6 +170,11 @@ pub use tagging::{
 mod contact_flow_content;
 pub use contact_flow_content::{flow_content_problems, flow_content_sha256};
 
+/// WHERE the flow a contact was started through routes it — the queue it waits in: one concern
+/// of its own, so its own file. Its one rule hangs off [`InstanceRecord`], so every reader of a
+/// contact's queue reaches it through that record.
+mod flow_routing;
+
 /// A flow's metadata and the one rule both of its mutations follow: one concern of its own,
 /// so its own file, re-exported so a handler reaches it through `crate::state` like
 /// everything else here.
@@ -702,6 +707,25 @@ impl ComAmazonawsConnectAmazonconnectserviceState {
             &hex[16..20],
             &hex[20..32]
         )
+    }
+
+    /// Mint a fresh instance-ASSOCIATION identifier — the handle an instance-association
+    /// call hands back for the association it made rather than for a resource it created
+    /// (`AssociateInstanceStorageConfig`, `AssociateSecurityKey`: the output members
+    /// targeting `com.amazonaws.connect#AssociationId`).
+    ///
+    /// Amazon Connect mints one as a 64-character lowercase hexadecimal token — a different
+    /// id family from the `8-4-4-4-12` UUIDs its RESOURCES carry
+    /// ([`Self::mint_resource_id`]), which is how a client tells a storage association's
+    /// handle from a resource id by its shape. The model constrains only the length
+    /// (`AssociationId`, 1..100), which this form sits inside. It digests the store's
+    /// monotonic mint counter, so every call mints a different token.
+    pub fn mint_association_id(&mut self) -> String {
+        self.minted_ids += 1;
+        hex::encode(Sha256::digest(format!(
+            "connect-association-{}",
+            self.minted_ids
+        )))
     }
 
     /// Record that `instance_id` named an instance of this account until a delete retired
@@ -1518,15 +1542,16 @@ impl InstanceRecord {
             .map(|queue| queue.id.as_str())
     }
 
-    /// The queue of this instance a contact no routing decision of its own moved waits in:
-    /// the default queue every new instance is provisioned with ([`DEFAULT_QUEUE_NAMES`]),
-    /// or `None` once a delete has removed it.
+    /// The queue of this instance a contact its own flow routes nowhere waits in: the default
+    /// queue every new instance is provisioned with ([`DEFAULT_QUEUE_NAMES`]), or `None` once
+    /// a delete has removed it.
     ///
     /// AWS provisions a new instance with that queue AND with the sample inbound flow that
-    /// transfers the contact it is reached through to it, so a contact this service started
-    /// — which it records as having arrived and as waiting for an agent to take it — is
-    /// waiting in that queue. It is read off the instance's own records rather than kept on
-    /// the contact, so a queue a delete has removed is one no contact is reported in.
+    /// transfers the contact it is reached through to it, so a contact started through a flow
+    /// that names no queue of this instance is waiting in that queue
+    /// ([`InstanceRecord::routing_queue`], which reads a flow's own content first). It is read
+    /// off the instance's own records rather than kept on the contact, so a queue a delete has
+    /// removed is one no contact is reported in.
     pub fn default_queue(&self) -> Option<&QueueRecord> {
         DEFAULT_QUEUE_NAMES
             .iter()
@@ -2318,6 +2343,24 @@ pub fn is_resource_id(value: &str) -> bool {
             .all(|(length, group)| {
                 group.len() == *length && group.chars().all(|c| c.is_ascii_hexdigit())
             })
+}
+
+/// How many lowercase hex digits an instance-association token carries
+/// ([`ComAmazonawsConnectAmazonconnectserviceState::mint_association_id`]).
+pub const ASSOCIATION_ID_HEX_DIGITS: usize = 64;
+
+/// Whether `value` has the token form
+/// [`ComAmazonawsConnectAmazonconnectserviceState::mint_association_id`] hands out:
+/// [`ASSOCIATION_ID_HEX_DIGITS`] lowercase hexadecimal digits and nothing else.
+///
+/// The companion of that minter, stated here so the shape of an association's handle has ONE
+/// owner. It is not applied to a path label a caller sends: `DisassociateInstanceStorageConfig`
+/// and the reads beside it resolve the association they address against the records the instance
+/// holds, and an association minted before this emulator knew the form is still one of them.
+#[must_use]
+pub fn is_association_id(value: &str) -> bool {
+    value.len() == ASSOCIATION_ID_HEX_DIGITS
+        && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 /// Convert a stored instant into the modelled timestamp type.

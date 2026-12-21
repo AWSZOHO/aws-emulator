@@ -7,7 +7,9 @@
 //! The rules under test, each asserted over a SET of inputs rather than one request:
 //!
 //! * an association STORES the configuration it was given under a freshly minted
-//!   association id, and `DescribeInstanceStorageConfig` reads that same
+//!   association id — the 64-character lowercase-hex token Connect mints an instance
+//!   association's handle as, which is a different id family from the UUIDs its
+//!   resources carry — and `DescribeInstanceStorageConfig` reads that same
 //!   configuration back carrying that id — for every `StorageType` the model names
 //!   and a spread of the resource types it can store;
 //! * an instance holds at most ONE storage configuration per resource type, so a
@@ -34,7 +36,7 @@ use service_com_amazonaws_connect_amazonconnectservice::ops::types::{
 use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 use service_com_amazonaws_connect_amazonconnectservice::state::STORAGE_TYPE_CONFIG_MEMBERS;
 
-use super::harness::{connect_managed, looks_like_a_uuid, Answer, Connect};
+use super::harness::{connect_managed, looks_like_an_association_token, Answer, Connect};
 
 /// One row of the table: a resource type to associate storage for, the storage type
 /// that stores it, and whether this row's S3 configuration carries the OPTIONAL
@@ -281,8 +283,9 @@ async fn associate_then_describe_round_trips_every_storage_type() {
             })
             .to_string();
         assert!(
-            looks_like_a_uuid(&association_id),
-            "case {case:?}: expected a UUID-shaped AssociationId, got {association_id:?}"
+            looks_like_an_association_token(&association_id),
+            "case {case:?}: expected a 64-character lowercase-hex AssociationId, got \
+             {association_id:?}"
         );
         assert!(
             !seen.contains(&association_id),

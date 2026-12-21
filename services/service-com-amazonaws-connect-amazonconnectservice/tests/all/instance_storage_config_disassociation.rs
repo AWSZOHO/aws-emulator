@@ -36,7 +36,8 @@ use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 use service_com_amazonaws_connect_amazonconnectservice::state::STORAGE_TYPE_CONFIG_MEMBERS;
 
 use super::harness::{
-    connect_managed, looks_like_a_uuid, Answer, Connect, ABSENT_ID, RESOURCE_NOT_FOUND,
+    connect_managed, looks_like_an_association_token, Answer, Connect, ABSENT_ID,
+    RESOURCE_NOT_FOUND,
 };
 
 /// One row of the table: a resource type whose storage is associated and then
@@ -510,7 +511,7 @@ async fn a_removed_association_names_nothing_and_frees_its_resource_type() {
             .unwrap_or_else(|| panic!("case {case:?}: expected an AssociationId, got {}", again.body))
             .to_string();
         assert!(
-            looks_like_a_uuid(&new_id) && &new_id != association_id,
+            looks_like_an_association_token(&new_id) && &new_id != association_id,
             "case {case:?}: expected a freshly minted association id, got {new_id:?} beside \
              the removed {association_id:?}"
         );

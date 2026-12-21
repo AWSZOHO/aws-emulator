@@ -184,8 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Minted before the instance is borrowed, so the borrow below is the only one.
         // Identifiers need not be contiguous: a refused association simply leaves its
-        // id unused.
-        let association_id = store.mint_resource_id();
+        // id unused. An ASSOCIATION's handle is minted in the token family Connect mints
+        // those in rather than in the UUID family its resources carry
+        // (`crate::state::ComAmazonawsConnectAmazonconnectserviceState::mint_association_id`).
+        let association_id = store.mint_association_id();
         let instance = store
             .instances
             .get_mut(&input.instance_id)

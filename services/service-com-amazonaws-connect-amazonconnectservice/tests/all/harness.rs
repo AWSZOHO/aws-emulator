@@ -572,6 +572,13 @@ pub(crate) fn looks_like_a_uuid(value: &str) -> bool {
     service_com_amazonaws_connect_amazonconnectservice::state::is_resource_id(value)
 }
 
+/// 64 lowercase hex digits: the shape of the token Connect mints an instance ASSOCIATION's
+/// handle as, a different id family from the UUIDs above. The service owns that predicate
+/// beside the minter, so this asks it rather than keeping a second copy of the shape.
+pub(crate) fn looks_like_an_association_token(value: &str) -> bool {
+    service_com_amazonaws_connect_amazonconnectservice::state::is_association_id(value)
+}
+
 /// Pull one member out of every entry of a summary list.
 pub(crate) fn ids_of(list: &Value, key: &str) -> Vec<String> {
     list.as_array()
