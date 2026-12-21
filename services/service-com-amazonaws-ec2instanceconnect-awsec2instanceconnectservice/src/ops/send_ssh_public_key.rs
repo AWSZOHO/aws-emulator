@@ -197,24 +197,22 @@ impl<Eng> SendSSHPublicKey<Eng> {
     }
 }
 
-/// This operation's answer for a push IAM withheld, so the two steps of the gate word the
-/// same refusal the same way.
-fn refused(refusal: crate::state::authorization::Refusal) -> SendSSHPublicKeyError {
-    match refusal {
-        // The credential the request presented is not one the identity store holds as valid,
-        // so it speaks for no principal and no policy was consulted: the modelled error this
-        // service declares for a credential that is not valid.
-        crate::state::authorization::Refusal::InvalidCredential(message) => {
-            SendSSHPublicKeyErrorModeled::AuthException(AuthException {
-                message: Some(message),
-            })
-            .into()
-        }
-        // A principal whose policies do not allow the call: AWS's own authorization answer,
-        // which this service's model declares no shape for.
-        crate::state::authorization::Refusal::NotAuthorized(message) => {
-            crate::scaffolded::Scaffolded::access_denied(message)
-        }
+/// How THIS operation's error channel spells the modelled shapes a key push is refused with.
+///
+/// The rules that decide which of them a refusal becomes, and what it says, are stated once
+/// for both pushes in [`crate::state::push_refusal`]; this impl supplies the one thing that
+/// differs between the two operations, the enum each shape is carried by.
+impl crate::state::push_refusal::PushRefusal for SendSSHPublicKeyErrorModeled {
+    fn auth_exception(error: AuthException) -> Self {
+        Self::AuthException(error)
+    }
+
+    fn ec2_instance_unavailable(error: EC2InstanceUnavailableException) -> Self {
+        Self::EC2InstanceUnavailableException(error)
+    }
+
+    fn ec2_instance_state_invalid(error: EC2InstanceStateInvalidException) -> Self {
+        Self::EC2InstanceStateInvalidException(error)
     }
 }
 
@@ -291,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = crate::state::authorization::instance_resource(&region, &input.instance_id);
         let caller =
             crate::state::authorization::authenticate(&*self.engine, ctx, Self::NAME, &resource)
-                .map_err(refused)?;
+                .map_err(crate::state::push_refusal::refused)?;
 
         // The instance is EC2's resource, so EC2 is asked about it BEFORE this service's
         // store is locked: nothing of this service is held while another service answers,
@@ -322,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &resource,
             &conditions,
         ) {
-            return Err(refused(refusal));
+            return Err(crate::state::push_refusal::refused(refusal));
         }
 
         let mut state = store.lock();
@@ -349,37 +347,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state nothing established refuses nothing, the same way an unreported zone does
         // below: the refusal states which lifecycle state the instance was found in, which is
         // a fact only whoever answered for the instance can establish.
-        // The `NotYetAvailable` arm below is the answer for a transient unavailability of an
-        // instance that could otherwise take a key (HTTP 503), which no lifecycle state maps
-        // to.
+        // Which answer each outcome becomes, and the sentence it carries, is stated once for
+        // both pushes in `crate::state::push_refusal::connect_refused`.
         if let Some((blocked, state)) = instance.connect_blocked() {
-            return Err(match blocked {
-                crate::state::ConnectBlocked::NotYetAvailable => {
-                    SendSSHPublicKeyErrorModeled::EC2InstanceUnavailableException(
-                        EC2InstanceUnavailableException {
-                            message: Some(format!(
-                                "Instance {} is {} and is currently unavailable. Wait a few \
-                                 minutes and try again.",
-                                instance.instance_id,
-                                state.as_str()
-                            )),
-                        },
-                    )
-                }
-                crate::state::ConnectBlocked::InvalidState => {
-                    SendSSHPublicKeyErrorModeled::EC2InstanceStateInvalidException(
-                        EC2InstanceStateInvalidException {
-                            message: Some(format!(
-                                "Instance {} is in state {}; connecting to a stopped or \
-                                 terminated instance is not supported",
-                                instance.instance_id,
-                                state.as_str()
-                            )),
-                        },
-                    )
-                }
-            }
-            .into());
+            return Err(crate::state::push_refusal::connect_refused(
+                &instance.instance_id,
+                blocked,
+                state,
+            ));
         }
 
         // `AvailabilityZone` is optional (the service resolves the zone itself when it is

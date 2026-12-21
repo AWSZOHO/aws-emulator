@@ -27,6 +27,10 @@
 //!
 //! Whether the caller may push at all is [`authorization`]: the IAM decision both operations
 //! take before they report anything about the instance and before either stores a key.
+//!
+//! Which ANSWER a refusal of that gate, and a lifecycle state that cannot take a key, become
+//! is [`push_refusal`]: each of those two rules is one decision of this service, so it is
+//! stated there once for both operations rather than once per handler.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
@@ -38,6 +42,7 @@ use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 pub mod authorization;
 pub mod ec2;
 pub mod instance_guest;
+pub mod push_refusal;
 
 /// The Region a hop into another service is made in when the request carries no SigV4
 /// credential scope to read one from (an unsigned call). Matches the Region the emulator's
