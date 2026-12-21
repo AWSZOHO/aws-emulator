@@ -325,8 +325,15 @@ fn stated(value: Option<&str>) -> Option<String> {
 
 /// The `ResourceNotFoundException` message for an app that holds no identity provider
 /// configuration — never set, or deleted since.
+///
+/// The sentence states that the app has no configuration and names the write that would
+/// give it one; the app name, quoted, is the only variable part and is the one the
+/// request's `AppName` label carried.
 pub fn identity_provider_not_found_message(app_name: &str) -> String {
-    format!("Identity provider configuration not found in app '{app_name}'")
+    format!(
+        "No identity provider configured for app '{app_name}'. Call \
+         PutIdentityProviderConfig first."
+    )
 }
 
 /// The `ValidationException` message for an issuer whose OpenID Connect discovery document

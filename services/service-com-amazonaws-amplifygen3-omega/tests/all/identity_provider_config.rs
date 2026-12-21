@@ -712,3 +712,138 @@ async fn a_written_configuration_applies_round_trips_and_is_deleted() {
         .await
         .refused(case, 404, "ResourceNotFoundException");
 }
+
+/// The sentence this service states for an app that holds no identity provider
+/// configuration, with the app name quoted in its one variable slot. Written out here
+/// rather than read from the crate, as `STATUS_UPDATING` above, so a change of the wording
+/// is caught rather than followed.
+fn not_configured_message(app_name: &str) -> String {
+    format!(
+        "No identity provider configured for app '{app_name}'. Call \
+         PutIdentityProviderConfig first."
+    )
+}
+
+/// The sentence it states for an app it holds no record of at all — the OTHER 404 this
+/// read answers.
+fn app_not_found_message(app_name: &str) -> String {
+    format!("App with name '{app_name}' not found")
+}
+
+/// How an app came to hold no identity provider configuration.
+#[derive(Debug)]
+enum Absence {
+    /// None was ever written for it.
+    NeverWritten,
+    /// One was written and deleted since.
+    Deleted,
+    /// The only write for it was refused, so it stored nothing.
+    WriteRefused,
+}
+
+/// RULE 5, in the WORDING of the refusal: a read of an app that holds no identity provider
+/// configuration is refused with the operation's modelled `ResourceNotFoundException` (404)
+/// carrying the one sentence this service states for a configuration that is not set — the
+/// `AppName` the request asked under quoted in its only variable slot — however the app
+/// came to hold none; an app this service holds no record of keeps the app's own sentence,
+/// so the two 404s this read can answer stay tellable apart.
+#[tokio::test]
+async fn a_read_of_an_unset_configuration_says_the_app_has_none() {
+    let emulator = Emulator::new();
+    // A locator nothing publishes a discovery document under in this emulator, so the row
+    // that writes a configuration states both endpoints itself.
+    let foreign_issuer = "https://login.example.test/oidc";
+    // `AppName`'s modelled @length maximum (len 1..40).
+    let longest_app_name = "a".repeat(40);
+    // The rows differ along what the rule generalises over: the app name — its length, at
+    // both modelled bounds, and its charset — and how the app came to hold no
+    // configuration.
+    let rows: [(&str, &str, Absence); 5] = [
+        (
+            "never written, a one-character name",
+            "a",
+            Absence::NeverWritten,
+        ),
+        (
+            "never written, a name carrying underscores and digits",
+            "idp_absent_42",
+            Absence::NeverWritten,
+        ),
+        (
+            "never written, a name of the modelled maximum length",
+            &longest_app_name,
+            Absence::NeverWritten,
+        ),
+        (
+            "one written and deleted since",
+            "idp-absent-deleted",
+            Absence::Deleted,
+        ),
+        (
+            "the only write for it refused",
+            "idp-absent-refused",
+            Absence::WriteRefused,
+        ),
+    ];
+
+    for (case, app_name, absence) in rows {
+        emulator.create_app(app_name).await;
+        match absence {
+            Absence::NeverWritten => {}
+            Absence::Deleted => {
+                emulator
+                    .put_oidc(
+                        app_name,
+                        "PoolSignIn",
+                        json!({
+                            "IssuerUrl": foreign_issuer,
+                            "ClientId": "client-for-absence",
+                            "ClientSecret": "secret-for-absence",
+                            "AuthorizationEndpoint": "https://login.example.test/oidc/authorize",
+                            "TokenEndpoint": "https://login.example.test/oidc/token",
+                        }),
+                    )
+                    .await
+                    .ok(case);
+                emulator.delete(app_name).await.ok(case);
+            }
+            Absence::WriteRefused => {
+                // A plain-http issuer violates `OidcConfig$IssuerUrl`'s modelled pattern,
+                // so the write is refused at the boundary and stores nothing.
+                emulator
+                    .put_oidc(
+                        app_name,
+                        "PoolSignIn",
+                        json!({
+                            "IssuerUrl": "http://login.example.test/oidc",
+                            "ClientId": "client-for-absence",
+                            "ClientSecret": "secret-for-absence",
+                        }),
+                    )
+                    .await
+                    .refused(case, 400, "ValidationException");
+            }
+        }
+
+        let reply = emulator.get(app_name).await;
+        reply.refused(case, 404, "ResourceNotFoundException");
+        let actual = reply.message();
+        assert_eq!(
+            actual,
+            not_configured_message(app_name),
+            "case {case:?}: expected the sentence for an app holding no identity provider \
+             configuration, got {actual:?}"
+        );
+    }
+
+    let case = "an app this service holds no record of";
+    let unknown_app = "idp-absent-no-such-app";
+    let reply = emulator.get(unknown_app).await;
+    reply.refused(case, 404, "ResourceNotFoundException");
+    let actual = reply.message();
+    assert_eq!(
+        actual,
+        app_not_found_message(unknown_app),
+        "case {case:?}: expected the sentence for an app that does not exist, got {actual:?}"
+    );
+}
