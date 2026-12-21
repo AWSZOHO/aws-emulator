@@ -264,11 +264,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deprecation_period.and_then(|period| requested_at.checked_add(period));
 
         let mut store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                let message = store.foreign_registry_message();
-                return Err(invalid_parameter(message));
-            }
+        // `registryId` says which registry the image's repository is looked for in, and
+        // the model constrains it by length alone: a value naming a registry this service
+        // does not serve holds no repository of this name, so the answer is the
+        // repository-level miss rather than a parameter refusal — and no status moves.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            let message =
+                store.repository_not_found_in(&input.repository_name, requested_registry);
+            return Err(SetImageStatusErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
         // A registry holds a premium and a free repository under one name, so the tier the
         // request named is half of which repository it addressed

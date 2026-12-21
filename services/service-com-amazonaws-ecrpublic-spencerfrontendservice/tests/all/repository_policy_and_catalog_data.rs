@@ -8,8 +8,9 @@
 //!
 //! * A repository policy is a sub-resource of a repository, so every policy operation
 //!   resolves the REPOSITORY first: a name this registry does not hold is 400
-//!   `RepositoryNotFoundException`, a `registryId` naming another registry is 400
-//!   `InvalidParameterException`, and only a repository that exists and carries no policy
+//!   `RepositoryNotFoundException` — as is a name looked for under a `registryId` naming a
+//!   registry this service does not serve, which holds no repository of any name here —
+//!   and only a repository that exists and carries no policy
 //!   is 400 `RepositoryPolicyNotFoundException`. (What a policy document itself must be,
 //!   and the set/read/replace/delete cycle over one, is `tests/all/repository_policy.rs`.)
 //! * Catalog data is a sub-resource every repository HAS: a read reports what the create
@@ -92,7 +93,7 @@ async fn a_policy_operation_naming_another_registry_is_refused() {
             &router,
             operation,
             body,
-            "InvalidParameterException",
+            "RepositoryNotFoundException",
             "another registry",
         )
         .await;

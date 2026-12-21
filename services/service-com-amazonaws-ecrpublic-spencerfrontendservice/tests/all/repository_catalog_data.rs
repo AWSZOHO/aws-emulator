@@ -617,7 +617,9 @@ async fn a_put_needs_an_existing_repository_in_this_registry() {
     }
 
     // `registryId` naming this registry is accepted; naming another account's public
-    // registry is refused, because this emulator serves exactly one.
+    // registry finds no repository of this name there, because this emulator serves
+    // exactly one registry — the member says where the repository is looked for rather
+    // than stating a parameter to validate.
     ok(
         &router,
         "PutRepositoryCatalogData",
@@ -639,7 +641,7 @@ async fn a_put_needs_an_existing_repository_in_this_registry() {
                 "registryId": foreign,
                 "catalogData": { "description": "another account's registry" },
             }),
-            "InvalidParameterException",
+            "RepositoryNotFoundException",
             &case,
         )
         .await;
@@ -647,7 +649,7 @@ async fn a_put_needs_an_existing_repository_in_this_registry() {
             &router,
             "GetRepositoryCatalogData",
             json!({ "repositoryName": REPO, "registryId": foreign }),
-            "InvalidParameterException",
+            "RepositoryNotFoundException",
             &case,
         )
         .await;

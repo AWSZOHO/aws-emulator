@@ -8,15 +8,17 @@
 //! can skip a layer that was uploaded before.
 //!
 //! One answer per requested digest, in request order, split between the two output
-//! members the model gives: a digest of the `<algorithm>:<hex>` form the model's
-//! `LayerDigest` declares addresses a layer, so it is answered with a `Layer` —
-//! `AVAILABLE` with the size the completed upload carried when this repository holds it,
-//! and `UNAVAILABLE` when it does not, which is what a push client reads to decide it
-//! must upload the blob. A `LayerFailure` is reserved for a request entry that addresses
-//! no layer at all: this operation's own `layerDigests` are
-//! `BatchedOperationLayerDigest`, which carries no pattern, so an entry outside
-//! `LayerDigest`'s form reaches the handler instead of being refused at the boundary and
-//! is reported as `InvalidLayerDigest`, or as `MissingLayerDigest` when it carries no
+//! members the model gives: a digest that ADDRESSES a layer — a `sha256` content digest,
+//! which is what the model says a layer digest is
+//! ([`crate::state::addresses_a_layer`]) — is answered with a `Layer`, `AVAILABLE` with
+//! the size the completed upload carried when this repository holds it and `UNAVAILABLE`
+//! when it does not, which is what a push client reads to decide it must upload the blob.
+//! A `LayerFailure` is reserved for a request entry that addresses no layer at all: this
+//! operation's own `layerDigests` are `BatchedOperationLayerDigest`, which carries no
+//! pattern and a length of up to 1000, so an entry that is no layer digest reaches the
+//! handler instead of being refused at the boundary and is reported as
+//! `InvalidLayerDigest` — never as a layer, which would tell a push client to skip
+//! uploading a blob that cannot exist — or as `MissingLayerDigest` when it carries no
 //! digest at all. `Layer$mediaType` is reported for no layer: a layer upload carries no
 //! media type, so nothing stored states one.
 //!
@@ -191,42 +193,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        let registry_id = store.registry_id.clone();
 
         // "If you do not specify a registry, the default public registry is assumed"
-        // (`registryId`), and the only registry this emulator serves is its own — named
-        // either by account id or by registry alias, which is what `RegistryIdOrAlias`
-        // admits.
-        if let Some(requested_registry) = input.registry_id.as_deref() {
-            if !store.is_this_registry(requested_registry) {
-                return Err(
-                    BatchCheckLayerAvailabilityErrorModeled::RegistryNotFoundException(
-                        RegistryNotFoundException {
-                            message: Some(format!(
-                                "The registry with id or alias '{requested_registry}' does not \
-                                 exist"
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
-        }
+        // (`registryId`). The member says WHERE the layers are looked for and the model
+        // constrains it by length alone, so a value naming a registry this service does
+        // not serve is well-formed input rather than a parameter fault: no repository of
+        // any name is held there, which the repository look-up below answers.
+        let requested_registry = input.registry_id.as_deref();
 
         // Layers are held by a repository, so the report is about one this registry holds:
         // a name it does not hold is refused rather than answered with every digest
-        // missing. Which repository that is includes the tier the request selected
-        // (`crate::state::selected_repository_type`).
+        // missing. Which repository that is includes the registry the request looked in
+        // and the tier it selected (`crate::state::selected_repository_type`).
         let repository_type =
             crate::state::selected_repository_type(input.repository_type.as_deref());
-        let Some(repository) = store.repository_in(&input.repository_name, repository_type) else {
+        let resolved = store
+            .serves_requested_registry(requested_registry)
+            .then(|| store.repository_in(&input.repository_name, repository_type))
+            .flatten();
+        let Some(repository) = resolved else {
             return Err(
                 BatchCheckLayerAvailabilityErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {
-                        message: Some(format!(
-                            "The repository with name '{}' does not exist in the registry with \
-                             id '{registry_id}'",
-                            input.repository_name
+                        message: Some(store.repository_not_found_in(
+                            &input.repository_name,
+                            requested_registry,
                         )),
                     },
                 )
@@ -239,18 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut layers: Vec<Layer> = Vec::new();
         let mut failures: Vec<LayerFailure> = Vec::new();
         for requested in &input.layer_digests {
-            if !crate::state::is_layer_digest_form(requested) {
-                // An entry outside `LayerDigest`'s form addresses no layer, so it can
-                // only be answered as a failure: one carrying nothing at all is a
-                // missing digest, one carrying something that is not a content digest an
-                // invalid one.
+            if !crate::state::addresses_a_layer(requested) {
+                // An entry that addresses no layer (`crate::state::addresses_a_layer`)
+                // can only be answered as a failure: one carrying nothing at all is a
+                // missing digest, one carrying something that is not a layer's content
+                // digest an invalid one.
                 let (failure_code, failure_reason) = if requested.is_empty() {
-                    (MISSING_LAYER_DIGEST, "This entry carries no layer digest")
+                    (MISSING_LAYER_DIGEST, MISSING_LAYER_DIGEST_REASON)
                 } else {
-                    (
-                        INVALID_LAYER_DIGEST,
-                        "The layer digest is not of the form '<algorithm>:<hex>'",
-                    )
+                    (INVALID_LAYER_DIGEST, INVALID_LAYER_DIGEST_REASON)
                 };
                 failures.push(LayerFailure {
                     layer_digest: Some(requested.clone()),
@@ -311,9 +299,21 @@ const LAYER_UNAVAILABLE: &str = "UNAVAILABLE";
 /// `MissingLayerDigest`).
 const MISSING_LAYER_DIGEST: &str = "MissingLayerDigest";
 
-/// The `LayerFailureCode` for a digest that is not of the form the model's `LayerDigest`
-/// declares (see [`MISSING_LAYER_DIGEST`] for the value set).
+/// The `LayerFailureReason` that goes with [`MISSING_LAYER_DIGEST`]: the entry states no
+/// digest for the batch to look up. Fixed text with nothing of the request in it — the
+/// entry that carries no digest is named by `LayerFailure$layerDigest` beside it.
+const MISSING_LAYER_DIGEST_REASON: &str =
+    "Invalid request parameters: layer digest cannot be null.";
+
+/// The `LayerFailureCode` for an entry that carries a digest which addresses no layer
+/// (`crate::state::addresses_a_layer`); see [`MISSING_LAYER_DIGEST`] for the value set.
 const INVALID_LAYER_DIGEST: &str = "InvalidLayerDigest";
+
+/// The `LayerFailureReason` that goes with [`INVALID_LAYER_DIGEST`]: the entry carries
+/// something, and it is not a layer digest. Fixed text, for the same reason
+/// [`MISSING_LAYER_DIGEST_REASON`] is.
+const INVALID_LAYER_DIGEST_REASON: &str =
+    "Invalid request parameters: layer digest does not match expected regex.";
 
 /// The modelled server fault for a state store this service could not reach.
 fn server_error() -> BatchCheckLayerAvailabilityError {

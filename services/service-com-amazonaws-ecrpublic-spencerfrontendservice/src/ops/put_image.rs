@@ -329,17 +329,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if let Some(requested_registry) = input.registry_id.as_deref() {
-            if !store.is_this_registry(requested_registry) {
-                return Err(PutImageErrorModeled::RegistryNotFoundException(
-                    RegistryNotFoundException {
-                        message: Some(format!(
-                            "The registry with id or alias '{requested_registry}' does not exist"
-                        )),
-                    },
-                )
-                .into());
-            }
+        if !store.serves_requested_registry(input.registry_id.as_deref()) {
+            // `registryId` says which registry the manifest is pushed into, and the model
+            // constrains it by length alone: a value naming a registry this service does
+            // not serve holds no repository of this name, so the answer is the
+            // repository-level miss rather than a registry-level one — and nothing is
+            // written.
+            let message = store
+                .repository_not_found_in(&input.repository_name, input.registry_id.as_deref());
+            return Err(PutImageErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
         let Some(repository) = store.repository_in_mut(&input.repository_name, &repository_type)
         else {

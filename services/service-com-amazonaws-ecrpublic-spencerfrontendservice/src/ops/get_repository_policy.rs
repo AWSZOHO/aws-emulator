@@ -178,15 +178,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: nothing below writes to the store.
         let store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(GetRepositoryPolicyErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(store.foreign_registry_message()),
+        // `registryId` says which registry the policy's repository is read from, and the
+        // model constrains it by length alone: a value naming a registry this service
+        // does not serve holds no repository of this name, so the answer is the
+        // repository-level miss rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            return Err(
+                GetRepositoryPolicyErrorModeled::RepositoryNotFoundException(
+                    RepositoryNotFoundException {
+                        message: Some(store.repository_not_found_in(
+                            &input.repository_name,
+                            requested_registry,
+                        )),
                     },
                 )
-                .into());
-            }
+                .into(),
+            );
         }
         let registry_id = store.registry_id.clone();
         let Some(repository) = store.repositories.get(&input.repository_name) else {

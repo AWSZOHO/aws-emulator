@@ -8,10 +8,10 @@
 //! `sha256` digest the registry computes over those bytes — reported back as
 //! `layerDigest` beside the registry, repository and upload the request named — and
 //! `BatchCheckLayerAvailability` then answers every requested digest from that committed
-//! set: a digest of the `<algorithm>:<hex>` form the model's `LayerDigest` declares
-//! addresses a layer, so it is answered with a layer — `AVAILABLE` with the layer's byte
-//! count when this repository holds it and `UNAVAILABLE` when it does not — while an
-//! entry outside that form addresses no layer and is an `InvalidLayerDigest` failure. An
+//! set: a digest that ADDRESSES a layer — a `sha256` content digest, which is what the
+//! model says a layer digest is — is answered with a layer, `AVAILABLE` with the layer's
+//! byte count when this repository holds it and `UNAVAILABLE` when it does not, while an
+//! entry that addresses no layer is an `InvalidLayerDigest` failure. An
 //! upload that received no part commits nothing and is
 //! refused with `EmptyUploadException`; so is a completion whose requested digests name a
 //! different layer (`InvalidLayerException`), one against a layer the repository already
@@ -334,7 +334,9 @@ async fn completing_an_upload_commits_the_layer_its_parts_carried() {
     );
 
     // The ALGORITHM half is a token, not a case-insensitive rendering: a differently cased
-    // algorithm names another algorithm, so the layer this repository holds is not its.
+    // algorithm names another algorithm, and a layer is addressed by a `sha256` digest, so
+    // such an entry addresses no layer at all and is a per-element failure rather than a
+    // layer of this repository.
     let other_algorithm = format!(
         "SHA256:{}",
         lower.trim_start_matches("sha256:")
@@ -348,14 +350,14 @@ async fn completing_an_upload_commits_the_layer_its_parts_carried() {
     .await;
     assert_eq!(
         reported_layers(&report, case),
-        vec![(other_algorithm, "UNAVAILABLE".to_string(), None)],
-        "case {case:?}: a differently cased algorithm names no held layer, so that layer is \
-         reported unavailable, got {report}"
+        Vec::new(),
+        "case {case:?}: a differently cased algorithm addresses no layer, so nothing is \
+         reported as a layer, got {report}"
     );
     assert_eq!(
         reported_failures(&report, case),
-        Vec::new(),
-        "case {case:?}: the entry addresses a layer, so it is no failure, got {report}"
+        vec![(other_algorithm, "InvalidLayerDigest".to_string())],
+        "case {case:?}: an entry addressing no layer is a failure, got {report}"
     );
 }
 
@@ -841,8 +843,8 @@ async fn the_layer_report_answers_every_requested_digest_in_request_order() {
 }
 
 /// The layer report is scoped like the completion it reports on: a repository this
-/// registry does not hold, and a registry that is not this one, are refused rather than
-/// answered with every digest missing.
+/// registry does not hold — including a name looked for in a registry this service does
+/// not serve — is refused rather than answered with every digest missing.
 #[tokio::test]
 async fn the_layer_report_refuses_a_repository_or_registry_that_is_not_there() {
     let (router, _engine): (MultiServiceRouter, Arc<engine::InMemoryEngine>) =
@@ -863,13 +865,13 @@ async fn the_layer_report_refuses_a_repository_or_registry_that_is_not_there() {
             "a registry that is not this one",
             "report-scope",
             Some("123456789012"),
-            "RegistryNotFoundException",
+            "RepositoryNotFoundException",
         ),
         (
             "a registry alias that is not this one",
             "report-scope",
             Some("someone-else"),
-            "RegistryNotFoundException",
+            "RepositoryNotFoundException",
         ),
     ];
 
@@ -896,5 +898,245 @@ async fn the_layer_report_refuses_a_repository_or_registry_that_is_not_there() {
         reported_layers(&report, case),
         vec![(digest, "UNAVAILABLE".to_string(), None)],
         "case {case:?}: a repository with no layers reports the layer unavailable, got {report}"
+    );
+}
+
+/// The `(layerDigest, failureCode, failureReason)` triples a report lists under
+/// `failures`, in order: the whole `LayerFailure`, because the reason is the only
+/// per-element explanation a batch gives.
+fn reported_failure_reasons(report: &Value, case: &str) -> Vec<(String, String, String)> {
+    report["failures"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a failures array, got {report}"))
+        .iter()
+        .map(|failure| {
+            (
+                failure["layerDigest"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                failure["failureCode"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                failure["failureReason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// One requested `layerDigests` entry and the answer the rule gives for it.
+struct DigestCase {
+    /// What the row varies.
+    case: &'static str,
+    /// The entry as the request sends it.
+    entry: String,
+    /// The `(failureCode, failureReason)` it is answered with, or `None` for an entry
+    /// that addresses a layer and is therefore answered under `layers`.
+    failure: Option<(&'static str, &'static str)>,
+}
+
+/// Every requested entry that does NOT address a layer is a per-element failure, never a
+/// layer.
+///
+/// The rule: a `layerDigests` element addresses a layer only when it is a content digest
+/// of the algorithm layers are addressed by — `sha256` with that algorithm's full 64 hex
+/// characters, which is what `Layer$layerDigest` ("the `sha256` digest of the image
+/// layer") makes a layer digest. Everything else the member's own
+/// `BatchedOperationLayerDigest` admits (@length 0..1000, no pattern) reaches the handler
+/// and is answered under `failures` with `MissingLayerDigest` when it carries no digest
+/// and `InvalidLayerDigest` otherwise — never under `layers`, which would tell a push
+/// client a blob that cannot exist is already there.
+///
+/// The rows span what that rule generalises over: the digest's algorithm, its hex length
+/// (one past each side of the only length a `sha256` digest has, up to the member's own
+/// 1000-character ceiling), the alphabet of the hex half, the presence of the separator
+/// and the empty entry.
+#[tokio::test]
+async fn the_layer_report_answers_an_entry_addressing_no_layer_as_a_failure() {
+    let (router, _engine): (MultiServiceRouter, Arc<engine::InMemoryEngine>) =
+        service_with_engine();
+    let case = "per-element digest classification";
+    let repository = "digest-classification";
+
+    // One committed layer, so a row that must be reported AS a layer is reported from
+    // state and not from the request.
+    let layer = layer_bytes(128, 7);
+    let upload_id = given_upload(&router, case, repository).await;
+    given_parts(&router, repository, &upload_id, &layer, 1, case).await;
+    ok(
+        &router,
+        "CompleteLayerUpload",
+        json!({
+            "repositoryName": repository,
+            "uploadId": upload_id,
+            "layerDigests": [digest_of(&layer)],
+        }),
+        case,
+    )
+    .await;
+    let held = digest_of(&layer);
+    let unheld = digest_of(b"a layer nobody uploaded");
+
+    // The two fixed `LayerFailureReason` texts, one per `LayerFailureCode`.
+    let missing_reason = "Invalid request parameters: layer digest cannot be null.";
+    let invalid_reason = "Invalid request parameters: layer digest does not match expected regex.";
+
+    // The rows: each an entry and the answer the rule gives for it.
+    let rows: Vec<DigestCase> = vec![
+        DigestCase {
+            case: "a committed layer's digest",
+            entry: held.clone(),
+            failure: None,
+        },
+        DigestCase {
+            case: "a digest of the right form naming no committed layer",
+            entry: unheld.clone(),
+            failure: None,
+        },
+        DigestCase {
+            case: "the same digest with its hex half upper-cased",
+            entry: format!(
+                "sha256:{}",
+                held.trim_start_matches("sha256:").to_ascii_uppercase()
+            ),
+            failure: None,
+        },
+        DigestCase {
+            case: "an entry carrying no digest at all",
+            entry: String::new(),
+            failure: Some(("MissingLayerDigest", missing_reason)),
+        },
+        DigestCase {
+            case: "sha256 with one hex character too few",
+            entry: format!("sha256:{}", "a".repeat(63)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "sha256 with one hex character too many",
+            entry: format!("sha256:{}", "a".repeat(65)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "sha256 with hex up to the member's own 1000-character ceiling",
+            entry: format!("sha256:{}", "0".repeat(993)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "sha256 with an empty hex half",
+            entry: "sha256:".to_string(),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "64 characters of hex with no algorithm half",
+            entry: "a".repeat(64),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "an algorithm half with no separator",
+            entry: "sha256".to_string(),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "64 characters that are not all hex",
+            entry: format!("sha256:{}", "z".repeat(64)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "an algorithm this service addresses no layer by",
+            entry: format!("sha512:{}", "b".repeat(128)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+        DigestCase {
+            case: "a separator with an empty algorithm half",
+            entry: format!(":{}", "c".repeat(64)),
+            failure: Some(("InvalidLayerDigest", invalid_reason)),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let report = availability(
+            &router,
+            repository,
+            std::slice::from_ref(&row.entry),
+            case,
+        )
+        .await;
+        let layers = reported_layers(&report, case);
+        let failures = reported_failure_reasons(&report, case);
+        match row.failure {
+            None => {
+                let availability_of = if row.entry == unheld {
+                    "UNAVAILABLE"
+                } else {
+                    "AVAILABLE"
+                };
+                assert_eq!(
+                    layers,
+                    vec![(
+                        row.entry.clone(),
+                        availability_of.to_string(),
+                        (availability_of == "AVAILABLE").then_some(128),
+                    )],
+                    "case {case:?}: expected the entry answered as a layer, got {report}"
+                );
+                assert_eq!(
+                    failures,
+                    Vec::new(),
+                    "case {case:?}: an entry addressing a layer is no failure, got {report}"
+                );
+            }
+            Some((code, reason)) => {
+                assert_eq!(
+                    layers,
+                    Vec::new(),
+                    "case {case:?}: an entry addressing no layer is reported as no layer, \
+                     got {report}"
+                );
+                assert_eq!(
+                    failures,
+                    vec![(row.entry.clone(), code.to_string(), reason.to_string())],
+                    "case {case:?}: expected the entry echoed with {code} and its fixed \
+                     reason, got {report}"
+                );
+            }
+        }
+    }
+
+    // One batch carrying every row at once answers each in request order, so the split is
+    // per element and not per request.
+    let requested: Vec<String> = rows.iter().map(|row| row.entry.clone()).collect();
+    let report = availability(&router, repository, &requested, case).await;
+    let expected_layers: Vec<String> = rows
+        .iter()
+        .filter(|row| row.failure.is_none())
+        .map(|row| row.entry.clone())
+        .collect();
+    let expected_failures: Vec<String> = rows
+        .iter()
+        .filter(|row| row.failure.is_some())
+        .map(|row| row.entry.clone())
+        .collect();
+    assert_eq!(
+        reported_layers(&report, case)
+            .into_iter()
+            .map(|(digest, _, _)| digest)
+            .collect::<Vec<String>>(),
+        expected_layers,
+        "case {case:?}: every entry addressing a layer is answered as one, in request \
+         order, got {report}"
+    );
+    assert_eq!(
+        reported_failure_reasons(&report, case)
+            .into_iter()
+            .map(|(digest, _, _)| digest)
+            .collect::<Vec<String>>(),
+        expected_failures,
+        "case {case:?}: every entry addressing no layer is answered as a failure, in \
+         request order, got {report}"
     );
 }

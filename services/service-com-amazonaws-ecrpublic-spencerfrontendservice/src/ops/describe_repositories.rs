@@ -204,15 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::page_size(input.max_results);
 
         let store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(invalid_parameter(format!(
-                    "Invalid parameter at 'registryId' failed to satisfy constraint: 'Member \
-                     must name the public registry of this account ({})'",
-                    store.registry_id
-                )));
-            }
-        }
+        // "If you do not specify a registry, the default public registry is assumed"
+        // (`registryId`). The member says WHERE the repositories are looked for and the
+        // model constrains it by length alone, so a value naming a registry this service
+        // does not serve is well-formed input rather than a parameter fault: that
+        // registry holds no repository here, so a named one is not found and an
+        // unfiltered read reports none.
+        let requested_registry = input.registry_id.as_deref();
+        let serves_requested_registry = store.serves_requested_registry(requested_registry);
 
         // Absent `repositoryNames` means every repository; present, it means exactly the
         // named subset, and a name that is not stored is not found. Either way the walk is in
@@ -227,11 +226,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Decided in the order the request named them, so the first name this registry
             // does not hold is the one reported.
             for name in names {
-                if !store.repositories.contains_key(name) {
+                if !serves_requested_registry || !store.repositories.contains_key(name) {
                     return Err(
                         DescribeRepositoriesErrorModeled::RepositoryNotFoundException(
                             RepositoryNotFoundException {
-                                message: Some(store.repository_not_found_message(name)),
+                                message: Some(
+                                    store.repository_not_found_in(name, requested_registry),
+                                ),
                             },
                         )
                         .into(),
@@ -246,6 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selected: Vec<(String, Repository)> = store
             .repositories_in_creation_order()
             .into_iter()
+            .filter(|_| serves_requested_registry)
             .filter(|(_key, repository)| {
                 named
                     .as_ref()

@@ -1277,21 +1277,44 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// modelled description names ("Check the spelling of the specified repository and
     /// ensure that you're performing operations on the correct registry").
     pub fn repository_not_found_message(&self, repository_name: &str) -> String {
+        self.repository_not_found_in(repository_name, None)
+    }
+
+    /// [`Self::repository_not_found_message`] for a request that named the registry it
+    /// looked in.
+    ///
+    /// The registry the message names is the one the look-up was MADE in: this registry
+    /// when the request named it (by account id or by alias) or named none at all, and
+    /// otherwise the `registryId` the request asked about verbatim — that registry is the
+    /// one holding no such repository, and nothing resolved it to another spelling.
+    pub fn repository_not_found_in(
+        &self,
+        repository_name: &str,
+        requested_registry: Option<&str>,
+    ) -> String {
+        let looked_in = match requested_registry {
+            Some(requested) if !self.is_this_registry(requested) => requested,
+            _ => self.registry_id.as_str(),
+        };
         format!(
             "The repository with name '{repository_name}' does not exist in the registry \
-             with id '{}'",
-            self.registry_id
+             with id '{looked_in}'"
         )
     }
 
-    /// What to tell a caller whose `registryId` names some other registry: this emulator
-    /// serves exactly one, so a request for another names a parameter it cannot satisfy.
-    pub fn foreign_registry_message(&self) -> String {
-        format!(
-            "Invalid parameter at 'registryId' failed to satisfy constraint: 'Member must \
-             name the public registry of this account ({})'",
-            self.registry_id
-        )
+    /// Whether a repository can be looked up in the registry a request's `registryId`
+    /// names: this registry, named by account id or by alias
+    /// ([`Self::is_this_registry`]), or no registry at all — "if you do not specify a
+    /// registry, the default public registry is assumed" (`registryId`).
+    ///
+    /// `registryId` targets `RegistryIdOrAlias`, which the model constrains by length
+    /// alone, so every value that length admits is well-formed input. It says WHERE a
+    /// repository is looked for rather than stating a parameter to validate: a registry
+    /// this service does not serve holds no repository of any name here, so a request
+    /// naming one resolves to nothing and is answered by the operation's repository-level
+    /// miss ([`Self::repository_not_found_in`]).
+    pub fn serves_requested_registry(&self, requested_registry: Option<&str>) -> bool {
+        requested_registry.is_none_or(|requested| self.is_this_registry(requested))
     }
 
     /// The repository a `resourceArn` names, or why nothing stored answers to it.
@@ -1522,6 +1545,37 @@ pub fn is_layer_digest_form(candidate: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '.'))
         && !hex.is_empty()
         && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The algorithm a layer digest is taken over, as the model states it: `Layer$layerDigest`
+/// and `CompleteLayerUpload$layerDigest` are both "the `sha256` digest of the image layer",
+/// so a layer of a repository is addressed by a SHA-256 content digest and by nothing else.
+const LAYER_DIGEST_ALGORITHM: &str = "sha256";
+
+/// How many hex characters a digest of [`LAYER_DIGEST_ALGORITHM`] is written in: SHA-256 is
+/// 32 bytes, so 64 — the length of every digest this registry stores a layer under
+/// ([`layer_digest`]).
+const LAYER_DIGEST_HEX_LENGTH: usize = 64;
+
+/// Whether `candidate` ADDRESSES a layer: a content digest of the algorithm layers are
+/// addressed by ([`LAYER_DIGEST_ALGORITHM`]), written in that algorithm's full hex length
+/// ([`LAYER_DIGEST_HEX_LENGTH`]), in either case.
+///
+/// Stricter than the shape the model's `LayerDigest` pattern admits
+/// ([`is_layer_digest_form`]), which bounds neither the algorithm nor the digest's length:
+/// a value of that shape whose hex half is not one `sha256` digest long names no content, so
+/// it cannot be the digest of any layer a repository could hold, and an operation whose
+/// digests arrive as `BatchedOperationLayerDigest` (no pattern at all) has to decide that
+/// for itself.
+pub fn addresses_a_layer(candidate: &str) -> bool {
+    match candidate.split_once(':') {
+        Some((algorithm, hex)) => {
+            algorithm == LAYER_DIGEST_ALGORITHM
+                && hex.len() == LAYER_DIGEST_HEX_LENGTH
+                && hex.chars().all(|character| character.is_ascii_hexdigit())
+        }
+        None => false,
+    }
 }
 
 /// The document a member whose content the model documents as JSON carries — an image

@@ -213,14 +213,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::page_size(input.max_results);
 
         let store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(invalid_parameter(format!(
-                    "Invalid parameter at 'registryId' failed to satisfy constraint: 'Member \
-                     must name the public registry of this account ({})'",
-                    store.registry_id
-                )));
-            }
+        // `registryId` says which registry the images are described from, and the model
+        // constrains it by length alone: a value naming a registry this service does not
+        // serve holds no repository of this name, so the answer is the repository-level
+        // miss rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            return Err(DescribeImagesErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(
+                        store.repository_not_found_in(&input.repository_name, requested_registry),
+                    ),
+                },
+            )
+            .into());
         }
         // Which repository is described includes the tier the request selected
         // (`crate::state::selected_repository_type`).

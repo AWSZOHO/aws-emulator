@@ -555,7 +555,7 @@ async fn a_policy_operation_on_a_repository_that_does_not_exist_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_registry_id_naming_another_account_is_an_invalid_parameter() {
+async fn a_registry_id_naming_another_account_finds_no_repository() {
     let router = service();
     repository(&router, "policy/registry").await;
 
@@ -577,7 +577,8 @@ async fn a_registry_id_naming_another_account_is_an_invalid_parameter() {
         "expected the document to be stored for this registry, got {set}"
     );
 
-    // Any other account id names a registry this emulator does not serve.
+    // Any other account id names a registry this emulator does not serve, which holds no
+    // repository of this name: the policy's repository is not found there.
     for other in ["111122223333", "999999999999"] {
         refused(
             &router,
@@ -587,7 +588,7 @@ async fn a_registry_id_naming_another_account_is_an_invalid_parameter() {
                 "repositoryName": "policy/registry",
                 "policyText": PULL_POLICY,
             }),
-            "InvalidParameterException",
+            "RepositoryNotFoundException",
             other,
         )
         .await;
@@ -596,7 +597,7 @@ async fn a_registry_id_naming_another_account_is_an_invalid_parameter() {
                 &router,
                 operation,
                 json!({"registryId": other, "repositoryName": "policy/registry"}),
-                "InvalidParameterException",
+                "RepositoryNotFoundException",
                 other,
             )
             .await;

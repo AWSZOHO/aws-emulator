@@ -430,3 +430,181 @@ async fn set_repository_policy_reports_the_lockout_refusal_rather_than_a_constra
         .await;
     }
 }
+
+/// A repository is looked for IN the registry the request names, so a `registryId` naming
+/// a registry this service does not serve is answered by the repository-level miss.
+///
+/// The rule: `registryId` states WHERE a repository is looked for rather than a parameter
+/// to validate beyond its own modelled constraints, so a registry this service does not
+/// serve simply holds no repository of any name; an operation that resolves a repository
+/// then answers 400 `RepositoryNotFoundException`, whose message names the repository
+/// asked for and the registry it was looked for in, both taken from the request. Never an
+/// `InvalidParameterException` about the member, and never a registry-level miss.
+///
+/// The rows span what the rule generalises over: the operations that resolve a repository
+/// under `registryId` (readers, writers and deletes alike), both member shapes the model
+/// gives that member — `RegistryIdOrAlias` (@length 2..50, no pattern) and `RegistryId`
+/// (@pattern `^[0-9]{12}$`) — and, for the first of those, the forms its length admits:
+/// the floor, the ceiling, another account's twelve-digit id and an alias-shaped token.
+/// Every row names a repository this registry DOES hold, so no refusal can come from the
+/// name alone.
+#[tokio::test]
+async fn a_repository_is_looked_for_in_the_registry_the_request_names() {
+    let router = service();
+    let repository = "team/app";
+    ok(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": repository}),
+        "the repository every row names",
+    )
+    .await;
+
+    // Values `RegistryIdOrAlias` admits that name no registry this service serves: the
+    // length floor, the length ceiling, another account's id and an alias-shaped token.
+    let at_the_ceiling = "r".repeat(50);
+    let aliases_too: Vec<&str> =
+        vec!["k7", at_the_ceiling.as_str(), "123456789012", "someoneelse"];
+    // `RegistryId` admits twelve digits and nothing else, so only another account's id
+    // reaches the handlers taking that shape.
+    let account_ids: Vec<&str> = vec!["123456789012", "999999999999"];
+
+    // (operation, the registryId values its member shape admits, the members it needs
+    // beside `repositoryName` and `registryId`)
+    let operations: Vec<(&str, &Vec<&str>, Value)> = vec![
+        (
+            "BatchCheckLayerAvailability",
+            &aliases_too,
+            json!({"layerDigests": [format!("sha256:{}", "0".repeat(64))]}),
+        ),
+        (
+            "BatchDeleteImage",
+            &aliases_too,
+            json!({"imageIds": [{"imageTag": "live"}]}),
+        ),
+        (
+            "PutImage",
+            &aliases_too,
+            json!({"imageManifest": manifest("registry scoping"), "imageTag": "live"}),
+        ),
+        ("DescribeImages", &account_ids, json!({})),
+        ("DescribeImageTags", &account_ids, json!({})),
+        ("GetRepositoryCatalogData", &account_ids, json!({})),
+        (
+            "PutRepositoryCatalogData",
+            &account_ids,
+            json!({"catalogData": {"description": "another registry"}}),
+        ),
+        ("GetRepositoryPolicy", &account_ids, json!({})),
+        (
+            "SetRepositoryPolicy",
+            &account_ids,
+            json!({"policyText": "{}"}),
+        ),
+        ("DeleteRepositoryPolicy", &account_ids, json!({})),
+        (
+            "SetImageStatus",
+            &account_ids,
+            json!({
+                "repositoryType": "PREMIUM",
+                "imageId": {"imageTag": "live"},
+                "status": "ACTIVE",
+            }),
+        ),
+        (
+            "DescribeRepositories",
+            &account_ids,
+            json!({"repositoryNames": [repository]}),
+        ),
+        ("DeleteRepository", &account_ids, json!({})),
+    ];
+
+    for (operation, registries, extra) in &operations {
+        for registry in registries.iter() {
+            let case = format!("{operation} under registry {registry:?}");
+            let mut request = json!({"repositoryName": repository, "registryId": registry});
+            for (member, value) in extra.as_object().expect("the row's members are an object") {
+                request[member] = value.clone();
+            }
+            let body = refused(
+                &router,
+                operation,
+                request,
+                "RepositoryNotFoundException",
+                &case,
+            )
+            .await;
+            let actual = message(&body, &case);
+            let expected = format!(
+                "The repository with name '{repository}' does not exist in the registry with \
+                 id '{registry}'"
+            );
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    // A reader that names no repository at all reports none from such a registry: it
+    // holds nothing here, so nothing of this registry is reported as belonging to it.
+    for registry in &account_ids {
+        let case = format!("an unfiltered read under registry {registry:?}");
+        let listed = ok(
+            &router,
+            "DescribeRepositories",
+            json!({"registryId": registry}),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            listed["repositories"],
+            json!([]),
+            "case {case:?}: a registry this service does not serve holds no repository \
+             here, got {listed}"
+        );
+    }
+
+    // The registry this service DOES serve resolves the same repository under either
+    // spelling its member admits, so no row above was refused for naming a registry at
+    // all — and every refusal above left the repository where it was.
+    let alias = named_by_alias();
+    let case = "this registry by account id";
+    let listed = ok(
+        &router,
+        "DescribeRepositories",
+        json!({"repositoryNames": [repository], "registryId": REGISTRY_ID}),
+        case,
+    )
+    .await;
+    assert_eq!(
+        listed["repositories"][0]["repositoryName"],
+        json!(repository),
+        "case {case:?}: expected the repository this registry holds, got {listed}"
+    );
+    ok(
+        &router,
+        "GetRepositoryCatalogData",
+        json!({"repositoryName": repository, "registryId": REGISTRY_ID}),
+        case,
+    )
+    .await;
+    // `RegistryIdOrAlias` also admits the registry's alias, which resolves to the same
+    // repository.
+    let report = ok(
+        &router,
+        "BatchCheckLayerAvailability",
+        json!({
+            "repositoryName": repository,
+            "registryId": alias,
+            "layerDigests": [format!("sha256:{}", "0".repeat(64))],
+        }),
+        "this registry by alias",
+    )
+    .await;
+    assert_eq!(
+        report["failures"],
+        json!([]),
+        "case \"this registry by alias\": expected the repository to resolve, got {report}"
+    );
+}

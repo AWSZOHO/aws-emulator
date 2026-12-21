@@ -172,22 +172,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(
-                    GetRepositoryCatalogDataErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            message: Some(format!(
-                                "Invalid parameter at 'registryId' failed to satisfy \
-                                 constraint: 'Member must name the public registry of this \
-                                 account ({})'",
-                                store.registry_id
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        // `registryId` says which registry the catalog data is read from, and the model
+        // constrains it by length alone: a value naming a registry this service does not
+        // serve holds no repository of this name, so the answer is the repository-level
+        // miss rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            return Err(
+                GetRepositoryCatalogDataErrorModeled::RepositoryNotFoundException(
+                    RepositoryNotFoundException {
+                        message: Some(store.repository_not_found_in(
+                            &input.repository_name,
+                            requested_registry,
+                        )),
+                    },
+                )
+                .into(),
+            );
         }
 
         let Some(repository) = store.repositories.get(&input.repository_name) else {

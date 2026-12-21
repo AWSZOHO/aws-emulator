@@ -198,16 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // "If you do not specify a registry, the default public registry is assumed" —
-        // this emulator has exactly one, so a request naming another account's registry
-        // names a registry this service cannot describe.
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(invalid_parameter(format!(
-                    "Invalid parameter at 'registryId' failed to satisfy constraint: 'Member \
-                     must name the public registry of this account ({})'",
-                    store.registry_id
-                )));
-            }
+        // the member says which registry the tags are reported from, and the model
+        // constrains it by length alone: a value naming a registry this service does not
+        // serve holds no repository of this name, so the answer is the repository-level
+        // miss rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            return Err(DescribeImageTagsErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(
+                        store.repository_not_found_in(&input.repository_name, requested_registry),
+                    ),
+                },
+            )
+            .into());
         }
         // Which repository's tags are reported includes the tier the request selected
         // (`crate::state::selected_repository_type`).

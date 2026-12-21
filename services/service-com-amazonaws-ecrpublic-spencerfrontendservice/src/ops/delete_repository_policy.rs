@@ -179,17 +179,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        if let Some(registry_id) = input.registry_id.as_deref() {
-            if !store.is_this_registry(registry_id) {
-                return Err(
-                    DeleteRepositoryPolicyErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            message: Some(store.foreign_registry_message()),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        // `registryId` says which registry the policy's repository is looked for in, and
+        // the model constrains it by length alone: a value naming a registry this service
+        // does not serve holds no repository of this name, so the answer is the
+        // repository-level miss rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            let message =
+                store.repository_not_found_in(&input.repository_name, requested_registry);
+            return Err(
+                DeleteRepositoryPolicyErrorModeled::RepositoryNotFoundException(
+                    RepositoryNotFoundException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
         }
         let registry_id = store.registry_id.clone();
         // The two 400s this operation distinguishes: the repository itself is absent, or

@@ -684,10 +684,10 @@ async fn a_status_is_set_only_on_an_image_this_registry_holds() {
             json!({"repositoryName": PREMIUM_REPOSITORY, "repositoryType": PREMIUM,
                    "registryId": "999999999999",
                    "imageId": {"imageDigest": digest.clone()}, "status": ACTIVE}),
-            "InvalidParameterException",
+            "RepositoryNotFoundException",
             format!(
-                "Invalid parameter at 'registryId' failed to satisfy constraint: 'Member must \
-                 name the public registry of this account ({REGISTRY_ID})'"
+                "The repository with name '{PREMIUM_REPOSITORY}' does not exist in the registry \
+                 with id '999999999999'"
             ),
         ),
     ];

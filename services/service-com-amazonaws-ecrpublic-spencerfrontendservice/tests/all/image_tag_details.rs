@@ -577,7 +577,9 @@ async fn the_tag_entries_follow_every_push_and_delete() {
 
     // A repository that holds no tag reports an empty list, not a failure; naming this
     // account's own registry changes nothing, and a repository that was never created is
-    // not found.
+    // not found — as is this name in a registry this service does not serve, because
+    // `registryId` says where the repository is looked for rather than stating a
+    // parameter to validate.
     let own_registry = ok(
         &router,
         "DescribeImageTags",
@@ -594,7 +596,7 @@ async fn the_tag_entries_follow_every_push_and_delete() {
         &router,
         "DescribeImageTags",
         json!({"repositoryName": name, "registryId": "123456789012"}),
-        "InvalidParameterException",
+        "RepositoryNotFoundException",
         "another account's registry",
     )
     .await;
