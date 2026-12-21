@@ -155,6 +155,14 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // engine, with this service's own store no longer held: a client watching build health
     // over time reads that series rather than the build record ([`super::build_metrics`]).
     super::build_metrics::publish_completed_builds(&**engine, &due.completed);
+    // The interface each build just admitted onto a machine reaches its project's VPC through
+    // is created in the store that OWNS interfaces, and the one each FINISHED build ran on is
+    // torn down there, with this service's own store no longer held: a build of a
+    // VPC-configured project runs inside that VPC from the instant its environment is
+    // provisioned until it has finished ([`super::build_network_interface`]). Made before the
+    // runs below are performed, so the identity is on the record by the time this call reports
+    // the build.
+    super::build_network_interface::settle_build_network_interfaces(&**engine, state, region);
     for run in due.runs {
         let performing = ::tokio::spawn({
             // What the run is performed with, held by the task rather than by the request:
@@ -193,6 +201,11 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
         // future, and the task above goes on without it.
         let _ = performing.await;
     }
+    // The interface of every build the runs above FINISHED is torn down here, before this call
+    // answers: a build that has finished runs nothing in its VPC any more, so a client that
+    // polled the build until it was done and then takes its subnet and security groups down
+    // finds the interface already gone ([`super::build_network_interface`]).
+    super::build_network_interface::settle_build_network_interfaces(&**engine, state, region);
     // Every build state change a concurrent call left unpublished goes onto the account's
     // default EventBridge bus, with this service's own store no longer held: a client that
     // gates on build state reads the events rather than the build record

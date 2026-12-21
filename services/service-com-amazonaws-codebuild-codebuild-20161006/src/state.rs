@@ -71,6 +71,9 @@ mod build_concurrency;
 mod build_events;
 /// The IMAGE a build runs in: the variable naming it and the filesystem it presents.
 mod build_image;
+/// The elastic network interface a build of a VPC-configured project runs on, as Amazon VPC
+/// holds it.
+mod build_network_interface;
 /// The TOOLCHAIN a managed build image carries: the programs a build's commands find because
 /// the image provides them.
 mod image_tools;
@@ -144,6 +147,7 @@ pub use build_concurrency::*;
 pub use build_events::*;
 pub use build_image::*;
 pub use build_logs::*;
+pub use build_network_interface::*;
 pub use build_metrics::{publish_completed_builds, CompletedBuild};
 pub use build_parameters::*;
 pub use build_queue::*;
@@ -1190,6 +1194,19 @@ pub struct ComAmazonawsCodebuildCodebuild20161006State {
     /// appends to it; drained by [`publish_build_state_changes`] with no guard of this store
     /// held.
     pub pending_build_events: ::std::collections::VecDeque<BuildStateChange>,
+    /// The elastic network interface Amazon VPC HOLDS for each build of a VPC-configured
+    /// project, keyed by the id this store keys that build by
+    /// ([`build_network_interface`]) — carrying no id yet while the pass that is creating
+    /// it holds the CLAIM on that build
+    /// ([`ComAmazonawsCodebuildCodebuild20161006State::claim_build_interface_allocations`]).
+    ///
+    /// What says an interface is this service's to tear down: the build reports the interface
+    /// it ran on for as long as its record exists, but only one that is still held is owed a
+    /// delete in the store that OWNS it, so an entry is written when the interface is created
+    /// and dropped when it has been deleted. The claim it starts as is what keeps two calls
+    /// arriving together from creating two interfaces for one build. Bounded by the builds it
+    /// belongs to: one entry per build in flight, dropped as each finishes.
+    pub build_network_interfaces: BTreeMap<String, Option<String>>,
 }
 
 /// A persisted build project: the modelled [`Project`] plus the instants its

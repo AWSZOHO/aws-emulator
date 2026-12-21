@@ -202,6 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The metrics this stopped build is counted in are published with the store's guard
         // released: the publication takes the CloudWatch store's own lock.
         crate::state::publish_completed_builds(&*self.engine, stopped.as_slice());
+        // And the interface a stopped build of a VPC-configured project was running on is torn
+        // down with it, for the reason a build that ran its course gives one back: a build that
+        // has ended runs nothing in its VPC any more
+        // (`crate::state::build_network_interface`). Made with the guard no longer held: it
+        // takes the Amazon EC2 store's own.
+        crate::state::settle_build_network_interfaces(&*self.engine, &state, &region);
         // The status this call moved the build into is published onto the account's default
         // event bus, with the guard no longer held (`crate::state::build_events`).
         crate::state::publish_build_state_changes(ctx.callback(), &state, &region).await;

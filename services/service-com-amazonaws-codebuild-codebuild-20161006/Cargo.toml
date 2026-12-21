@@ -102,6 +102,13 @@ flate2 = "1"
 # client is needed — the emulator supplies the transport, so the SDK's own HTTPS stack is
 # left out and the client can reach nothing off this process.
 aws-sdk-eventbridge = { version = "1", default-features = false }
+# Amazon VPC owns the elastic network interface a build of a VPC-configured project runs on
+# (`crate::state::build_network_interface`): the interface is created in one of the project's
+# subnets while the build runs and deleted once it has finished, so it is written into the store
+# that OWNS interfaces — the one Amazon EC2's own `DescribeNetworkInterfaces` reads and whose
+# subnet address pool the interface draws from — rather than into a second copy kept here. No
+# cycle: that crate does not depend on this one.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The AWS SDK for Amazon EC2, driven over the same in-process callback: a project's and a
 # fleet's `vpcConfig` attaches them to subnets and security groups of a VPC, and those are
 # EC2's resources, so which VPC each one belongs to is asked of the service that owns them
@@ -148,8 +155,8 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # The suite that drives whether a project's or a fleet's `vpcConfig` may be stored mounts the
 # service that OWNS the network it names: Amazon EC2 holds the VPCs, the subnets and the
 # security groups the suite builds its rows out of, and reports which VPC each one belongs to.
-# Test-only: the service code reaches EC2 through the AWS SDK over the in-process callback.
-service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# It is a dependency of the crate itself (above), so the suites reach it without declaring it
+# again here.
 
 [lints]
 workspace = true

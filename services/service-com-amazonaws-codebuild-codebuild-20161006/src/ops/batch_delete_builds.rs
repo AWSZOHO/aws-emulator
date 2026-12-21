@@ -225,6 +225,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // waits on this request's critical section.
         drop(guard);
 
+        // An interface Amazon VPC was still holding for a build this call REMOVED is torn down
+        // with the record: there is no build left to report it, and an interface left behind
+        // would hold its subnet's address and keep its security groups undeletable
+        // (`crate::state::build_network_interface`). Made with the guard no longer held: it
+        // takes the Amazon EC2 store's own.
+        crate::state::settle_build_network_interfaces(&*self.engine, &state, &region);
+
         // A delete is destructive, so each build this call removed leaves a local
         // record, the way the other removals of this service are recorded.
         for arn in &removed {
