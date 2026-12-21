@@ -140,14 +140,23 @@ _MOUNT_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_T
 _MOUNT_READ_ONLY = "Read-only file system"
 
 
-def _mount_install(mounts, mounted_at):
+def _mount_install(mounts, directories, mounted_at):
     """Build the mounts of this execution environment and serve them on `os`.
 
-    `mounts` is each mount as the directory it is mounted at and the entries it holds, keyed
-    by their own path inside it; `mounted_at` is the instant they became visible, which is
-    every file's own time.
+    `mounts` is each mount as the directory it is mounted at, the entries this environment
+    holds the content of (keyed by their own path inside the mount) and the ABSOLUTE paths of
+    the entries the HOST holds; `directories` is every directory those absolute paths sit in,
+    and `mounted_at` is the instant the mounts became visible, which is every file's own time.
+
+    Where the entries of a mount the host holds ARE, and which directories they make, is worked
+    out ONCE by the host that read the archive ([`super::python::runtime_input`]) rather than
+    again in every execution environment built for the function: a layer that ships the
+    thousands of entries a vendored package tree is made of would otherwise cost each cold
+    start a walk of every one of them in this interpreter, which is an environment taking time
+    in proportion to what its archives hold rather than to what the function imports.
     """
-    for root, entries in mounts:
+    _MOUNT_DIRECTORIES.update(directories)
+    for root, entries, paths in mounts:
         if not root:
             continue
         if root not in _MOUNT_ROOTS:
@@ -156,6 +165,11 @@ def _mount_install(mounts, mounted_at):
         # not. A mount is the only thing this filesystem has, so a path outside one is the
         # host's whether or not it happens to be a parent of a mount.
         _MOUNT_DIRECTORIES.add(root)
+        # An entry the HOST holds carries no content here: the mount holds its path and the
+        # content is answered when something really reads it ([_mount_held]), which is what
+        # `None` says of one.
+        if paths:
+            _MOUNT_FILES.update(dict.fromkeys(paths))
         for path in entries:
             if not path:
                 continue

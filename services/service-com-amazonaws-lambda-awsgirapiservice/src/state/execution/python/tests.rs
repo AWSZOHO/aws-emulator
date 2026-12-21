@@ -2386,3 +2386,62 @@ fn a_value_the_serializer_cannot_write_is_a_marshal_error() {
         }
     }
 }
+
+/// RULE: the DIRECTORIES a mount holds are the ones its entries' own paths sit in, from the
+/// mount's root downwards — the walk the host does once for an archive instead of the
+/// environment doing it again on every cold start ([`super::hold_directories`]).
+///
+/// The rows differ along what the rule generalises over: how deep an entry sits, an entry at
+/// the mount's own root (which adds no directory of its own), the separators an archive may
+/// carry around a name, and a path belonging to another mount.
+#[test]
+fn the_directories_of_a_mount_are_the_ones_its_entries_sit_in() {
+    let rows: &[(&str, &str, &str, &[&str])] = &[
+        ("an entry at the mount's root", "/opt", "/opt/index.py", &[]),
+        (
+            "an entry one directory down",
+            "/opt",
+            "/opt/python/dep.py",
+            &["/opt/python"],
+        ),
+        (
+            "an entry several directories down",
+            "/opt",
+            "/opt/python/vendored/deep/a/mod.py",
+            &[
+                "/opt/python",
+                "/opt/python/vendored",
+                "/opt/python/vendored/deep",
+                "/opt/python/vendored/deep/a",
+            ],
+        ),
+        (
+            "a path carrying empty components",
+            "/var/task",
+            "/var/task//pkg///mod.py",
+            &["/var/task/pkg"],
+        ),
+        ("a path of another mount", "/opt", "/var/task/index.py", &[]),
+    ];
+    for (case, root, at, expected) in rows {
+        let mut held = ::std::collections::BTreeSet::new();
+        super::hold_directories(at, root, &mut held);
+        let actual: Vec<&str> = held.iter().map(String::as_str).collect();
+        assert_eq!(
+            actual, *expected,
+            "case {case:?}: expected the directories {expected:?} of {at:?} under {root:?}, \
+             got {actual:?}"
+        );
+    }
+    // Two entries of one mount share the directories they both sit in, which is what makes
+    // the set the MOUNT's own rather than each entry's.
+    let mut held = ::std::collections::BTreeSet::new();
+    super::hold_directories("/opt/python/vendored/one.py", "/opt", &mut held);
+    super::hold_directories("/opt/python/vendored/two.py", "/opt", &mut held);
+    let actual: Vec<&str> = held.iter().map(String::as_str).collect();
+    assert_eq!(
+        actual,
+        vec!["/opt/python", "/opt/python/vendored"],
+        "expected two entries of one directory to hold it once, got {actual:?}"
+    );
+}

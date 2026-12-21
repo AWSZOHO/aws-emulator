@@ -2457,6 +2457,29 @@ fn read_completion(answered: &str, response_bytes: usize, phase: Phase) -> Compl
     }
 }
 
+/// Every DIRECTORY of the mount `root` the entry at `at` sits in, held in `held`.
+///
+/// The directories of a mount are the ones its entries' own paths sit in, from the root
+/// downwards — the same walk the environment's own filesystem would do over every entry
+/// ([`super::guest_mount`]'s `_mount_install`), done once here by the host that read the
+/// archive instead of once per execution environment. The root itself is not held here: it is
+/// a directory of the environment whether or not the mount holds an entry at all, so the
+/// filesystem adds it for the mount.
+fn hold_directories(at: &str, root: &str, held: &mut ::std::collections::BTreeSet<String>) {
+    let Some(inside) = at.strip_prefix(root) else {
+        return;
+    };
+    let mut parts: Vec<&str> = inside.split('/').filter(|part| !part.is_empty()).collect();
+    // The entry's own name, which is a file of the mount rather than a directory of it.
+    parts.pop();
+    let mut walked = root.to_string();
+    for part in parts {
+        walked.push('/');
+        walked.push_str(part);
+        held.insert(walked.clone());
+    }
+}
+
 /// The JSON document the runtime source is handed.
 ///
 /// The FILES of the function's own mounts do not travel in it: they are held by the host
@@ -2475,6 +2498,16 @@ fn runtime_input(
     let mut layer_modules = ::serde_json::Map::new();
     let mut links = ::serde_json::Map::new();
     let mut files = MountedFiles::default();
+    // WHERE in the environment the entries of the function's own mounts are, and the
+    // DIRECTORIES those paths sit in. They are worked out here, once, because the host is
+    // already walking every entry to hold it: a mount of thousands of entries would otherwise
+    // be walked again inside every execution environment built for the function
+    // ([`super::guest_mount`]'s `_mount_install`), which is a cold start taking time in
+    // proportion to what the archives hold rather than to what the function imports.
+    let mut task_files: Vec<::serde_json::Value> = Vec::new();
+    let mut layer_files: Vec<::serde_json::Value> = Vec::new();
+    let mut directories: ::std::collections::BTreeSet<String> =
+        ::std::collections::BTreeSet::new();
     for module in request.modules {
         let (root, key) = match module.path.strip_prefix(LAYER_ID_PREFIX) {
             Some(path) => (LAYER_ROOT, path),
@@ -2491,9 +2524,15 @@ fn runtime_input(
         // exactly as a later mount's file does.
         if key.starts_with(LINK_ID_PREFIX) {
             if let Some(target) = contained_link_target(root, &at, &module.source) {
+                hold_directories(&at, root, &mut directories);
                 links.insert(at, ::serde_json::Value::String(target));
             }
             continue;
+        }
+        hold_directories(&at, root, &mut directories);
+        match root {
+            LAYER_ROOT => layer_files.push(::serde_json::Value::String(at.clone())),
+            _ => task_files.push(::serde_json::Value::String(at.clone())),
         }
         files.hold(
             at,
@@ -2530,6 +2569,12 @@ fn runtime_input(
         "handler": request.handler,
         "modules": modules,
         "layerModules": layer_modules,
+        // WHERE the entries of the function's own mounts are in this environment, and the
+        // directories they sit in: the paths the environment's own filesystem serves them at
+        // ([`super::guest_mount`]), worked out by the host that read the archives.
+        "taskFiles": task_files,
+        "layerFiles": layer_files,
+        "mountDirectories": directories,
         // The SYMBOLIC LINKS those mounts carry, each at its own absolute path in the
         // environment and holding the path it points to. They are not files and nothing is
         // held for them: a filesystem resolves a link to what it names

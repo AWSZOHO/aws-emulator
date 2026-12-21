@@ -1075,10 +1075,15 @@ class _NamespaceFinder:
         for sources, roots, directory in self._mounts:
             for inside in roots:
                 prefix = (inside + "/") if inside else ""
-                under = prefix + key + "/"
-                if not any(_entry_path(held).startswith(under) for held in sources):
-                    continue
                 found = directory + "/" + prefix + key
+                # Whether a mount holds anything under that name is what the filesystem of
+                # this environment already answers for it: a directory of a mount is a
+                # directory one of its entries' own paths sits in ([`super::guest_mount`]), so
+                # the name is LOOKED UP rather than every entry of the mount walked for it —
+                # which is what makes a name no mount holds cost the same whether the
+                # function's layers ship ten entries or ten thousand.
+                if found not in _MOUNT_DIRECTORIES:
+                    continue
                 if found not in directories:
                     directories.append(found)
         if not directories:
@@ -1501,11 +1506,16 @@ def _prepare(request, library):
     # import from, so a module and a file are two readings of one entry.
     _mount_install(
         [
-            (_TASK_ROOT, _mount_entries(sources)),
-            (_LAYER_ROOT, _mount_entries(layer_sources)),
-            (library or _RUNTIME_ROOT, _mount_entries(runtime_stdlib)),
-            (_RUNTIME_ROOT, _mount_entries(runtime_sources)),
+            # The function's own mounts: the HOST holds their entries' content and has
+            # already worked out where each one is in this environment, so what is installed
+            # for them is those paths and the directories they sit in.
+            (_TASK_ROOT, {}, request.get("taskFiles") or ()),
+            (_LAYER_ROOT, {}, request.get("layerFiles") or ()),
+            # The runtime's own library is text this environment holds itself.
+            (library or _RUNTIME_ROOT, _mount_entries(runtime_stdlib), ()),
+            (_RUNTIME_ROOT, _mount_entries(runtime_sources), ()),
         ],
+        request.get("mountDirectories") or (),
         time.time(),
     )
     # The SYMBOLIC LINKS those mounts carry, held after the files they sit among: an archive
