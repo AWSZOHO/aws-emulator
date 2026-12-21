@@ -14,11 +14,12 @@
 use std::collections::BTreeSet;
 
 use engine::EMULATOR_ACCOUNT_ID;
-use hex::encode as hex_encode;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use super::harness::{connect_managed, looks_like_a_uuid, Answer, Connect};
+use super::harness::{
+    connect_managed, looks_like_a_uuid, sha256_hex, Answer, Connect, FLOW_CONTENT,
+    SMALLEST_FLOW_CONTENT,
+};
 
 /// Every `ContactFlowType` member, from `com.amazonaws.connect#ContactFlowType`
 /// (smithy_query(query="shape",shape="ContactFlowType")). A flow's `Type` is stored and
@@ -37,16 +38,6 @@ const CONTACT_FLOW_TYPES: [&str; 10] = [
     "CAMPAIGN",
 ];
 
-/// A flow content of the documented form: the JSON string of a flow definition.
-const FLOW_CONTENT: &str =
-    r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1","Type":"DisconnectParticipant","Parameters":{}}]}"#;
-
-/// The smallest document the Amazon Connect Flow language admits: the language version, one
-/// action, and the `StartAction` naming it. Used where a row needs a VALID content that is
-/// not the one above.
-const SMALLEST_FLOW_CONTENT: &str =
-    r#"{"Version":"2019-10-30","StartAction":"only","Actions":[{"Identifier":"only","Type":"DisconnectParticipant"}]}"#;
-
 impl Connect {
     async fn create_contact_flow(&self, instance_id: &str, body: Value) -> Answer {
         self.send_answer("PUT", &format!("/contact-flows/{instance_id}"), Some(body))
@@ -57,12 +48,6 @@ impl Connect {
         self.send_answer("GET", &format!("/contact-flows/{instance_id}/{label}"), None)
             .await
     }
-}
-
-/// The SHA-256 of a flow content, lowercase hex — computed here from the content the
-/// test sent, so the assertion never reads the value back out of the handler.
-fn sha256_hex(content: &str) -> String {
-    hex_encode(Sha256::digest(content.as_bytes()))
 }
 
 /// A minimal valid `CreateContactFlow` body.

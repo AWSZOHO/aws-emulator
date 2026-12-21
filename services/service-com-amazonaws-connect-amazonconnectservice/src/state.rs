@@ -168,7 +168,9 @@ pub use tagging::{
 /// everything else here. A handler needs the problems themselves; how a path is worded and
 /// which properties one content is wrong at stay inside the module that states the rule.
 mod contact_flow_content;
-pub use contact_flow_content::{flow_content_problems, flow_content_sha256};
+pub use contact_flow_content::{
+    contact_flow_label_target, flow_content_problems, flow_content_sha256, ContactFlowContentView,
+};
 
 /// WHERE the flow a contact was started through routes it — the queue it waits in: one concern
 /// of its own, so its own file. Its one rule hangs off [`InstanceRecord`], so every reader of a
@@ -1605,32 +1607,56 @@ impl InstanceRecord {
         Some(record.to_hours_of_operation(parents))
     }
 
-    /// This instance's flow named by a `ContactFlowId` path label.
+    /// This instance's flow named by a `ContactFlowId` path label, together with the content
+    /// of it that label addresses.
     ///
-    /// `DescribeContactFlow` documents three forms for that label: the bare flow id,
-    /// the flow's ARN, and either of those with a `:$SAVED` (or `:<version>`) suffix.
-    /// The emulator stores one content per flow — the saved content, which publishing
-    /// does not change — so the `$SAVED` alias resolves to the same record, while a
-    /// numbered version resolves to nothing until flow versions are stored.
+    /// `DescribeContactFlow` documents three forms for that label: the bare flow id, the
+    /// flow's ARN, and either of those with a `:$SAVED` (or `:<version>`) suffix. A flow keeps
+    /// a published and a saved content, so the qualifier is carried through
+    /// ([`ContactFlowContentView`]) rather than discarded: it is what decides WHICH of the two
+    /// a read serves and a write replaces.
+    pub fn contact_flow_addressed(
+        &self,
+        label: &str,
+    ) -> Option<(&ContactFlowRecord, ContactFlowContentView)> {
+        let (id, view) = contact_flow_label_target(label)?;
+        Some((self.contact_flows.get(id)?, view))
+    }
+
+    /// The same pairing [`Self::contact_flow_addressed`] resolves, for WRITING: what
+    /// `UpdateContactFlowContent` replaces a content of.
+    ///
+    /// One resolution for both directions, so a label a read accepts is a label a write
+    /// accepts, and a write cannot reach a content a read of the same label would not.
+    pub fn contact_flow_addressed_mut(
+        &mut self,
+        label: &str,
+    ) -> Option<(&mut ContactFlowRecord, ContactFlowContentView)> {
+        let (id, view) = contact_flow_label_target(label)?;
+        let id = id.to_string();
+        Some((self.contact_flows.get_mut(&id)?, view))
+    }
+
+    /// This instance's flow a `ContactFlowId` path label names, whichever of its contents the
+    /// label addresses: what the operations that name a flow WITHOUT reading or writing one of
+    /// its contents (a delete, a metadata write, a contact started through the flow) resolve.
     pub fn contact_flow_for_label(&self, label: &str) -> Option<&ContactFlowRecord> {
-        self.contact_flows.get(contact_flow_id_in_label(label)?)
+        self.contact_flow_addressed(label).map(|(flow, _)| flow)
     }
 
     /// The same flow [`Self::contact_flow_for_label`] resolves, for WRITING: what the flow
-    /// mutations (`UpdateContactFlowName`, `UpdateContactFlowContent`) edit.
-    ///
-    /// One resolution for both directions, so a label a read accepts is a label a write
-    /// accepts, and a write cannot reach a flow a read of the same label would not.
+    /// metadata mutations (`UpdateContactFlowName`, `UpdateContactFlowMetadata`) edit — the
+    /// flow itself, which both forms of the label name.
     pub fn contact_flow_for_label_mut(&mut self, label: &str) -> Option<&mut ContactFlowRecord> {
-        let id = contact_flow_id_in_label(label)?.to_string();
-        self.contact_flows.get_mut(&id)
+        self.contact_flow_addressed_mut(label).map(|(flow, _)| flow)
     }
 
     /// Take the flow [`Self::contact_flow_for_label`] resolves OUT of this instance: what
     /// `DeleteContactFlow` removes, handing back the record it removed, or `None` when the
     /// label names no stored flow — in which case nothing is removed.
     pub fn remove_contact_flow_for_label(&mut self, label: &str) -> Option<ContactFlowRecord> {
-        let id = contact_flow_id_in_label(label)?.to_string();
+        let (id, _) = contact_flow_label_target(label)?;
+        let id = id.to_string();
         self.contact_flows.remove(&id)
     }
 
@@ -1703,31 +1729,6 @@ impl InstanceRecord {
                 && record.resource_type == resource_type
         })
     }
-}
-
-/// The flow id a `ContactFlowId` path label names, or `None` for a label that can name no
-/// stored flow.
-///
-/// `DescribeContactFlow` documents three forms for that label: the bare flow id, the flow's
-/// ARN, and either of those with a `:$SAVED` (or `:<version>`) suffix. The emulator stores
-/// one content per flow — the saved content, which publishing does not change — so the
-/// `$SAVED` alias resolves to the same record, while a numbered version resolves to nothing
-/// until flow versions are stored.
-///
-/// One parse, used by every flow operation's resolution, so the forms a read accepts and the
-/// forms a write accepts cannot drift apart.
-fn contact_flow_id_in_label(label: &str) -> Option<&str> {
-    // An ARN's own colons all precede its resource segment, so taking the last
-    // `/`-separated segment first leaves at most the `:<qualifier>` suffix.
-    let resource = label.rsplit_once('/').map_or(label, |(_, last)| last);
-    let (id, qualifier) = match resource.split_once(':') {
-        Some((id, qualifier)) => (id, Some(qualifier)),
-        None => (resource, None),
-    };
-    if qualifier.is_some_and(|qualifier| qualifier != CONTACT_FLOW_SAVED_ALIAS) {
-        return None;
-    }
-    Some(id)
 }
 
 /// One storage configuration associated with an instance.
@@ -2051,10 +2052,18 @@ pub struct ContactFlowRecord {
     pub flow_type: String,
     /// The modelled `ContactFlowState`; see [`CONTACT_FLOW_STATE_ACTIVE`].
     pub state: String,
-    /// The modelled `ContactFlowStatus`; see [`CONTACT_FLOW_STATUS_PUBLISHED`].
-    pub status: String,
-    /// The flow language document the caller sent, kept verbatim.
-    pub content: String,
+    /// The SAVED (draft) content of the flow, the one the `$SAVED` qualifier addresses: the
+    /// flow language document the last write through that alias carried, kept verbatim. Always
+    /// present — a flow's draft starts out as the content it was created with.
+    pub saved_content: String,
+    /// The PUBLISHED content of the flow, the one an unqualified identifier addresses, or
+    /// `None` for a flow that has never been published.
+    ///
+    /// Held beside [`Self::saved_content`] because Amazon Connect keeps both: a write through
+    /// the `$SAVED` alias replaces the draft alone, so the content callers are served stays
+    /// put until a write that publishes replaces it. Whether the flow holds one is its
+    /// `ContactFlowStatus` ([`Self::status`]).
+    pub published_content: Option<String>,
     /// Whether this is one of the DEFAULT flows an instance is provisioned with
     /// ([`DefaultContactFlow::is_default`]) rather than a sample or a caller-created flow:
     /// what a read reports as `ContactFlow$IsDefault`, read off the stored flow and never
@@ -2066,6 +2075,56 @@ pub struct ContactFlowRecord {
 }
 
 impl ContactFlowRecord {
+    /// The modelled `ContactFlowStatus` this flow reports: `PUBLISHED` once it holds a
+    /// published content, `SAVED` while it holds only a draft.
+    ///
+    /// "In the response, Status indicates the flow status as either SAVED or PUBLISHED"
+    /// (`DescribeContactFlow`): the status follows from whether the flow HAS a published
+    /// content, so a newer unpublished draft cannot move a published flow back to `SAVED`, and
+    /// both the qualified and the unqualified read of one flow report the same status.
+    pub fn status(&self) -> &'static str {
+        if self.published_content.is_some() {
+            CONTACT_FLOW_STATUS_PUBLISHED
+        } else {
+            CONTACT_FLOW_STATUS_SAVED
+        }
+    }
+
+    /// The content `view` addresses, or `None` when the flow holds none of it — which only a
+    /// flow that was never published, read without the `$SAVED` qualifier, is.
+    pub fn content_for(&self, view: ContactFlowContentView) -> Option<&str> {
+        match view {
+            ContactFlowContentView::Saved => Some(self.saved_content.as_str()),
+            ContactFlowContentView::Published => self.published_content.as_deref(),
+        }
+    }
+
+    /// The content a contact started through this flow RUNS: the published content, which is
+    /// what a flow serves live, and for a flow that was never published the saved content,
+    /// there being no other content it holds. Never the newer draft of a published flow — a
+    /// draft takes effect on publish, which is the whole point of saving one.
+    pub fn running_content(&self) -> &str {
+        self.published_content
+            .as_deref()
+            .unwrap_or(self.saved_content.as_str())
+    }
+
+    /// Write `content` as the content `view` addresses.
+    ///
+    /// A write through the `$SAVED` alias replaces the DRAFT alone, leaving the published
+    /// content — and therefore the flow's status — exactly as it was. An unqualified write
+    /// PUBLISHES: it is the content callers are served from then on, and the draft is that same
+    /// content, there being no newer unpublished edit after a publish.
+    pub fn write_content(&mut self, view: ContactFlowContentView, content: String) {
+        match view {
+            ContactFlowContentView::Saved => self.saved_content = content,
+            ContactFlowContentView::Published => {
+                self.saved_content = content.clone();
+                self.published_content = Some(content);
+            }
+        }
+    }
+
     /// The modelled `ContactFlowSummary` shape `ListContactFlows` returns.
     pub fn to_summary(&self) -> ContactFlowSummary {
         ContactFlowSummary {
@@ -2074,25 +2133,31 @@ impl ContactFlowRecord {
             name: Some(self.name.clone()),
             contact_flow_type: Some(self.flow_type.clone()),
             contact_flow_state: Some(self.state.clone()),
-            contact_flow_status: Some(self.status.clone()),
+            contact_flow_status: Some(self.status().to_string()),
         }
     }
 
-    /// The modelled `ContactFlow` shape `DescribeContactFlow` returns.
+    /// The modelled `ContactFlow` shape `DescribeContactFlow` returns for the content `view`
+    /// addresses, or `None` when the flow holds none of it (an unqualified read of a flow that
+    /// was never published, which is `ContactFlowNotPublishedException`).
+    ///
+    /// Every member but the content and its checksum is the FLOW's, so the two reads of one
+    /// flow differ in the content alone: same id, same ARN, same status.
     ///
     /// `Version`/`VersionDescription` stay absent: a flow version is only minted by
     /// `CreateContactFlowVersion`, which this emulator does not implement yet, so there
     /// is no stored version to report.
-    pub fn to_contact_flow(&self) -> ContactFlow {
-        ContactFlow {
+    pub fn to_contact_flow(&self, view: ContactFlowContentView) -> Option<ContactFlow> {
+        let content = self.content_for(view)?;
+        Some(ContactFlow {
             arn: Some(self.arn.clone()),
             id: Some(self.id.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.flow_type.clone()),
             state: Some(self.state.clone()),
-            status: Some(self.status.clone()),
+            status: Some(self.status().to_string()),
             description: self.description.clone(),
-            content: Some(self.content.clone()),
+            content: Some(content.to_string()),
             // Served as the word rather than as a JSON boolean, which is how the recorded
             // read of a flow carries it; the value itself is the stored flag.
             is_default: Some(self.is_default.to_string()),
@@ -2100,12 +2165,14 @@ impl ContactFlowRecord {
             // so an untagged flow is an empty map rather than a missing key
             // ([`tags_present`]).
             tags: tags_present(&self.tags),
-            flow_content_sha256: Some(flow_content_sha256(&self.content)),
+            // The checksum is "the checksum value of the flow content", so it is projected
+            // off whichever content this read serves.
+            flow_content_sha256: Some(flow_content_sha256(content)),
             version: None,
             version_description: None,
             last_modified_time: Some(to_date_time(self.last_modified_time)),
             last_modified_region: Some(self.last_modified_region.clone()),
-        }
+        })
     }
 }
 
@@ -2238,10 +2305,11 @@ pub fn seed_instance_defaults(
                 description: None,
                 flow_type: default.flow_type.to_string(),
                 // A default flow is one a contact can already be routed to, which is
-                // what ACTIVE/PUBLISHED mean.
+                // what ACTIVE/PUBLISHED mean — so its content is published, and its draft
+                // is that same content.
                 state: CONTACT_FLOW_STATE_ACTIVE.to_string(),
-                status: CONTACT_FLOW_STATUS_PUBLISHED.to_string(),
-                content: DEFAULT_CONTACT_FLOW_CONTENT.to_string(),
+                saved_content: DEFAULT_CONTACT_FLOW_CONTENT.to_string(),
+                published_content: Some(DEFAULT_CONTACT_FLOW_CONTENT.to_string()),
                 is_default: default.is_default,
                 tags: BTreeMap::new(),
                 last_modified_time: now,

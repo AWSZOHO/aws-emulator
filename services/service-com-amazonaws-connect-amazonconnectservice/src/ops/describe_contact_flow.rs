@@ -4,9 +4,10 @@
 //!
 //! Reports a stored flow, exactly as `CreateContactFlow` persisted it: a flow or an
 //! instance this store does not hold is a 404, and the `ContactFlowId` label may be the
-//! flow id or its ARN, with or without the documented `:$SAVED` qualifier. A plain read
-//! of a flow that was only saved is the modelled `ContactFlowNotPublishedException`;
-//! `:$SAVED` reads it. Reads nothing into the store and writes nothing.
+//! flow id or its ARN, with or without the documented `:$SAVED` qualifier. That qualifier
+//! picks WHICH of the flow's two contents the read serves — the saved (draft) one rather
+//! than the published one — so a plain read of a flow that was only saved is the modelled
+//! `ContactFlowNotPublishedException` and `:$SAVED` reads it. Writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -172,8 +173,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_not_found(),
             )
         })?;
-        let flow = instance
-            .contact_flow_for_label(&input.contact_flow_id)
+        let (flow, view) = instance
+            .contact_flow_addressed(&input.contact_flow_id)
             .ok_or_else(|| {
                 DescribeContactFlowErrorModeled::ResourceNotFoundException(
                     crate::state::contact_flow_not_found(&input.contact_flow_id),
@@ -181,30 +182,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // "After a flow is published, $SAVED needs to be supplied to view saved content
-        // that has not been published" (this operation's model doc): an unqualified read
-        // asks for the flow's PUBLISHED content, so a flow that only ever reached the
-        // SAVED status has none to report.
-        let asks_for_saved_content = input
-            .contact_flow_id
-            .ends_with(crate::state::CONTACT_FLOW_SAVED_ALIAS);
-        if flow.status == crate::state::CONTACT_FLOW_STATUS_SAVED && !asks_for_saved_content {
-            return Err(
-                DescribeContactFlowErrorModeled::ContactFlowNotPublishedException(
-                    ContactFlowNotPublishedException {
-                        message: Some(format!(
-                            "The flow {} has not been published; supply the $SAVED alias to \
-                             view its saved content",
-                            flow.id
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
+        // that has not been published" (this operation's model doc): the qualifier the
+        // label carries is what decides WHICH of the flow's two contents this read serves —
+        // the draft for a `$SAVED` read, the published content for an unqualified one — so a
+        // flow that was never published has no content to report to an unqualified read.
+        let contact_flow = flow.to_contact_flow(view).ok_or_else(|| {
+            DescribeContactFlowErrorModeled::ContactFlowNotPublishedException(
+                ContactFlowNotPublishedException {
+                    message: Some(format!(
+                        "The flow {} has not been published; supply the $SAVED alias to \
+                         view its saved content",
+                        flow.id
+                    )),
+                },
+            )
+        })?;
 
         Ok(DescribeContactFlowOutput {
-            contact_flow: Some(flow.to_contact_flow()),
+            contact_flow: Some(contact_flow),
         })
     }
 }

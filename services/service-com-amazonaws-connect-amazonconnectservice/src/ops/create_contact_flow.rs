@@ -249,6 +249,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let arn = format!("{}/contact-flow/{id}", instance.arn);
         let content_sha256 = crate::state::flow_content_sha256(&input.content);
+        // A create that publishes stores the content as BOTH the flow's published content and
+        // its draft — there is no newer unpublished edit yet — while one that only saves
+        // stores a draft and no published content, which is what leaves the flow `SAVED`.
+        let published_content = (status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED)
+            .then(|| input.content.clone());
         let record = crate::state::ContactFlowRecord {
             id: id.clone(),
             arn: arn.clone(),
@@ -256,8 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             flow_type: input.r#type,
             state: crate::state::CONTACT_FLOW_STATE_ACTIVE.to_string(),
-            status,
-            content: input.content,
+            saved_content: input.content,
+            published_content,
             // A flow a CALLER created is never one of the service's own default flows
             // (`crate::state::DEFAULT_CONTACT_FLOWS`), whatever it is named.
             is_default: false,

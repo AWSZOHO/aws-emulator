@@ -41,17 +41,19 @@ impl InstanceRecord {
     /// The queue of this instance that `flow`'s content names, or `None` for a content naming
     /// none of them.
     ///
-    /// The content is read as the JSON document the member documents it as; a content that is no
-    /// such document names no queue. The queue an ACTION routes to travels in that action's own
-    /// `Parameters`, so the declared actions are read first, in the order the document declares
-    /// them, and the first queue of this instance one of them parameterises is the queue the flow
-    /// routes to — a queue named anywhere else in the document (a description, a transition label,
-    /// metadata) is then not read as a routing decision. A content that carries its queue outside
-    /// any action's parameters falls back to the whole document, because a string naming a queue
-    /// of this instance, in either of the two forms a queue is named by, is the queue the flow
-    /// names whichever member carries it.
+    /// The content read is the one the flow RUNS ([`ContactFlowRecord::running_content`]) — the
+    /// published one — so a draft saved through the `$SAVED` alias routes nothing until it is
+    /// published. It is read as the JSON document the member documents it as; a content that is
+    /// no such document names no queue. The queue an ACTION routes to travels in that action's
+    /// own `Parameters`, so the declared actions are read first, in the order the document
+    /// declares them, and the first queue of this instance one of them parameterises is the
+    /// queue the flow routes to — a queue named anywhere else in the document (a description, a
+    /// transition label, metadata) is then not read as a routing decision. A content that
+    /// carries its queue outside any action's parameters falls back to the whole document,
+    /// because a string naming a queue of this instance, in either of the two forms a queue is
+    /// named by, is the queue the flow names whichever member carries it.
     fn queue_named_by_flow(&self, flow: &ContactFlowRecord) -> Option<&QueueRecord> {
-        let document = serde_json::from_str::<Value>(&flow.content).ok()?;
+        let document = serde_json::from_str::<Value>(flow.running_content()).ok()?;
         if let Some(actions) = document.get(ACTIONS_MEMBER).and_then(Value::as_array) {
             for action in actions {
                 let Some(parameters) = action.get(PARAMETERS_MEMBER) else {

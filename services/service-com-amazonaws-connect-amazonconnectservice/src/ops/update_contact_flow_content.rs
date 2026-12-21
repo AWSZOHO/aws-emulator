@@ -4,9 +4,11 @@
 //!
 //! Replaces the flow language document a stored flow holds, so the `Content` the request
 //! carries — and the `FlowContentSha256` derived from it — are what every later
-//! `DescribeContactFlow` reports. A published flow has its new content validated, as the
-//! model's `ContactFlowStatus` documents; an unknown `InstanceId` or `ContactFlowId` is a
-//! 404, and the output carries nothing.
+//! `DescribeContactFlow` of that content reports. The `:$SAVED` qualifier on the
+//! `ContactFlowId` decides which content is written: a qualified write replaces the saved
+//! (draft) content alone and is not validated, an unqualified one PUBLISHES and has its
+//! content validated, as the model's `ContactFlowStatus` documents. An unknown `InstanceId`
+//! or `ContactFlowId` is a 404, and the output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -168,8 +170,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_not_found(),
             )
         })?;
-        let flow = instance
-            .contact_flow_for_label_mut(&input.contact_flow_id)
+        let (flow, view) = instance
+            .contact_flow_addressed_mut(&input.contact_flow_id)
             .ok_or_else(|| {
                 UpdateContactFlowContentErrorModeled::ResourceNotFoundException(
                     crate::state::contact_flow_not_found(&input.contact_flow_id),
@@ -178,11 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The PUBLISHED status will initiate validation on the content. SAVED does not
         // initiate validation of the content" (the model's `ContactFlowStatus`): the content
-        // a write publishes is held to the rule `crate::state::flow_content_problems` states,
-        // the same rule `CreateContactFlow` applies, and a content that fails it is refused
-        // before anything is written — with one problem detail per offending property of the
-        // submitted content, worded where that rule lives.
-        if flow.status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED {
+        // a write PUBLISHES — the one an unqualified identifier addresses — is held to the
+        // rule `crate::state::flow_content_problems` states, the same rule
+        // `CreateContactFlow` applies, and a content that fails it is refused before anything
+        // is written, with one problem detail per offending property of the submitted
+        // content, worded where that rule lives. A write through the `$SAVED` alias saves a
+        // draft, which initiates no validation.
+        if view == crate::state::ContactFlowContentView::Published {
             let problems = crate::state::flow_content_problems(&input.content);
             if !problems.is_empty() {
                 return Err(
@@ -198,8 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The stored content IS the checksum's source (`ContactFlow$FlowContentSha256` is
         // "the checksum value of the flow content"), so replacing it here is all a read
-        // needs for both to follow.
-        flow.content = input.content;
+        // needs for both to follow. Which content is replaced is the label's qualifier: the
+        // draft alone for a `$SAVED` write, the published content (and the draft with it) for
+        // an unqualified one.
+        flow.write_content(view, input.content);
         flow.last_modified_time = now;
         flow.last_modified_region = region;
 

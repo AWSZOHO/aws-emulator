@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A flow's CONTENT: the checksum it is reported with, and the rule a published content is
-//! held to.
+//! A flow's CONTENT: the TWO contents a flow keeps, which one an identifier addresses, the
+//! checksum a content is reported with, and the rule a published content is held to.
 //!
-//! One concern, so one file. Both halves follow from the same member: `ContactFlowContent`
+//! One concern, so one file. The halves follow from the same member: `ContactFlowContent`
 //! is documented as "The JSON string that represents the content of the flow", pointing at
 //! the published Amazon Connect Flow language, so a content the service accepts is a
 //! document of that language and the checksum a read reports is a function of the bytes that
@@ -22,6 +22,49 @@ use std::collections::BTreeSet;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::ProblemDetail;
+
+/// WHICH of the two contents a flow keeps a `ContactFlowId` label addresses.
+///
+/// Amazon Connect keeps a published content and a saved (draft) content for one flow, and the
+/// `$SAVED` qualifier on the identifier is what asks for the draft: "Use the $SAVED alias in
+/// the request to describe the SAVED content of a Flow. For example,
+/// arn:aws:.../contact-flow/{id}:$SAVED. After a flow is published, $SAVED needs to be
+/// supplied to view saved content that has not been published" (`DescribeContactFlow` and
+/// `UpdateContactFlowContent`). The qualifier is therefore part of WHAT the label names, so
+/// every flow-content read and write carries it rather than discarding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactFlowContentView {
+    /// The content an UNQUALIFIED label addresses: the one the flow serves live, which only a
+    /// write that publishes replaces. A flow that was never published holds none of it.
+    Published,
+    /// The saved (draft) content the `$SAVED` qualifier addresses. Every flow has one — a
+    /// published flow's draft starts out as the content it published.
+    Saved,
+}
+
+/// The flow id a `ContactFlowId` path label names and the content of that flow it addresses,
+/// or `None` for a label that can name no stored content.
+///
+/// `DescribeContactFlow` documents three forms for that label: the bare flow id, the flow's
+/// ARN, and either of those with a `:$SAVED` (or `:<version>`) suffix. The `$SAVED` qualifier
+/// addresses the flow's draft ([`ContactFlowContentView::Saved`]) and an unqualified label its
+/// published content, while a numbered version resolves to nothing until flow versions are
+/// stored.
+///
+/// One parse, used by every flow operation's resolution, so the forms a read accepts and the
+/// forms a write accepts cannot drift apart.
+pub fn contact_flow_label_target(label: &str) -> Option<(&str, ContactFlowContentView)> {
+    // An ARN's own colons all precede its resource segment, so taking the last
+    // `/`-separated segment first leaves at most the `:<qualifier>` suffix.
+    let resource = label.rsplit_once('/').map_or(label, |(_, last)| last);
+    match resource.split_once(':') {
+        None => Some((resource, ContactFlowContentView::Published)),
+        Some((id, qualifier)) if qualifier == super::CONTACT_FLOW_SAVED_ALIAS => {
+            Some((id, ContactFlowContentView::Saved))
+        }
+        Some(_) => None,
+    }
+}
 
 /// The checksum Connect reports for a flow's content: the SHA-256 of the content
 /// bytes, lowercase hex — 64 characters, which is the only form the modelled
@@ -424,6 +467,53 @@ mod tests {
                 Some("Invalid property value. Path: Actions[0].Type".to_string()),
                 "case {action_count} actions: the first problem names the first offending \
                  property, got {problems:?}"
+            );
+        }
+    }
+
+    /// One row of the label table: the case, the label, and the flow id and content it names
+    /// (or `None` for a label that names no content).
+    type LabelRow = (&'static str, String, Option<(&'static str, ContactFlowContentView)>);
+
+    /// A `ContactFlowId` label names a flow id and WHICH of that flow's two contents it
+    /// addresses: the bare id and the flow's ARN address the published content, either of them
+    /// with the `:$SAVED` qualifier the draft, and any other qualifier — a flow version, which
+    /// nothing stores yet — names no content at all.
+    #[test]
+    fn a_label_names_the_flow_and_the_content_it_addresses() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let arn = format!("arn:aws:connect:us-east-1:000000000000:instance/i-1/contact-flow/{id}");
+        let cases: Vec<LabelRow> = vec![
+            (
+                "the bare flow id",
+                id.to_string(),
+                Some((id, ContactFlowContentView::Published)),
+            ),
+            (
+                "the flow ARN",
+                arn.clone(),
+                Some((id, ContactFlowContentView::Published)),
+            ),
+            (
+                "the flow id with the $SAVED qualifier",
+                format!("{id}:$SAVED"),
+                Some((id, ContactFlowContentView::Saved)),
+            ),
+            (
+                "the flow ARN with the $SAVED qualifier",
+                format!("{arn}:$SAVED"),
+                Some((id, ContactFlowContentView::Saved)),
+            ),
+            ("a numbered flow version", format!("{id}:3"), None),
+            ("the ARN of a flow version", format!("{arn}:12"), None),
+            ("an unknown qualifier", format!("{id}:$LATEST"), None),
+            ("an empty qualifier", format!("{id}:"), None),
+        ];
+        for (case, label, expected) in cases {
+            let reported = contact_flow_label_target(&label);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {label:?} to name {expected:?}, got {reported:?}"
             );
         }
     }

@@ -16,22 +16,14 @@
 //! call: which members a request carries, the sizes and forms of the values, the label form
 //! the flow is addressed by, and the order the mutations are applied in.
 
-use hex::encode as hex_encode;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use super::harness::{connect_managed, label, Answer, Connect, ABSENT_ID, FLOW_CONTENT};
+use super::harness::{connect_managed, label, sha256_hex, Answer, Connect, ABSENT_ID, FLOW_CONTENT};
 
 /// The sentence the flow plane states for a `ContactFlowId` the instance does not hold,
 /// written out here rather than read off the implementation so the suite pins the text.
 fn flow_not_found(contact_flow_id: &str) -> String {
     format!("Cannot find flow with id: {contact_flow_id}")
-}
-
-/// The SHA-256 of a flow content, lowercase hex — computed here from the content the test
-/// sent, so no assertion reads the checksum back out of the handler.
-fn sha256_hex(content: &str) -> String {
-    hex_encode(Sha256::digest(content.as_bytes()))
 }
 
 /// The `Message` member of an answered error — the member name the model gives it.
@@ -845,7 +837,10 @@ async fn successive_mutations_all_land_on_the_same_stored_flow() {
                 );
             }
 
-            let flow = connect.stored_flow(&case, &instance_id, &flow_id).await;
+            // Read back through the label the writes addressed: a `$SAVED`-qualified write
+            // edits the flow's saved content, so the read that reports it is the one the same
+            // qualifier addresses. The flow's metadata is the flow's own either way.
+            let flow = connect.stored_flow(&case, &instance_id, &label).await;
             for (member, expected) in [
                 ("Name", json!(format!("renamed-{case}"))),
                 ("Description", json!("renamed for review")),

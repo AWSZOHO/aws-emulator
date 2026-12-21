@@ -19,6 +19,7 @@ use bytes::Bytes;
 use engine::InMemoryEngine;
 use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::EmulatedService;
+use sha2::{Digest, Sha256};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// One answered request: the HTTP status, the `x-amzn-errortype` error code restJson1
@@ -464,6 +465,18 @@ pub(crate) const ABSENT_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 /// A flow content of the documented form: the JSON string of a flow definition.
 pub(crate) const FLOW_CONTENT: &str = r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1","Type":"DisconnectParticipant","Parameters":{}}]}"#;
+
+/// The smallest document the Amazon Connect Flow language admits: the language version, one
+/// action, and the `StartAction` naming it. Used where a suite needs a VALID content that is
+/// not [`FLOW_CONTENT`].
+pub(crate) const SMALLEST_FLOW_CONTENT: &str = r#"{"Version":"2019-10-30","StartAction":"only","Actions":[{"Identifier":"only","Type":"DisconnectParticipant"}]}"#;
+
+/// The checksum Amazon Connect reports for a flow content: the SHA-256 of its bytes, lowercase
+/// hex — computed here from the content the test SENT, so no assertion reads the value back out
+/// of the handler. One definition for every suite that asserts on `FlowContentSha256`.
+pub(crate) fn sha256_hex(content: &str) -> String {
+    hex::encode(Sha256::digest(content.as_bytes()))
+}
 
 /// An ARN as ONE URI path segment: `/tags/{resourceArn}` binds the ARN to a non-greedy
 /// label, so its `:` and `/` travel as `%3A` and `%2F` or the request addresses a
