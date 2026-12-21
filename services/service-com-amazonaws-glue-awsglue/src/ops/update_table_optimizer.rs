@@ -21,6 +21,11 @@
 //! configuration block that this call left out at the default the model documents for it — so
 //! the read that follows reports the configuration this call wrote.
 //!
+//! The submitted configuration is held to the bounds the model documents for its members,
+//! exactly as a create's is: an interval the optimizer would run at that is outside the
+//! documented range is refused with `InvalidInputException` and the stored configuration is
+//! left where it was ([`crate::state::optimizer_run_rate_refusal`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -212,6 +217,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The INTERVAL the submitted configuration would have the optimizer run at is judged
+        // before anything is looked up, exactly as the create judges it: a value outside the
+        // documented range is one the optimizer could never run at, whatever the table it
+        // belongs to (`crate::state::optimizer_run_rate_refusal`).
+        if let Some(message) =
+            crate::state::optimizer_run_rate_refusal(&input.table_optimizer_configuration)
+        {
+            return Err(UpdateTableOptimizerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         // The optimizer's table is resolved through the Data Catalog, so a database or a
         // table that resolves to nothing is the catalog's own read miss, reported as this
         // surface reports it (`crate::state::messages::table_optimizer_entity_not_found`).

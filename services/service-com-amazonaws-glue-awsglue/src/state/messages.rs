@@ -1123,6 +1123,29 @@ pub fn unsupported_table_type() -> String {
     )
 }
 
+/// Any table-optimizer WRITE whose configuration states a job interval outside the range
+/// the model documents for it: "The value must be between 3 and 168 hours (7 days)"
+/// (`IcebergRetentionConfiguration$runRateInHours`), the bound
+/// [`super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]/[`super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS`]
+/// carry.
+///
+/// NOT recorded as a sentence: what is pinned is the behaviour — 400 with the operation's
+/// modelled `InvalidInputException` — so it is worded by the SAME rule as the recorded
+/// validation refusal it sits beside ([`unsupported_table_type`]): the fixed validation
+/// statement, here naming the member it is about and the range it has to be inside, plus
+/// the diagnostic clause ([`with_diagnostic`]). It restates no value of the request.
+pub fn optimizer_run_rate_out_of_range() -> String {
+    let member = super::OPTIMIZER_RUN_RATE_MEMBER;
+    let low = super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS;
+    let high = super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS;
+    with_diagnostic(
+        &format!("Request Validation Failed: {member} must be between {low} and {high} hours"),
+        DIAGNOSTIC_SERVICE_GLUE,
+        DIAGNOSTIC_STATUS_VALIDATION,
+        DIAGNOSTIC_CODE_INVALID_INPUT,
+    )
+}
+
 /// `CreateTableOptimizer` for a table whose parameters name no Iceberg metadata file
 /// ([`super::TableEntry::iceberg_metadata_location`]).
 ///

@@ -21,6 +21,11 @@
 //! ([`crate::state::TableEntry::optimizers`]), so a second create of the same type is
 //! refused with `AlreadyExistsException` rather than replacing the stored configuration.
 //!
+//! The submitted configuration is held to the bounds the model documents for its members:
+//! an interval the optimizer would run at that is outside the documented range is refused
+//! with `InvalidInputException` and nothing is stored
+//! ([`crate::state::optimizer_run_rate_refusal`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -211,6 +216,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The INTERVAL the submitted configuration would have the optimizer run at is judged
+        // before anything is looked up: it is a verdict on the request's own values, which no
+        // state can change, and a value outside the documented range is one the optimizer
+        // could never run at (`crate::state::optimizer_run_rate_refusal`).
+        if let Some(message) =
+            crate::state::optimizer_run_rate_refusal(&input.table_optimizer_configuration)
+        {
+            return Err(CreateTableOptimizerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         // The optimizer's table is resolved through the Data Catalog, so a database or a
         // table that resolves to nothing is the catalog's own read miss, reported as this
         // surface reports it (`crate::state::messages::table_optimizer_entity_not_found`).

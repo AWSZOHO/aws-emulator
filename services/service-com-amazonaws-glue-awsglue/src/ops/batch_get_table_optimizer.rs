@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetTableOptimizer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetTableOptimizer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetTableOptimizer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Reports the optimizers a batch of entries addresses, one answer per REQUESTED entry: an
+//! entry that resolves to a stored optimizer is reported under `TableOptimizers` with the
+//! catalog, database and table it belongs to, and one that resolves to nothing is reported
+//! under `Failures` with the code and the sentence the SINGLE-optimizer read of the same
+//! address is refused with ([`crate::ops::get_table_optimizer`]) — so a per-entry miss never
+//! fails the whole batch, and a batch mixing hits and misses answers both.
+//!
+//! Each entry carries its own address ([`BatchGetTableOptimizerEntry`]), so every entry is
+//! resolved on its own against the same state the single read resolves: its catalog is judged
+//! first ([`crate::state::catalog_refusal`]), then its database and table are looked up in
+//! that catalog, then the type it names. An entry that names no database, table or type
+//! addresses no optimizer at all, which is a verdict on that ENTRY rather than a miss, and is
+//! stated the way every operation of this family states a required member it was given none
+//! of ([`crate::service::member_required_for`]).
+//!
+//! The batch as a WHOLE is bounded: the answer carries one whole result per entry the request
+//! lists, so a request carrying more entries than [`MAX_BATCH_ENTRIES`] is refused with the
+//! modelled `InvalidInputException` before any of them is resolved.
 //!
 //! ## Shape of an operation
 //!
@@ -108,6 +120,23 @@ impl From<BatchGetTableOptimizerErrorModeled> for BatchGetTableOptimizerError {
     }
 }
 
+/// How many entries ONE `BatchGetTableOptimizer` request may give this reader to look up.
+///
+/// This emulator's own REQUEST-SIZE bound, not a modelled quota: `BatchGetTableOptimizerEntries`
+/// carries no `@length` at all, while the answer carries one whole result per entry the request
+/// lists — repeats included, and a miss entry of a few bytes earns a whole failure with a
+/// formatted sentence in it. So what one request can make this operation look up, allocate and
+/// answer with is bounded by the one figure every batch reader of this service shares
+/// ([`crate::state::MAX_BATCH_NAMES`]). A batch past it is refused with this operation's own
+/// modelled `InvalidInputException` rather than served.
+pub const MAX_BATCH_ENTRIES: usize = crate::state::MAX_BATCH_NAMES;
+
+/// The message that refusal carries: the member the bound is on and the figure it is, built
+/// from [`MAX_BATCH_ENTRIES`] so the figure a caller reads back is the one enforced.
+fn batch_limit_message() -> String {
+    format!("Entries may carry at most {MAX_BATCH_ENTRIES} entries")
+}
+
 /// The `BatchGetTableOptimizer` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -144,18 +173,183 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetTableOptimizer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetTableOptimizerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetTableOptimizer"))
+        // The batch bound is a property of the REQUEST as a whole, so it is answered before
+        // any entry in it is resolved and before the answer allocates anything: a caller that
+        // sent too many entries learns that, rather than learning that one of them resolves
+        // to nothing ([`MAX_BATCH_ENTRIES`]).
+        if input.entries.len() > MAX_BATCH_ENTRIES {
+            return Err(BatchGetTableOptimizerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(batch_limit_message()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(BatchGetTableOptimizerErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        // Every entry is resolved on its own, in the order the request sent them, so a batch
+        // that addresses the same optimizer twice answers it twice: the contract is one answer
+        // per REQUESTED entry. The guard is held for the lookups alone, whose number the
+        // request-size bound above caps, and released before the answer is reported.
+        let (table_optimizers, failures) = {
+            let store = state.lock();            let mut table_optimizers: Vec<BatchTableOptimizer> = Vec::new();
+            let mut failures: Vec<BatchGetTableOptimizerError2> = Vec::new();
+            for entry in &input.entries {
+                match resolve_entry(&store, &region, Self::NAME, entry) {
+                    Ok(found) => table_optimizers.push(found),
+                    // A failed entry names the address it was SENT with, so a client can tell
+                    // which of its entries failed, and carries the refusal in the per-item
+                    // `ErrorDetail` the Data Catalog reports one in
+                    // (`crate::state::catalog_error_detail`).
+                    Err((error_code, message)) => failures.push(BatchGetTableOptimizerError2 {
+                        error: Some(crate::state::catalog_error_detail(error_code, message)),
+                        catalog_id: entry.catalog_id.clone(),
+                        database_name: entry.database_name.clone(),
+                        table_name: entry.table_name.clone(),
+                        r#type: entry.r#type.clone(),
+                    }),
+                }
+            }
+            (table_optimizers, failures)
+        };
+
+        ::tracing::info!(
+            operation = "BatchGetTableOptimizer",
+            requested = input.entries.len(),
+            found = table_optimizers.len(),
+            failed = failures.len(),
+            "read Glue table optimizers in a batch"
+        );
+
+        // Both lists are reported, empty included: a caller reads `Failures` to learn which of
+        // its entries did not resolve, so an omitted list would make "none failed"
+        // indistinguishable from "not answered".
+        Ok(BatchGetTableOptimizerOutput {
+            table_optimizers: Some(table_optimizers),
+            failures: Some(failures),
+        })
     }
 }
+
+/// The optimizer one submitted entry addresses, or the per-entry refusal it earns: the
+/// `ErrorDetail$ErrorCode` to report it under and the sentence that states it.
+///
+/// The address is resolved in the same order, and refused with the same wording, as the
+/// single-optimizer read resolves and refuses its own
+/// ([`crate::ops::get_table_optimizer`]): the entry's own catalog first, then the database and
+/// the table inside it, then the type — so a batch and a single read never disagree about one
+/// address.
+fn resolve_entry(
+    store: &crate::state::ComAmazonawsGlueAwsglueState,
+    region: &str,
+    operation: &str,
+    entry: &BatchGetTableOptimizerEntry,
+) -> Result<BatchTableOptimizer, (&'static str, String)> {
+    // An optimizer is addressed by its database, its table and its type, none of which has a
+    // default: an entry that carries no value for one of them addresses no optimizer that
+    // could be found, so it is a verdict on the entry rather than a miss. The members are
+    // named as the ENTRY's own model spells them. The catalog is the exception — "if none is
+    // provided, the Amazon Web Services account ID is used by default"
+    // (`crate::state::resolve_catalog_id`).
+    let database_name = required_member(entry.database_name.as_deref(), "databaseName", operation)?;
+    let table_name = required_member(entry.table_name.as_deref(), "tableName", operation)?;
+    let optimizer_type = required_member(entry.r#type.as_deref(), "type", operation)?;
+
+    let catalog_id = crate::state::resolve_catalog_id(entry.catalog_id.as_ref());
+    // Whether this entry's catalog may be read at all is decided BEFORE the entity lookup,
+    // exactly as the single read decides it (`crate::state::catalog_refusal`).
+    match crate::state::catalog_refusal(store, &catalog_id, region, operation) {
+        None => {}
+        Some(crate::state::CatalogRefusal::Invalid(message)) => {
+            return Err((INVALID_INPUT_ERROR_CODE, message))
+        }
+        Some(crate::state::CatalogRefusal::NotFound(message)) => {
+            return Err((ENTITY_NOT_FOUND_ERROR_CODE, message))
+        }
+        Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+            return Err((ACCESS_DENIED_ERROR_CODE, message))
+        }
+    }
+
+    // The optimizer's table is resolved through the Data Catalog, so a database or a table
+    // that resolves to nothing is the catalog's own read miss.
+    let Some(database) = store.database(region, &catalog_id, database_name) else {
+        return Err((
+            ENTITY_NOT_FOUND_ERROR_CODE,
+            crate::state::messages::table_optimizer_entity_not_found(),
+        ));
+    };
+    let Some(table) = database.tables.get(&crate::state::fold_name(table_name)) else {
+        return Err((
+            ENTITY_NOT_FOUND_ERROR_CODE,
+            crate::state::messages::table_optimizer_entity_not_found(),
+        ));
+    };
+    // A table whose type cannot be optimized is one no optimizer of any type could belong to,
+    // so the entry's request is what is refused rather than the optimizer being reported
+    // missing — the verdict the single read states for the same table.
+    if !table.is_iceberg_table() {
+        return Err((
+            INVALID_INPUT_ERROR_CODE,
+            crate::state::messages::unsupported_table_type(),
+        ));
+    }
+    let Some(optimizer) = table.optimizers.get(optimizer_type) else {
+        return Err((
+            ENTITY_NOT_FOUND_ERROR_CODE,
+            crate::state::messages::table_optimizer_not_found(&table.name, optimizer_type),
+        ));
+    };
+
+    // The answer attributes the optimizer to the resource it belongs to, each member taken
+    // from the STORED table rather than echoed from the entry, so an entry that spelled the
+    // table in another case is answered with the stored name — as the single read answers it.
+    Ok(BatchTableOptimizer {
+        catalog_id: Some(table.catalog_id.clone()),
+        database_name: Some(table.database_name.clone()),
+        table_name: Some(table.name.clone()),
+        table_optimizer: Some(optimizer.to_table_optimizer()),
+    })
+}
+
+/// `value` when the entry carries one for a member of the address, else the refusal that
+/// states the requirement: a member supplied EMPTY carries no address either, which is the
+/// same "you gave me none" every surface of this service reads it as.
+fn required_member<'entry>(
+    value: Option<&'entry str>,
+    member: &str,
+    operation: &str,
+) -> Result<&'entry str, (&'static str, String)> {
+    match value.filter(|value| !value.is_empty()) {
+        Some(value) => Ok(value),
+        None => Err((
+            INVALID_INPUT_ERROR_CODE,
+            crate::service::member_required_for(member, operation),
+        )),
+    }
+}
+
+/// The `ErrorDetail$ErrorCode` a per-entry failure carries for an address that resolves to
+/// nothing: the name of the modelled exception the single-optimizer read of that same address
+/// is refused with, so a client classifies a per-entry miss exactly as it classifies the
+/// single read's ([`crate::ops::get_table_optimizer`]).
+const ENTITY_NOT_FOUND_ERROR_CODE: &str = "EntityNotFoundException";
+
+/// The same for an entry whose request itself is refused — a table whose type cannot be
+/// optimized, a catalog id that is no Data Catalog id, an address member the entry carries no
+/// value for. See [`ENTITY_NOT_FOUND_ERROR_CODE`].
+const INVALID_INPUT_ERROR_CODE: &str = "InvalidInputException";
+
+/// The same for an entry naming a catalog of another account, which is reachable only through
+/// that catalog's own resource policy. See [`ENTITY_NOT_FOUND_ERROR_CODE`].
+const ACCESS_DENIED_ERROR_CODE: &str = "AccessDeniedException";

@@ -1209,7 +1209,13 @@ const MEMBER_REQUIRED_OPERATIONS: [&str; 5] = [
 ///
 /// RECORDED template: fixed text plus two variable parts, both read off the request's own
 /// model — the member the request left out and the operation it called.
-fn member_required_for(member: &str, operation: &str) -> String {
+///
+/// Reached from the family's BATCH read as well ([`crate::ops::batch_get_table_optimizer`]),
+/// whose entries carry the same four members: the batch states a member one of its entries
+/// gave it no value for in its own per-entry failure rather than at the request boundary — a
+/// member of a list element is not a `@required` member of the request — so both state the one
+/// requirement with the one sentence.
+pub(crate) fn member_required_for(member: &str, operation: &str) -> String {
     format!("{member} is required for {operation}")
 }
 

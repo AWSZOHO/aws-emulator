@@ -945,3 +945,196 @@ async fn an_update_of_an_optimizer_that_is_not_registered_is_not_found() {
         "the registered optimizer's configuration must be unchanged, got {read}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The interval an optimizer runs at is bounded
+// ---------------------------------------------------------------------------
+
+/// The range a table-optimizer job interval has to be inside, published on the member itself:
+/// "The value must be between 3 and 168 hours (7 days)"
+/// (`smithy_query(query="doc",shape="IcebergRetentionConfiguration",member="runRateInHours")`,
+/// and the same sentence on `IcebergOrphanFileDeletionConfiguration$runRateInHours`).
+const MIN_RUN_RATE_IN_HOURS: i64 = 3;
+/// See [`MIN_RUN_RATE_IN_HOURS`]: the other published bound, the hours of a week.
+const MAX_RUN_RATE_IN_HOURS: i64 = 168;
+
+/// The configuration member each optimizer type states its job interval in, under that type's
+/// own Iceberg block.
+fn run_rate_block(optimizer_type: &str) -> &'static str {
+    match optimizer_type {
+        "retention" => "retentionConfiguration",
+        _ => "orphanFileDeletionConfiguration",
+    }
+}
+
+/// A configuration for `optimizer_type` whose Iceberg block states `run_rate` as the interval
+/// the optimizer runs at, or states none at all.
+fn configuration_with_run_rate(optimizer_type: &str, run_rate: Option<i64>) -> Value {
+    let mut iceberg = json!({});
+    if let Some(run_rate) = run_rate {
+        iceberg["runRateInHours"] = json!(run_rate);
+    }
+    json!({
+        "roleArn": ROLE_ARN,
+        "enabled": true,
+        run_rate_block(optimizer_type): { "icebergConfiguration": iceberg }
+    })
+}
+
+/// An interval outside the published range is refused with `InvalidInputException` and nothing
+/// is written — by the create, which stores no optimizer, and by the update, which leaves the
+/// stored configuration exactly as it was — while an interval inside it is accepted and read
+/// back.
+///
+/// The rows differ along the optimizer type whose block carries an interval (both of them),
+/// along the interval itself — each published bound, one past each bound, one well inside, and
+/// none stated at all, which runs at the documented default — so the bound is asserted on its
+/// edges rather than on one value.
+#[tokio::test]
+async fn an_optimizer_job_interval_outside_the_published_range_is_refused() {
+    let expected_refusal =
+        format!("Request Validation Failed: runRateInHours must be between {MIN_RUN_RATE_IN_HOURS} and {MAX_RUN_RATE_IN_HOURS} hours");
+
+    // (case, the type, the interval the configuration states, whether it is accepted)
+    let mut rows: Vec<(String, &str, Option<i64>, bool)> = Vec::new();
+    for optimizer_type in ["retention", "orphan_file_deletion"] {
+        for (run_rate, accepted) in [
+            (Some(MIN_RUN_RATE_IN_HOURS), true),
+            (Some(MAX_RUN_RATE_IN_HOURS), true),
+            (Some(MIN_RUN_RATE_IN_HOURS - 1), false),
+            (Some(MAX_RUN_RATE_IN_HOURS + 1), false),
+            (Some(48), true),
+            (None, true),
+        ] {
+            rows.push((
+                format!("{optimizer_type} at {run_rate:?} hours"),
+                optimizer_type,
+                run_rate,
+                accepted,
+            ));
+        }
+    }
+
+    for (index, (case, optimizer_type, run_rate, accepted)) in rows.iter().enumerate() {
+        let router = emulator();
+        let database = format!("run_rate_db_{index}");
+        let table = format!("run_rate_table_{index}");
+        seed(&router, &database, &table).await;
+
+        let configuration = configuration_with_run_rate(optimizer_type, *run_rate);
+        let (status, body) = call(
+            &router,
+            "CreateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": configuration
+            }),
+        )
+        .await;
+
+        if *accepted {
+            assert_eq!(
+                status, 200,
+                "case {case}: an interval inside the published range must be accepted, got \
+                 {status} with {body}"
+            );
+            let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: the registered optimizer must be readable, got {status} with {read}"
+            );
+            // An interval the write stated NONE of is in force at the documented default.
+            let expected = run_rate.unwrap_or(DEFAULT_RETENTION_RUN_RATE_IN_HOURS);
+            let stored = read["TableOptimizer"]["configuration"][run_rate_block(optimizer_type)]
+                ["icebergConfiguration"]["runRateInHours"]
+                .as_i64();
+            assert_eq!(
+                stored,
+                Some(expected),
+                "case {case}: expected the interval {expected} in force, got {read}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case}: an interval outside the published range must be refused, got {status} \
+             with {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        let message = crate::wire::error_message(&body);
+        assert!(
+            message.starts_with(&expected_refusal),
+            "case {case}: expected the refusal {expected_refusal:?}, got {message:?}"
+        );
+        // Nothing was stored, so the read of that type is still a miss.
+        let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: the refused create stored nothing, so the read is a miss too, got \
+             {status} with {read}"
+        );
+
+        // The same bound holds for the UPDATE: an optimizer registered with an interval inside
+        // the range keeps it when an update states one outside it.
+        ok(
+            &router,
+            "CreateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": configuration_with_run_rate(
+                    optimizer_type,
+                    Some(MIN_RUN_RATE_IN_HOURS),
+                )
+            }),
+        )
+        .await;
+        let (status, body) = call(
+            &router,
+            "UpdateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": configuration
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: the update must hold the same bound as the create, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case}: expected InvalidInputException from the update, got {} in {body}",
+            error_code(&body)
+        );
+        let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the refused update must leave the optimizer registered, got {status} \
+             with {read}"
+        );
+        let stored = read["TableOptimizer"]["configuration"][run_rate_block(optimizer_type)]
+            ["icebergConfiguration"]["runRateInHours"]
+            .as_i64();
+        assert_eq!(
+            stored,
+            Some(MIN_RUN_RATE_IN_HOURS),
+            "case {case}: the refused update must leave the stored interval where it was, got \
+             {read}"
+        );
+    }
+}

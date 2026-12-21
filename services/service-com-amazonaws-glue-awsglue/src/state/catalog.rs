@@ -1385,6 +1385,54 @@ pub fn optimizer_configuration_in_force(
     in_force
 }
 
+/// The least a table-optimizer job interval may be: "The value must be between 3 and 168 hours
+/// (7 days)" (`IcebergRetentionConfiguration$runRateInHours`, and the same sentence on
+/// `IcebergOrphanFileDeletionConfiguration$runRateInHours`) — a bound on the member rather
+/// than on one optimizer's kind of work, so every interval a configuration states is held to
+/// it ([`optimizer_run_rate_refusal`]).
+pub const MIN_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 3;
+/// The most one may be. See [`MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]: the 168 hours of a week.
+pub const MAX_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 168;
+
+/// The member a table-optimizer configuration states a job interval in, as the model spells
+/// it on every optimizer block that carries one. Named by the refusal of a value outside the
+/// documented range ([`optimizer_run_rate_refusal`]).
+pub const OPTIMIZER_RUN_RATE_MEMBER: &str = "runRateInHours";
+
+/// The refusal a submitted `TableOptimizerConfiguration` earns for stating a job interval
+/// outside the range the model documents for it, or `None` when every interval it states is
+/// inside that range.
+///
+/// A verdict on the REQUEST's own values: the model carries no `@range` on these members, so
+/// the bound is the service's own and is stated here once for every optimizer block that
+/// carries an interval, rather than per optimizer type — a value a write would otherwise store
+/// is one the optimizer could never run at. An interval the request states NONE of is not
+/// judged: it runs at the documented default ([`optimizer_configuration_in_force`]), which is
+/// inside the range.
+#[must_use]
+pub fn optimizer_run_rate_refusal(
+    configuration: &TableOptimizerConfiguration,
+) -> Option<String> {
+    let retention = configuration
+        .retention_configuration
+        .as_ref()
+        .and_then(|retention| retention.iceberg_configuration.as_ref())
+        .and_then(|retention| retention.run_rate_in_hours);
+    let orphan = configuration
+        .orphan_file_deletion_configuration
+        .as_ref()
+        .and_then(|orphan| orphan.iceberg_configuration.as_ref())
+        .and_then(|orphan| orphan.run_rate_in_hours);
+    [retention, orphan]
+        .into_iter()
+        .flatten()
+        .find(|run_rate| {
+            !(MIN_OPTIMIZER_RUN_RATE_IN_HOURS..=MAX_OPTIMIZER_RUN_RATE_IN_HOURS)
+                .contains(run_rate)
+        })
+        .map(|_| messages::optimizer_run_rate_out_of_range())
+}
+
 /// The table parameter whose value marks a stored table as an open table format, and the
 /// value an Iceberg table carries in it. Set by a `CreateTable` that names an
 /// `OpenTableFormatInput`, and read back by every later read of the table, which is how a
