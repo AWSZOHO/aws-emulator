@@ -37,6 +37,14 @@
 //! `runtimeSessionId` names it, and an invocation that names none runs under the one this
 //! service mints for it.
 //!
+//! The two MEDIA TYPES the invocation states — what its payload is in (`Content-Type`) and what
+//! it will read the answer in (`Accept`) — are the HTTP exchange's own metadata, and the
+//! invocation is delivered whatever length the caller's header value has: the `@length` their
+//! members declare is not applied to a request, and the value the caller sent reaches the
+//! deployed code as it stands ([`crate::service::media_type_length`]). Every other member of
+//! this operation — the session id, the trace context, the account and the payload — is held to
+//! its own.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

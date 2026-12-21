@@ -46,6 +46,7 @@ use std::sync::Arc;
 use crate::ops::create_event::CreateEvent;
 use crate::ops::get_browser_session::GetBrowserSession;
 use crate::ops::get_code_interpreter_session::GetCodeInterpreterSession;
+use crate::ops::invoke_agent_runtime::InvokeAgentRuntime;
 use crate::ops::invoke_agent_runtime_command::InvokeAgentRuntimeCommand;
 use crate::ops::invoke_browser::InvokeBrowser;
 use crate::ops::invoke_code_interpreter::InvokeCodeInterpreter;
@@ -88,6 +89,10 @@ pub(crate) mod resource_credential_provider_name;
 /// How a request that does not name exactly one `BrowserAction` is refused: a union's ARITY is
 /// decided while the request is read, so no handler of `InvokeBrowser` could state that rule.
 pub(crate) mod browser_action_union;
+
+/// The one modelled requirement this service does NOT apply to a request: the declared length of
+/// a member carrying one of the HTTP exchange's own media types.
+pub(crate) mod media_type_length;
 
 /// The host-style endpoint this service is addressed by:
 /// `bedrock-agentcore.<region>.amazonaws.com`.
@@ -134,6 +139,11 @@ const BROWSERS_SEGMENT: &str = "browsers";
 const RUNTIMES_SEGMENT: &str = "runtimes";
 /// See [`RUNTIMES_SEGMENT`].
 const COMMANDS_SEGMENT: &str = "commands";
+/// The last segment of `InvokeAgentRuntime`'s modelled URI,
+/// `/runtimes/{agentRuntimeArn}/invocations` (source: `smithy_query(query="operation",
+/// operation="InvokeAgentRuntime")`), read by the same seam: its runtime ARN is a label too, so
+/// the match is on the method and on the segments around it.
+const INVOCATIONS_SEGMENT: &str = "invocations";
 
 /// The two trailing segments both SESSION READS share:
 /// `/{family}/{identifier}/sessions/get` — `GetBrowserSession` and
@@ -193,6 +203,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     invoke_code_interpreter: EventStreamRoute<InvokeCodeInterpreter<Eng>>,
     invoke_harness: EventStreamRoute<InvokeHarness<Eng>>,
     invoke_agent_runtime_command: EventStreamRoute<InvokeAgentRuntimeCommand<Eng>>,
+    /// The agent INVOCATION, held here as well as in the entry's table because it is served in
+    /// front of the framework's constraint walk: a media type outside the length its member
+    /// declares is admitted, which that walk — which runs before any handler — would refuse.
+    /// See [`media_type_length`].
+    invoke_agent_runtime: media_type_length::WhateverTheMediaTypesLength<InvokeAgentRuntime<Eng>>,
     /// The two session reads, held here as well as in the entry's table because the route
     /// matcher cannot name them for a request that carries no `sessionId`
     /// ([`addressed_session_read`]).
@@ -236,6 +251,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             invoke_agent_runtime_command: EventStreamRoute(InvokeAgentRuntimeCommand::new(
                 Arc::clone(&engine),
             )),
+            invoke_agent_runtime: media_type_length::WhateverTheMediaTypesLength::new(
+                InvokeAgentRuntime::new(Arc::clone(&engine)),
+            ),
             get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
             get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
             resource_token_auth_consent:
@@ -442,8 +460,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             == Some(RUNTIMES_SEGMENT)
             && service_common::nth_path_segment(path, 2) == Some(COMMANDS_SEGMENT)
             && service_common::nth_path_segment(path, 3).is_none();
-        addresses_runtime_command
-            .then_some(&self.invoke_agent_runtime_command as &dyn ErasedOperation)
+        if addresses_runtime_command {
+            return Some(&self.invoke_agent_runtime_command as &dyn ErasedOperation);
+        }
+        // The agent INVOCATION of a runtime: `POST /runtimes/{agentRuntimeArn}/invocations`,
+        // whose ARN is a label so the match is on the method and on the segments around it. It is
+        // routed here rather than through the generated table because it is served in FRONT of
+        // the constraint walk, which would refuse a media type outside the length its member
+        // declares before any handler ran ([`media_type_length`]); a request that walk has
+        // nothing to say about is handed on to the very same operation, so it is served exactly
+        // as the generated table would have served it.
+        let addresses_runtime_invocation = service_common::nth_path_segment(path, 0)
+            == Some(RUNTIMES_SEGMENT)
+            && service_common::nth_path_segment(path, 2) == Some(INVOCATIONS_SEGMENT)
+            && service_common::nth_path_segment(path, 3).is_none();
+        addresses_runtime_invocation.then_some(&self.invoke_agent_runtime as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

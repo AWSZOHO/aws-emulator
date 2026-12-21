@@ -390,8 +390,19 @@ fn as_this_service_states_it(violation: &Violation) -> Violation {
 /// input-constraint failure, and a refusal holding only constraint classes it has no
 /// recorded wording for keeps the framework's sentence, value and all.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
+    let Refusal::Invalid(reported) = refusal else {
         return None;
+    };
+    // What this service APPLIES, which is what any sentence below states: a requirement it does
+    // not apply to a request ([`crate::service::media_type_length`]) is not one a refusal of
+    // that request reports, however it was refused. A refusal holding nothing else is left as
+    // the walk reported it — there would be no clause to state — and no such request reaches
+    // here, because the operations that declare those members serve it instead.
+    let applied = crate::service::media_type_length::applied(reported);
+    let violations: &Vec<Violation> = if applied.is_empty() {
+        reported
+    } else {
+        &applied
     };
     if let Some(stated) = payments_refusal(violations) {
         return Some(stated);

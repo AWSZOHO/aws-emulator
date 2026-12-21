@@ -68,8 +68,8 @@
 //! * `contentType`, `accept` and the tracing headers — the rest of the invocation. The two
 //!   media types are the HTTP exchange's own metadata, and the command is performed whatever
 //!   length the caller's header value has, so the `@length` their members declare is not
-//!   applied to a request ([`unenforced_media_type_length`]); every other member is held to
-//!   its own.
+//!   applied to a request ([`crate::service::media_type_length`], the one place this service
+//!   states that rule); every other member is held to its own.
 //!
 //! ## Output
 //!
@@ -92,7 +92,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
-use aws_smithy_schema_server::{Violation, ViolationKind};
 use service_common::event_stream::{
     error_response, event_stream_response, frame_event, read_request_admitting, RequestRefusal,
     EVENT_STREAM_CONTENT_TYPE,
@@ -193,29 +192,6 @@ fn stated(refusal: RequestRefusal) -> InvokeAgentRuntimeCommandErrorModeled {
     }
 }
 
-/// The members this request carries the HTTP media types of the exchange in: `contentType` is
-/// bound to `Content-Type` and `accept` to `Accept` (source:
-/// `smithy_query(query="operation", operation="InvokeAgentRuntimeCommand")`), named by the
-/// MODELLED member name, which is the path the validating walk reports a violation of one at.
-const MEDIA_TYPE_MEMBERS: [&str; 2] = ["contentType", "accept"];
-
-/// Whether `violation` is one this operation does NOT hold a request to: the `@length` of a
-/// member carrying one of the exchange's media types ([`MEDIA_TYPE_MEMBERS`]).
-///
-/// A media type is the HTTP exchange's own metadata — what the body is in, and what the caller
-/// will read an answer in — carried in the header fields HTTP defines for it, and the
-/// invocation is performed whatever length the caller's header value has: a parameterised
-/// vendor media type is long, and nothing about serving the command depends on how long it is.
-/// So the bound the model declares on those two members is not applied to a request, while
-/// every other member of this operation — the session id, the trace context, the account and
-/// the body — is held to its own.
-fn unenforced_media_type_length(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-    ) && MEDIA_TYPE_MEMBERS.contains(&violation.path.as_str())
-}
-
 /// This operation's modelled 500, for what is this emulator's fault rather than the
 /// request's.
 fn internal(message: impl Into<String>) -> InvokeAgentRuntimeCommandErrorModeled {
@@ -268,7 +244,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             protocol,
             req,
             &InvokeAgentRuntimeCommandInput::SCHEMA,
-            &unenforced_media_type_length,
+            &crate::service::media_type_length::is_unapplied,
         )
         .map_err(stated)?;
 
