@@ -3486,6 +3486,12 @@ mod vpn_connection_options_modification;
 /// handler reaches it as `crate::state::rotate_vpn_tunnel_certificate` like any helper of this
 /// module.
 mod vpn_tunnel_certificate;
+/// What the MAINTENANCE of a Site-to-Site VPN tunnel endpoint consists of — what one tunnel
+/// reports about maintenance waiting for it and last applied to it, and the one write path that
+/// replaces its endpoint — in a file of its own rather than as more lines beside the certificate
+/// that endpoint presents. Everything it declares is re-exported below, so a handler reaches it
+/// as `crate::state::replace_vpn_tunnel_endpoint` like any helper of this module.
+mod vpn_tunnel_maintenance;
 mod spot_fleets;
 /// The EVENT HISTORY one Spot Fleet request has been through: the stored event, the modelled
 /// `HistoryRecord` it is reported as, and the position a report of it pages over — in a file of
@@ -3925,6 +3931,7 @@ pub use vpn_tunnel_status::*;
 pub use vpn_tunnel_modification::*;
 pub use vpn_connection_options_modification::*;
 pub use vpn_tunnel_certificate::*;
+pub use vpn_tunnel_maintenance::*;
 pub use network_insights::*;
 pub use fleets::*;
 pub use fleet_placements::*;

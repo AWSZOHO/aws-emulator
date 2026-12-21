@@ -3505,6 +3505,16 @@ pub struct VpnConnectionRecord {
     /// The `VpnState` the clock owes the CONNECTION itself while it is in a non-terminal one:
     /// `deleted` after a delete has been asked for. `None` once nothing is owed.
     pub pending: Option<PendingStateMove>,
+    /// The instant maintenance was last applied to one tunnel of this connection, by the outside
+    /// IP address that tunnel is named by, for each tunnel whose endpoint has been replaced.
+    ///
+    /// `MaintenanceDetails` is carried by no member of the modelled `VpnConnection`, so what a
+    /// tunnel reports about its endpoint's maintenance is held beside the view rather than on
+    /// it, keyed the way every tunnel-scoped operation of this service names a tunnel. A tunnel
+    /// nothing has replaced has no entry here, which is a tunnel that has never had maintenance
+    /// applied. Read and written through `vpn_tunnel_maintenance`, the one place this crate
+    /// decides what a tunnel's maintenance is.
+    pub maintenance_applied: BTreeMap<String, SystemTime>,
 }
 
 impl VpnConnectionRecord {
@@ -3702,6 +3712,9 @@ impl ComAmazonawsEc2Amazonec2State {
             // A connection is stored in the state its writer gave it, with nothing owed: the
             // move a delete owes is recorded by [`VpnConnectionRecord::begin_deletion`].
             pending: None,
+            // Its tunnels are brought up with their endpoints as they are: nothing has applied
+            // maintenance to one yet.
+            maintenance_applied: BTreeMap::new(),
         };
         self.add_stored_bytes(STORED_RECORD_OVERHEAD_BYTES + record.payload_bytes());
         self.vpn_connections

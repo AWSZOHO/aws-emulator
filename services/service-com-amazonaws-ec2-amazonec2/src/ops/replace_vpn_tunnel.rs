@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ReplaceVpnTunnel
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ReplaceVpnTunnel`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ReplaceVpnTunnel::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces the endpoint behind ONE tunnel of a Site-to-Site VPN connection, which is how
+//! maintenance is applied to that tunnel.
+//!
+//! A request names the tunnel the way every tunnel-scoped operation of this service does: the
+//! connection it belongs to, and the outside IP address of the tunnel itself. The replacement is
+//! the one write this makes — the tunnel keeps the address it is named by and every option it is
+//! running with — and `GetVpnTunnelReplacementStatus` reports the instant it was applied at from
+//! then on. Nothing in this emulator plans maintenance of its own, so
+//! "trigger pending tunnel endpoint maintenance" (`ApplyPendingMaintenance`) finds none waiting
+//! and the replacement this call asks for is carried out either way.
+//!
+//! A connection whose tunnels are being, or have been, torn down holds no tunnel endpoint to
+//! replace, and a value naming no tunnel of the connection is refused rather than applied to one.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +142,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ReplaceVpnTunnel` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ReplaceVpnTunnelErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ReplaceVpnTunnel"))
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries request
+        // metadata, which this operation reads nothing from.
+        let _ = ctx;
+        use crate::state;
+
+        // Both id members are modelled `@required` AND `@clientOptional`, so an EMPTY value
+        // reaches this handler rather than being refused at the boundary. A parameter with no
+        // value is a parameter the request did not give, which is EC2's `MissingParameter` — a
+        // different claim from "no such connection" or "no tunnel at that address".
+        for (parameter, value) in [
+            ("vpnConnectionId", input.vpn_connection_id.as_str()),
+            (
+                "vpnTunnelOutsideIpAddress",
+                input.vpn_tunnel_outside_ip_address.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response" (`DryRun`): a question about the
+        // CALLER, answered once the request's own form has been read and before anything is
+        // resolved or written; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owed a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the Site-to-Site VPN connection" (`VpnConnectionId`): an id this account
+        // holds no connection for names no tunnel to replace. The MAINTENANCE surface of this
+        // resource answers that with `InvalidVpnConnectionId` naming the account the lookup was
+        // made in, the same refusal `GetVpnTunnelReplacementStatus` answers for the pair it
+        // cannot resolve.
+        let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
+            return Err(state::invalid_vpn_connection_id(&input.vpn_connection_id));
+        };
+        // A connection whose tunnels are being, or have been, torn down holds no tunnel endpoint
+        // for this call to replace, which is what EC2's `IncorrectState` says.
+        if !matches!(
+            record.state(),
+            state::VPN_STATE_PENDING | state::VPN_STATE_AVAILABLE
+        ) {
+            return Err(state::incorrect_state(format!(
+                "The VPN connection '{vpn_connection_id}' is in state '{connection_state}', \
+                 which is not a state in which a tunnel can be replaced",
+                vpn_connection_id = input.vpn_connection_id,
+                connection_state = record.state(),
+            )));
+        }
+
+        // "The external IP address of the VPN tunnel" (`VpnTunnelOutsideIpAddress`): the address
+        // identifies the ONE tunnel of that connection this request replaces, and a value naming
+        // none of its tunnels is refused rather than applied to one.
+        if record.tunnel(&input.vpn_tunnel_outside_ip_address).is_none() {
+            return Err(state::invalid_vpn_tunnel_outside_ip_address(
+                &input.vpn_connection_id,
+                &input.vpn_tunnel_outside_ip_address,
+            ));
+        }
+
+        // The write itself, through the one path that replaces a tunnel endpoint: the tunnel is
+        // left with the maintenance of this replacement applied to it, which is what
+        // `GetVpnTunnelReplacementStatus` then reports, and with everything else it is running
+        // with untouched.
+        if store
+            .replace_vpn_tunnel_endpoint(
+                &input.vpn_connection_id,
+                &input.vpn_tunnel_outside_ip_address,
+            )
+            .is_none()
+        {
+            return Err(state::internal_error(
+                "the VPN tunnel just replaced could not be read back",
+            ));
+        }
+
+        // "Confirmation of replace tunnel operation" (`Return`): the replacement this call asked
+        // for was carried out.
+        Ok(ReplaceVpnTunnelOutput {
+            r#return: Some(true),
+        })
     }
 }

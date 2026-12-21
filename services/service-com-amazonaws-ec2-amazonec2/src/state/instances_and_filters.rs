@@ -1123,6 +1123,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 view,
                 route_moves,
                 pending: connection_move,
+                // What a tunnel of this connection reports about its endpoint's maintenance is
+                // owed nothing on the clock: it is written by the caller that asks for a
+                // replacement (`vpn_tunnel_maintenance`) and moves at no other instant.
+                maintenance_applied: _,
             } = record;
             // A connection `DeleteVpnConnection` left `deleting` reaches the terminal
             // `deleted` at the instant that write recorded for it, whether or not anybody

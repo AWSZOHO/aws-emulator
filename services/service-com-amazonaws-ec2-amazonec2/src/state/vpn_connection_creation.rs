@@ -1340,6 +1340,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 view,
                 route_moves: BTreeMap::new(),
                 pending: Some(PendingStateMove::starting_now(VPN_STATE_AVAILABLE)),
+                // The two tunnels are brought up with their endpoints as they are: nothing has
+                // applied maintenance to one yet.
+                maintenance_applied: BTreeMap::new(),
             },
         );
         Some(vpn_connection_id)
