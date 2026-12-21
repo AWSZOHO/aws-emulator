@@ -22,15 +22,14 @@
 //! * "Unique identifier for the rule" (`CORSRule$ID`): one cors configuration cannot name two
 //!   rules by one id, and the refusal names the id the document repeated.
 //! * An access control list is "a list of grants" (`AccessControlPolicy$Grants`), each naming
-//!   a grantee and the one permission it is given, and a read reports them in the published
-//!   permission order — `READ`, `WRITE`, `READ_ACP`, `WRITE_ACP`, `FULL_CONTROL` (Amazon S3
-//!   User Guide, *Access control list (ACL) overview*) — whichever order the write that set
-//!   them named them in.
+//!   a grantee and the one permission it is given, and a read reports them in the order the
+//!   ACL names them: the write's own order for a document, and the model's member order for
+//!   the explicit grant headers, which is the order their grants are applied in.
 
 use service_com_amazonaws_s3_amazons3::state::{
     canonical_user_id, ALL_USERS_GROUP_URI, LOG_DELIVERY_GROUP_URI, MALFORMED_ACL_CODE,
     MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, PERMISSION_FULL_CONTROL, PERMISSION_READ,
-    PERMISSION_READ_ACP, PERMISSION_WRITE, PERMISSION_WRITE_ACP, REPORTED_PERMISSION_ORDER,
+    PERMISSION_READ_ACP, PERMISSION_WRITE, PERMISSION_WRITE_ACP,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -682,16 +681,15 @@ async fn an_acl_document_outside_the_published_schema_is_refused_and_the_acl_sta
 /// ACL, and the permissions the read must report in that order.
 type HeaderOrderRow = (&'static str, Vec<(&'static str, String)>, Vec<&'static str>);
 
-/// RULE: a read of an access control list reports its grants in the published permission
-/// order — `READ`, `WRITE`, `READ_ACP`, `WRITE_ACP`, `FULL_CONTROL` — whichever order the
-/// write that set them named them in.
+/// RULE: a read of an access control list reports its grants in the order the ACL names them
+/// — the write's own order for a document, and the model's member order for the explicit grant
+/// headers, which is the order those headers' grants are applied in.
 ///
 /// The rows differ along the way the ACL was named (an `AccessControlPolicy` document and the
 /// explicit grant headers), along WHICH permissions it carries, along HOW MANY grants it
-/// names, and along the order the write stated them in — including the published order
-/// itself, which must come back unchanged.
+/// names, and along the order the write stated them in.
 #[tokio::test]
-async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
+async fn an_acl_read_reports_the_grants_in_the_order_the_acl_names_them() {
     let router = router();
     let owner = canonical_user_id();
 
@@ -704,10 +702,10 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
                 GrantXml::user(&owner, PERMISSION_FULL_CONTROL),
                 GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ),
             ],
-            vec![PERMISSION_READ, PERMISSION_FULL_CONTROL],
+            vec![PERMISSION_FULL_CONTROL, PERMISSION_READ],
         ),
         (
-            "a document naming the same two in the published order",
+            "a document naming the same two the other way round",
             vec![
                 GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 GrantXml::user(&owner, PERMISSION_FULL_CONTROL),
@@ -715,7 +713,7 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
             vec![PERMISSION_READ, PERMISSION_FULL_CONTROL],
         ),
         (
-            "a document naming every published permission in reverse",
+            "a document naming every published permission, most-granting first",
             vec![
                 GrantXml::user(&owner, PERMISSION_FULL_CONTROL),
                 GrantXml::group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE_ACP),
@@ -723,7 +721,13 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
                 GrantXml::group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
                 GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ),
             ],
-            REPORTED_PERMISSION_ORDER.to_vec(),
+            vec![
+                PERMISSION_FULL_CONTROL,
+                PERMISSION_WRITE_ACP,
+                PERMISSION_READ_ACP,
+                PERMISSION_WRITE,
+                PERMISSION_READ,
+            ],
         ),
         (
             "a document naming one grant",
@@ -762,14 +766,14 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
         assert_eq!(
             reported,
             expected,
-            "case {case:?}: expected the grants in the published permission order {expected:?}, \
-             got {reported:?}"
+            "case {case:?}: expected the grants in the order the document names them \
+             {expected:?}, got {reported:?}"
         );
     }
 
     // The same rule over the OTHER form an ACL arrives in: the explicit grant headers, whose
-    // own order is the model's member order (`GrantFullControl` first), which the read does
-    // not keep either.
+    // own order is the model's member order (`GrantFullControl` first), which is the order
+    // their grants are applied — and so reported — in, whichever order the headers were sent.
     let headers_rows: Vec<HeaderOrderRow> = vec![
         (
             "the full-control and read headers together",
@@ -777,7 +781,7 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
                 ("x-amz-grant-full-control", format!("id={owner}")),
                 ("x-amz-grant-read", format!("uri={ALL_USERS_GROUP_URI}")),
             ],
-            vec![PERMISSION_READ, PERMISSION_FULL_CONTROL],
+            vec![PERMISSION_FULL_CONTROL, PERMISSION_READ],
         ),
         (
             "the write and read-acp headers of a log-delivery grant",
@@ -788,7 +792,7 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
                 ),
                 ("x-amz-grant-write", format!("uri={LOG_DELIVERY_GROUP_URI}")),
             ],
-            vec![PERMISSION_WRITE, PERMISSION_READ_ACP],
+            vec![PERMISSION_READ_ACP, PERMISSION_WRITE],
         ),
     ];
 
@@ -811,7 +815,7 @@ async fn an_acl_read_reports_the_grants_in_the_published_permission_order() {
         assert_eq!(
             reported,
             expected,
-            "case {case:?}: expected the grants in the published permission order {expected:?}, \
+            "case {case:?}: expected the grants in the model's member order {expected:?}, \
              got {reported:?}"
         );
     }

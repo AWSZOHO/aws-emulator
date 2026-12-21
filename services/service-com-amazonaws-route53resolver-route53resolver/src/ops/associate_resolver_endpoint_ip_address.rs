@@ -165,9 +165,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let requested = &input.ip_address;
 
+        // The endpoint the address is being added to is resolved FIRST: a request
+        // naming an endpoint the account does not hold is answered for that,
+        // whatever else it carries, because every other thing the request says is
+        // about an address OF that endpoint. The lock is released again so the
+        // subnet resolution below never holds two services' stores at once; the
+        // write path repeats this lookup under the lock it writes through.
+        {
+            let store = state.lock();
+            if !store
+                .resolver_endpoints
+                .contains_key(&input.resolver_endpoint_id)
+            {
+                return Err(
+                    AssociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
+                        crate::state::resolver_endpoint_not_found(&input.resolver_endpoint_id),
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // `IpId` is documented "Only when removing an IP address from a Resolver
         // endpoint", so a request that adds one cannot name an existing address by
-        // id. Refused before the store is locked, so nothing is written.
+        // id. Refused before anything is written, so the endpoint is left exactly
+        // as it was.
         if requested.ip_id.is_some() {
             return Err(
                 AssociateResolverEndpointIpAddressErrorModeled::InvalidParameterException(
@@ -200,26 +222,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-
-        // The endpoint the address is being added to is resolved FIRST: a request
-        // naming an endpoint the account does not hold is answered for that,
-        // whatever else it carries. The lock is released again so the subnet
-        // resolution below never holds two services' stores at once; the write
-        // path repeats this lookup under the lock it writes through.
-        {
-            let store = state.lock();
-            if !store
-                .resolver_endpoints
-                .contains_key(&input.resolver_endpoint_id)
-            {
-                return Err(
-                    AssociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
-                        crate::state::resolver_endpoint_not_found(&input.resolver_endpoint_id),
-                    )
-                    .into(),
-                );
-            }
-        }
 
         // The added address is placed IN a subnet of the caller's VPC, so the
         // `SubnetId` has to be a subnet the account holds — the same resolution

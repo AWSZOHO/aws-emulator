@@ -198,14 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             input.next_token.as_deref(),
         ) else {
-            // A cursor this service never minted for this query is refused with
-            // the sentence DNS Firewall words that fault with, rather than being
+            // A cursor this service never minted for this query is refused in
+            // this service's own words, which turn on whether the value is
+            // readable as a cursor of this service at all, rather than being
             // read as "start from the beginning" and silently repeating page one.
             // This operation models no `InvalidNextTokenException`, so the refusal
             // travels as the `ValidationException` it does model — the same way
             // `ListFirewallDomainLists` reports it.
             return Err(ListFirewallRuleTypesErrorModeled::ValidationException(
                 crate::state::firewall_next_token_validation(
+                    input.next_token.as_deref().unwrap_or_default(),
                     &crate::state::request_trace_root(&ctx.parts().headers),
                 ),
             )

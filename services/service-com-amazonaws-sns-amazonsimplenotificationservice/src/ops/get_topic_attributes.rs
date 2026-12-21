@@ -249,15 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let name = TopicAttributeName::from(name.clone());
             attributes.entry(name).or_insert_with(|| value.clone());
         }
-        // Every topic reports the tracing mode it is run under whether or not its owner has
-        // set one: "By default TracingConfig is set to PassThrough, and the topic passes
-        // through the tracing header it receives from an Amazon SNS publisher to its
-        // subscriptions" (`SetTopicAttributesInput$AttributeName` doc) — so a client reading
-        // the mode back reads the documented default rather than no key at all. An owner
-        // that has set it reports what it is set to (the entry above).
-        attributes
-            .entry(state::topic_attributes::TRACING_CONFIG_ATTRIBUTE.into())
-            .or_insert_with(|| reported(state::topic_attributes::TRACING_CONFIG_ATTRIBUTE));
+        // The tracing mode is NOT one of them: it is a configurable attribute SNS applies its
+        // documented default to without reporting one, the way it says of the other two
+        // configurable attributes a topic answers nothing for until they are written
+        // ("Amazon SNS returns this attribute only if you explicitly set it" of
+        // `MaximumMessageSize`, and "if the API response does not include the
+        // SignatureVersion attribute, it means that the SignatureVersion for the topic has
+        // value 1" — `GetTopicAttributesResponse$Attributes` doc). A topic whose owner wrote
+        // a mode reports it through the loop above, like every other written attribute.
         // A FIFO topic reports the deduplication setting that governs it whether or not
         // its owner has set one: "By default, ContentBasedDeduplication is set to false.
         // If you create a FIFO topic and this attribute is false, you must specify a

@@ -149,8 +149,10 @@ pub const TRACING_CONFIG_ATTRIBUTE: &str = "TracingConfig";
 /// The mode a topic nobody configured one for is run under: "By default `TracingConfig` is
 /// set to `PassThrough`, and the topic passes through the tracing header it receives from an
 /// Amazon SNS publisher to its subscriptions" (`SetTopicAttributesInput$AttributeName` doc).
-/// It is the value the topic HOLDS for the attribute, so every topic reports it until its
-/// owner sets the other mode ([`reported_topic_attribute`]).
+/// It is the value the topic HOLDS for the attribute until its owner sets the other mode, so
+/// a re-create asking for it asks for what the topic already is ([`reported_topic_attribute`])
+/// — the attribute READ answers the mode only once it has been written, which is what the
+/// recorded attribute map of a topic nobody configured carries.
 pub const TRACING_CONFIG_PASS_THROUGH: &str = "PassThrough";
 
 /// The mode under which the topic RECORDS work of its own: "If set to Active, Amazon SNS will
@@ -249,9 +251,10 @@ pub fn reported_topic_attribute(topic: &TopicRecord, name: &str) -> Option<Strin
         POLICY_ATTRIBUTE => Some(topic.policy_attribute()),
         // Every topic is run under a tracing mode whether or not anyone set one: "By
         // default TracingConfig is set to PassThrough"
-        // (`SetTopicAttributesInput$AttributeName` doc), so the read answers that default
-        // rather than nothing and a client indexing the map by the name finds the mode the
-        // topic passes headers through under.
+        // (`SetTopicAttributesInput$AttributeName` doc), so a re-create naming that mode
+        // asks for the mode the topic is already run under. The attribute MAP a read
+        // projects carries the entry only once a mode has been written
+        // (`crate::ops::get_topic_attributes`).
         TRACING_CONFIG_ATTRIBUTE => Some(TRACING_CONFIG_PASS_THROUGH.to_string()),
         // It applies to FIFO topics alone, so only they report it.
         CONTENT_BASED_DEDUPLICATION_ATTRIBUTE if topic.is_fifo => {

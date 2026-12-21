@@ -12,9 +12,11 @@
 //!    list states the sentence the service words that fault with, echoing nothing
 //!    of the request, and closes with the trace clause of the request — which is
 //!    the only part of the body that is not fixed text.
-//! 2. A DNS Firewall listing refuses a `NextToken` it never issued with the fixed
-//!    coded sentence DNS Firewall words that fault with, which does not echo the
-//!    token.
+//! 2. A listing over this service's own records refuses a `NextToken` it never
+//!    issued in this service's own words: a value that is no cursor of this
+//!    service at all takes the coded sentence quoting it, and a DNS Firewall
+//!    listing handed a cursor of ANOTHER query of this service takes the fixed
+//!    sentence that tells the caller to drop it.
 //! 3. An endpoint IP-address operation refuses an address the endpoint does not
 //!    hold with the coded sentence for that fault, naming neither the endpoint
 //!    nor the address.
@@ -403,14 +405,23 @@ async fn the_auto_allowlist_guards_state_their_fixed_sentences() {
     );
 }
 
-/// The sentence a DNS Firewall listing refuses a cursor it never issued with:
-/// fixed text behind DNS Firewall's own code for that fault.
-const FIREWALL_TOKEN_SENTENCE: &str =
+/// The sentence a listing over this service's own records refuses a value that is
+/// no cursor of this service at all with: the service error code for that fault and
+/// the token the request sent, quoted inside it as its one variable part.
+fn unreadable_token_sentence(token: &str) -> String {
+    format!(r#"[RSLVR-00302] Invalid next token: "{token}", invalid version."#)
+}
+
+/// The sentence a DNS Firewall listing refuses a cursor of ANOTHER query of this
+/// service with: entirely fixed text behind the code for that fault, echoing
+/// nothing of the token.
+const FOREIGN_CURSOR_SENTENCE: &str =
     "[RSLVR-02009] The NextToken included in the request isn’t valid. Delete it, and try again.";
 
-/// Every DNS Firewall listing refuses a `NextToken` it never issued with the one
-/// fixed coded sentence, closed with the trace clause of the request, and echoes
-/// nothing of the token it was handed.
+/// Every DNS Firewall listing refuses a `NextToken` it never issued in this
+/// service's own words, closing with the trace clause of the request: the coded
+/// sentence quoting the value for one that is no cursor of this service, and the
+/// fixed "delete it, and try again" sentence for a cursor of another query.
 ///
 /// The rows span what the rule generalises over: the listing (all seven that page
 /// a DNS Firewall collection, including the three scoped to a rule group or a
@@ -418,7 +429,7 @@ const FIREWALL_TOKEN_SENTENCE: &str =
 /// token (text that is no cursor at all, hex that decodes to no cursor, and a
 /// cursor this service really did mint for ANOTHER query).
 #[tokio::test]
-async fn a_firewall_listing_refuses_a_foreign_cursor_with_the_fixed_sentence() {
+async fn a_firewall_listing_refuses_a_foreign_cursor_in_the_services_own_words() {
     let router = emulator();
     let group = rule_group(&router, "foreign-cursor").await;
     let other_group = rule_group(&router, "foreign-cursor-other").await;
@@ -478,17 +489,22 @@ async fn a_firewall_listing_refuses_a_foreign_cursor_with_the_fixed_sentence() {
         } else {
             groups_cursor.clone()
         };
-        let tokens: Vec<(&str, String)> = vec![
-            ("text that is no cursor at all", "not-a-cursor-at-all".to_string()),
-            ("hex that decodes to no cursor", "deadbeef".to_string()),
-            ("a cursor minted for another query", foreign),
+        let tokens: Vec<(&str, String, bool)> = vec![
+            ("text that is no cursor at all", "not-a-cursor-at-all".to_string(), false),
+            ("hex that decodes to no cursor", "deadbeef".to_string(), false),
+            ("a cursor minted for another query", foreign, true),
         ];
-        for (case, token) in &tokens {
+        for (case, token, minted_here) in &tokens {
             let mut body = base.clone();
             body.as_object_mut()
                 .expect("the request is an object")
                 .insert("NextToken".to_string(), json!(token));
             let case = format!("{case} at {operation}");
+            let sentence = if *minted_here {
+                FOREIGN_CURSOR_SENTENCE.to_string()
+            } else {
+                unreadable_token_sentence(token)
+            };
             assert_traced_refusal(
                 &router,
                 500 + index,
@@ -496,7 +512,7 @@ async fn a_firewall_listing_refuses_a_foreign_cursor_with_the_fixed_sentence() {
                 operation,
                 body,
                 "ValidationException",
-                FIREWALL_TOKEN_SENTENCE,
+                &sentence,
             )
             .await;
             index += 1;

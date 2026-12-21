@@ -100,9 +100,8 @@ async fn bucket_with_acls_enabled(router: &MultiServiceRouter, bucket: &str) {
 }
 
 /// One row: the canned ACL, and the grants the published table says it stands for — in the
-/// order a read reports an access control list's grants, which is the published permission
-/// order (`READ`, `WRITE`, `READ_ACP`, `WRITE_ACP`, `FULL_CONTROL`), so the owner's
-/// `FULL_CONTROL` comes last.
+/// order that table lists them, which is the order a read reports them in, so the owner's
+/// `FULL_CONTROL` comes first.
 fn canned_rows() -> Vec<(&'static str, Vec<ReportedGrant>)> {
     let owner = canonical_user_id();
     vec![
@@ -113,31 +112,31 @@ fn canned_rows() -> Vec<(&'static str, Vec<ReportedGrant>)> {
         (
             "public-read",
             vec![
-                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
+                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
             ],
         ),
         (
             "public-read-write",
             vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_WRITE),
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
             "authenticated-read",
             vec![
-                group_grant(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
+                group_grant(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
             ],
         ),
         (
             LOG_DELIVERY_WRITE,
             vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
                 group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
     ]

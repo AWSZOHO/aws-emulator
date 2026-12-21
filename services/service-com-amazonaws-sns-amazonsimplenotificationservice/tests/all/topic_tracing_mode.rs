@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end cover for the tracing mode a topic reports when NOBODY has configured one,
-//! driven over the wire through the router the emulator serves in production.
+//! End-to-end cover for the tracing mode in the attribute map a topic READ projects, driven
+//! over the wire through the router the emulator serves in production.
 //!
-//! The RULE asserted here: an attribute the model documents a default for is an attribute the
-//! topic HOLDS at that default, so the attribute read answers it whether or not anyone wrote a
-//! value — for the tracing mode, "By default `TracingConfig` is set to `PassThrough`"
-//! (`smithy_query(query="doc",shape="SetTopicAttributesInput",member="AttributeName")`). A
-//! client indexing the reported map by the name therefore reads the mode the topic passes
-//! headers through under rather than no key at all, and a write that CLEARS the attribute
-//! leaves the topic reporting that same default again.
+//! The RULE asserted here: `GetTopicAttributes` projects the attributes SNS computes for the
+//! topic beside the ones its owner WROTE, so a configurable attribute nobody wrote is no entry
+//! of that map at all — the documented default describes how the topic is run, not a key the
+//! read answers. SNS states exactly that of the other two configurable attributes
+//! (`smithy_query(query="doc",shape="GetTopicAttributesResponse",member="Attributes")`: "Amazon
+//! SNS returns this attribute only if you explicitly set it" of `MaximumMessageSize`, and "if
+//! the API response does not include the `SignatureVersion` attribute, it means that the
+//! `SignatureVersion` for the topic has value 1"), and the recorded attribute map of a topic
+//! nobody configured a mode for carries no `TracingConfig` entry either.
+//!
+//! The default is still the mode the topic HOLDS: a re-create naming it asks for the topic this
+//! one already is, which is what the idempotence row below pins.
 //!
 //! What a topic does with a mode it was GIVEN — either kind taking either documented mode, and
 //! a value outside them refused — is `topic_tracing_mode_on_either_kind.rs`; the rows here
-//! differ along what this rule generalises over: the kind of topic reporting the default, how
-//! the topic came to hold it (never written, written then cleared) and the call the topic was
-//! created by.
+//! differ along what this rule generalises over: the kind of topic, how the topic came to carry
+//! no written mode (never written, written then cleared), the call that created it, and the
+//! other configurable attributes SNS answers nothing for until they are set.
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::topic_attributes::{
     TRACING_CONFIG_ACTIVE, TRACING_CONFIG_ATTRIBUTE, TRACING_CONFIG_PASS_THROUGH,
@@ -58,24 +63,23 @@ async fn reported_mode(sns: &Sns, case: &str, topic: &str) -> Option<String> {
     attribute_map(&answer).get(TRACING_CONFIG).cloned()
 }
 
-/// A topic of either kind reports the documented default before anyone writes a mode, and
-/// reports it again once a written mode is cleared.
+/// A topic of either kind carries NO tracing entry before anyone writes a mode, and carries
+/// none again once a written mode is cleared.
 #[tokio::test]
-async fn a_topic_nobody_configured_reports_the_documented_tracing_mode() {
+async fn a_topic_nobody_configured_reports_no_tracing_mode_at_all() {
     let sns = Sns::new();
 
     for (case, name, _) in SUBJECTS {
         let arn = sns.topic(name).await;
         let held = reported_mode(&sns, case, &arn).await;
         assert_eq!(
-            held.as_deref(),
-            Some(PASS_THROUGH),
-            "case {case:?}: a topic with no tracing mode set must report the documented \
-             default, got {held:?}"
+            held, None,
+            "case {case:?}: a topic with no tracing mode set must report no such entry, got \
+             {held:?}"
         );
 
-        // A written mode replaces the default, so the entry reports what the topic holds and
-        // not a constant.
+        // A written mode IS reported, so the entry reports what the topic was given and its
+        // absence is about the write and not about the operation.
         let written = sns
             .call(
                 "SetTopicAttributes",
@@ -95,7 +99,7 @@ async fn a_topic_nobody_configured_reports_the_documented_tracing_mode() {
         assert_eq!(
             held.as_deref(),
             Some(ACTIVE),
-            "case {case:?}: the written mode must replace the default, got {held:?}"
+            "case {case:?}: the written mode must be reported, got {held:?}"
         );
 
         // …and a write carrying NO value clears the attribute, which leaves the topic
@@ -113,28 +117,83 @@ async fn a_topic_nobody_configured_reports_the_documented_tracing_mode() {
         );
         let held = reported_mode(&sns, case, &arn).await;
         assert_eq!(
-            held.as_deref(),
-            Some(PASS_THROUGH),
-            "case {case:?}: a cleared mode must read back as the documented default, got \
-             {held:?}"
+            held, None,
+            "case {case:?}: a cleared mode must leave no entry behind, got {held:?}"
         );
     }
 }
 
-/// The default is a property of the TOPIC, not of the call that created it: a topic created
-/// with other attributes, and one created with the default spelled out, both report it.
+/// The rule is the ATTRIBUTE's, not the tracing mode's: every configurable attribute SNS
+/// answers nothing for until it is set is absent from the map of a topic nobody wrote it on,
+/// and reported once written.
+///
+/// Source: `GetTopicAttributesResponse$Attributes` — "Amazon SNS returns this attribute only if
+/// you explicitly set it" (`MaximumMessageSize`) and "if the API response does not include the
+/// `SignatureVersion` attribute, it means that the `SignatureVersion` for the topic has value
+/// 1".
 #[tokio::test]
-async fn a_created_topic_reports_the_documented_tracing_mode() {
+async fn a_configurable_attribute_is_reported_only_once_it_is_written() {
     let sns = Sns::new();
-    // (case, the attribute the create carries beside the kind, its value)
-    let created_with: &[(&str, &str, &str)] = &[
-        ("a display name", "DisplayName", "default tracing probe"),
-        ("an encryption key id", "KmsMasterKeyId", "alias/aws/sns"),
-        // The default spelled out: the topic reports the same mode either way.
-        ("the default mode itself", TRACING_CONFIG, PASS_THROUGH),
+    // (case, attribute, the value written on the second half of the row)
+    let attributes: &[(&str, &str, &str)] = &[
+        ("the tracing mode", TRACING_CONFIG, ACTIVE),
+        ("the message-size ceiling", "MaximumMessageSize", "2048"),
+        ("the signature version", "SignatureVersion", "2"),
     ];
 
-    for (index, (case, attribute, value)) in created_with.iter().enumerate() {
+    for (index, (case, attribute, value)) in attributes.iter().enumerate() {
+        let arn = sns.topic(&format!("unwritten-{index:02}")).await;
+        let held = attribute_map(&sns.call("GetTopicAttributes", &[("TopicArn", &arn)]).await);
+        assert!(
+            !held.contains_key(*attribute),
+            "case {case:?}: an attribute nobody wrote must be no entry of the map, got {held:?}"
+        );
+
+        let written = sns
+            .call(
+                "SetTopicAttributes",
+                &[
+                    ("TopicArn", &arn),
+                    ("AttributeName", attribute),
+                    ("AttributeValue", value),
+                ],
+            )
+            .await;
+        assert_eq!(
+            written.status, 200,
+            "case {case:?}: writing {attribute} expected 200, got {} / {}",
+            written.status, written.body
+        );
+        let held = attribute_map(&sns.call("GetTopicAttributes", &[("TopicArn", &arn)]).await);
+        assert_eq!(
+            held.get(*attribute).map(String::as_str),
+            Some(*value),
+            "case {case:?}: a written attribute must be reported, got {held:?}"
+        );
+    }
+}
+
+/// The entry follows the WRITE, not the call that performed it: a topic created with other
+/// attributes carries no tracing entry, and one created with a mode spelled out carries it.
+#[tokio::test]
+async fn a_created_topic_reports_the_mode_its_create_wrote() {
+    let sns = Sns::new();
+    // (case, the attribute the create carries beside the kind, its value, the mode the topic
+    // must report afterwards)
+    let created_with: &[(&str, &str, &str, Option<&str>)] = &[
+        ("a display name", "DisplayName", "default tracing probe", None),
+        ("an encryption key id", "KmsMasterKeyId", "alias/aws/sns", None),
+        // The default spelled out: the create WROTE a mode, so the topic reports it.
+        (
+            "the default mode itself",
+            TRACING_CONFIG,
+            PASS_THROUGH,
+            Some(PASS_THROUGH),
+        ),
+        ("the other mode", TRACING_CONFIG, ACTIVE, Some(ACTIVE)),
+    ];
+
+    for (index, (case, attribute, value, expected)) in created_with.iter().enumerate() {
         for (kind, _, is_fifo) in SUBJECTS {
             let case = format!("{case} on {kind}");
             let name = format!("created-default-{index:02}-{}", if *is_fifo { "ordered.fifo" } else { "plain" });
@@ -157,22 +216,22 @@ async fn a_created_topic_reports_the_documented_tracing_mode() {
             let held = reported_mode(&sns, &case, &arn).await;
             assert_eq!(
                 held.as_deref(),
-                Some(PASS_THROUGH),
-                "case {case:?}: the created topic must report the documented default mode, \
-                 got {held:?}"
+                *expected,
+                "case {case:?}: expected the tracing entry {expected:?}, got {held:?}"
             );
         }
     }
 }
 
-/// A re-create asks for what the topic already IS, and the mode a topic IS run under is the one
-/// it reports — the written mode, or the documented default — so a re-create naming that mode is
-/// idempotent and one naming the other mode conflicts, with the topic keeping what it held.
+/// A re-create asks for what the topic already IS, and the mode a topic is RUN under is the
+/// documented default until its owner writes the other one — so a re-create naming that default
+/// is idempotent whether or not anyone wrote it, and one naming the other mode conflicts, with
+/// the topic keeping what it held.
 ///
 /// The rows differ in the kind of topic and in how it came to hold its mode (the default nobody
 /// wrote, against a mode its owner wrote).
 #[tokio::test]
-async fn a_re_create_is_judged_against_the_mode_the_topic_reports() {
+async fn a_re_create_is_judged_against_the_mode_the_topic_is_run_under() {
     let sns = Sns::new();
     // (case, the mode the topic holds, whether its owner wrote it)
     let holdings: &[(&str, &str, bool)] = &[
@@ -209,8 +268,8 @@ async fn a_re_create_is_judged_against_the_mode_the_topic_reports() {
                 );
             }
 
-            // A re-create asking for the mode the topic reports is the idempotent one: the
-            // same ARN comes back.
+            // A re-create asking for the mode the topic is run under is the idempotent one:
+            // the same ARN comes back.
             let again = sns
                 .call("CreateTopic", &re_create_params(&name, *is_fifo, holds))
                 .await;
@@ -249,6 +308,10 @@ async fn a_re_create_is_judged_against_the_mode_the_topic_reports() {
                 "case {case:?}: unexpected sentence, got {}",
                 conflicting.body
             );
+            // The refused re-create left the topic as it was. The idempotent re-create above
+            // asked for the mode the topic is run under and so WROTE it (a re-create applies
+            // what it carries beyond the conflict check), which is why every row reports it
+            // whether or not its owner had written one before.
             let held = reported_mode(&sns, &case, &arn).await;
             assert_eq!(
                 held.as_deref(),

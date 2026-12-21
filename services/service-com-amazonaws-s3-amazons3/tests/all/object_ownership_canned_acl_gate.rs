@@ -59,20 +59,23 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 /// The canned rows are every value `ObjectCannedACL` publishes, classified by what the
 /// published *Canned ACL* table says the row grants and to whom: `private` gives the owner
 /// `FULL_CONTROL` and "no one else has access rights", `bucket-owner-full-control` gives "both
-/// the object owner and the bucket owner" `FULL_CONTROL` and `bucket-owner-read` adds the
-/// bucket owner's `READ` to the object owner's `FULL_CONTROL` — each of the three leaves the
-/// bucket owner in full control and reaches nobody else, since the setting that disables ACLs
-/// makes the bucket owner the owner of every object. `public-read` and `public-read-write`
-/// grant to `AllUsers`, `authenticated-read` to `AuthenticatedUsers` and `aws-exec-read` to an
-/// Amazon EC2 account: each of those is a third party.
+/// the object owner and the bucket owner" `FULL_CONTROL`, `bucket-owner-read` adds the
+/// bucket owner's `READ` to the object owner's `FULL_CONTROL`, and `aws-exec-read` adds a
+/// `READ` for an Amazon EC2 SERVICE account — each of the four leaves the
+/// bucket owner in full control and reaches no other account or group, since the setting that
+/// disables ACLs makes the bucket owner the owner of every object. `public-read` and
+/// `public-read-write` grant to `AllUsers` and `authenticated-read` to `AuthenticatedUsers`:
+/// each of those predefined groups stands for people outside the account.
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
-/// (`PutObjectRequest$GrantRead`) — and a bucket whose ownership setting disables ACLs takes
-/// NONE of them: it "only accept[s] PUT requests that don't specify an ACL or PUT requests that
-/// specify bucket owner full control ACLs, such as the bucket-owner-full-control canned ACL or
-/// an equivalent form of this ACL expressed in the XML format" (`PutObjectRequest$ACL`), and an
-/// explicit grant header is neither of those two forms however little it grants.
+/// (`PutObjectRequest$GrantRead`) — and a bucket whose ownership setting disables ACLs judges
+/// them by the ACL they DESCRIBE, exactly as it judges a canned value: it "only accept[s] PUT
+/// requests that don't specify an ACL or PUT requests that specify bucket owner full control
+/// ACLs, such as the bucket-owner-full-control canned ACL or an equivalent form of this ACL"
+/// (`PutObjectRequest$ACL`), so the header naming the owner's `FULL_CONTROL` — that same ACL,
+/// spelled out — is admitted, and one that grants to anyone else, or that leaves the owner less
+/// than `FULL_CONTROL`, is not.
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
@@ -105,7 +108,7 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the canned ACL aws-exec-read",
             vec![("x-amz-acl", "aws-exec-read".to_string())],
-            false,
+            true,
         ),
     ];
     rows.extend([
@@ -113,7 +116,7 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the explicit grant of the owner's FULL_CONTROL",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
             "the explicit grant of the owner's READ alone, which is not full control",

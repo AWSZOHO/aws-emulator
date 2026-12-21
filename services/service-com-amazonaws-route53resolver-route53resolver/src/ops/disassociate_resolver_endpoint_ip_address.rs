@@ -162,21 +162,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let requested = &input.ip_address;
 
-        // The request has to say WHICH address to remove: an `IpAddressUpdate`
-        // identifies one by its `IpId`, or by the subnet and the address literal
-        // together, and anything else names no single address of the endpoint
-        // (`crate::state::removal_names_one_ip_address`). Refused before the
-        // store is locked, so nothing is written.
-        if !crate::state::removal_names_one_ip_address(requested) {
-            return Err(
-                DisassociateResolverEndpointIpAddressErrorModeled::InvalidRequestException(
-                    crate::state::endpoint_ip_address_under_specified(),
-                )
-                .into(),
-            );
-        }
-
         let mut store = state.lock();
+        // The ENDPOINT the removal addresses is resolved FIRST: a request naming
+        // one the account does not hold is answered for that, whatever else it
+        // carries, because every other thing this request says is about an
+        // address OF that endpoint and there is none to speak of
+        // (recorded response). The same precedence `AssociateResolverEndpointIpAddress`
+        // states for its own addressed endpoint.
         let Some(record) = store
             .resolver_endpoints
             .get_mut(&input.resolver_endpoint_id)
@@ -188,6 +180,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The request has to say WHICH address of that endpoint to remove: an
+        // `IpAddressUpdate` identifies one by its `IpId`, or by the subnet and the
+        // address literal together, and anything else names no single address of the
+        // endpoint (`crate::state::removal_names_one_ip_address`). Refused before
+        // anything is written, so the endpoint keeps every address it held.
+        if !crate::state::removal_names_one_ip_address(requested) {
+            return Err(
+                DisassociateResolverEndpointIpAddressErrorModeled::InvalidRequestException(
+                    crate::state::endpoint_ip_address_under_specified(),
+                )
+                .into(),
+            );
+        }
 
         // Any address whose detach the clock already owed is off the endpoint,
         // so this write forgets it rather than letting the record grow one entry

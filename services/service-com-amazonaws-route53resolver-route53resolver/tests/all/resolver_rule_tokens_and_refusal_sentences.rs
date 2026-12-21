@@ -1030,10 +1030,10 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
 /// (`smithy_query(query="operation",operation="ListFirewallConfigs")`: 5..10).
 const FIREWALL_CONFIG_SMALLEST_PAGE: i32 = 5;
 
-/// The sentence a DNS Firewall listing refuses a cursor it never issued with:
-/// fixed text behind DNS Firewall's own service error code for that fault, which
-/// echoes nothing of the token that was sent.
-const FIREWALL_UNISSUED_TOKEN_SENTENCE: &str =
+/// The sentence a DNS Firewall listing refuses a cursor of ANOTHER query of this
+/// service with: entirely fixed text behind the code for that fault, echoing
+/// nothing of the token that was sent.
+const FOREIGN_CURSOR_SENTENCE: &str =
     "[RSLVR-02009] The NextToken included in the request isn’t valid. Delete it, and try again.";
 
 /// The id of a DNS Firewall resource this suite creates, from the create's
@@ -1060,10 +1060,12 @@ async fn minted_cursor(router: &Emulator, operation: &str, request: Value) -> St
 /// the component that OWNS the collection being paged, and never read as "start
 /// from the beginning".
 ///
-/// A listing over this service's own DNS FIREWALL records states DNS Firewall's
-/// coded `[RSLVR-02009]` sentence, which is fixed text and quotes nothing of the
-/// token that was sent; the listing over the Resolvers on an Outpost states
-/// Resolver's own `[RSLVR-00302]` sentence, which quotes it; the per-VPC
+/// A listing over this service's own records — the DNS Firewall collections and
+/// the Resolvers on an Outpost alike — answers in this service's own words: the
+/// `[RSLVR-00302]` sentence quoting the value for one that is no cursor of this
+/// service, and, for a DNS Firewall listing handed a cursor of ANOTHER query of
+/// this service, the fixed `[RSLVR-02009]` sentence telling the caller to drop it.
+/// The per-VPC
 /// firewall configuration listing pages the account's Amazon EC2 VPC inventory,
 /// whose cursors that service mints and validates, so it states EC2's
 /// `InvalidParameterValue` sentence inside the clause the relaying SDK layer puts
@@ -1120,57 +1122,52 @@ async fn an_unissued_next_token_is_refused_in_the_words_of_the_collections_owner
     .await;
 
     // Every listing of this service that models `ValidationException` alone,
-    // with the request that reaches its pagination, and the sentence its own
-    // recorded refusal states: DNS Firewall's fixed coded sentence for a
-    // collection of that plane, Resolver's own quoted-token sentence for the
-    // Resolvers on an Outpost, and `None` for the listing that pages the
-    // account's VPC inventory, whose refusal is relayed from that service.
-    let listings: Vec<(&str, Value, Option<&str>)> = vec![
-        (
-            "ListFirewallDomainLists",
-            json!({}),
-            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
-        ),
-        (
-            "ListFirewallRuleGroups",
-            json!({}),
-            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
-        ),
-        (
-            "ListFirewallRuleGroupAssociations",
-            json!({}),
-            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
-        ),
+    // with the request that reaches its pagination, whether the collection is
+    // this service's OWN (the listing that pages the account's VPC inventory is
+    // the one whose refusal is relayed from that service) and whether a DNS
+    // FIREWALL collection is what it pages, which is what decides the sentence a
+    // cursor of ANOTHER query of this service takes.
+    let listings: Vec<(&str, Value, bool, bool)> = vec![
+        ("ListFirewallDomainLists", json!({}), true, true),
+        ("ListFirewallRuleGroups", json!({}), true, true),
+        ("ListFirewallRuleGroupAssociations", json!({}), true, true),
         (
             "ListFirewallRules",
             json!({ "FirewallRuleGroupId": group.clone() }),
-            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
+            true,
+            true,
         ),
         (
             "ListFirewallDomains",
             json!({ "FirewallDomainListId": domain_list.clone() }),
-            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
+            true,
+            true,
         ),
-        ("ListOutpostResolvers", json!({}), None),
-        ("ListFirewallConfigs", json!({}), None),
+        ("ListOutpostResolvers", json!({}), true, false),
+        ("ListFirewallConfigs", json!({}), false, false),
     ];
 
     // Every request id the relayed envelope reported, so two relayed refusals
     // never report one id.
     let mut relayed_ids: Vec<String> = Vec::new();
-    for (index, (operation, base, firewall_sentence)) in listings.iter().enumerate() {
+    for (index, (operation, base, this_services, dns_firewall)) in listings.iter().enumerate() {
         let foreign = if *operation == "ListFirewallDomainLists" {
             configs_cursor.clone()
         } else {
             domain_lists_cursor.clone()
         };
-        let tokens: Vec<(&str, String)> = vec![
-            ("text that is no cursor at all", "not-a-real-pagination-token".to_string()),
-            ("an empty token", String::new()),
-            ("hex that decodes to no cursor", "deadbeef".to_string()),
-            ("a cursor minted for another query", foreign),
+        // (case, the token, whether it is a cursor this service really minted)
+        let tokens: Vec<(&str, String, bool)> = vec![
+            (
+                "text that is no cursor at all",
+                "not-a-real-pagination-token".to_string(),
+                false,
+            ),
+            ("an empty token", String::new(), false),
+            ("hex that decodes to no cursor", "deadbeef".to_string(), false),
+            ("a cursor minted for another query", foreign, true),
         ];
-        for (row, (case, token)) in tokens.iter().enumerate() {
+        for (row, (case, token, minted_here)) in tokens.iter().enumerate() {
             let (header, root) = tracing_chain(
                 700 + u32::try_from(index * tokens.len() + row).expect("a small index"),
             );
@@ -1201,47 +1198,37 @@ async fn an_unissued_next_token_is_refused_in_the_words_of_the_collections_owner
                 "case {case:?}/{operation}: the clause must carry the Root the request named, got \
                  {message:?}"
             );
-            match firewall_sentence {
-                Some(sentence) => {
-                    assert_eq!(
-                        stated, *sentence,
-                        "case {case:?}/{operation}: the refusal must state DNS Firewall's coded \
-                         sentence, got {message:?}"
-                    );
-                    assert!(
-                        !stated.contains(token.as_str()) || token.is_empty(),
-                        "case {case:?}/{operation}: the refusal must not echo the token, got \
-                         {message:?}"
-                    );
-                }
-                // The Resolvers on an Outpost are this service's own records too,
-                // and their listing's recorded refusal quotes the token behind
-                // Resolver's own code for the fault.
-                None if *operation == "ListOutpostResolvers" => {
-                    assert_eq!(
-                        stated,
-                        quoted_token_sentence(token),
-                        "case {case:?}/{operation}: the refusal must state this service's coded \
-                         sentence, got {message:?}"
-                    );
-                }
-                None => {
-                    let head = format!(
-                        "Value ( {token} ) for parameter NextToken is invalid. The token is \
-                         invalid. (Service: AmazonEC2; Status Code: 400; Error Code: \
-                         InvalidParameterValue; Request ID: "
-                    );
-                    let tail = "; Proxy: null)";
-                    let request_id = stated
-                        .strip_prefix(&head)
-                        .and_then(|rest| rest.strip_suffix(tail));
-                    assert!(
-                        request_id.is_some_and(service_common::query_error_envelope::is_request_id),
-                        "case {case:?}/{operation}: the refusal must relay EC2's sentence as \
-                         {head:?}<request id>{tail:?}, got {message:?}"
-                    );
-                    relayed_ids.push(request_id.unwrap_or_default().to_string());
-                }
+            if *this_services {
+                // The collection is this service's own, so the refusal is this
+                // service's. A DNS Firewall listing handed a cursor of another
+                // query of this service tells the caller to drop it; every other
+                // value takes the coded sentence with the token quoted inside it.
+                let expected = if *dns_firewall && *minted_here {
+                    FOREIGN_CURSOR_SENTENCE.to_string()
+                } else {
+                    quoted_token_sentence(token)
+                };
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}/{operation}: the refusal must state this service's own \
+                     sentence {expected:?}, got {message:?}"
+                );
+            } else {
+                let head = format!(
+                    "Value ( {token} ) for parameter NextToken is invalid. The token is \
+                     invalid. (Service: AmazonEC2; Status Code: 400; Error Code: \
+                     InvalidParameterValue; Request ID: "
+                );
+                let tail = "; Proxy: null)";
+                let request_id = stated
+                    .strip_prefix(&head)
+                    .and_then(|rest| rest.strip_suffix(tail));
+                assert!(
+                    request_id.is_some_and(service_common::query_error_envelope::is_request_id),
+                    "case {case:?}/{operation}: the refusal must relay EC2's sentence as \
+                     {head:?}<request id>{tail:?}, got {message:?}"
+                );
+                relayed_ids.push(request_id.unwrap_or_default().to_string());
             }
         }
 

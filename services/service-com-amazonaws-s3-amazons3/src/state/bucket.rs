@@ -1095,8 +1095,7 @@ impl Bucket {
 
     /// The grants of `stored` an ACL READ reports, given the bucket's Block Public Access
     /// settings: all of them, less every PUBLIC grant ([`acl_grant_is_public`]) while
-    /// `IgnorePublicAcls` is on, in the order a read reports an access control list's grants
-    /// ([`reported_grant_order`]).
+    /// `IgnorePublicAcls` is on, in the order the ACL was WRITTEN in.
     ///
     /// "Setting this element to TRUE causes Amazon S3 to ignore all public ACLs on this
     /// bucket and any objects that it contains"
@@ -1105,6 +1104,12 @@ impl Bucket {
     /// the setting "doesn't affect the persistence of any existing ACLs" (same
     /// documentation) — so they are reported again once it is turned off, exactly as
     /// disabling ACLs hides them without taking them away.
+    ///
+    /// The grants a read reports keep the order of the ACL they come from: the ACL the write
+    /// named, grant for grant, or the canned ACL's own published row expanded
+    /// ([`state::object_canned_acl_grants`]) — a read neither sorts nor re-groups them
+    /// (recorded response). What a read of the grants changes is which of them it reports,
+    /// never where they sit.
     ///
     /// ONE rule for the bucket's own ACL and for the ACL of any object it contains, which
     /// is what the setting says it covers — and one rule for the two LEVELS the setting is
@@ -1115,13 +1120,12 @@ impl Bucket {
         stored: Vec<AclGrant>,
         account: Option<BucketPublicAccessBlock>,
     ) -> Vec<AclGrant> {
-        let mut reported = self.granted_acl_grants(stored, account);
-        reported.sort_by_key(|grant| reported_grant_order(&grant.permission));
-        reported
+        self.granted_acl_grants(stored, account)
     }
 
-    /// [`Self::reported_acl_grants`] less the ORDER: the grants of `stored` that still grant
-    /// something, which is all of them but the public ones the settings in force ignore.
+    /// [`Self::reported_acl_grants`] less the public grants the settings in force ignore:
+    /// the grants of `stored` that still grant something, which is all of them but the
+    /// public ones.
     fn granted_acl_grants(
         &self,
         stored: Vec<AclGrant>,

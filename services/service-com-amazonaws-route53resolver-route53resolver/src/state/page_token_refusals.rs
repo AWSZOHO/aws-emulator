@@ -6,11 +6,14 @@
 //! one that was never minted is THAT component's refusal, and which component it is
 //! decides the sentence a caller reads:
 //!
-//! * a listing over this service's OWN records (the Resolvers on an Outpost) is
-//!   refused by Route 53 Resolver itself, with its coded "invalid next token"
-//!   sentence ([`coded_next_token_validation`]), and a listing over the DNS FIREWALL
-//!   records (the domain lists, rule groups, rules and associations) with the fixed
-//!   sentence DNS Firewall words the same fault with
+//! * a listing over this service's OWN records — the Resolvers on an Outpost and the
+//!   DNS Firewall records (the domain lists, rule groups, rules and associations) —
+//!   is refused by Route 53 Resolver itself. What it states turns on whether the
+//!   value it was handed is READABLE as a cursor of this service at all: one that is
+//!   not takes the coded "invalid next token" sentence quoting it
+//!   ([`coded_next_token_validation`]), and a DNS Firewall listing handed a cursor
+//!   that IS one of this service's but belongs to another query takes the fixed
+//!   sentence that tells the caller to drop it
 //!   ([`firewall_next_token_validation`]);
 //! * the per-VPC firewall configuration listing pages the account's Amazon EC2 VPC
 //!   inventory, whose cursors that service mints and validates, so the refusal is
@@ -134,28 +137,30 @@ pub fn coded_next_token_validation(next_token: &str, trace_root: &str) -> Valida
     }
 }
 
-/// The Route 53 Resolver service error code a DNS FIREWALL listing reports a
-/// `NextToken` it never issued under.
-///
-/// Which of its token refusals a listing answers, and under which code, is the
-/// LISTING's and not uniform across the service ([`unissued_next_token_parameter`]
-/// states the same for the two that answer the parameter fault): the recorded
-/// refusals show the DNS Firewall listings answering this code where the listings
-/// over the Resolver endpoints, rules and associations answer
-/// [`RSLVR_CODE_INVALID_NEXT_TOKEN`].
+/// The Route 53 Resolver service error code a DNS FIREWALL listing reports a cursor
+/// of this service that belongs to ANOTHER query under.
 pub const RSLVR_CODE_FIREWALL_NEXT_TOKEN: &str = "RSLVR-02009";
 
 /// The `ValidationException` a DNS Firewall listing answers for a cursor it never
 /// issued.
 ///
-/// The body is ENTIRELY fixed text behind the code DNS Firewall states for the
-/// fault ([`RSLVR_CODE_FIREWALL_NEXT_TOKEN`]): the token is NOT echoed — unlike
-/// [`coded_next_token_message`], whose sentence quotes it — so a caller resuming a
-/// cursor these listings never minted is told what to do about it without the
-/// value it sent being reflected back into the error body. Closed with the trace
-/// clause of the request, as every other DNS Firewall refusal is
-/// ([`traced_message`]), which is the only part of it that is not fixed text.
-pub fn firewall_next_token_validation(trace_root: &str) -> ValidationException {
+/// Two faults wear one member here, and the service words them apart:
+///
+/// * a value that is no cursor of this service at all — text that was never a token,
+///   or one whose integrity check does not hold ([`page_token_is_this_services`]) —
+///   carries no page to resume from, which is the fault
+///   [`coded_next_token_message`] states, quoting the value as its one variable part;
+/// * a value that IS one of this service's cursors but was minted for a different
+///   query names a page of another collection, which the caller is told to drop:
+///   entirely fixed text behind [`RSLVR_CODE_FIREWALL_NEXT_TOKEN`], echoing nothing of
+///   the token.
+///
+/// Both close with the trace clause of the request, as every other refusal of this
+/// service does ([`traced_message`]).
+pub fn firewall_next_token_validation(next_token: &str, trace_root: &str) -> ValidationException {
+    if !page_token_is_this_services(next_token) {
+        return coded_next_token_validation(next_token, trace_root);
+    }
     ValidationException {
         message: Some(traced_message(
             rslvr_message_sentences(

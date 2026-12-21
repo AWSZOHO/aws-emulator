@@ -4765,16 +4765,38 @@ pub fn mint_page_token(scope: &str, offset: usize) -> String {
 /// Read a cursor this emulator minted for `scope`, or `None` for one it did not
 /// — which a list operation answers with `InvalidNextTokenException`.
 pub fn parse_page_token(scope: &str, token: &str) -> Option<usize> {
-    let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
-    let (payload, digest) = decoded.rsplit_once(':')?;
-    if digest != page_token_digest(payload) {
-        return None;
-    }
+    let payload = page_token_payload(token)?;
     let (token_scope, offset) = payload.rsplit_once(':')?;
     if token_scope != scope {
         return None;
     }
     offset.parse().ok()
+}
+
+/// The PAYLOAD inside a cursor THIS SERVICE minted — `<scope>:<offset>` — or `None` for
+/// a value that is no cursor of this service at all: one that is not the hex of a
+/// readable token, or whose integrity check does not hold.
+///
+/// The one reading of a cursor's own form, so the refusal that tells an unreadable
+/// value apart from a cursor of another query ([`firewall_next_token_validation`])
+/// cannot drift from the resumption that reads it ([`parse_page_token`]). It reads the
+/// token and writes nothing.
+fn page_token_payload(token: &str) -> Option<String> {
+    let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
+    let (payload, digest) = decoded.rsplit_once(':')?;
+    (digest == page_token_digest(payload)).then(|| payload.to_string())
+}
+
+/// Whether `token` is a cursor THIS SERVICE minted for some query of its own,
+/// whatever collection that query paged.
+///
+/// [`parse_page_token`] answers for one scope; this answers for the service, which
+/// is what tells a caller resuming a cursor of ANOTHER query of this service apart
+/// from one holding a value that was never a cursor at all — two faults the service
+/// words differently ([`firewall_next_token_validation`]).
+#[must_use]
+pub fn page_token_is_this_services(token: &str) -> bool {
+    page_token_payload(token).is_some()
 }
 
 /// Cut one page out of `all`, honouring the `@paginated` contract: resume at the

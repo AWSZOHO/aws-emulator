@@ -16,11 +16,13 @@
 //! 1. the website redirect location, then
 //! 2. the copy directives, then
 //! 3. the storage class, then
-//! 4. the checksum headers (the algorithm, the type, and the shape of a declared digest), then
+//! 4. the VALUES the checksum headers carry (the algorithm, the type, the compatibility of the
+//!    two, and the shape of a declared digest), then
 //! 5. the tag set, then
 //! 6. the canned ACL, then
 //! 7. the encryption, then
-//! 8. the Object Lock,
+//! 8. the checksum type that arrives with NO algorithm beside it, then
+//! 9. the Object Lock,
 //!
 //! and only after ALL of them what the write says about its PAYLOAD (the comparison of a
 //! declared digest against the bytes received) and about the state it writes into (the
@@ -99,6 +101,11 @@ const INVALID_SHA1_MESSAGE: &str = "Value for x-amz-checksum-sha1 header is inva
 const INCOMPATIBLE_CHECKSUM_PAIR_MESSAGE: &str =
     "The FULL_OBJECT checksum type cannot be used with the sha256 checksum algorithm.";
 
+/// The sentence S3 refuses a checksum type that arrives with no algorithm beside it with:
+/// fixed text naming the header it needs.
+const CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE: &str =
+    "The x-amz-checksum-type header can only be used with the x-amz-checksum-algorithm header.";
+
 /// The sentence S3 refuses a copy source precondition that did not hold with.
 const PRECONDITION_MESSAGE: &str = "At least one of the pre-conditions you specified did not hold";
 
@@ -144,6 +151,16 @@ const CHECKSUM_TYPE: Argument = Argument {
     ],
     code: "InvalidRequest",
     message: INCOMPATIBLE_CHECKSUM_PAIR_MESSAGE,
+    status: 400,
+};
+
+/// The checksum-type argument of the initiation that names NO algorithm beside it: a type
+/// stating the composition of a checksum nothing would compute.
+const CHECKSUM_TYPE_WITHOUT_ALGORITHM: Argument = Argument {
+    name: "a checksum type with no algorithm beside it",
+    headers: &[("x-amz-checksum-type", "FULL_OBJECT")],
+    code: "InvalidRequest",
+    message: CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE,
     status: 400,
 };
 
@@ -393,6 +410,22 @@ fn pairs() -> Vec<Pair> {
             answered: CHECKSUM_TYPE,
         },
         Pair {
+            case: "the encryption before the checksum type that names no algorithm, on an \
+                   initiation",
+            call: Call::CreateMultipartUpload,
+            first: CHECKSUM_TYPE_WITHOUT_ALGORITHM,
+            second: ENCRYPTION,
+            answered: ENCRYPTION,
+        },
+        Pair {
+            case: "the tag set before the checksum type that names no algorithm, on an \
+                   initiation",
+            call: Call::CreateMultipartUpload,
+            first: CHECKSUM_TYPE_WITHOUT_ALGORITHM,
+            second: TAGGING,
+            answered: TAGGING,
+        },
+        Pair {
             case: "the declared digest's shape before the tag set",
             call: Call::PutObject,
             first: TAGGING,
@@ -599,6 +632,7 @@ async fn each_argument_alone_earns_its_own_refusal() {
                 STORAGE_CLASS,
                 CHECKSUM_ALGORITHM,
                 CHECKSUM_TYPE,
+                CHECKSUM_TYPE_WITHOUT_ALGORITHM,
                 TAGGING,
                 CANNED_ACL,
                 ENCRYPTION,

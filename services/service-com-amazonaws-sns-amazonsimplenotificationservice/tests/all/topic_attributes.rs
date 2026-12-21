@@ -87,9 +87,8 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
-                // The tracing mode every topic is run under, reported at its documented
-                // default for a topic whose owner has set none.
-                "TracingConfig",
+                // No TracingConfig: a configurable attribute nobody wrote is not an entry in
+                // the map a read projects.
             ],
         ),
         (
@@ -105,7 +104,6 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
-                "TracingConfig",
             ],
         ),
         (
@@ -122,7 +120,6 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
-                "TracingConfig",
             ],
         ),
         (
@@ -144,7 +141,8 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
-                // Every other attribute the topic holds follows, ordered by name.
+                // Every other attribute the topic holds follows, ordered by name — the
+                // tracing mode among them, because this topic's owner wrote one.
                 "DeliveryPolicy",
                 "TracingConfig",
             ],
@@ -287,8 +285,9 @@ async fn set_topic_attributes_round_trips_every_documented_attribute() {
     }
 
     // A request that carries no value clears the attribute: the topic reports what a
-    // topic that was never given one reports — nothing at all for an attribute SNS
-    // documents no default for, and the documented default for one it does.
+    // topic that was never given one reports — nothing at all for an attribute whose
+    // value a read projects only once its owner has written one, and the documented
+    // default for one SNS computes a value for whether or not anyone did.
     let answer = sns
         .call(
             "SetTopicAttributes",
@@ -318,10 +317,9 @@ async fn set_topic_attributes_round_trips_every_documented_attribute() {
         answer.status, answer.body
     );
     let held = attribute_map(&read(&sns, "cleared tracing", &arn).await);
-    assert_eq!(
-        held.get("TracingConfig").map(String::as_str),
-        Some("PassThrough"),
-        "a cleared TracingConfig must read back as the documented default, got {held:?}"
+    assert!(
+        !held.contains_key("TracingConfig"),
+        "a cleared TracingConfig must not be reported, got {held:?}"
     );
 }
 

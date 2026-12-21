@@ -1876,36 +1876,6 @@ pub fn acl_grants_public_access(grants: &[AclGrant]) -> bool {
     grants.iter().any(acl_grant_is_public)
 }
 
-/// The published order of the five S3 permissions: `READ`, `WRITE`, `READ_ACP`, `WRITE_ACP`,
-/// `FULL_CONTROL` (Amazon S3 User Guide, *Access control list (ACL) overview*, which lists the
-/// permissions a grant can give in that order).
-///
-/// An access control list is a SET of grants rather than a sequence — "a list of grants"
-/// (`AccessControlPolicy$Grants`), each naming a grantee and the one permission it is given —
-/// so a read reports them in this one order whichever order the write that set them named them
-/// in ([`Bucket::reported_acl_grants`] is where that is applied, for the bucket's own ACL and
-/// for the ACL of any object it holds alike). Grants of the SAME permission keep the order the
-/// ACL was written in, which is the only thing that tells two of them apart.
-pub const REPORTED_PERMISSION_ORDER: [&str; 5] = [
-    PERMISSION_READ,
-    PERMISSION_WRITE,
-    PERMISSION_READ_ACP,
-    PERMISSION_WRITE_ACP,
-    PERMISSION_FULL_CONTROL,
-];
-
-/// Where a grant of `permission` sits in the order a read reports an ACL's grants in
-/// ([`REPORTED_PERMISSION_ORDER`]) — past every published permission for a value outside that
-/// set, which no stored grant carries (every write judges the permission it names against the
-/// published set before storing it).
-#[must_use]
-pub fn reported_grant_order(permission: &str) -> usize {
-    REPORTED_PERMISSION_ORDER
-        .iter()
-        .position(|published| *published == permission)
-        .unwrap_or(REPORTED_PERMISSION_ORDER.len())
-}
-
 /// Whether `grants` gives `permission` to the caller that presents NO credential.
 ///
 /// `AllUsers` is the predefined group that "includes anyone in the world" while

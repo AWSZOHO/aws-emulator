@@ -331,8 +331,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "public-read".to_string())],
             String::new(),
             vec![
-                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
+                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
             ],
         ),
         (
@@ -340,9 +340,9 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "public-read-write".to_string())],
             String::new(),
             vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_WRITE),
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -350,8 +350,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "authenticated-read".to_string())],
             String::new(),
             vec![
-                group_grant(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
+                group_grant(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
             ],
         ),
         (
@@ -364,7 +364,7 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE)],
         ),
         (
-            "two grant headers, the log-delivery pair, reported in the published permission \
+            "two grant headers, the log-delivery pair, reported in the model's member \
              order",
             vec![
                 (
@@ -378,8 +378,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             ],
             String::new(),
             vec![
-                group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
                 group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
+                group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
             ],
         ),
         (
@@ -417,8 +417,8 @@ fn round_trip_rows() -> Vec<AclRow> {
                 ],
             ),
             vec![
-                group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
+                group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
             ],
         ),
         (
@@ -587,8 +587,8 @@ async fn a_bucket_with_no_acl_reports_the_private_canned_acl() {
         assert_eq!(
             reported_grants(&get_acl(&router, bucket).await),
             vec![
-                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL),
+                group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
             ],
             "case {case:?}: the configured bucket must report what it was given"
         );
@@ -842,9 +842,9 @@ async fn a_refused_acl_changes_nothing() {
     assert_eq!(
         reported_grants(&get_acl(&router, bucket).await),
         vec![
+            user_grant(&owner, PERMISSION_FULL_CONTROL),
             group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
             group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
-            user_grant(&owner, PERMISSION_FULL_CONTROL),
         ],
         "case {LOG_DELIVERY_WRITE:?}: expected the owner's FULL_CONTROL and the LogDelivery \
          group's WRITE and READ_ACP"
