@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: profile.description.clone(),
             status: Some(profile.status.clone()),
             project_resource_tags: profile.project_resource_tags.clone(),
-            allow_custom_project_resource_tags: profile.allow_custom_project_resource_tags,
+            allow_custom_project_resource_tags: Some(profile.allow_custom_project_resource_tags),
             project_resource_tags_description: profile.project_resource_tags_description.clone(),
             environment_configurations: profile.environment_configurations.clone(),
             created_by: profile.created_by.clone(),

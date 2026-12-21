@@ -190,8 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             caller_user_id, now_ms, stored_environment_configurations, ProjectProfile,
-            DOMAIN_STATUS_AVAILABLE, MAX_PROJECT_PROFILES_PER_DOMAIN,
-            PROJECT_PROFILE_STATUS_ENABLED,
+            ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT, DOMAIN_STATUS_AVAILABLE,
+            MAX_PROJECT_PROFILES_PER_DOMAIN, PROJECT_PROFILE_STATUS_ENABLED,
         };
 
         // `status` and a configuration's `deploymentMode` target enum SHAPES, whose member
@@ -332,7 +332,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .status
                 .unwrap_or_else(|| PROJECT_PROFILE_STATUS_ENABLED.to_string()),
             project_resource_tags: input.project_resource_tags,
-            allow_custom_project_resource_tags: input.allow_custom_project_resource_tags,
+            // A request that says nothing about project resource tags of the project's own
+            // creates a profile that does not allow them: the member is a fact of the stored
+            // profile, which every answer that reports it carries.
+            allow_custom_project_resource_tags: input
+                .allow_custom_project_resource_tags
+                .unwrap_or(ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT),
             project_resource_tags_description: input.project_resource_tags_description,
             environment_configurations: stored_environment_configurations(
                 input.environment_configurations,
@@ -354,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: profile.description.clone(),
             status: Some(profile.status.clone()),
             project_resource_tags: profile.project_resource_tags.clone(),
-            allow_custom_project_resource_tags: profile.allow_custom_project_resource_tags,
+            allow_custom_project_resource_tags: Some(profile.allow_custom_project_resource_tags),
             project_resource_tags_description: profile.project_resource_tags_description.clone(),
             environment_configurations: profile.environment_configurations.clone(),
             created_by: profile.created_by.clone(),

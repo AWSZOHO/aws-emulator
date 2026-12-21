@@ -32,6 +32,16 @@ pub const PROJECT_PROFILE_STATUS_DISABLED: &str = "DISABLED";
 /// `ServiceQuotaExceededException` the operation already models.
 pub const MAX_PROJECT_PROFILES_PER_DOMAIN: usize = 500;
 
+/// Whether a project created from a profile may carry resource tags of its own when nothing
+/// said: it may not.
+///
+/// `allowCustomProjectResourceTags` is a Boolean every answer that reports a profile carries
+/// (smithy_query query="operation" operation="CreateProjectProfile,GetProjectProfile"), and a
+/// profile no call ever told to allow project resource tags of its own does not allow them —
+/// so the stored profile materialises the member rather than leaving a client unable to tell
+/// "not allowed" from "member dropped".
+pub const ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT: bool = false;
+
 /// One stored project profile of one domain.
 #[derive(Debug, Clone)]
 pub struct ProjectProfile {
@@ -48,9 +58,10 @@ pub struct ProjectProfile {
     /// when the create named no list at all: a list the caller did not send is not an
     /// empty list, and a report of the profile reproduces that difference.
     pub project_resource_tags: Option<Vec<crate::ops::types::ResourceTagParameter>>,
-    /// Whether a project created from this profile may carry resource tags of its own,
-    /// absent while no call has said.
-    pub allow_custom_project_resource_tags: Option<bool>,
+    /// Whether a project created from this profile may carry resource tags of its own —
+    /// [`ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT`] for a profile whose create stated
+    /// nothing about it, so every profile this store holds knows the answer.
+    pub allow_custom_project_resource_tags: bool,
     pub project_resource_tags_description: Option<String>,
     /// The environments a project created from this profile is configured with, each with
     /// the `EnvironmentConfigurationId` it is stored under

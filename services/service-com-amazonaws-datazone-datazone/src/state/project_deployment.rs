@@ -26,10 +26,10 @@ use super::{Domain, ResourceKind};
 /// `com.amazonaws.datazone#OverallDeploymentStatus`: PENDING_DEPLOYMENT | IN_PROGRESS |
 /// SUCCESSFUL | FAILED_VALIDATION | FAILED_DEPLOYMENT).
 ///
-/// `PENDING_DEPLOYMENT` is where an environment starts — the deployment is recorded and has
-/// not begun — `IN_PROGRESS` where it is being provisioned, and `SUCCESSFUL` where one that
-/// provisioned lands. `FAILED_VALIDATION` is where an environment whose configuration cannot
-/// be deployed as stated lands ([`DeployedEnvironment::failure_reason`]).
+/// `PENDING_DEPLOYMENT` is where a deployment starts — it is recorded and has not begun —
+/// `IN_PROGRESS` where its environments are being provisioned, and `SUCCESSFUL` where one
+/// that provisioned lands. `FAILED_VALIDATION` is where an environment whose configuration
+/// cannot be deployed as stated lands ([`DeployedEnvironment::failure_reason`]).
 ///
 /// `FAILED_DEPLOYMENT` reports provisioning that itself went wrong after validation passed.
 /// Nothing in this emulator makes provisioning fail, so no environment it holds is ever in
@@ -76,8 +76,15 @@ pub struct DeployedEnvironment {
 #[derive(Debug, Clone)]
 pub struct ProjectDeployment {
     /// The environments being deployed, in the order the profile configures them. Empty for
-    /// a profile that configures none, which is a deployment with nothing to do.
+    /// a profile that configures none, which is a deployment with nothing to provision.
     pub environments: Vec<DeployedEnvironment>,
+    /// Whether the clock has BEGUN this deployment: false from the create that records it
+    /// until the first step it owes falls due.
+    ///
+    /// A deployment is of the PROJECT, so it is pending as a whole until it begins, whatever
+    /// it has to provision — which is the only thing that carries the status of a deployment
+    /// with no environment to read one off.
+    pub begun: bool,
     /// When the next step of this deployment is due. `None` once every environment has
     /// reached a terminal status, so the deployment owes the clock nothing.
     pub status_due_ms: Option<i64>,
@@ -87,49 +94,63 @@ impl ProjectDeployment {
     /// This deployment as the modelled `EnvironmentDeploymentDetails` every answer that
     /// reports the project carries it as.
     ///
-    /// Both members are DERIVED from the environments the deployment holds, so a create, a
-    /// read and an update cannot describe one deployment differently, and a status can never
-    /// go stale against the environments it is the status of.
+    /// Both members are DERIVED from the deployment this is, so a create, a read and an
+    /// update cannot describe one deployment differently, and a status can never go stale
+    /// against the environments it is the status of.
     #[must_use]
     pub fn details(&self) -> crate::ops::types::EnvironmentDeploymentDetails {
         crate::ops::types::EnvironmentDeploymentDetails {
-            overall_deployment_status: Some(overall_deployment_status(&self.environments)),
-            environment_failure_reasons: self.environment_failure_reasons(),
+            overall_deployment_status: Some(self.overall_status()),
+            environment_failure_reasons: Some(self.environment_failure_reasons()),
         }
+    }
+
+    /// Where this deployment is, as the `overallDeploymentStatus` every answer reports.
+    ///
+    /// A deployment the clock has not begun is PENDING: the create recorded it and nothing of
+    /// it has been provisioned yet. Once begun, the status is the one the environments
+    /// together are in ([`overall_deployment_status`]), so a status can never go stale
+    /// against the environments it is the status of.
+    #[must_use]
+    pub fn overall_status(&self) -> String {
+        if !self.begun {
+            return OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT.to_string();
+        }
+        overall_deployment_status(&self.environments)
     }
 
     /// The `environmentFailureReasons` map: one entry per environment that has FAILED,
     /// keyed by the environment's configuration id, carrying the reason it failed.
     ///
-    /// `None` while no environment has failed — the member reports failures, so a deployment
-    /// with none carries no empty map. An environment that has not reached its failed status
-    /// yet contributes nothing either: what is reported is where the deployment IS, not where
-    /// it is going.
+    /// EMPTY while no environment has failed — the map is reported with the deployment
+    /// whether or not it has anything in it, so a client reads the failures of every reported
+    /// deployment out of the same member rather than having to tell an absent member from one
+    /// naming no failure. An environment that has not reached its failed status yet
+    /// contributes nothing either: what is reported is where the deployment IS, not where it
+    /// is going.
     fn environment_failure_reasons(
         &self,
-    ) -> Option<std::collections::HashMap<String, Vec<crate::ops::types::EnvironmentError>>> {
-        let failed: std::collections::HashMap<String, Vec<crate::ops::types::EnvironmentError>> =
-            self.environments
-                .iter()
-                .filter(|environment| is_failed_status(&environment.status))
-                .map(|environment| {
-                    (
-                        environment.configuration_id.clone(),
-                        vec![crate::ops::types::EnvironmentError {
-                            // `code` is optional ("The error code for the failure reason for
-                            // the environment deployment", smithy_query
-                            // shape="EnvironmentError"); this emulator records the reason
-                            // itself, so there is no code to report beside it.
-                            code: None,
-                            message: environment
-                                .failure_reason
-                                .clone()
-                                .unwrap_or_else(|| environment.status.clone()),
-                        }],
-                    )
-                })
-                .collect();
-        (!failed.is_empty()).then_some(failed)
+    ) -> std::collections::HashMap<String, Vec<crate::ops::types::EnvironmentError>> {
+        self.environments
+            .iter()
+            .filter(|environment| is_failed_status(&environment.status))
+            .map(|environment| {
+                (
+                    environment.configuration_id.clone(),
+                    vec![crate::ops::types::EnvironmentError {
+                        // `code` is optional ("The error code for the failure reason for the
+                        // environment deployment", smithy_query shape="EnvironmentError");
+                        // this emulator records the reason itself, so there is no code to
+                        // report beside it.
+                        code: None,
+                        message: environment
+                            .failure_reason
+                            .clone()
+                            .unwrap_or_else(|| environment.status.clone()),
+                    }],
+                )
+            })
+            .collect()
     }
 }
 
@@ -188,7 +209,9 @@ pub fn overall_deployment_status(environments: &[DeployedEnvironment]) -> String
 /// the moment the deployment is recorded.
 ///
 /// A `profile_id` the domain holds no profile for configures no environments, so the
-/// deployment it starts has none either.
+/// deployment it starts has none either — and a deployment with nothing to provision is still
+/// a deployment the clock has to begin, so it owes its first step exactly as one with
+/// environments does.
 #[must_use]
 pub fn started_deployment(domain: &Domain, profile_id: &str, due_ms: i64) -> ProjectDeployment {
     let environments: Vec<DeployedEnvironment> = domain
@@ -214,10 +237,11 @@ pub fn started_deployment(domain: &Domain, profile_id: &str, due_ms: i64) -> Pro
         })
         .unwrap_or_default();
     ProjectDeployment {
-        // A deployment with no environment to deploy is finished the moment it is recorded,
-        // so it owes the clock nothing; one with environments owes its first step.
-        status_due_ms: (!environments.is_empty()).then_some(due_ms),
         environments,
+        // Recorded by the create and BEGUN by the clock: a caller reading the project the
+        // instant the create answered sees a deployment that has not started.
+        begun: false,
+        status_due_ms: Some(due_ms),
     }
 }
 
@@ -237,6 +261,9 @@ pub fn settle_project_deployments(domain: &mut Domain, now: i64) {
             continue;
         };
         while let Some(due_at) = deployment.status_due_ms.filter(|due| *due <= now) {
+            // The step the clock owed: the deployment has begun, and every environment of it
+            // moves on.
+            deployment.begun = true;
             for environment in &mut deployment.environments {
                 environment.status = next_environment_status(environment);
             }

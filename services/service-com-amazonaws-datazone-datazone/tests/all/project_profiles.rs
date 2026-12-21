@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 // The service's own constants, so a drift between them and the values on the wire fails
 // here.
 use service_com_amazonaws_datazone_datazone::state::{
-    CALLER_USER_PROFILE_ID, PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
+    ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT, CALLER_USER_PROFILE_ID,
+    PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
 };
 
 /// `ProjectProfileId`'s modelled pattern, `^[a-zA-Z0-9_-]{1,36}$` (smithy_query
@@ -314,11 +315,26 @@ async fn a_created_project_profile_is_stored_and_read_back() {
             case.label,
             created["status"]
         );
+        // A request that said nothing about project resource tags of a project's own gets
+        // the member a profile that does not allow them carries, exactly as a request that
+        // named no status gets the member a usable profile carries.
+        let expected_allow_custom_tags = case
+            .body
+            .get("allowCustomProjectResourceTags")
+            .and_then(Value::as_bool)
+            .unwrap_or(ALLOW_CUSTOM_PROJECT_RESOURCE_TAGS_DEFAULT);
+        assert_eq!(
+            created["allowCustomProjectResourceTags"].as_bool(),
+            Some(expected_allow_custom_tags),
+            "case {:?}: expected allowCustomProjectResourceTags \
+             {expected_allow_custom_tags:?}, got {:?}",
+            case.label,
+            created.get("allowCustomProjectResourceTags")
+        );
         for member in [
             "name",
             "description",
             "projectResourceTags",
-            "allowCustomProjectResourceTags",
             "projectResourceTagsDescription",
         ] {
             assert_eq!(

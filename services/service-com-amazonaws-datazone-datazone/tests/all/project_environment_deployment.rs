@@ -24,7 +24,7 @@
 //! without a profile reports none on any of them.
 
 use crate::harness::Emulator;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::time::{Duration, Instant};
 // The service's own constants, so a drift between them and the values on the wire fails
 // here.
@@ -148,8 +148,10 @@ fn deployment_cases(blueprint: &str) -> Vec<DeploymentCase> {
         DeploymentCase {
             label: "a profile that configures no environment at all",
             configurations: Some(vec![]),
-            // Nothing is deployed, so the deployment is finished the moment it is recorded.
-            created_status: Some(OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL),
+            // The deployment is the PROJECT's, so it has not begun when the create answers
+            // however little it has to provision; the clock settles it on the member a
+            // deployment with nothing left to do reports.
+            created_status: Some(OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT),
             terminal_status: Some(OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL),
             failed_environments: &[],
         },
@@ -236,6 +238,18 @@ fn reported_status(body: &Value) -> Option<String> {
         .get("overallDeploymentStatus")?
         .as_str()
         .map(str::to_string)
+}
+
+/// The `environmentFailureReasons` map an answer reports with the deployment it reports, or
+/// `None` when the answer carries no such member at all.
+///
+/// A deployment is reported WITH the map whether or not anything has failed, so `Some` of an
+/// empty map and `None` are different answers: the first names no failure, the second leaves a
+/// client unable to tell.
+fn reported_failure_map(body: &Value) -> Option<&Map<String, Value>> {
+    body.get("environmentDeploymentDetails")?
+        .get("environmentFailureReasons")?
+        .as_object()
 }
 
 /// The configuration ids an answer reports a failure reason against, in order.
@@ -329,6 +343,16 @@ async fn a_project_created_from_a_project_profile_reports_its_environment_deploy
             case.created_status,
             created.body.get("environmentDeploymentDetails")
         );
+        // A reported deployment carries its failure map from the moment the create records
+        // it: present, and empty while nothing has failed.
+        assert_eq!(
+            reported_failure_map(&created.body).map(Map::len),
+            case.created_status.map(|_| 0),
+            "case {:?}: expected the create to report an empty environmentFailureReasons map, \
+             got {:?}",
+            case.label,
+            created.body.get("environmentDeploymentDetails")
+        );
         let project = created.s("id");
         started.push((case, project, profile_record));
     }
@@ -368,6 +392,13 @@ async fn a_project_created_from_a_project_profile_reports_its_environment_deploy
             .map(|name| configuration_id(&profile_record, name))
             .collect();
         expected_keys.sort();
+        assert!(
+            reported_failure_map(&settled).is_some(),
+            "case {:?}: expected a settled deployment to report environmentFailureReasons, \
+             got {:?}",
+            case.label,
+            settled.get("environmentDeploymentDetails")
+        );
         assert_eq!(
             reported_failure_keys(&settled),
             expected_keys,
@@ -656,6 +687,112 @@ async fn two_projects_from_one_profile_each_deploy_their_own_environments() {
             reported_failure_keys(&settled),
             vec![stray.clone()],
             "project {index}: expected the stray environment reported as failed, got {:?}",
+            settled.get("environmentDeploymentDetails")
+        );
+    }
+}
+
+/// How a project profile may state the environments it configures, which is what the rule
+/// below generalises over: the member left out altogether, an empty list, one configuration
+/// and several. None of them changes that the deployment a create records has not begun.
+///
+/// SOURCE for the member and its entries:
+/// `smithy_query(query="shape", shape="ProjectProfile,EnvironmentConfiguration")`.
+fn pending_profile_bodies(blueprint: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "a profile that states no environmentConfigurations at all",
+            json!({ "name": "pending profile none" }),
+        ),
+        (
+            "a profile that configures an empty list of environments",
+            json!({ "name": "pending profile empty", "environmentConfigurations": [] }),
+        ),
+        (
+            "a profile that configures one environment",
+            json!({
+                "name": "pending profile one",
+                "environmentConfigurations": [
+                    { "name": "lake", "environmentBlueprintId": blueprint },
+                ],
+            }),
+        ),
+        (
+            "a profile that configures two environments",
+            json!({
+                "name": "pending profile two",
+                "environmentConfigurations": [
+                    { "name": "lake", "environmentBlueprintId": blueprint },
+                    { "name": "warehouse", "environmentBlueprintId": blueprint },
+                ],
+            }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_profile_backed_project_is_pending_with_an_empty_failure_map_until_the_clock_begins_it() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("project-deployment-pending").await;
+    let blueprint = a_blueprint_id(&dz, &domain).await;
+
+    // Every project is created first, so the deployments run alongside each other and the
+    // waits below look at conditions already being worked on.
+    let mut started: Vec<(&'static str, String)> = Vec::new();
+    for (index, (label, profile_body)) in pending_profile_bodies(&blueprint).into_iter().enumerate()
+    {
+        let profile = create_profile(&dz, &domain, label, profile_body).await;
+        let created = dz
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/projects"),
+                Some(json!({
+                    "name": format!("pending project {index}"),
+                    "projectProfileId": profile["id"].as_str().unwrap_or_default(),
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label:?}: creating the project: expected 201, got {} {:?}",
+            created.status, created.body
+        );
+        // The deployment is the PROJECT's: it is recorded by the create and begun by the
+        // clock, so the answer that records it reports the pending member whatever the
+        // profile configures.
+        assert_eq!(
+            reported_status(&created.body).as_deref(),
+            Some(OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT),
+            "case {label:?}: expected CreateProject to report \
+             {OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT:?}, got {:?}",
+            created.body.get("environmentDeploymentDetails")
+        );
+        assert_eq!(
+            reported_failure_map(&created.body),
+            Some(&Map::new()),
+            "case {label:?}: expected CreateProject to report an empty \
+             environmentFailureReasons map, got {:?}",
+            created.body.get("environmentDeploymentDetails")
+        );
+        started.push((label, created.s("id")));
+    }
+
+    for (label, project) in started {
+        let settled = await_settled_deployment(&dz, &domain, &project, label).await;
+        // Every configuration named a blueprint the domain holds, so each deployment lands on
+        // the successful member — still carrying the map, still naming no failure.
+        assert_eq!(
+            reported_status(&settled).as_deref(),
+            Some(OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL),
+            "case {label:?}: expected the deployment to settle on \
+             {OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL:?}, got {:?}",
+            settled.get("environmentDeploymentDetails")
+        );
+        assert_eq!(
+            reported_failure_map(&settled),
+            Some(&Map::new()),
+            "case {label:?}: expected the settled read to report an empty \
+             environmentFailureReasons map, got {:?}",
             settled.get("environmentDeploymentDetails")
         );
     }
