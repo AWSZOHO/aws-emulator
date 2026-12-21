@@ -2158,21 +2158,18 @@ impl NotificationDestination {
         }
     }
 
-    /// The ARN PATTERN this destination's member publishes, or `None` for a member S3
-    /// publishes none for.
+    /// The ARN PATTERN this destination's member publishes.
     ///
-    /// The `CloudFunction` of a Lambda destination and the `Topic` of an SNS one are the two: a
-    /// value that is an ARN and does not satisfy the pattern its member publishes is refused by
-    /// QUOTING that pattern ([`NotificationConfigurationRejection::DestinationArnPattern`]),
-    /// which is recorded behaviour for each — the S3 model puts no `@pattern` on any of the
-    /// three ARN members (`smithy_query(query="shape",shape="LambdaFunctionArn,QueueArn,TopicArn")`
-    /// reports a plain string for each). `Queue` answers `None` rather than a pattern of this
-    /// crate's own invention: a refusal quoting a constraint has to quote the constraint the
-    /// service really publishes, and a value that is no ARN of the member's service is already
-    /// refused for that ([`NotificationConfigurationRejection::InvalidDestinationArn`]).
+    /// A value that is an ARN of the member's service and does not satisfy the pattern that
+    /// member publishes is refused by QUOTING that pattern
+    /// ([`NotificationConfigurationRejection::DestinationArnPattern`]), which is recorded
+    /// behaviour for each of the three — the S3 model puts no `@pattern` on any of the ARN
+    /// members (`smithy_query(query="shape",shape="LambdaFunctionArn,QueueArn,TopicArn")`
+    /// reports a plain string for each), so each pattern is published here as the SERVICE
+    /// states it in that refusal.
     pub fn arn_pattern(self) -> Option<&'static str> {
         match self {
-            Self::Queue => None,
+            Self::Queue => Some(QUEUE_ARN_PATTERN),
             Self::Topic => Some(TOPIC_ARN_PATTERN),
             Self::LambdaFunction => Some(CLOUD_FUNCTION_ARN_PATTERN),
         }
@@ -2210,7 +2207,7 @@ pub fn names_a_fifo_resource(arn: &str) -> bool {
 /// The member a FIFO destination of `destination`'s kind is refused for its KIND on, or `None`
 /// for a kind that earns no such refusal.
 ///
-/// The `Queue` is the one. A FIFO TOPIC never reaches this refusal, and the reason is the
+/// The `Queue` is the one. A FIFO TOPIC earns no refusal of its own, and the reason is the
 /// pattern its member publishes ([`TOPIC_ARN_PATTERN`]): a topic name carrying the `.` of
 /// [`FIFO_QUEUE_SUFFIX`] does not satisfy it, so such a value is refused for the CONSTRAINT it
 /// failed, which is both what S3 answers and the wider statement — no ARN outside that pattern
@@ -2490,6 +2487,22 @@ impl BucketNotificationConfiguration {
 /// 400 carries follows from what is wrong with the container ([`Self::code`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationConfigurationRejection {
+    /// The DOCUMENT the configuration arrived in does not validate against the schema S3
+    /// publishes for it: an element the schema does not declare where it arrived, a container
+    /// repeating a child it declares once, or bytes no XML reader can walk
+    /// ([`notification_document_rejection`] decides it). S3 answers that the document did not
+    /// validate rather than reporting whatever the configuration parsed out of it says, since
+    /// a codec reads an element it does not know by IGNORING it.
+    MalformedDocument,
+    /// A configuration whose `Id` is longer than [`MAX_NOTIFICATION_ID_CHARS`]: "an optional
+    /// unique identifier for configurations in a notification configuration"
+    /// (`NotificationId`), bounded by nothing in the model, so this is what refuses one past
+    /// the published limit. The sentence states that limit and the id travels in the
+    /// `<ArgumentValue>` beside it ([`NotificationConfigurationRejection::argument`]).
+    ConfigurationIdTooLong {
+        /// The identifier, as the request spelled it.
+        id: String,
+    },
     /// An event outside [`EVENT_VALUES`]. The sentence S3 sends for this is FIXED text, so
     /// the value is not interpolated into it: it travels in the `<ArgumentValue>` beside the
     /// pair's `Event` ([`NotificationConfigurationRejection::argument`]).
@@ -2602,6 +2615,11 @@ pub enum NotificationConfigurationRejection {
 impl std::fmt::Display for NotificationConfigurationRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MalformedDocument => f.write_str(MALFORMED_XML_MESSAGE),
+            Self::ConfigurationIdTooLong { .. } => write!(
+                f,
+                "ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"
+            ),
             Self::UnsupportedEvent { .. } => f.write_str(UNSUPPORTED_EVENT_MESSAGE),
             Self::NoEvents { member } => write!(
                 f,
@@ -2652,15 +2670,17 @@ impl NotificationConfigurationRejection {
     /// is wrong with any one configuration in it, so no argument is named either.
     pub fn code(&self) -> &'static str {
         match self {
+            Self::MalformedDocument => MALFORMED_XML_CODE,
             Self::TooManyConfigurations => INVALID_REQUEST_CODE,
             _ => INVALID_ARGUMENT_CODE,
         }
     }
 
-    /// The HTTP status this refusal is rendered with: 400 for both codes ([`Self::code`]),
-    /// read from that code's own constant rather than repeated here.
+    /// The HTTP status this refusal is rendered with: 400 for every one of [`Self::code`]'s
+    /// codes, read from that code's own constant rather than repeated here.
     pub fn status(&self) -> u16 {
         match self.code() {
+            MALFORMED_XML_CODE => MALFORMED_XML_STATUS,
             INVALID_REQUEST_CODE => INVALID_REQUEST_STATUS,
             _ => INVALID_ARGUMENT_STATUS,
         }
@@ -2712,6 +2732,9 @@ impl NotificationConfigurationRejection {
             Self::DuplicateConfigurationId { id } => {
                 Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str())))
             }
+            Self::ConfigurationIdTooLong { id } => {
+                Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str())))
+            }
             _ => None,
         }
     }
@@ -2744,6 +2767,15 @@ const FILTER_RULE_NAME_ARGUMENT: &str = "FilterRule.Name";
 /// The request field a refusal about a configuration's `Id` is reported about, as
 /// `NotificationId`'s own member is published.
 const CONFIGURATION_ID_ARGUMENT: &str = "Id";
+
+/// How long one configuration's `Id` may be, in characters.
+///
+/// "An optional unique identifier for configurations in a notification configuration"
+/// (`NotificationId`), which the model bounds by nothing — the shape carries no `@length`
+/// (`smithy_query(query="shape",shape="NotificationId")`) — so the limit is the one S3's own
+/// refusal of a longer identifier states
+/// ([`NotificationConfigurationRejection::ConfigurationIdTooLong`]).
+pub const MAX_NOTIFICATION_ID_CHARS: usize = 255;
 
 impl std::error::Error for NotificationConfigurationRejection {}
 
@@ -2801,11 +2833,75 @@ pub fn is_arn_of(
         && resource.starts_with(resource_prefix)
 }
 
-/// Whether `arn` is an ARN of `service` for a regional, account-owned resource named by its
-/// bare resource part — the form every notification destination takes.
-fn is_arn_of_service(arn: &str, service: &str) -> bool {
-    is_arn_of(arn, service, ArnField::Present, ArnField::Present, "")
+/// Whether `arn` is an ARN of `service` AT ALL: the six fields an ARN is written with, the
+/// first of them the literal `arn`.
+///
+/// What this leaves to the member's own published ARN FORM
+/// ([`NotificationDestination::arn_pattern`]) is everything the fields CARRY — which service
+/// and Region a destination may live in, how many digits its account id carries, which
+/// characters its name is written from, whether it names a resource at all. A value whose
+/// fields are there and whose contents the member does not admit is refused by QUOTING that
+/// form, because the form is what the caller has to satisfy; only a value no ARN can be read
+/// out of — one written with fewer fields than an ARN has, or not beginning with the literal —
+/// is reported as one that could not be parsed.
+fn is_written_as_an_arn(arn: &str) -> bool {
+    let mut fields = arn.splitn(::service_common::arn::ARN_FIELDS, ':');
+    if fields.next() != Some("arn") {
+        return false;
+    }
+    // One field per remaining position: a value written with fewer is no ARN at all.
+    fields.count() == ::service_common::arn::ARN_FIELDS - 1
 }
+
+/// What S3 refuses the destination reference `arn` of a `destination` configuration for, or
+/// `None` for a reference that member admits.
+///
+/// THREE questions in the order S3 answers them, and the one place either pass asks them — the
+/// walk over the document's own bytes ([`notification_document_rejection`]) and the validation
+/// of the parsed container ([`validate_notification_configuration`]) — so a reference cannot be
+/// judged one way from the document and another from the container:
+///
+/// * a value no ARN can be read out of at all names no destination
+///   ([`is_written_as_an_arn`]);
+/// * a FIFO QUEUE is a KIND of resource no notification can be delivered to, which is a
+///   different thing both from an ARN in a shape the member does not admit and from a
+///   destination that could not be validated, so it carries a sentence of its own
+///   ([`fifo_capable_member`]);
+/// * and an ARN of the right service that does not satisfy the form the member publishes is
+///   refused by QUOTING that form ([`NotificationDestination::arn_pattern`]).
+#[must_use]
+pub fn destination_arn_rejection(
+    destination: NotificationDestination,
+    arn: &str,
+) -> Option<NotificationConfigurationRejection> {
+    let member = destination.arn_member();
+    if !is_written_as_an_arn(arn) {
+        return Some(NotificationConfigurationRejection::InvalidDestinationArn {
+            member,
+            service: destination.arn_service(),
+            arn: arn.to_string(),
+        });
+    }
+    if names_a_fifo_resource(arn) {
+        if let Some(member) = fifo_capable_member(destination) {
+            return Some(NotificationConfigurationRejection::FifoDestination {
+                member,
+                destination,
+                arn: arn.to_string(),
+            });
+        }
+    }
+    let pattern = destination.arn_pattern()?;
+    (!matches_arn_pattern(pattern, arn)).then(|| {
+        NotificationConfigurationRejection::DestinationArnPattern {
+            member,
+            pattern,
+            arn: arn.to_string(),
+        }
+    })
+}
+
+
 
 /// The ARN form a `CloudFunction` notification destination has to be in, as the refusal of a
 /// value that is not QUOTES it (recorded behaviour: S3 answers such a value "The ARN failed to
@@ -2840,6 +2936,22 @@ pub const CLOUD_FUNCTION_ARN_PATTERN: &str = "^arn:aws[\\p{Alpha}\\-]*:lambda:[\
 pub const TOPIC_ARN_PATTERN: &str = "^arn:aws[\\p{Alpha}\\-]*:sns:[\\p{Alnum}\\-]+:\
                                      [\\p{Digit}]{12}:[\\p{Alnum}\\-_]{1,256}$";
 
+/// The ARN form a `Queue` notification destination has to be in, as the refusal of a value that
+/// is not QUOTES it (recorded behaviour: S3 answers such a value "The ARN failed to satisfy
+/// constraint: Member must satisfy regular expression pattern: <this>").
+///
+/// It says more than "an ARN of Amazon SQS" does: the Region field carries something, the
+/// account field is exactly twelve digits, and the resource is a queue NAME of at most 80
+/// characters from the name alphabet — "a queue name can have up to 80 characters. Valid values:
+/// alphanumeric characters, hyphens (-), and underscores (_)" (`CreateQueue`, Amazon SQS API
+/// reference), which is the alphabet this pattern states.
+///
+/// Published as the pattern itself rather than as a reading of it, so the sentence a caller is
+/// told to satisfy and the judgement made on the value are the same text
+/// ([`matches_arn_pattern`] applies it).
+pub const QUEUE_ARN_PATTERN: &str = "^arn:aws[\\p{Alpha}\\-]*:sqs:[\\p{Alnum}\\-]+:\
+                                     [\\p{Digit}]{12}:[\\p{Alnum}\\-_]{1,80}$";
+
 /// Every ARN pattern a destination member publishes, compiled once.
 ///
 /// A pattern is compiled on first use and kept for the process: a request path must not build
@@ -2848,7 +2960,11 @@ pub const TOPIC_ARN_PATTERN: &str = "^arn:aws[\\p{Alpha}\\-]*:sns:[\\p{Alnum}\\-
 /// down — `tests` pins that every published pattern does compile, so that arm is unreachable.
 static COMPILED_ARN_PATTERNS: LazyLock<Vec<(&'static str, Option<::regex::Regex>)>> =
     LazyLock::new(|| {
-        [CLOUD_FUNCTION_ARN_PATTERN, TOPIC_ARN_PATTERN]
+        [
+            CLOUD_FUNCTION_ARN_PATTERN,
+            TOPIC_ARN_PATTERN,
+            QUEUE_ARN_PATTERN,
+        ]
             .into_iter()
             .map(|pattern| {
                 (
@@ -2989,52 +3105,34 @@ pub fn validate_notification_configuration(
         return Err(NotificationConfigurationRejection::TooManyConfigurations);
     }
 
-    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    // The `Id` LENGTH first, over every configuration the container carries, before anything
+    // any of them asks FOR is read: an `Id` is what names the configuration a caller has to
+    // change, and S3 reports a container carrying one past the published limit against that
+    // member whatever the configurations carrying it ask for
+    // ([`notification_document_rejection`] keeps the same order over the bytes).
     for (destination, target) in configuration.targets() {
         let member = destination.arn_member();
 
-        if !is_arn_of_service(&target.arn, destination.arn_service()) {
-            return Err(NotificationConfigurationRejection::InvalidDestinationArn {
-                member,
-                service: destination.arn_service(),
-                arn: target.arn.clone(),
-            });
-        }
-
-        // And then against the member's own published ARN FORM, where it publishes one: an
-        // ARN of the right service can still be an ARN of something that is not a
-        // destination, or carry a field in a shape the member does not admit, and S3 answers
-        // that by quoting the pattern rather than by saying the value is no ARN.
-        if let Some(pattern) = destination.arn_pattern() {
-            if !matches_arn_pattern(pattern, &target.arn) {
-                return Err(NotificationConfigurationRejection::DestinationArnPattern {
-                    member,
-                    pattern,
-                    arn: target.arn.clone(),
-                });
+        if let Some(id) = target.id.as_deref() {
+            if id.chars().count() > MAX_NOTIFICATION_ID_CHARS {
+                return Err(
+                    NotificationConfigurationRejection::ConfigurationIdTooLong {
+                        id: id.to_string(),
+                    },
+                );
             }
         }
 
-        // And a destination that is a FIFO QUEUE, which S3 publishes to at all: the ARN is
-        // one of the right service and of the right form, and the KIND of
-        // resource it names is one no notification can be delivered to, which is a different
-        // thing from a destination that could not be validated — so it is reported here, with
-        // its own sentence, before the destinations are resolved against the services that own
-        // them. A FIFO TOPIC never gets this far: its name fails the pattern its own member
-        // publishes, which the step above refuses it for.
-        if names_a_fifo_resource(&target.arn) {
-            if let Some(member) = fifo_capable_member(destination) {
-                return Err(NotificationConfigurationRejection::FifoDestination {
-                    member,
-                    destination,
-                    arn: target.arn.clone(),
-                });
-            }
+        // The destination REFERENCE, through the one reading of the ARN form a destination
+        // member requires ([`destination_arn_rejection`]).
+        if let Some(rejection) = destination_arn_rejection(destination, &target.arn) {
+            return Err(rejection);
         }
 
         if target.events.is_empty() {
             return Err(NotificationConfigurationRejection::NoEvents { member });
         }
+
         for event in &target.events {
             if !EVENT_VALUES.contains(&event.as_str()) {
                 return Err(NotificationConfigurationRejection::UnsupportedEvent {
@@ -3043,18 +3141,11 @@ pub fn validate_notification_configuration(
             }
         }
 
-        for rule in target.filter_rules.iter().flatten() {
-            let name = rule.name.as_deref().unwrap_or_default();
-            if canonical_filter_rule_name(name).is_none() {
-                return Err(NotificationConfigurationRejection::InvalidFilterRuleName {
-                    name: name.to_string(),
-                });
-            }
-        }
-
         // "Overlapping prefixes and suffixes are not supported" (`FilterRule$Name`): one
         // `Filter` carries at most ONE rule of each kind, because two of a kind leave the
-        // filter with two answers for one key.
+        // filter with two answers for one key. A rule whose name is no kind at all is left to
+        // the refusal of that name further down — the order
+        // [`notification_document_rejection`] keeps over the bytes.
         let mut seen_kinds: BTreeSet<&str> = BTreeSet::new();
         for rule in target.filter_rules.iter().flatten() {
             if let Some(kind) = rule.kind() {
@@ -3065,7 +3156,12 @@ pub fn validate_notification_configuration(
                 }
             }
         }
+    }
 
+    // Then the identifiers against EACH OTHER: "an optional UNIQUE identifier for
+    // configurations in a notification configuration" (`NotificationId`).
+    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    for (_, target) in configuration.targets() {
         if let Some(id) = target.id.as_deref() {
             if !seen_ids.insert(id) {
                 return Err(
@@ -3073,6 +3169,18 @@ pub fn validate_notification_configuration(
                         id: id.to_string(),
                     },
                 );
+            }
+        }
+    }
+
+    // And LAST of this group, each rule's `Name` against the published set.
+    for (_, target) in configuration.targets() {
+        for rule in target.filter_rules.iter().flatten() {
+            let name = rule.name.as_deref().unwrap_or_default();
+            if canonical_filter_rule_name(name).is_none() {
+                return Err(NotificationConfigurationRejection::InvalidFilterRuleName {
+                    name: name.to_string(),
+                });
             }
         }
     }

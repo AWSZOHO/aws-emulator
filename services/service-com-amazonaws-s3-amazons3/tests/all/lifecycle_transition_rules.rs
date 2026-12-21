@@ -356,7 +356,8 @@ async fn a_transition_chain_outside_the_published_rules_is_refused_in_aws_words(
 }
 
 /// One row of the CHAIN-ORDER table: the case, the rule body, the day count the refusal must
-/// echo, the two classes its sentence names and the action that carries them.
+/// echo — the WARMER transition's own, which is the value the colder one's has to be greater
+/// than — the two classes its sentence names and the action that carries them.
 struct ChainRow {
     case: &'static str,
     body: String,
@@ -367,11 +368,11 @@ struct ChainRow {
 }
 
 /// RULE: a chain that runs from a colder class to a warmer one is refused for the DAY COUNT the
-/// colder transition states — `InvalidArgument` with the sentence naming both classes and the
-/// scope of the rule, beside the `<ArgumentName>` / `<ArgumentValue>` pair naming the member
-/// and echoing the count the request sent — and that chain is read BEFORE the rule is judged
-/// for measuring its actions from two different clocks, because the counts the caller has to
-/// reorder are the ones its transitions state.
+/// WARMER transition states — `InvalidArgument` with the sentence naming both classes and the
+/// scope of the rule, beside the `<ArgumentName>` / `<ArgumentValue>` pair naming the member and
+/// echoing the count the colder transition's own has to be greater than — and that chain is read
+/// BEFORE the rule is judged for measuring its actions from two different clocks, because the
+/// counts the caller has to reorder are the ones its transitions state.
 #[tokio::test]
 async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
     let router = router();
@@ -390,7 +391,7 @@ async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
                    <Transition><Days>40</Days><StorageClass>STANDARD_IA</StorageClass>\
                    </Transition>"
                 .to_string(),
-            day: "10",
+            day: "40",
             colder: "GLACIER",
             warmer: "STANDARD_IA",
             action: TRANSITION_ACTION,
@@ -403,7 +404,7 @@ async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
                    <Transition><Days>200</Days><StorageClass>GLACIER_IR</StorageClass>\
                    </Transition>"
                 .to_string(),
-            day: "5",
+            day: "200",
             colder: "DEEP_ARCHIVE",
             warmer: "GLACIER_IR",
             action: TRANSITION_ACTION,
@@ -418,7 +419,7 @@ async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
                    <Transition><Days>40</Days><StorageClass>STANDARD_IA</StorageClass>\
                    </Transition><Expiration><Date>2030-01-01T00:00:00Z</Date></Expiration>"
                 .to_string(),
-            day: "10",
+            day: "40",
             colder: "GLACIER",
             warmer: "STANDARD_IA",
             action: TRANSITION_ACTION,
@@ -434,7 +435,7 @@ async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
                    <NoncurrentDays>40</NoncurrentDays><StorageClass>STANDARD_IA</StorageClass>\
                    </NoncurrentVersionTransition>"
                 .to_string(),
-            day: "10",
+            day: "40",
             colder: "GLACIER",
             warmer: "STANDARD_IA",
             action: NONCURRENT_VERSION_TRANSITION_ACTION,
@@ -475,7 +476,8 @@ async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
         assert_eq!(
             refused.element("ArgumentValue").as_deref(),
             Some(row.day),
-            "case {case:?}: the refusal must echo the day count as sent, got {:?} in {:?}",
+            "case {case:?}: the refusal must echo the warmer transition's day count, got {:?} \
+             in {:?}",
             refused.element("ArgumentValue"),
             text(&refused)
         );

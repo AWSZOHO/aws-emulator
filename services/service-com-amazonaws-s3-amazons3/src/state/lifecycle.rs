@@ -298,15 +298,13 @@ pub enum LifecycleConfigurationRejection {
         /// How many predicates it named.
         named: usize,
     },
-    /// An object-size bound below zero, which is no object size: the members are a
-    /// "minimum object size to which the rule applies" and a maximum.
-    NegativeObjectSize {
-        /// Which rule carries it.
-        rule: usize,
-        /// The member that carried it.
+    /// An object-size bound outside the range S3 admits for the member it arrived on: below
+    /// that member's own floor, or past [`MAX_LIFECYCLE_OBJECT_SIZE_BYTES`].
+    ObjectSizeOutsideRange {
+        /// The member that carried it, as the API publishes it.
         member: &'static str,
-        /// The value that is not an object size.
-        bytes: i64,
+        /// The LOWEST value that member admits ([`lifecycle_object_size_floor`]).
+        floor: i64,
     },
     /// An object-size range no object can be in, because the minimum is not below the
     /// maximum.
@@ -395,10 +393,11 @@ pub enum LifecycleConfigurationRejection {
     /// Two transitions of one rule naming the same storage class, so one of them could
     /// never move the object anywhere.
     DuplicateTransitionStorageClass {
-        /// Which rule carries them.
-        rule: usize,
-        /// The class named twice.
-        storage_class: String,
+        /// The action both transitions belong to, as the API publishes it
+        /// ([`TRANSITION_ACTION`], [`NONCURRENT_VERSION_TRANSITION_ACTION`]).
+        action: &'static str,
+        /// The scope of the rule carrying them, as S3 describes a filter.
+        filter: String,
     },
     /// A transition to a WARMER class than the one an earlier transition of the same rule
     /// already moved the object to. See [`TRANSITION_STORAGE_CLASS_CHAIN`].
@@ -409,18 +408,11 @@ pub enum LifecycleConfigurationRejection {
     TransitionToWarmerClass(Box<TransitionChainFault>),
     /// A transition due before the class the object is in has been held for its minimum
     /// storage duration. See [`TRANSITION_STORAGE_CLASS_CHAIN`].
-    TransitionBeforeMinimumDuration {
-        /// The action both transitions belong to and the member carrying their day counts.
-        action: (&'static str, &'static str),
-        /// The scope of the rule carrying them, as S3 describes a filter.
-        filter: String,
-        /// The class the object is in, whose minimum storage duration is the gap.
-        earlier: String,
-        /// The class the later transition names.
-        later: String,
-        /// How many days apart they have to be.
-        minimum: i32,
-    },
+    ///
+    /// BOXED for the reason [`Self::TransitionToWarmerClass`] is: a rejection travels as the
+    /// `Err` half of every validation result in this module, so the widest payloads are held
+    /// behind one pointer rather than widening every one of them.
+    TransitionBeforeMinimumDuration(Box<TransitionSpacingFault>),
     /// A rule asking to retain a number of noncurrent versions outside the published range:
     /// "You can specify up to 100 noncurrent versions to retain"
     /// (`NoncurrentVersionExpiration$NewerNoncurrentVersions`), of which there is at least
@@ -481,8 +473,16 @@ pub enum LifecycleConfigurationRejection {
     /// object would be expired before — or on the same day as — a transition that is meant
     /// to move it first.
     ExpirationNotAfterTransition {
+        /// The member the rule states both due times in — `Days` for a rule written against
+        /// a day count and `Date` for one written against a calendar date — which is what
+        /// the sentence names and what the refusal names as the argument.
+        member: &'static str,
         /// The scope of the rule carrying them, as S3 describes a filter.
         filter: String,
+        /// The value the EXPIRATION's own member carried — the offending one, since it is
+        /// the value the sentence says has to come later — as a refused value of that member
+        /// is rendered ([`refused_epoch_millis_text`] for a date).
+        value: String,
     },
 }
 
@@ -504,8 +504,33 @@ pub struct TransitionChainFault {
     pub colder: String,
     /// The WARMER class, the one the later transition names.
     pub warmer: String,
-    /// The value the COLDER transition's own due-time member carried — the offending one,
-    /// since it is the value the sentence says has to be greater — as the request stated it.
+    /// The value the WARMER transition's own due-time member carried — the value the
+    /// sentence says the colder transition's has to be greater than, which the colder one's
+    /// is not — as the request stated it.
+    pub value: String,
+}
+
+/// What a transition chain that moves an object on before its class's minimum storage duration
+/// has run states: the action both transitions belong to, the set of objects the rule applies
+/// to, the two classes, how many days apart they have to be, and the value the caller has to
+/// raise.
+///
+/// Its own struct because the variant carrying it is boxed — see
+/// [`LifecycleConfigurationRejection::TransitionBeforeMinimumDuration`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransitionSpacingFault {
+    /// The action both transitions belong to and the member carrying their day counts.
+    pub action: (&'static str, &'static str),
+    /// The scope of the rule carrying them, as S3 describes a filter.
+    pub filter: String,
+    /// The class the object is in, whose minimum storage duration is the gap.
+    pub earlier: String,
+    /// The class the later transition names.
+    pub later: String,
+    /// How many days apart they have to be.
+    pub minimum: i32,
+    /// The day count the refusal echoes: the LATER transition's own, which is the value the
+    /// sentence says has to be that many days past the earlier one's.
     pub value: String,
 }
 
@@ -542,9 +567,8 @@ impl LifecycleConfigurationRejection {
             | Self::NonPositiveDays { .. }
             | Self::NegativeDays { .. }
             | Self::DateNotMidnight { .. }
-            | Self::NegativeObjectSize { .. }
             | Self::TransitionToWarmerClass(..)
-            | Self::TransitionBeforeMinimumDuration { .. }
+            | Self::TransitionBeforeMinimumDuration(..)
             | Self::ExpirationNotAfterTransition { .. }
             | Self::NewerNoncurrentVersionsOutsideRange { .. } => INVALID_ARGUMENT_CODE,
             Self::MixedDateAndDays { .. }
@@ -552,6 +576,7 @@ impl LifecycleConfigurationRejection {
             | Self::V1RuleNamesV2Element { .. }
             | Self::PrefixTooLong { .. }
             | Self::AndNamesSeveralPrefixes
+            | Self::ObjectSizeOutsideRange { .. }
             | Self::ObjectSizeRangeEmpty
             | Self::NoAction { .. }
             | Self::DuplicateTagKey { .. }
@@ -596,18 +621,25 @@ impl LifecycleConfigurationRejection {
                 Some((RULE_ID_ARGUMENT, id.clone()))
             }
             Self::DateNotMidnight { value, .. } => Some((DATE_ARGUMENT, value.clone())),
-            Self::NegativeObjectSize { member, bytes, .. } => {
-                Some((member, bytes.to_string()))
+            // The expiration that is not after the rule's last transition names the member
+            // both due times are stated in and the value the EXPIRATION carried: the sentence
+            // states neither, so the pair is the only part of the refusal that says which
+            // value the caller has to raise and what it sent.
+            Self::ExpirationNotAfterTransition { member, value, .. } => {
+                Some((member, value.clone()))
             }
             Self::NewerNoncurrentVersionsOutsideRange { count, .. } => {
                 Some((NEWER_NONCURRENT_VERSIONS_ARGUMENT, count.to_string()))
             }
-            // The chain that runs the wrong way names the due-time member of the action that
-            // carried it and the value the COLDER transition stated: the sentence says that
-            // value has to be greater than the warmer transition's, and states neither, so the
-            // pair is the only part of the refusal that says which value the caller has to
-            // raise and what it sent.
+            // The chain that runs the wrong way, and the one that moves an object on before
+            // its class's minimum storage duration has run, each name the due-time member of
+            // the action that carried them and the value one of the two transitions stated:
+            // the sentence states no value at all, so the pair is the only part of the refusal
+            // that says which member the caller has to change and what it sent.
             Self::TransitionToWarmerClass(fault) => {
+                Some((fault.action.1, fault.value.clone()))
+            }
+            Self::TransitionBeforeMinimumDuration(fault) => {
                 Some((fault.action.1, fault.value.clone()))
             }
             _ => None,
@@ -618,6 +650,62 @@ impl LifecycleConfigurationRejection {
 /// The rule identifier as the API publishes it (`LifecycleRule$ID`), which is how a refusal
 /// about one names the argument the caller has to change.
 pub const RULE_ID_ARGUMENT: &str = "ID";
+
+/// The member a transition names its target class in (`Transition$StorageClass` and
+/// `NoncurrentVersionTransition$StorageClass` are both spelled `StorageClass`), which is what
+/// a refusal about two transitions naming one class names.
+pub const STORAGE_CLASS_ARGUMENT: &str = "StorageClass";
+
+/// The element one lifecycle rule arrives in, as restXml spells it
+/// (`BucketLifecycleConfiguration$Rules` carries `xmlName: Rule`) \u2014 what a refusal about two
+/// actions of ONE rule names the container by.
+pub const RULE_ELEMENT: &str = "Rule";
+
+/// The member an action states a day COUNT in (`LifecycleExpiration$Days` and
+/// `Transition$Days` are both spelled `Days` in the document) \u2014 the counterpart of
+/// [`DATE_ARGUMENT`], which is the member the same action states a calendar date in.
+pub const DAYS_ARGUMENT: &str = "Days";
+
+/// How a refusal comparing two due times of one rule words the comparison for the member they
+/// are stated in: a calendar DATE is an instant, so one has to be LATER than the other, and a
+/// day COUNT is a number, so one has to be GREATER \u2014 the same relation either way, worded as
+/// the member's own units are read.
+fn later_than_comparative(member: &str) -> &'static str {
+    match member == DATE_ARGUMENT {
+        true => "later than",
+        false => "greater than",
+    }
+}
+
+/// The ends of the range an object-size predicate's value is stated against, in BYTES.
+///
+/// The FLOOR is the member's own: `ObjectSizeGreaterThan` states "the minimum object size to
+/// which the rule applies", and every object is larger than nothing, so zero is a bound it may
+/// state; `ObjectSizeLessThan` is the maximum, and no object is smaller than nothing, so a
+/// maximum of zero selects no object at all and the member's own floor is one byte up
+/// ([`lifecycle_object_size_floor`]). The UPPER end is the largest object size either member is
+/// compared against, and is the one S3's own sentence for this refusal states ([`LifecycleConfigurationRejection::ObjectSizeOutsideRange`]),
+/// neither member carrying a `@range` that would bound it before the lifecycle validator does.
+pub const MIN_OBJECT_SIZE_GREATER_THAN_BYTES: i64 = 0;
+/// See [`MIN_OBJECT_SIZE_GREATER_THAN_BYTES`].
+pub const MIN_OBJECT_SIZE_LESS_THAN_BYTES: i64 = 1;
+/// See [`MIN_OBJECT_SIZE_GREATER_THAN_BYTES`].
+pub const MAX_LIFECYCLE_OBJECT_SIZE_BYTES: i64 = 1_099_511_627_776_000;
+
+/// The member a filter's lower bound on an object size arrives on, and the member its upper
+/// bound arrives on, as the API publishes them (`LifecycleRuleFilter$ObjectSizeGreaterThan` and
+/// `$ObjectSizeLessThan`, the same two members `LifecycleRuleAndOperator` carries).
+pub const OBJECT_SIZE_GREATER_THAN_MEMBER: &str = "ObjectSizeGreaterThan";
+/// See [`OBJECT_SIZE_GREATER_THAN_MEMBER`].
+pub const OBJECT_SIZE_LESS_THAN_MEMBER: &str = "ObjectSizeLessThan";
+
+/// The lowest object size `member` may state. See [`MIN_OBJECT_SIZE_GREATER_THAN_BYTES`].
+fn lifecycle_object_size_floor(member: &str) -> i64 {
+    match member == OBJECT_SIZE_LESS_THAN_MEMBER {
+        true => MIN_OBJECT_SIZE_LESS_THAN_BYTES,
+        false => MIN_OBJECT_SIZE_GREATER_THAN_BYTES,
+    }
+}
 
 /// How S3's sentence names the actions of a rule whose TRANSITIONS are written against two
 /// clocks: "Found mixed 'Date' and 'Days' based Transition actions in lifecycle rule for filter
@@ -716,14 +804,13 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                  ObjectSizeLessThan and And; a filter names exactly one of them, and \
                  several conditions travel inside And"
             ),
-            Self::NegativeObjectSize {
-                rule,
-                member,
-                bytes,
-            } => write!(
+            // S3's own wording for the bound on an object-size predicate, naming the member and
+            // the two ends of the range it admits and nothing of the request: the size the
+            // filter stated is not in it, so every value outside the range is refused with one
+            // sentence.
+            Self::ObjectSizeOutsideRange { member, floor } => write!(
                 f,
-                "Rule {rule}: {member} is an object size in bytes and cannot be negative, \
-                 got {bytes}"
+                "'{member}' should be between {floor} and {MAX_LIFECYCLE_OBJECT_SIZE_BYTES}."
             ),
             Self::ObjectSizeRangeEmpty => f.write_str(INVERTED_OBJECT_SIZE_RANGE_MESSAGE),
             Self::NoAction { .. } => write!(
@@ -775,12 +862,14 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                 "Rule {rule}: {member} says when it is due with neither a day count nor a \
                  date"
             ),
-            Self::DuplicateTransitionStorageClass {
-                rule,
-                storage_class,
-            } => write!(
+            // S3's own wording for two transitions of one rule that name one class: the
+            // member they have to differ in, the action carrying them and the set of objects
+            // the rule applies to are its only variable parts — the class named twice is not
+            // in it, so every rule that repeats one is refused with one sentence.
+            Self::DuplicateTransitionStorageClass { action, filter } => write!(
                 f,
-                "Rule {rule}: two transitions name storage class {storage_class:?}"
+                "'{STORAGE_CLASS_ARGUMENT}' must be different for '{action}' actions in same \
+                 '{RULE_ELEMENT}' with {filter}"
             ),
             Self::TransitionToWarmerClass(fault) => {
                 let TransitionChainFault {
@@ -801,18 +890,22 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
             // clause naming the EARLIER transition by the rule's filter alone — it repeats
             // neither the day member nor the "for filter" clause after it — and the only
             // parts taken from the request are the two storage classes and the filter.
-            Self::TransitionBeforeMinimumDuration {
-                action: (action, days),
-                filter,
-                earlier,
-                later,
-                minimum,
-            } => write!(
-                f,
-                "'{days}' in the '{action}' action for StorageClass '{later}' for {filter} \
-                 must be {minimum} days more than '{filter}' in the \
-                 '{action}' action for StorageClass '{earlier}'"
-            ),
+            Self::TransitionBeforeMinimumDuration(fault) => {
+                let TransitionSpacingFault {
+                    action: (action, days),
+                    filter,
+                    earlier,
+                    later,
+                    minimum,
+                    ..
+                } = fault.as_ref();
+                write!(
+                    f,
+                    "'{days}' in the '{action}' action for StorageClass '{later}' for {filter} \
+                     must be {minimum} days more than '{filter}' in the \
+                     '{action}' action for StorageClass '{earlier}'"
+                )
+            }
             Self::NewerNoncurrentVersionsOutsideRange { action, .. } => write!(
                 f,
                 "'{NEWER_NONCURRENT_VERSIONS_ARGUMENT}' for {action} action must be a positive \
@@ -838,10 +931,14 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
             Self::UnscopableAction {
                 action, predicate, ..
             } => write!(f, "{action} cannot be specified with {predicate}."),
-            Self::ExpirationNotAfterTransition { filter } => write!(
+            // The same sentence for either clock the rule is written against, with the member
+            // it states both due times in and the comparison that member is read under
+            // ([`later_than_comparative`]) as its variable parts beside the rule's scope.
+            Self::ExpirationNotAfterTransition { member, filter, .. } => write!(
                 f,
-                "'Days' in the Expiration action for {filter} must be greater than \
-                 'Days' in the Transition action"
+                "'{member}' in the Expiration action for {filter} must be {} \
+                 '{member}' in the Transition action",
+                later_than_comparative(member)
             ),
         }
     }
@@ -1073,17 +1170,25 @@ pub(super) fn validate_lifecycle_object_sizes(
 ) -> Result<(), LifecycleConfigurationRejection> {
     use LifecycleConfigurationRejection as Rejection;
 
+    // The rule index is no part of either refusal below; it is taken so every per-rule
+    // validator of this module is called the same way.
+    let _ = position;
     for (member, bytes) in [
-        ("ObjectSizeGreaterThan", greater_than),
-        ("ObjectSizeLessThan", less_than),
+        (OBJECT_SIZE_GREATER_THAN_MEMBER, greater_than),
+        (OBJECT_SIZE_LESS_THAN_MEMBER, less_than),
     ] {
         if let Some(bytes) = bytes {
-            if bytes < 0 {
-                return Err(Rejection::NegativeObjectSize {
-                    rule: position,
-                    member,
-                    bytes,
-                });
+            let floor = lifecycle_object_size_floor(member);
+            // A bound NO object size can satisfy is what is refused: a minimum at or past the
+            // largest object S3 holds selects no object, and so does a maximum of nothing. An
+            // upper bound PAST that largest object selects every object, which is a predicate
+            // S3 carries out, so it is stored — the sentence states the published range of an
+            // object's size either way.
+            let outside = bytes < floor
+                || (member == OBJECT_SIZE_GREATER_THAN_MEMBER
+                    && bytes > MAX_LIFECYCLE_OBJECT_SIZE_BYTES);
+            if outside {
+                return Err(Rejection::ObjectSizeOutsideRange { member, floor });
             }
         }
     }
@@ -1110,59 +1215,6 @@ pub(super) fn validate_lifecycle_actions(
 ) -> Result<(), LifecycleConfigurationRejection> {
     use LifecycleConfigurationRejection as Rejection;
 
-    // Two actions act on something a filter PREDICATE cannot describe: an incomplete
-    // multipart upload carries no object tags yet and has no object size until it completes,
-    // and a delete marker carries neither — it is a placeholder for a versioned object, with
-    // no tag set and no content. A rule whose filter names a tag or an object-size bound
-    // therefore cannot carry either action: it could never be scoped the way the filter asks,
-    // and the refusal names the PREDICATE the filter stated.
-    let scoped_by = |predicate: &'static str| -> bool {
-        rule.filter.as_ref().is_some_and(|filter| {
-            let and = filter.and.as_ref();
-            match predicate {
-                TAG_PREDICATE => lifecycle_filter_tags(filter).next().is_some(),
-                OBJECT_SIZE_PREDICATE => {
-                    filter.object_size_greater_than.is_some()
-                        || filter.object_size_less_than.is_some()
-                        || and.is_some_and(|and| {
-                            and.object_size_greater_than.is_some()
-                                || and.object_size_less_than.is_some()
-                        })
-                }
-                // A predicate nothing above reads is one no filter of this family states, so
-                // no filter names it: a predicate added beside the two cannot be read as the
-                // other one.
-                _ => false,
-            }
-        })
-    };
-    let unscopable = |action: &str| match action {
-        ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION => rule.abort_incomplete_multipart_upload.is_some(),
-        EXPIRED_OBJECT_DELETE_MARKER_ACTION => {
-            rule.expiration
-                .as_ref()
-                .and_then(|expiration| expiration.expired_object_delete_marker)
-                == Some(true)
-        }
-        // Likewise: an action this reading does not know is one no rule states here, so a row
-        // added to [`UNSCOPABLE_LIFECYCLE_ACTIONS`] cannot be read as another action's member.
-        _ => false,
-    };
-    for action in UNSCOPABLE_LIFECYCLE_ACTIONS {
-        if !unscopable(action) {
-            continue;
-        }
-        for predicate in [TAG_PREDICATE, OBJECT_SIZE_PREDICATE] {
-            if scoped_by(predicate) {
-                return Err(Rejection::UnscopableAction {
-                    rule: position,
-                    action,
-                    predicate,
-                });
-            }
-        }
-    }
-
     let mut actions = 0usize;
     let mut days_based = false;
     let mut date_based = false;
@@ -1171,8 +1223,9 @@ pub(super) fn validate_lifecycle_actions(
     let filter = lifecycle_rule_scope(rule);
     // The day the rule's expiration is due on, on whichever of the two scales the rule is
     // written against — the same scale the transitions below are collected on, since a rule
-    // mixing the two is refused.
-    let mut expiration_day: Option<i64> = None;
+    // mixing the two is refused — with the MEMBER it was stated in and the value that member
+    // carried, which is what a refusal comparing it with a transition names.
+    let mut expiration_due: Option<(i64, &'static str, String)> = None;
 
     if let Some(expiration) = &rule.expiration {
         let named = [
@@ -1207,7 +1260,7 @@ pub(super) fn validate_lifecycle_actions(
                 });
             }
             days_based = true;
-            expiration_day = Some(i64::from(days));
+            expiration_due = Some((i64::from(days), DAYS_ARGUMENT, days.to_string()));
         }
         if let Some(date) = &expiration.date {
             if !is_utc_midnight(date) {
@@ -1218,7 +1271,11 @@ pub(super) fn validate_lifecycle_actions(
                 });
             }
             date_based = true;
-            expiration_day = Some(date.secs() / SECONDS_PER_DAY);
+            expiration_due = Some((
+                date.secs() / SECONDS_PER_DAY,
+                DATE_ARGUMENT,
+                refused_epoch_millis_text(date),
+            ));
         }
     }
 
@@ -1227,8 +1284,8 @@ pub(super) fn validate_lifecycle_actions(
     // from the epoch, so the two are on different scales and only transitions on the SAME
     // scale describe a sequence the object moves through. A rule whose transitions state both
     // scales is refused below, once each scale's own chain has been read.
-    let mut by_days: Vec<(i64, &str, String)> = Vec::new();
-    let mut by_date: Vec<(i64, &str, String)> = Vec::new();
+    let mut by_days: Vec<DocumentedTransition<'_>> = Vec::new();
+    let mut by_date: Vec<DocumentedTransition<'_>> = Vec::new();
     // Which clock the TRANSITIONS themselves are written against, tracked apart from the
     // rule's: S3 words a rule whose transitions disagree with each other and one whose
     // expiration disagrees with its transitions as two sentences, each naming the actions that
@@ -1245,12 +1302,13 @@ pub(super) fn validate_lifecycle_actions(
             });
         };
         match (transition.days, &transition.date) {
-            (Some(_), Some(_)) => {
-                return Err(Rejection::MixedDateAndDays {
-                    actions: MIXED_TRANSITION_ACTIONS,
-                    filter,
-                })
-            }
+            // A `Transition` states WHEN it is due as a date or as a day count, never as both:
+            // the two members are alternatives, the way an `Expiration`'s three forms are
+            // ([`Rejection::SeveralExpirationPredicates`]), so an action naming both is a
+            // document the published schema does not validate rather than a rule written
+            // against two clocks. A rule whose SEVERAL actions disagree is the other thing,
+            // and is refused below as the actions that disagree.
+            (Some(_), Some(_)) => return Err(Rejection::MalformedDocument),
             (None, None) => {
                 return Err(Rejection::ActionWithoutWhen {
                     rule: position,
@@ -1274,7 +1332,11 @@ pub(super) fn validate_lifecycle_actions(
                 // transition from the NEXT ([`validate_transition_order`]).
                 days_based = true;
                 transition_days_based = true;
-                by_days.push((i64::from(days), storage_class, days.to_string()));
+                by_days.push(DocumentedTransition {
+                    due_day: i64::from(days),
+                    storage_class,
+                    value: days.to_string(),
+                });
             }
             (None, Some(date)) => {
                 if !is_utc_midnight(date) {
@@ -1286,11 +1348,11 @@ pub(super) fn validate_lifecycle_actions(
                 }
                 date_based = true;
                 transition_date_based = true;
-                by_date.push((
-                    date.secs() / SECONDS_PER_DAY,
+                by_date.push(DocumentedTransition {
+                    due_day: date.secs() / SECONDS_PER_DAY,
                     storage_class,
-                    refused_timestamp_text(date),
-                ));
+                    value: refused_epoch_millis_text(date),
+                });
             }
         }
     }
@@ -1299,8 +1361,8 @@ pub(super) fn validate_lifecycle_actions(
     // every transition in one list is measured from the same instant, so the sequence it
     // describes is answerable whatever the other list holds — and S3 answers the chain first,
     // since the day counts the caller has to reorder are the ones the transitions state.
-    validate_transition_order(position, TRANSITION_ACTION, &filter, by_days.clone())?;
-    validate_transition_order(position, DATE_TRANSITION_ACTION, &filter, by_date.clone())?;
+    validate_transition_order(TRANSITION_ACTION, &filter, by_days.clone())?;
+    validate_transition_order(DATE_TRANSITION_ACTION, &filter, by_date.clone())?;
 
     // And then the TRANSITIONS as a set: one rule's transitions are written against ONE clock,
     // because a day count is measured from each object's own creation and a date is the same
@@ -1315,7 +1377,7 @@ pub(super) fn validate_lifecycle_actions(
     }
     // Past that point exactly one of the two lists holds anything, so this is the rule's
     // transitions on the one scale it is written against.
-    let transitions: Vec<(i64, &str, String)> = by_days.into_iter().chain(by_date).collect();
+    let transitions: Vec<DocumentedTransition<'_>> = by_days.into_iter().chain(by_date).collect();
 
     if let Some(expiration) = &rule.noncurrent_version_expiration {
         let mut named = 0usize;
@@ -1347,7 +1409,7 @@ pub(super) fn validate_lifecycle_actions(
     // The noncurrent transitions are measured in days a version has been noncurrent, which
     // is a scale of its own rather than the rule's date-or-days one, so they are ordered
     // against each other and nothing else.
-    let mut noncurrent_transitions: Vec<(i64, &str, String)> = Vec::new();
+    let mut noncurrent_transitions: Vec<DocumentedTransition<'_>> = Vec::new();
     for transition in rule.noncurrent_version_transitions.iter().flatten() {
         actions += 1;
         let Some(storage_class) = transition.storage_class.as_deref() else {
@@ -1383,7 +1445,11 @@ pub(super) fn validate_lifecycle_actions(
                 });
             }
         }
-        noncurrent_transitions.push((i64::from(days), storage_class, days.to_string()));
+        noncurrent_transitions.push(DocumentedTransition {
+            due_day: i64::from(days),
+            storage_class,
+            value: days.to_string(),
+        });
     }
 
     if let Some(abort) = &rule.abort_incomplete_multipart_upload {
@@ -1410,7 +1476,6 @@ pub(super) fn validate_lifecycle_actions(
     // The NONCURRENT chain, measured in days a version has been noncurrent, which is a scale of
     // its own: it is ordered against itself and nothing else.
     validate_transition_order(
-        position,
         NONCURRENT_VERSION_TRANSITION_ACTION,
         &filter,
         noncurrent_transitions,
@@ -1427,18 +1492,80 @@ pub(super) fn validate_lifecycle_actions(
         });
     }
 
+    // Two actions act on something a filter PREDICATE cannot describe: an incomplete
+    // multipart upload carries no object tags yet and has no object size until it completes,
+    // and a delete marker carries neither — it is a placeholder for a versioned object, with
+    // no tag set and no content. A rule whose filter names a tag or an object-size bound
+    // therefore cannot carry either action: it could never be scoped the way the filter asks,
+    // and the refusal names the PREDICATE the filter stated.
+    //
+    // Judged AFTER the rule's actions have been read, because this is about the action
+    // standing beside the FILTER while those are about the actions themselves: a rule whose
+    // actions do not describe one sequence at all is refused for that first, and only a rule
+    // whose actions S3 could carry out is then asked whether its filter can scope them.
+    let scoped_by = |predicate: &'static str| -> bool {
+        rule.filter.as_ref().is_some_and(|filter| {
+            let and = filter.and.as_ref();
+            match predicate {
+                TAG_PREDICATE => lifecycle_filter_tags(filter).next().is_some(),
+                OBJECT_SIZE_PREDICATE => {
+                    filter.object_size_greater_than.is_some()
+                        || filter.object_size_less_than.is_some()
+                        || and.is_some_and(|and| {
+                            and.object_size_greater_than.is_some()
+                                || and.object_size_less_than.is_some()
+                        })
+                }
+                // A predicate nothing above reads is one no filter of this family states, so
+                // no filter names it: a predicate added beside the two cannot be read as the
+                // other one.
+                _ => false,
+            }
+        })
+    };
+    // An action a rule STATES, whatever the state it states: the delete-marker action is named
+    // by the element being there — "cannot be specified with" is about the rule specifying it —
+    // so a rule carrying the element beside a predicate neither value of it could be scoped by
+    // is refused for naming it at all.
+    let unscopable = |action: &str| match action {
+        ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION => rule.abort_incomplete_multipart_upload.is_some(),
+        EXPIRED_OBJECT_DELETE_MARKER_ACTION => rule
+            .expiration
+            .as_ref()
+            .is_some_and(|expiration| expiration.expired_object_delete_marker.is_some()),
+        // Likewise: an action this reading does not know is one no rule states here, so a row
+        // added to [`UNSCOPABLE_LIFECYCLE_ACTIONS`] cannot be read as another action's member.
+        _ => false,
+    };
+    for action in UNSCOPABLE_LIFECYCLE_ACTIONS {
+        if !unscopable(action) {
+            continue;
+        }
+        for predicate in [TAG_PREDICATE, OBJECT_SIZE_PREDICATE] {
+            if scoped_by(predicate) {
+                return Err(Rejection::UnscopableAction {
+                    rule: position,
+                    action,
+                    predicate,
+                });
+            }
+        }
+    }
+
     // A transition MOVES the object and an expiration REMOVES it, so an expiration due on or
     // before the last transition would take the object away before that transition could
     // ever run: the expiration has to fall strictly after every transition of the same rule.
     // Both are on the one scale the rule is written against, the mixed case having been
     // refused above.
-    if let (Some(expiration), Some(transition)) = (
-        expiration_day,
-        transitions.iter().map(|(day, _, _)| *day).max(),
+    if let (Some((expiration, member, value)), Some(transition)) = (
+        expiration_due,
+        transitions.iter().map(|transition| transition.due_day).max(),
     ) {
         if expiration <= transition {
             return Err(Rejection::ExpirationNotAfterTransition {
+                member,
                 filter: filter.clone(),
+                value,
             });
         }
     }
@@ -1554,57 +1681,76 @@ const OBJECT_SIZE_GREATER_THAN_PREDICATE: &str = "objectsizegreaterthan";
 /// The same for its upper bound (`LifecycleRuleFilter$ObjectSizeLessThan`).
 const OBJECT_SIZE_LESS_THAN_PREDICATE: &str = "objectsizelessthan";
 
-/// Whether `transitions` — each as (the day it is due, the class it moves the object to) —
-/// move an object through the storage classes in the one direction S3 supports, holding it
-/// in each class for that class's minimum storage duration first.
+/// One transition of a rule as the DOCUMENT stated it, on the scale its own action measures.
+#[derive(Clone)]
+pub(super) struct DocumentedTransition<'a> {
+    /// The day it is due on: days after the object was created, days after the version became
+    /// noncurrent, or — for a transition stated as a date — days since the epoch.
+    pub due_day: i64,
+    /// The class it moves the object to.
+    pub storage_class: &'a str,
+    /// The value its own due-time member carried, as a refusal echoes that member's value
+    /// (the day count as sent, or a date as [`refused_epoch_millis_text`] renders one).
+    pub value: String,
+}
+
+/// Whether `transitions` move an object through the storage classes in the one direction S3
+/// supports, holding it in each class for that class's minimum storage duration first.
 ///
 /// Two transitions due on the SAME day are the same fault read at zero distance: an object
-/// cannot be in two classes at once, so the colder of the two has to be due later and its day
-/// count is what the refusal names.
+/// cannot be in two classes at once, so the colder of the two has to be due later.
 ///
 /// See [`TRANSITION_STORAGE_CLASS_CHAIN`] for both published rules.
 pub(super) fn validate_transition_order(
-    position: usize,
     action: (&'static str, &'static str),
     filter: &str,
-    mut transitions: Vec<(i64, &str, String)>,
+    mut transitions: Vec<DocumentedTransition<'_>>,
 ) -> Result<(), LifecycleConfigurationRejection> {
     use LifecycleConfigurationRejection as Rejection;
 
+    // Whether these transitions state WHEN they are due as calendar dates rather than as day
+    // counts, which is what the action's own due-time member says ([`DATE_TRANSITION_ACTION`]).
+    let states_dates = action.1 == DATE_ARGUMENT;
+
     // Due order, not document order: the rule is about the sequence the object actually
     // moves through, and a configuration may list its transitions in any order.
-    transitions.sort_by_key(|(day, _, _)| *day);
+    transitions.sort_by_key(|transition| transition.due_day);
     for pair in transitions.windows(2) {
         // Destructured rather than indexed, so nothing here can be out of bounds.
-        let [(earlier_day, earlier_class, earlier_value), (later_day, later_class, later_value)] =
-            pair
-        else {
+        let [earlier, later] = pair else {
             continue;
         };
-        if earlier_class == later_class {
+        // The value the refusal echoes: the one stated by the LATER of the two in due order.
+        // Which of the pair that is depends on the rule being broken, and the sentence says
+        // so: a chain running the wrong way names the colder transition's class first and the
+        // value its own has to be greater than second, which is the later one's; a chain that
+        // moves the object on too soon names the later transition first, whose value is the
+        // one that has to grow.
+        let echoed = later.value.clone();
+        if earlier.storage_class == later.storage_class {
             return Err(Rejection::DuplicateTransitionStorageClass {
-                rule: position,
-                storage_class: later_class.to_string(),
+                action: action.0,
+                filter: filter.to_string(),
             });
         }
         // An unranked class is one `TransitionStorageClass` does not name, which the
         // boundary validator refuses before any of this runs; nothing is claimed about its
         // place in the chain here.
         let (Some(earlier_rank), Some(later_rank)) = (
-            transition_storage_class_rank(earlier_class),
-            transition_storage_class_rank(later_class),
+            transition_storage_class_rank(earlier.storage_class),
+            transition_storage_class_rank(later.storage_class),
         ) else {
             continue;
         };
         // Two transitions due on the SAME day ask for the object to be in two classes at once,
         // which is the chain running the wrong way read at zero distance: the COLDER of the two
-        // is the one that has to come later, so its own due-time value is the one that must be
-        // greater. Judged before the rank comparison, because the order two transitions of one
-        // day sort into says nothing about which the caller meant first.
-        if later_day == earlier_day {
-            let (colder, warmer, value) = match later_rank > earlier_rank {
-                true => (later_class, earlier_class, later_value),
-                false => (earlier_class, later_class, earlier_value),
+        // is the one that has to come later. Judged before the rank comparison, because the
+        // order two transitions of one day sort into says nothing about which the caller meant
+        // first.
+        if later.due_day == earlier.due_day {
+            let (colder, warmer) = match later_rank > earlier_rank {
+                true => (later.storage_class, earlier.storage_class),
+                false => (earlier.storage_class, later.storage_class),
             };
             return Err(Rejection::TransitionToWarmerClass(Box::new(
                 TransitionChainFault {
@@ -1612,7 +1758,7 @@ pub(super) fn validate_transition_order(
                     filter: filter.to_string(),
                     colder: colder.to_string(),
                     warmer: warmer.to_string(),
-                    value: value.clone(),
+                    value: echoed,
                 },
             )));
         }
@@ -1621,22 +1767,36 @@ pub(super) fn validate_transition_order(
                 TransitionChainFault {
                     action,
                     filter: filter.to_string(),
-                    colder: earlier_class.to_string(),
-                    warmer: later_class.to_string(),
-                    value: earlier_value.clone(),
+                    colder: earlier.storage_class.to_string(),
+                    warmer: later.storage_class.to_string(),
+                    value: echoed,
                 },
             )));
         }
-        let minimum = minimum_storage_duration_days(earlier_class).unwrap_or_default();
-        let gap = later_day.saturating_sub(*earlier_day);
+        let minimum = minimum_storage_duration_days(earlier.storage_class).unwrap_or_default();
+        let gap = later.due_day.saturating_sub(earlier.due_day);
+        // The minimum storage duration separates two transitions stated as DAY COUNTS, which
+        // are both measured from the same instant — the object's own creation, or the moment
+        // its version became noncurrent — so the distance between them IS how long the object
+        // is held in the earlier class. Two transitions stated as DATES are absolute instants
+        // that say nothing about that: an object created after the earlier date enters the
+        // earlier class when it is written rather than on that date, so the gap between two
+        // dates is not a duration in the class, and S3 requires only that such a chain runs in
+        // the one direction it supports (judged above).
+        if states_dates {
+            continue;
+        }
         if gap < i64::from(minimum) {
-            return Err(Rejection::TransitionBeforeMinimumDuration {
-                action,
-                filter: filter.to_string(),
-                earlier: earlier_class.to_string(),
-                later: later_class.to_string(),
-                minimum,
-            });
+            return Err(Rejection::TransitionBeforeMinimumDuration(Box::new(
+                TransitionSpacingFault {
+                    action,
+                    filter: filter.to_string(),
+                    earlier: earlier.storage_class.to_string(),
+                    later: later.storage_class.to_string(),
+                    minimum,
+                    value: echoed,
+                },
+            )));
         }
     }
 

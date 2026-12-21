@@ -1874,15 +1874,10 @@ fn mixed_clock_rules() -> Vec<(&'static str, String, &'static str)> {
             MIXED_EXPIRATION_AND_TRANSITIONS,
         ),
         (
-            "one transition naming both a date and a day count",
-            "<ID>transition-both</ID><Status>Enabled</Status>\
-             <Filter><Prefix>tiered/</Prefix></Filter>\
-             <Transition><Days>30</Days><Date>2030-01-01T00:00:00Z</Date>\
-             <StorageClass>GLACIER</StorageClass></Transition>"
-                .to_string(),
-            MIXED_TRANSITIONS,
-        ),
-        (
+            // A transition states WHEN it is due as a date or as a day count, never as both:
+            // the two are alternatives, so an action naming both is a document the published
+            // schema does not validate rather than a rule written against two clocks (see
+            // [`a_transition_naming_both_a_date_and_a_day_count_does_not_validate`]).
             "a dated transition beside a counted one",
             "<ID>date-and-day-transitions</ID><Status>Enabled</Status>\
              <Filter><Prefix>tiered/</Prefix></Filter>\
@@ -1921,6 +1916,63 @@ async fn a_rule_measuring_its_actions_from_both_clocks_is_refused_for_the_action
             ),
         );
     }
+}
+
+/// RULE: a `Transition` states WHEN it is due as a date OR as a day count, and a document
+/// naming both on one action does not validate against the published schema — the two members
+/// are alternatives, the way an `Expiration`'s three forms are, so S3 answers the code it
+/// answers every document that does not validate rather than the sentence about a rule written
+/// against two clocks (which is what SEVERAL actions disagreeing earns, pinned above).
+#[tokio::test]
+async fn a_transition_naming_both_a_date_and_a_day_count_does_not_validate() {
+    let router = router();
+    let name = "lifecycle-transition-both-forms";
+    bucket(&router, name).await;
+
+    // The rows differ along WHICH transition action names both forms and along the order the
+    // document writes the two members in — the fault is naming both, not naming them in one
+    // order.
+    let rows: [(&str, &str); 3] = [
+        (
+            "a transition naming a day count and then a date",
+            "<ID>both-days-first</ID><Status>Enabled</Status>\
+             <Filter><Prefix>tiered/</Prefix></Filter>\
+             <Transition><Days>30</Days><Date>2030-01-01T00:00:00Z</Date>\
+             <StorageClass>GLACIER</StorageClass></Transition>",
+        ),
+        (
+            "a transition naming a date and then a day count",
+            "<ID>both-date-first</ID><Status>Enabled</Status>\
+             <Filter><Prefix>tiered/</Prefix></Filter>\
+             <Transition><Date>2030-01-01T00:00:00Z</Date><Days>30</Days>\
+             <StorageClass>STANDARD_IA</StorageClass></Transition>",
+        ),
+        (
+            "a second transition naming both, beside one that names a day count",
+            "<ID>both-second</ID><Status>Enabled</Status>\
+             <Filter><Prefix>tiered/</Prefix></Filter>\
+             <Transition><Days>1</Days><StorageClass>STANDARD_IA</StorageClass></Transition>\
+             <Transition><Days>40</Days><Date>2030-01-01T00:00:00Z</Date>\
+             <StorageClass>GLACIER</StorageClass></Transition>",
+        ),
+    ];
+
+    for (case, body) in rows {
+        let document = configuration(&[rule(body)]);
+        let refused = put_lifecycle(&router, name, &[], &document).await;
+        assert_refused(case, &refused, MALFORMED_XML, MALFORMED_XML_MESSAGE);
+    }
+
+    // Nothing was stored: every document above was refused before the bucket was touched.
+    let read = send(&router, "GET", &format!("/{name}?lifecycle"), &[], "").await;
+    assert_eq!(
+        read.status,
+        404,
+        "the refused documents must leave the bucket with no lifecycle configuration, got {} \
+         with body {:?}",
+        read.status,
+        text(&read)
+    );
 }
 
 /// One row of the date-rendering table: the case, the date as the request spells it, and the

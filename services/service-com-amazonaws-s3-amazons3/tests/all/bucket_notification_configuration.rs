@@ -35,9 +35,11 @@
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader;
 use service_com_amazonaws_s3_amazons3::state::{
-    canonical_filter_rule_name, EVENT_VALUES, FILTER_RULE_NAME_VALUES,
-    MAX_NOTIFICATION_CONFIGURATIONS_PER_BUCKET,
+    canonical_filter_rule_name, CLOUD_FUNCTION_ARN_PATTERN, EVENT_VALUES,
+    FILTER_RULE_NAME_VALUES, MAX_NOTIFICATION_CONFIGURATIONS_PER_BUCKET, QUEUE_ARN_PATTERN,
+    TOPIC_ARN_PATTERN,
 };
+use std::sync::LazyLock;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
@@ -63,6 +65,28 @@ const INVALID_FILTER_RULE_NAME: &str = "filter rule name must be either prefix o
 /// service that destination lives in — also FIXED text, the member and the value travelling
 /// in the `<ArgumentName>` / `<ArgumentValue>` pair beside it.
 const UNPARSEABLE_DESTINATION: &str = "The ARN could not be parsed";
+/// The `<Message>` S3 sends for a destination reference that IS an ARN and does not satisfy the
+/// form its member publishes: the fixed sentence followed by that form, quoted whole.
+static UNSATISFIED_TOPIC_PATTERN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "The ARN failed to satisfy constraint: Member must satisfy regular expression \
+         pattern: {TOPIC_ARN_PATTERN}"
+    )
+});
+/// See [`UNSATISFIED_TOPIC_PATTERN`].
+static UNSATISFIED_FUNCTION_PATTERN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "The ARN failed to satisfy constraint: Member must satisfy regular expression \
+         pattern: {CLOUD_FUNCTION_ARN_PATTERN}"
+    )
+});
+/// See [`UNSATISFIED_TOPIC_PATTERN`].
+static UNSATISFIED_QUEUE_PATTERN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "The ARN failed to satisfy constraint: Member must satisfy regular expression \
+         pattern: {QUEUE_ARN_PATTERN}"
+    )
+});
 /// The `<Message>` S3 sends for a container two of whose configurations carry the same `Id`
 /// — FIXED text too, the id travelling in the `<ArgumentValue>` beside it.
 const DUPLICATE_ID: &str = "Same ID used for multiple configurations. IDs must be unique.";
@@ -433,10 +457,10 @@ fn round_trip_rows() -> Vec<(&'static str, Vec<Configuration>, bool)> {
             false,
         ),
         (
-            "a configuration carrying a Filter with no rule at all",
+            "a configuration carrying a Filter whose rule names a suffix",
             vec![
                 Configuration::new(Destination::Topic, &["s3:Replication:*"])
-                    .with_filter_rules(&[]),
+                    .with_filter_rules(&[("suffix", ".parquet")]),
             ],
             false,
         ),
@@ -685,11 +709,6 @@ async fn a_filter_rule_reads_back_under_its_canonical_name() {
             "a name in mixed case",
             vec![("sUfFiX", ".parquet")],
             vec!["Suffix"],
-        ),
-        (
-            "a filter carrying no rule at all",
-            vec![],
-            vec![],
         ),
     ];
 
@@ -953,13 +972,15 @@ async fn a_refused_notification_configuration_changes_nothing() {
             DUPLICATE_ID,
         ),
         (
+            // An ARN of another service IS an ARN, so what it fails is the FORM the member
+            // publishes — which pins the service — and the refusal quotes that form.
             "a queue ARN carried in a topic configuration",
             vec![
                 Configuration::new(Destination::Topic, &["s3:ObjectCreated:Put"])
                     .with_arn(QUEUE_ARN),
             ],
             "InvalidArgument",
-            UNPARSEABLE_DESTINATION,
+            UNSATISFIED_TOPIC_PATTERN.as_str(),
         ),
         (
             "a topic ARN carried in a Lambda configuration",
@@ -968,7 +989,7 @@ async fn a_refused_notification_configuration_changes_nothing() {
                     .with_arn(TOPIC_ARN),
             ],
             "InvalidArgument",
-            UNPARSEABLE_DESTINATION,
+            UNSATISFIED_FUNCTION_PATTERN.as_str(),
         ),
         (
             "a destination that is not an ARN at all",
@@ -980,13 +1001,15 @@ async fn a_refused_notification_configuration_changes_nothing() {
             UNPARSEABLE_DESTINATION,
         ),
         (
+            // The six fields of an ARN are all there, so what the value fails is the FORM the
+            // member publishes — which requires a queue name of at least one character.
             "an ARN missing its resource field",
             vec![
                 Configuration::new(Destination::Queue, &["s3:ObjectCreated:Put"])
                     .with_arn("arn:aws:sqs:us-east-1:123456789012:"),
             ],
             "InvalidArgument",
-            UNPARSEABLE_DESTINATION,
+            UNSATISFIED_QUEUE_PATTERN.as_str(),
         ),
         (
             // The count is the one refusal of this container that is about no single

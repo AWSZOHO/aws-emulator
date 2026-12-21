@@ -2072,6 +2072,26 @@ pub fn refused_timestamp_utc_text(date: &::aws_smithy_types::DateTime) -> String
         .unwrap_or_default()
 }
 
+/// A TIMESTAMP the service rejected, as the `<ArgumentValue>` of an
+/// [`INVALID_ARGUMENT_CODE`] envelope renders it where that document writes the instant as a
+/// COUNT: the whole number of MILLISECONDS since the epoch.
+///
+/// Recorded behaviour, for the refusals that compare two instants of one lifecycle rule: such a
+/// document carries the instant in the units the comparison was made in rather than as a
+/// calendar date, so nothing of the request's own spelling survives here either — two requests
+/// naming one instant in different spellings are refused with the same value.
+///
+/// Beside [`refused_timestamp_text`] and [`refused_timestamp_utc_text`] rather than instead of
+/// either: the three renderings belong to different refusals, so each is rendered where its
+/// refusal carries it.
+pub fn refused_epoch_millis_text(date: &::aws_smithy_types::DateTime) -> String {
+    (i128::from(date.secs()) * i128::from(MILLISECONDS_PER_SECOND)).to_string()
+}
+
+/// How many milliseconds one second is, the unit [`refused_epoch_millis_text`] renders an
+/// instant in.
+const MILLISECONDS_PER_SECOND: i64 = 1_000;
+
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a
 /// `NotificationConfiguration` naming a destination it could not validate.
 ///

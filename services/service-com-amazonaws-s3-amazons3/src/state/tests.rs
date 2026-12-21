@@ -739,12 +739,15 @@ fn a_notification_configuration_is_validated_against_the_published_sets() {
             Some("IDs must be unique"),
         ),
         (
+            // An ARN of ANOTHER service is an ARN, so what it fails is the FORM the member
+            // publishes — which pins the service — and the refusal quotes that form rather
+            // than reporting a value no ARN could be read out of.
             "an SQS ARN where a topic ARN belongs",
             BucketNotificationConfiguration {
                 topic_configurations: vec![queue_target(None, &["s3:ObjectCreated:Put"])],
                 ..BucketNotificationConfiguration::default()
             },
-            Some("could not be parsed"),
+            Some("must satisfy regular expression pattern"),
         ),
         (
             // Each on a prefix of its own, because two configurations of one event

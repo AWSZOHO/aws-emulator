@@ -35,7 +35,8 @@
 
 use data_encoding::BASE64;
 use service_com_amazonaws_s3_amazons3::state::{
-    CLOUD_FUNCTION_ARN_PATTERN, EVENT_VALUES, FILTER_RULE_NAME_VALUES,
+    CLOUD_FUNCTION_ARN_PATTERN, EVENT_VALUES, FILTER_RULE_NAME_VALUES, QUEUE_ARN_PATTERN,
+    TOPIC_ARN_PATTERN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -420,6 +421,14 @@ async fn a_destination_reference_is_judged_against_the_form_its_member_requires(
         "The ARN failed to satisfy constraint: Member must satisfy regular expression \
          pattern: {CLOUD_FUNCTION_ARN_PATTERN}"
     );
+    let quoted_topic_pattern = format!(
+        "The ARN failed to satisfy constraint: Member must satisfy regular expression \
+         pattern: {TOPIC_ARN_PATTERN}"
+    );
+    let quoted_queue_pattern = format!(
+        "The ARN failed to satisfy constraint: Member must satisfy regular expression \
+         pattern: {QUEUE_ARN_PATTERN}"
+    );
     let at_the_bound = format!(
         "arn:aws:lambda:us-east-1:123456789012:function:{}",
         "f".repeat(64)
@@ -442,10 +451,12 @@ async fn a_destination_reference_is_judged_against_the_form_its_member_requires(
             Some(UNPARSEABLE_DESTINATION),
         ),
         (
+            // An ARN of another service IS an ARN, so what it fails is the FORM the member
+            // publishes — which pins the service — and the refusal quotes that form.
             "a queue ARN in the topic member",
             Destination::Topic,
             QUEUE_ARN,
-            Some(UNPARSEABLE_DESTINATION),
+            Some(&quoted_topic_pattern),
         ),
         (
             "a queue ARN in the queue member",
@@ -454,10 +465,12 @@ async fn a_destination_reference_is_judged_against_the_form_its_member_requires(
             None,
         ),
         (
+            // The six fields of an ARN are all there, so the FORM the member publishes is what
+            // judges it, and that form requires a queue name of at least one character.
             "a queue ARN with no resource",
             Destination::Queue,
             "arn:aws:sqs:us-east-1:123456789012:",
-            Some(UNPARSEABLE_DESTINATION),
+            Some(&quoted_queue_pattern),
         ),
         (
             "a queue reference with too few sections",
