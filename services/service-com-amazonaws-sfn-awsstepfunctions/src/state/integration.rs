@@ -577,12 +577,13 @@ impl Api {
     ///
     /// A shape of the service's own model is deserialized into that shape's own class,
     /// whose name is the shape name with the `Exception` suffix the SDKs give it — a
-    /// shape already spelled with it keeps the one it has. Two kinds of answer name no
-    /// shape of that model, so no client has a class for either and the base exception
+    /// shape already spelled with it keeps the one it has. Three kinds of answer name no
+    /// shape of that model, so no client has a class for any of them and the base exception
     /// is what carries it: a shape of the request-handling framework that fronts the
-    /// service ([`FRAMEWORK_NAMESPACES`]), and one of the errors EVERY service answers
-    /// ([`COMMON_WIRE_CODES`]). An answer that names its class by a LEGACY QUERY CODE
-    /// names the shape that service's model binds the code to, which is the shape its
+    /// service ([`FRAMEWORK_NAMESPACES`]), one of the errors EVERY service answers
+    /// ([`COMMON_WIRE_CODES`]), and a code ONE service words its own way that names no shape
+    /// of ITS model ([`UNMODELED_CODES`]). An answer that names its class by a LEGACY QUERY
+    /// CODE names the shape that service's model binds the code to, which is the shape its
     /// own client resolves the answer to ([`Wire::Query`]).
     fn exception_of(&self, family: Family, shape: &str) -> String {
         // A service whose model declares no error shape at all has no class for any code
@@ -595,6 +596,7 @@ impl Api {
         let named = bare_name(shape);
         if namespace.is_some_and(|namespace| FRAMEWORK_NAMESPACES.contains(&namespace))
             || COMMON_WIRE_CODES.contains(&named)
+            || names_no_error_shape(self.namespace, named)
         {
             return self.base_exception(family).to_string();
         }
@@ -4869,6 +4871,10 @@ mod apigatewayv2;
 
 /// Amazon RDS's own wire facts, reached through the AWS SDK integration family alone.
 mod rds;
+
+/// AWS Identity and Access Management's own wire facts, reached through the AWS SDK
+/// integration family alone.
+mod iam;
 
 /// AWS Fault Injection Service's own wire facts, reached through the AWS SDK integration
 /// family alone.

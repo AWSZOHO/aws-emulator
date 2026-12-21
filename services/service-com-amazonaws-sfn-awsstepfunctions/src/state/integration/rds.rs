@@ -72,11 +72,6 @@ pub(super) static RDS_API: Api = Api {
     models_errors: true,
 };
 
-/// The Query code AWS's authorization layer answers an unauthorized call of a service
-/// whose protocol is `awsQuery` with, which is the code such an answer names the class
-/// by.
-const QUERY_ACCESS_DENIED_CODE: &str = "AccessDenied";
-
 /// A DB INSTANCE, named by the `DBInstanceIdentifier` the instance operations take.
 ///
 /// The member is the instance's own identifier rather than its ARN, and that ARN writes

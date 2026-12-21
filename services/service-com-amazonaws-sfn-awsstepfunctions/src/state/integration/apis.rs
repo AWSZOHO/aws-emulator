@@ -510,6 +510,53 @@ pub const APIS: &[Api] = &[
     },
 ];
 
+/// The codes a service's front door ANSWERS that name no error SHAPE of that service's
+/// own model, keyed by the service's ARN namespace.
+///
+/// A client resolves an answer to the class of the error shape the code names, and to the
+/// client's BASE exception where the code names none ([`Api::exception_of`]) — so which of
+/// the two a code is, is a fact of the INVOKED model, which this crate cannot read. The
+/// codes AWS documents for EVERY service are stated once ([`COMMON_WIRE_CODES`]); a code
+/// ONE service words its own way ([`Api::access_denied_code`]) is stated here, per service,
+/// from that service's own model.
+///
+/// Each entry below is the code that service's authorization layer answers an unauthorized
+/// call with, checked against that service's model for an error shape of the same name:
+/// `smithy_query(query="shape",shape="AccessDenied")` finds none in
+/// `services/service-com-amazonaws-iam-awsidentitymanagementv20100508/smithy-model/
+/// com-amazonaws-iam-awsidentitymanagementv20100508.json`,
+/// `services/service-com-amazonaws-rds-amazonrdsv19/smithy-model/
+/// com-amazonaws-rds-amazonrdsv19.json`,
+/// `services/service-com-amazonaws-sqs-amazonsqs/smithy-model/
+/// com-amazonaws-sqs-amazonsqs.json` or
+/// `services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/
+/// com-amazonaws-cloudwatch-graniteserviceversion20100801.json`. Amazon CloudFront is
+/// deliberately ABSENT: its model DECLARES an `AccessDenied` error shape ("Access denied",
+/// httpError 403, `smithy_query(query="shape",shape="AccessDenied")` on
+/// `services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/
+/// com-amazonaws-cloudfront-cloudfront2020-05-31.json`), so for that service the code names
+/// that shape's own class. A service with no entry answers no code this holds for.
+pub(super) const UNMODELED_CODES: &[(&str, &[&str])] = &[
+    (iam::IAM_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+    (rds::RDS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+    (SQS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+    (cloudwatch::MONITORING_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+];
+
+/// The Query code AWS's authorization layer answers an unauthorized call of a service whose
+/// protocol is `awsQuery` with, which is the code such an answer names the class by — the
+/// one code the services above word their own way, stated once for all of them.
+pub(super) const QUERY_ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// Whether `code` names NO error shape of the service whose ARN namespace is `namespace`
+/// ([`UNMODELED_CODES`]), so that service's own client resolves an answer naming it to the
+/// client's base exception.
+pub(super) fn names_no_error_shape(namespace: &str, code: &str) -> bool {
+    UNMODELED_CODES
+        .iter()
+        .any(|(named, codes)| *named == namespace && codes.contains(&code))
+}
+
 /// The services a `Task` state's integration call is made to through the AWS SDK
 /// integration family ALONE.
 ///
@@ -526,6 +573,7 @@ pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &account::ACCOUNT_API,
     &apigatewayv2::APIGATEWAYV2_API,
     &rds::RDS_API,
+    &iam::IAM_API,
     &ec2::EC2_API,
     &fis::FIS_API,
     &mq::MQ_API,
@@ -534,3 +582,100 @@ pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &secretsmanager::SECRETSMANAGER_API,
     &securityagent::SECURITYAGENT_API,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the class an answer's error code resolves to is the error SHAPE of the invoked
+    /// model that the code names, and the invoking client's BASE exception where the code
+    /// names no shape of it — which is what a `Retry` or a `Catch` then matches on.
+    ///
+    /// The rows span that class over the services whose front door words an authorization
+    /// refusal its own way: the four whose models declare no shape of that name, one whose
+    /// model DOES declare it, and — beside them — a code that is an error shape's own name,
+    /// which resolves to that shape's class for every service.
+    #[test]
+    fn a_code_that_names_no_error_shape_resolves_to_the_base_exception() {
+        let sqs = APIS
+            .iter()
+            .find(|api| api.namespace == SQS_NAMESPACE)
+            .expect("the queue service is one of the services this crate calls");
+        // (case, the service, the code its answer named, the class the client resolves it to)
+        let rows: [(&str, &Api, &str, &str); 7] = [
+            (
+                "the identity service, whose model declares no shape of that name",
+                &iam::IAM_API,
+                QUERY_ACCESS_DENIED_CODE,
+                "Iam.IamException",
+            ),
+            (
+                "the relational database service, the same code and the same answer",
+                &rds::RDS_API,
+                QUERY_ACCESS_DENIED_CODE,
+                "Rds.RdsException",
+            ),
+            (
+                "the queue service, whose front door words it the same way",
+                sqs,
+                QUERY_ACCESS_DENIED_CODE,
+                "Sqs.SqsException",
+            ),
+            (
+                "the metrics service, likewise",
+                &cloudwatch::CLOUDWATCH_API,
+                QUERY_ACCESS_DENIED_CODE,
+                "CloudWatch.CloudWatchException",
+            ),
+            (
+                "a shape of the invoked model, which names that shape's own class",
+                &iam::IAM_API,
+                "NoSuchEntityException",
+                "Iam.NoSuchEntityException",
+            ),
+            (
+                "a shape the same model spells without the suffix a class carries",
+                &rds::RDS_API,
+                "DBInstanceNotFound",
+                "Rds.DBInstanceNotFoundException",
+            ),
+            (
+                "one of the errors every service answers",
+                &iam::IAM_API,
+                "ValidationError",
+                "Iam.IamException",
+            ),
+        ];
+        for (case, api, code, expected) in rows {
+            let named = api.task_error(Family::AwsSdk, code);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: a service whose model DECLARES an error shape of that name is not in the table,
+    /// so the code names that shape's class rather than the base exception.
+    #[test]
+    fn a_code_a_model_declares_is_not_one_the_table_holds() {
+        // (case, the service's namespace, whether the code names no shape of its model)
+        let rows: [(&str, &str, bool); 3] = [
+            ("the identity service", iam::IAM_NAMESPACE, true),
+            ("the content delivery service", cloudfront::CLOUDFRONT_NAMESPACE, false),
+            ("a service with no entry at all", "dynamodb", false),
+        ];
+        for (case, namespace, expected) in rows {
+            let answered = names_no_error_shape(namespace, QUERY_ACCESS_DENIED_CODE);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected}, got {answered}"
+            );
+        }
+        assert_eq!(
+            cloudfront::CLOUDFRONT_API.task_error(Family::AwsSdk, QUERY_ACCESS_DENIED_CODE),
+            "CloudFront.AccessDeniedException",
+            "a code the invoked model declares names that shape's own class"
+        );
+    }
+}
