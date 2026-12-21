@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateGameServerGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateGameServerGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateGameServerGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates the FleetIQ game server group AND the Amazon EC2 Auto Scaling group it is linked
+//! to: "[t]his operation creates the game server group, creates an Auto Scaling group in your
+//! Amazon Web Services account, and establishes a link between the two groups." The group
+//! itself is persisted here ([`crate::state::GameServerGroupRecord`]); the Auto Scaling group
+//! is created by calling the service that OWNS Auto Scaling groups over the in-process
+//! callback ([`crate::state::provision_auto_scaling_group`]), so the group a client reads in
+//! that service is the one this one linked itself to, and the ARN reported here is the ARN
+//! that service minted.
+//!
+//! The group is returned in `NEW` — "Amazon GameLift Servers FleetIQ has validated the
+//! `CreateGameServerGroup()` request" — with no Auto Scaling group ARN, since "[t]he Amazon
+//! EC2 Auto Scaling group ARN is initially null, since the group has not yet been created[;]
+//! this value is added once the game server group status reaches ACTIVE". The activation the
+//! clock then owes settles the group into `ACTIVE`, or into `ERROR` when the Auto Scaling
+//! group could not be created (`crate::state::settle_due_activations`).
 //!
 //! ## Shape of an operation
 //!
@@ -248,18 +255,210 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateGameServerGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateGameServerGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateGameServerGroup"))
+        use crate::state::{
+            game_server_group_arn, repeated_instance_type, stored_instance_definitions,
+            AutoScalingGroupSpec, GameServerGroupRecord, DEFAULT_BALANCING_STRATEGY,
+            DEFAULT_GAME_SERVER_PROTECTION_POLICY, GAME_SERVER_GROUP_STATUS_NEW,
+            MAX_GAME_SERVER_GROUPS_PER_ACCOUNT, WORKFLOW_DELAY,
+        };
+
+        let invalid = |message: String| -> Self::Error {
+            CreateGameServerGroupErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        };
+        let unavailable = |message: &str| -> Self::Error {
+            CreateGameServerGroupErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some(message.to_string()),
+            })
+            .into()
+        };
+
+        // "You can specify the template using either the template name or ID"
+        // (`LaunchTemplate`), which is the same rule the service that launches from it states
+        // for its own member: "Conditional: You must specify either a `LaunchTemplateId` or a
+        // `LaunchTemplateName`". A request naming neither points the group at no template at
+        // all, and one naming both states two templates for one launch — so neither reaches
+        // the store. Taken on the input, before anything is locked or stored.
+        let launch_template = &input.launch_template;
+        let named_by_id = launch_template.launch_template_id.is_some();
+        let named_by_name = launch_template.launch_template_name.is_some();
+        if !(named_by_id ^ named_by_name) {
+            return Err(invalid(
+                "LaunchTemplate must specify either LaunchTemplateId or LaunchTemplateName."
+                    .to_string(),
+            ));
+        }
+
+        // `MinSize` is "the minimum number of instances allowed in the Amazon EC2 Auto Scaling
+        // group" and `MaxSize` "the maximum", so a request whose minimum is above its maximum
+        // describes a capacity range no group can hold. The two members' own ranges (`MinSize`
+        // 0.., `MaxSize` 1..) are refused by the boundary walk before this handler runs; the
+        // ORDERING between them is the service's own rule, taken here.
+        if input.min_size > input.max_size {
+            return Err(invalid(format!(
+                "MinSize ({}) must be less than or equal to MaxSize ({}).",
+                input.min_size, input.max_size
+            )));
+        }
+
+        // "The instance definitions must specify at least two different instance types": the
+        // modelled `InstanceDefinitions` length (2..20) is refused by the boundary walk, and
+        // what makes two definitions two TYPES is checked here.
+        if let Some(repeated) = repeated_instance_type(&input.instance_definitions) {
+            return Err(invalid(format!(
+                "InstanceDefinitions names the instance type {repeated} more than once; the \
+                 definitions must specify at least two different instance types."
+            )));
+        }
+
+        // A resource's tags are a key-value MAP ("Tags are developer-defined key-value
+        // pairs"), so one key cannot carry two values. The modelled `TagList` length (0..200)
+        // and each tag's own lengths are refused by the boundary walk before this handler
+        // runs; this operation models no `TaggingFailedException`, so the refusal is the
+        // `InvalidRequestException` it does model ("[o]ne or more parameter values in the
+        // request are invalid"), worded the one way this service words it.
+        let tags = input.tags.clone().unwrap_or_default();
+        if let Some(repeated) = crate::state::first_repeated_tag_key(&tags) {
+            return Err(invalid(crate::state::repeated_tag_key_message(repeated)));
+        }
+
+        let region = crate::state::request_region(ctx);
+        let name = input.game_server_group_name.clone();
+        // `BalancingStrategy`: "SPOT_PREFERRED - (default value)"; `GameServerProtectionPolicy`:
+        // "This property is set to NO_PROTECTION by default." A group the request left without
+        // either still HAS one, so every read of the group reports the decision the service
+        // made for it — and the Auto Scaling group is created with that same decision.
+        let balancing_strategy = input
+            .balancing_strategy
+            .clone()
+            .unwrap_or_else(|| DEFAULT_BALANCING_STRATEGY.to_string());
+        let protection_policy = input
+            .game_server_protection_policy
+            .clone()
+            .unwrap_or_else(|| DEFAULT_GAME_SERVER_PROTECTION_POLICY.to_string());
+        // "If no weight value is specified for an instance type, it is set to the default
+        // value 1": the weights the group holds are what it reports and what its Auto Scaling
+        // group is created with.
+        let instance_definitions = stored_instance_definitions(&input.instance_definitions);
+
+        let created = {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(unavailable("the GameLift emulator state is unavailable"));
+            };
+            let mut state = state.lock();
+            let now = ::std::time::SystemTime::now();
+            state.tick(now);
+
+            // "The name must be unique per Region per Amazon Web Services account", so a
+            // second create cannot take the name of a group that exists: that is the conflict
+            // `ConflictException` describes ("the requested operation would cause a conflict
+            // with the current state of a service resource associated with the request"), and
+            // the stored group is left exactly as it was.
+            if state.game_server_groups.contains_key(&name) {
+                return Err(CreateGameServerGroupErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(format!(
+                            "A game server group named {name} already exists; the name must be \
+                             unique per Region per Amazon Web Services account."
+                        )),
+                    },
+                )
+                .into());
+            }
+            // A group lives until it is deleted and carries an Auto Scaling group with it, so
+            // the quota is what keeps the store bounded as well as what makes the modelled
+            // error reachable.
+            if state.game_server_groups.len() >= MAX_GAME_SERVER_GROUPS_PER_ACCOUNT {
+                return Err(CreateGameServerGroupErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "The account already has the maximum of \
+                             {MAX_GAME_SERVER_GROUPS_PER_ACCOUNT} game server groups."
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            let record = GameServerGroupRecord {
+                game_server_group_name: name.clone(),
+                game_server_group_arn: game_server_group_arn(&region, &name),
+                role_arn: input.role_arn.clone(),
+                instance_definitions: instance_definitions.clone(),
+                balancing_strategy: balancing_strategy.clone(),
+                game_server_protection_policy: protection_policy,
+                // Added once the activation has created it (see this module's own docs).
+                auto_scaling_group_arn: None,
+                status: GAME_SERVER_GROUP_STATUS_NEW.to_string(),
+                status_reason: None,
+                // "A list of activities that are currently suspended for this game server
+                // group": a new group suspends none of them.
+                suspended_actions: Vec::new(),
+                min_size: input.min_size,
+                max_size: input.max_size,
+                tags,
+                region: region.clone(),
+                creation_time: now,
+                // A freshly created group has not been modified since it was created, so both
+                // timestamps are the same instant until the activation settles.
+                last_updated_time: now,
+                active_at: Some(now + WORKFLOW_DELAY),
+                activation_failure: None,
+            };
+            state.game_server_groups.insert(name.clone(), record);
+
+            // Report the STORED record, so this response and every later describe of the same
+            // group can only agree.
+            let Some(stored) = state.game_server_groups.get(&name) else {
+                return Err(unavailable("the new game server group could not be read back"));
+            };
+            stored.to_modelled()
+        };
+
+        // The Auto Scaling group this group is linked to, created in the service that owns it
+        // — with NO guard of this service's store held, which is the lock order
+        // `crate::state::game_server_groups` documents. Its outcome is what the activation
+        // this group is in the middle of settles into.
+        let provisioned = crate::state::provision_auto_scaling_group(
+            ctx,
+            &AutoScalingGroupSpec {
+                group_name: &name,
+                region: &region,
+                min_size: input.min_size,
+                max_size: input.max_size,
+                launch_template,
+                instance_definitions: &instance_definitions,
+                balancing_strategy: &balancing_strategy,
+                vpc_subnets: input.vpc_subnets.as_deref(),
+                auto_scaling_policy: input.auto_scaling_policy.as_ref(),
+            },
+        )
+        .await;
+        if let Some(state) = crate::state::service_state(&*self.engine) {
+            let mut state = state.lock();
+            // A group a concurrent delete already took is not resurrected by recording an
+            // outcome on it.
+            if let Some(stored) = state.game_server_groups.get_mut(&name) {
+                match provisioned {
+                    Ok(auto_scaling_group_arn) => {
+                        stored.auto_scaling_group_arn = Some(auto_scaling_group_arn);
+                    }
+                    Err(reason) => {
+                        ::tracing::warn!(
+                            game_server_group = %name,
+                            %reason,
+                            "the game server group's Auto Scaling group could not be created"
+                        );
+                        stored.activation_failure = Some(reason);
+                    }
+                }
+            }
+        }
+
+        Ok(CreateGameServerGroupOutput {
+            game_server_group: Some(created),
+        })
     }
 }

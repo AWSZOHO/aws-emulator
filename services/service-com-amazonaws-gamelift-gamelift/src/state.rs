@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 pub mod fleet_events;
+pub mod game_server_groups;
 pub mod instance_limits;
 pub mod managed_locations;
 pub mod matchmaking;
@@ -25,6 +26,7 @@ pub mod session_search;
 pub mod upload_session;
 
 pub use fleet_events::*;
+pub use game_server_groups::*;
 pub use instance_limits::*;
 pub use managed_locations::*;
 pub use matchmaking::*;
@@ -3167,6 +3169,11 @@ pub struct ComAmazonawsGameliftGameliftState {
     /// Aliases by `AliasId`: "Alias IDs are unique within a Region", while "alias names
     /// do not need to be unique", so the id is the alias's key.
     pub aliases: HashMap<String, AliasRecord>,
+    /// Game server groups by `GameServerGroupName`: "The name must be unique per Region per
+    /// Amazon Web Services account" (`CreateGameServerGroupInput$GameServerGroupName`), and
+    /// this store — like the fleet store — is the account's one store, so the name is the
+    /// group's key.
+    pub game_server_groups: HashMap<String, GameServerGroupRecord>,
     /// Game session queues by `Name`: "Queue names must be unique within each Region",
     /// and this store — like the fleet store — is the account's one store, so the name
     /// is the queue's key.
@@ -3230,6 +3237,10 @@ impl ComAmazonawsGameliftGameliftState {
     /// reads and reports the state the service would be in at `now` whether or not
     /// anybody called in between.
     pub fn tick(&mut self, now: SystemTime) {
+        // A game server group whose activation has come due reaches the status that
+        // activation left it in ([`game_server_groups::settle_due_activations`]).
+        settle_due_activations(&mut self.game_server_groups, now);
+
         // A deletion that has completed takes the fleet and everything placed on it.
         let purged: Vec<String> = self
             .fleets
@@ -4333,6 +4344,11 @@ impl ComAmazonawsGameliftGameliftState {
                 .get(id)
                 .filter(|location| location.location_arn == resource_arn)
                 .map(|location| &location.tags),
+            GAME_SERVER_GROUP_ARN_KIND => self
+                .game_server_groups
+                .get(id)
+                .filter(|group| group.game_server_group_arn == resource_arn)
+                .map(|group| &group.tags),
             _ => None,
         };
         tags.map(Vec::as_slice)
@@ -4383,6 +4399,11 @@ impl ComAmazonawsGameliftGameliftState {
                 .get_mut(id)
                 .filter(|location| location.location_arn == resource_arn)
                 .map(|location| &mut location.tags),
+            GAME_SERVER_GROUP_ARN_KIND => self
+                .game_server_groups
+                .get_mut(id)
+                .filter(|group| group.game_server_group_arn == resource_arn)
+                .map(|group| &mut group.tags),
             _ => None,
         }
     }

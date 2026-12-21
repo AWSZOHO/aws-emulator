@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeGameServerGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeGameServerGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeGameServerGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the stored game server group the request's `GameServerGroupNameOrArn` selects —
+//! "[t]his operation returns only properties related to Amazon GameLift Servers FleetIQ" — in
+//! the one projection of the stored record every operation that answers a group answers
+//! ([`crate::state::GameServerGroupRecord::to_modelled`]), so a group created by
+//! `CreateGameServerGroup` and the same group read here can only agree.
+//!
+//! A REPORT: the only state it settles is the status change the clock has already made due
+//! (`crate::state::ComAmazonawsGameliftGameliftState::tick`), which was owed at that instant
+//! whether or not anybody called.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +155,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeGameServerGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeGameServerGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeGameServerGroup"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeGameServerGroupErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "To get attributes for a game server group, provide a group name or ARN value":
+        // either form names the same group, since an ARN's resource id matches the group's
+        // name (`crate::state::game_server_group_name_of`).
+        let selector = input.game_server_group_name.as_str();
+        let Some(group) = state
+            .game_server_groups
+            .get(crate::state::game_server_group_name_of(selector))
+        else {
+            return Err(DescribeGameServerGroupErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::game_server_group_not_found_message(selector)),
+                },
+            )
+            .into());
+        };
+        Ok(DescribeGameServerGroupOutput {
+            game_server_group: Some(group.to_modelled()),
+        })
     }
 }
