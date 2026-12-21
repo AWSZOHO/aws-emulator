@@ -15,14 +15,15 @@
 //!
 //! # Why a write is judged at all
 //!
-//! The bucket is not this service's resource: it is Amazon S3's, and so is the policy that
-//! says who may put an object in it. A load balancer told to deliver into a bucket that does
-//! not exist, or whose policy admits the delivery nowhere near the prefix the attribute
-//! names, is a load balancer that believes it is logging to a destination that can never
-//! receive a log — a misconfiguration discovered only as silently missing objects. So a write
-//! that leaves a destination SWITCHED ON resolves it where it lives, and a destination the
-//! delivery could not write into is refused as a configuration this load balancer cannot
-//! hold.
+//! The bucket is not this service's resource: it is Amazon S3's, and so are the policy that
+//! says who may put an object in it and the default encryption every object put into it takes.
+//! A load balancer told to deliver into a bucket that does not exist, whose policy admits the
+//! delivery nowhere near the prefix the attribute names, or whose default encryption the
+//! delivery cannot write under, is a load balancer that believes it is logging to a
+//! destination that can never receive a log — a misconfiguration discovered only as silently
+//! missing objects. So a write that leaves a destination SWITCHED ON resolves it where it
+//! lives, and a destination the delivery could not write into is refused as a configuration
+//! this load balancer cannot hold.
 //!
 //! Amazon S3 is asked the way any emulated service reaches another — the in-process callback,
 //! through this tree's one construction of the object-store client
@@ -75,6 +76,18 @@ const NO_SUCH_BUCKET_POLICY: &str = "NoSuchBucketPolicy";
 /// Amazon S3's ARN vendor: `arn:<partition>:s3:::<bucket>` IS the bucket, and an object of it
 /// is that followed by `/<key>`.
 const S3_ARN_VENDOR: &str = "s3";
+
+/// The `ServerSideEncryption` values that name encryption under an AWS KMS KEY — the two
+/// Amazon S3 publishes for it (`smithy_query(query="shape",shape="ServerSideEncryption")`
+/// against the object store's model lists `aws:kms` and `aws:kms:dsse` beside `AES256`, which
+/// is SSE-S3). A default encryption written under one of them encrypts every object the
+/// delivery would put with the key the rule names.
+const KMS_SSE_ALGORITHMS: [&str; 2] = ["aws:kms", "aws:kms:dsse"];
+
+/// The ALIAS the AWS managed key for Amazon S3 is named by, which is the only name such a key
+/// is named under where AWS KMS itself cannot be asked who manages it
+/// ([`names_a_customer_managed_key`]).
+const AWS_MANAGED_S3_KEY_ALIAS: &str = "alias/aws/s3";
 
 /// One log destination a write leaves a load balancer configured with: which attributes said
 /// so, and where they point.
@@ -162,10 +175,6 @@ pub(crate) fn pending_destinations(
         .collect()
 }
 
-/// The family whose delivery is the load balancer's ACCESS log, from the catalog's own
-/// naming: the one destination Elastic Load Balancing verifies with a file of its own.
-const ACCESS_LOGS_FAMILY: &str = "access_logs";
-
 /// What `key` holds for `record` before this write: a caller's own earlier write, else the
 /// value the attribute is carried at — the sibling module's one reading of an attribute of a
 /// load balancer ([`super::access_logs::attribute`]), so what is judged here and what is
@@ -182,10 +191,11 @@ impl PendingDestination {
     /// act on them, and in the CLASS Elastic Load Balancing answers each with: the prefix and
     /// the bucket name are the request's own values, so a prefix opening with the reserved
     /// segment, a write that names no bucket and a name Amazon S3 holds no bucket under are
-    /// each the request to fix ([`crate::state::Refusal::Validation`]); the bucket's POLICY is
-    /// a fact about resources that cannot hold the configuration together, which is the
-    /// modelled "the requested configuration is not valid"
-    /// ([`crate::state::Refusal::Configuration`]).
+    /// each the request to fix ([`crate::state::Refusal::Validation`]); the bucket's POLICY
+    /// and its DEFAULT ENCRYPTION are facts about resources that cannot hold the configuration
+    /// together, which is the modelled "the requested configuration is not valid"
+    /// ([`crate::state::Refusal::Configuration`]) — and both are the same answer to the caller,
+    /// because under either the delivery's own write into that bucket cannot succeed.
     pub(crate) async fn refusal(
         &self,
         ctx: &OperationContext<'_>,
@@ -212,14 +222,15 @@ impl PendingDestination {
             Resolution::NotFound => {
                 Some(crate::state::Refusal::Validation(absent_bucket_message(bucket)))
             }
-            Resolution::NotGranted => Some(crate::state::Refusal::Configuration(
-                ungranted_bucket_message(bucket),
-            )),
+            Resolution::NotGranted | Resolution::EncryptionUnsupported => Some(
+                crate::state::Refusal::Configuration(ungranted_bucket_message(bucket)),
+            ),
         }
     }
 
-    /// What Amazon S3 says about this destination: whether it holds the bucket, and whether
-    /// that bucket's policy admits the delivery's write under the path the attributes name.
+    /// What Amazon S3 says about this destination: whether it holds the bucket, whether that
+    /// bucket's default encryption is one the delivery can write under, and whether its policy
+    /// admits the delivery's write under the path the attributes name.
     async fn resolve(&self, ctx: &OperationContext<'_>) -> Resolution {
         let bucket = self.destination.bucket.as_str();
         let region = self.destination.region.as_str();
@@ -241,6 +252,9 @@ impl PendingDestination {
                 return Resolution::Unknown;
             }
         }
+        if self.encrypted_under_a_customer_managed_key(ctx, &client).await {
+            return Resolution::EncryptionUnsupported;
+        }
         match client.get_bucket_policy().bucket(bucket).send().await {
             Ok(answer) => match answer.policy() {
                 Some(policy) if self.policy_admits_delivery(policy) => Resolution::Admitted,
@@ -257,6 +271,55 @@ impl PendingDestination {
                 Resolution::Unknown
             }
         }
+    }
+
+    /// Whether the bucket's DEFAULT ENCRYPTION encrypts what lands in it under a customer
+    /// managed AWS KMS key, which is the one destination encryption the log delivery cannot
+    /// write under: the delivery's objects are encrypted with whatever the bucket's default
+    /// encryption names, and Elastic Load Balancing's log delivery writes only into a bucket
+    /// encrypted with Amazon S3 managed keys (SSE-S3).
+    ///
+    /// Read where the configuration lives — Amazon S3's own `GetBucketEncryption`, over the
+    /// same in-process client the rest of this module asks with. A bucket Amazon S3 could not
+    /// be asked about establishes nothing, as everywhere else here.
+    async fn encrypted_under_a_customer_managed_key(
+        &self,
+        ctx: &OperationContext<'_>,
+        client: &::aws_sdk_s3::Client,
+    ) -> bool {
+        let answer = match client
+            .get_bucket_encryption()
+            .bucket(&self.destination.bucket)
+            .send()
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.unresolved(&error);
+                return false;
+            }
+        };
+        let rules = answer
+            .server_side_encryption_configuration()
+            .map(::aws_sdk_s3::types::ServerSideEncryptionConfiguration::rules)
+            .unwrap_or_default();
+        for rule in rules {
+            let Some(by_default) = rule.apply_server_side_encryption_by_default() else {
+                continue;
+            };
+            if !KMS_SSE_ALGORITHMS.contains(&by_default.sse_algorithm().as_str()) {
+                continue;
+            }
+            // A rule under a KMS algorithm that names NO key is encryption under the AWS
+            // managed key for Amazon S3, which is not a key of the caller's to manage.
+            let Some(identifier) = by_default.kms_master_key_id() else {
+                continue;
+            };
+            if names_a_customer_managed_key(ctx, &self.destination.region, identifier).await {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether `policy` allows the delivery's own write ([`DELIVERY_WRITE_ACTION`]) under the
@@ -317,13 +380,20 @@ impl PendingDestination {
     }
 
     /// Verify this destination the way Elastic Load Balancing verifies one it accepted: by
-    /// writing the file it names for exactly that into the destination's own folder. Only the
-    /// ACCESS log destination has such a file.
+    /// writing the file it names for exactly that delivery
+    /// ([`super::access_logs::test_file_name`]) into the destination's own folder. EVERY
+    /// destination family is verified that way — the file is how a client confirms that the
+    /// delivery it just switched on is permitted and lands where the attributes configured it,
+    /// so a family that wrote none would leave a working configuration indistinguishable from
+    /// a broken one.
     pub(crate) async fn verify(&self, ctx: &OperationContext<'_>) {
-        if self.family != ACCESS_LOGS_FAMILY {
-            return;
-        }
-        super::access_logs::deliver_test_file(ctx, &self.destination).await;
+        super::access_logs::deliver_test_file(
+            ctx,
+            &self.destination,
+            &self.family,
+            &self.load_balancer_arn,
+        )
+        .await;
     }
 
     /// Trace a destination Amazon S3 could not be asked about, which is a deployment with no
@@ -349,8 +419,41 @@ enum Resolution {
     NotFound,
     /// S3 holds the bucket, and nothing in its policy admits the delivery's write here.
     NotGranted,
+    /// S3 holds the bucket, and its default encryption encrypts what lands in it under a
+    /// customer managed AWS KMS key — an encryption the delivery cannot write under, so its
+    /// objects could never land however the policy reads.
+    EncryptionUnsupported,
     /// S3 could not be ASKED at all, so nothing is known about the destination.
     Unknown,
+}
+
+/// Whether `identifier` names an AWS KMS key the CALLER manages, which is every key but the
+/// AWS managed one Amazon S3 encrypts under.
+///
+/// Asked of AWS KMS, through the tree's one reading of a key identifier
+/// ([`::service_common::kms_key`]), because the identifier may be a key id, a key ARN, an
+/// alias or an alias ARN and only KMS knows which key each resolves to and who manages it
+/// (`KeyMetadata$KeyManager`). Where KMS states nothing about the key, the identifier itself
+/// is what is read: the AWS managed key for Amazon S3 is named by its own alias, so anything
+/// else names a key of the caller's.
+async fn names_a_customer_managed_key(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    identifier: &str,
+) -> bool {
+    match ::service_common::kms_key::described_key(ctx, region, identifier).await {
+        ::service_common::kms_key::KeyAnswer::Described(key) => !key.is_aws_managed(),
+        _ => !names_the_aws_managed_s3_key(identifier),
+    }
+}
+
+/// Whether `identifier` is the AWS managed key for Amazon S3 by name: the alias itself, or an
+/// alias ARN naming it.
+fn names_the_aws_managed_s3_key(identifier: &str) -> bool {
+    let named = ::service_common::arn::parse(identifier)
+        .map_or(identifier, |arn| arn.resource)
+        .to_string();
+    named == AWS_MANAGED_S3_KEY_ALIAS
 }
 
 /// The AWS-ACCOUNT identities `policy` names as principals: an account by its id, and an
@@ -402,19 +505,12 @@ pub(crate) fn absent_bucket_message(bucket: &str) -> String {
 /// Why a write that switches a destination on without naming a bucket is refused: the switch
 /// alone says to deliver and leaves nowhere to deliver to, so the key the request has to
 /// carry is named, beside the delivery it was switching on — the family's own name written as
-/// words ([`delivery_label`]).
+/// words ([`super::access_logs::delivery_label`]).
 pub(crate) fn missing_bucket_message(bucket_key: &str, family: &str) -> String {
     format!(
         "The key '{bucket_key}' must set in order to enable {}",
-        delivery_label(family)
+        super::access_logs::delivery_label(family)
     )
-}
-
-/// The delivery a destination family IS, as a sentence names it: the family's own name from
-/// the attribute catalog with its separators written as spaces (`access_logs` -> `access
-/// logs`).
-fn delivery_label(family: &str) -> String {
-    family.replace('_', " ")
 }
 
 /// Why a bucket whose policy admits the delivery's write nowhere under this destination's own
@@ -450,9 +546,44 @@ mod tests {
             }
         }
         assert!(
-            families.contains(&ACCESS_LOGS_FAMILY),
+            families.contains(&"access_logs"),
             "the access-log family must be among the destinations judged, got {families:?}"
         );
+    }
+
+    /// RULE: the AWS managed key Amazon S3 encrypts under is named by its own alias, so every
+    /// other identifier names a key of the caller's where AWS KMS states no manager.
+    #[test]
+    fn only_the_aws_managed_s3_alias_names_the_key_aws_manages() {
+        // (case, the identifier a bucket's default encryption rule names, whether it is the
+        // AWS managed key for Amazon S3). The forms span what a key identifier takes: an
+        // alias, an alias ARN, a key id and a key ARN.
+        let rows: [(&str, &str, bool); 5] = [
+            ("the alias itself", "alias/aws/s3", true),
+            (
+                "that alias by its ARN",
+                "arn:aws:kms:us-west-2:000000000000:alias/aws/s3",
+                true,
+            ),
+            ("another service's AWS managed alias", "alias/aws/ebs", false),
+            (
+                "a key id",
+                "1234abcd-12ab-34cd-56ef-1234567890ab",
+                false,
+            ),
+            (
+                "a key ARN",
+                "arn:aws:kms:us-west-2:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+                false,
+            ),
+        ];
+        for (case, identifier, expected) in rows {
+            let named = names_the_aws_managed_s3_key(identifier);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected aws-managed={expected}, got {named}"
+            );
+        }
     }
 
     /// RULE: the account identities a policy names are the ones a grant may be read for; a

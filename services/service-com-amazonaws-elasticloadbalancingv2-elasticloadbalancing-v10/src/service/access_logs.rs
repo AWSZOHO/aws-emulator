@@ -558,34 +558,111 @@ pub(super) async fn deliver(
     }
 }
 
-/// What Elastic Load Balancing names the file it VERIFIES a log destination with, in the
-/// account folder of the layout: a load balancer told to deliver its access logs writes this
-/// object into the destination to show the destination can receive one.
-pub(super) const TEST_FILE_NAME: &str = "ELBAccessLogTestFile";
+/// What every file Elastic Load Balancing VERIFIES a log destination with is named: the
+/// service's own initials, the delivery the file verifies, and what the file IS. A load
+/// balancer told to deliver a family of logs writes that family's own object into the
+/// destination's account folder to show the destination can receive one, so the name carries
+/// the FAMILY (`ELBAccessLogTestFile`, `ELBConnectionLogTestFile`) rather than being one name
+/// for every delivery.
+const TEST_FILE_PREFIX: &str = "ELB";
+const TEST_FILE_SUFFIX: &str = "TestFile";
 
-/// What that file CARRIES: one plain-text line saying what wrote it and why, which is what a
-/// client reading the object finds — a marker, not a log, so it is neither empty nor the gzip
-/// stream a record is ([`LOG_FILE_SUFFIX`]).
-pub(super) const TEST_FILE_CONTENT: &[u8] =
-    b"Enabling Elastic Load Balancing access logs: this file verifies that logs can be \
-      delivered to this location.\n";
+/// The name of the file that verifies the destination of the `family` delivery:
+/// `ELB<Delivery>TestFile`, the delivery written as the file names it
+/// ([`delivery_name`]) — `access_logs` -> `ELBAccessLogTestFile`.
+pub(super) fn test_file_name(family: &str) -> String {
+    format!(
+        "{TEST_FILE_PREFIX}{}{TEST_FILE_SUFFIX}",
+        delivery_name(family)
+    )
+}
+
+/// The delivery a destination family IS, as the verification file names it: the family's own
+/// segments as the attribute catalog spells them, each capitalised and run together, with the
+/// family's plural read as the ONE delivery it names — `connection_logs` -> `ConnectionLog`.
+fn delivery_name(family: &str) -> String {
+    let mut segments: Vec<String> = family.split('_').map(capitalised).collect();
+    if let Some(last) = segments.last_mut() {
+        if let Some(singular) = last.strip_suffix('s') {
+            *last = singular.to_string();
+        }
+    }
+    segments.concat()
+}
+
+/// One segment of a family's name as the file name writes it: its first character in upper
+/// case, the rest as the catalog spells it.
+fn capitalised(segment: &str) -> String {
+    let mut characters = segment.chars();
+    characters.next().map_or_else(String::new, |first| {
+        format!("{}{}", first.to_ascii_uppercase(), characters.as_str())
+    })
+}
 
 /// The media type that file is: plain text.
 const TEXT_MEDIA_TYPE: &str = "text/plain";
 
-/// The key that file takes: the destination's own root ([`delivery_prefix`]) and the
-/// documented name — `<prefix>/AWSLogs/<account-id>/ELBAccessLogTestFile`.
-pub(super) fn test_file_key(destination: &Destination) -> String {
-    format!("{}{TEST_FILE_NAME}", delivery_prefix(destination))
+/// What that file CARRIES: the one line Elastic Load Balancing writes into it — the delivery
+/// being switched on, the load balancer whose logs these are, and WHEN the destination was
+/// verified. Recorded wording: `Enable <Delivery> for ELB: <load balancer id> at <instant>`,
+/// whose fixed text is `Enable `, ` for ELB: ` and ` at `, and whose variable parts are the
+/// delivery ([`delivery_name`]), the load balancer's own resource id ([`load_balancer_id`])
+/// and the instant the file was written at.
+///
+/// It is a MARKER rather than a log: it opens with the sentence instead of a timestamp and
+/// carries none of the space-delimited fields a record is written in ([`AnsweredRequest::line`]),
+/// so a reader of the destination cannot mistake it for the first log file — nor is it the
+/// gzip stream such a file is ([`LOG_FILE_SUFFIX`]).
+pub(super) fn test_file_content(family: &str, load_balancer_id: &str, at: SystemTime) -> String {
+    format!(
+        "Enable {} for ELB: {load_balancer_id} at {}",
+        delivery_name(family),
+        verification_instant(at)
+    )
+}
+
+/// The instant that line carries, as an ISO 8601 instant in UTC to millisecond precision.
+fn verification_instant(at: SystemTime) -> String {
+    ::chrono::DateTime::<::chrono::Utc>::from(at)
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// The delivery a destination family IS, as a SENTENCE names it: the family's own name from
+/// the attribute catalog with its separators written as spaces (`access_logs` -> `access
+/// logs`).
+pub(super) fn delivery_label(family: &str) -> String {
+    family.replace('_', " ")
+}
+
+/// The key that file takes: the destination's own root ([`delivery_prefix`]) and the name of
+/// the delivery's own verification file — `<prefix>/AWSLogs/<account-id>/ELB…TestFile`.
+pub(super) fn test_file_key(destination: &Destination, family: &str) -> String {
+    format!(
+        "{}{}",
+        delivery_prefix(destination),
+        test_file_name(family)
+    )
 }
 
 /// Write that file into the bucket `destination` names, which is what a load balancer does
-/// when a write leaves its access logs enabled.
+/// when a write leaves the `family` delivery enabled: the line it carries names that delivery,
+/// the load balancer `load_balancer_arn` names, and the instant it was written at.
 ///
 /// Best effort, as [`deliver`] is — an emulator with no object store mounted has nowhere to
 /// write, and the attribute write that asked for it still stands.
-pub(super) async fn deliver_test_file(ctx: &OperationContext<'_>, destination: &Destination) {
-    let key = test_file_key(destination);
+pub(super) async fn deliver_test_file(
+    ctx: &OperationContext<'_>,
+    destination: &Destination,
+    family: &str,
+    load_balancer_arn: &str,
+) {
+    let key = test_file_key(destination, family);
+    let content = test_file_content(
+        family,
+        &load_balancer_id(load_balancer_arn),
+        SystemTime::now(),
+    );
     let client = ::service_common::s3_client::s3_client(ctx.callback(), &destination.region);
     let answer = client
         .put_object()
@@ -593,8 +670,8 @@ pub(super) async fn deliver_test_file(ctx: &OperationContext<'_>, destination: &
         .key(&key)
         .acl(delivery_acl())
         .content_type(TEXT_MEDIA_TYPE)
-        .body(::aws_sdk_s3::primitives::ByteStream::from_static(
-            TEST_FILE_CONTENT,
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            content.into_bytes(),
         ))
         .send()
         .await;
@@ -603,7 +680,7 @@ pub(super) async fn deliver_test_file(ctx: &OperationContext<'_>, destination: &
             bucket = %destination.bucket,
             key = %key,
             error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-            "a load balancer's access-log destination could not be verified"
+            "a load balancer's log destination could not be verified"
         );
     }
 }
@@ -766,6 +843,85 @@ mod tests {
             assert_eq!(
                 key, *expected,
                 "case {case:?}: expected {expected:?}, got {key:?}"
+            );
+        }
+    }
+
+    /// RULE: the file a log destination is verified with is named for the DELIVERY it
+    /// verifies and keyed at that destination's own root — `<prefix>/AWSLogs/<account-id>/`.
+    #[test]
+    fn a_verification_file_is_named_for_the_delivery_and_keyed_at_the_destination_root() {
+        // One row per destination family the load balancer attribute catalog carries
+        // (`crate::state::LOAD_BALANCER_ATTRIBUTES`, from
+        // `smithy_query(query="doc",shape="LoadBalancerAttribute",member="Key")`), and the
+        // prefixes the key generalises over: none, one segment, a nested one.
+        let rows: &[(&str, &str, Option<&str>, &str)] = &[
+            (
+                "the access-log delivery with no prefix",
+                "access_logs",
+                None,
+                "AWSLogs/000000000000/ELBAccessLogTestFile",
+            ),
+            (
+                "the connection-log delivery under a prefix",
+                "connection_logs",
+                Some("conn"),
+                "conn/AWSLogs/000000000000/ELBConnectionLogTestFile",
+            ),
+            (
+                "the health-check-log delivery under a nested prefix",
+                "health_check_logs",
+                Some("health/inner"),
+                "health/inner/AWSLogs/000000000000/ELBHealthCheckLogTestFile",
+            ),
+        ];
+        for (case, family, prefix, expected) in rows {
+            let key = test_file_key(&delivering_to(*prefix), family);
+            assert_eq!(
+                key, *expected,
+                "case {case:?}: expected {expected:?}, got {key:?}"
+            );
+        }
+    }
+
+    /// RULE: the verification file carries the line that names the delivery switched on, the
+    /// load balancer whose logs these are and when the destination was verified — a marker,
+    /// and not the record a log file carries.
+    #[test]
+    fn a_verification_file_carries_the_marker_line_of_its_delivery() {
+        // One row per destination family the load balancer attribute catalog carries, with
+        // the load balancer id read off an ARN as the record's own `elb` field reads it.
+        let rows: &[(&str, &str)] = &[
+            (
+                "access_logs",
+                "Enable AccessLog for ELB: app/my-lb/0123456789abcdef at \
+                 2026-11-10T21:07:03.000Z",
+            ),
+            (
+                "connection_logs",
+                "Enable ConnectionLog for ELB: app/my-lb/0123456789abcdef at \
+                 2026-11-10T21:07:03.000Z",
+            ),
+            (
+                "health_check_logs",
+                "Enable HealthCheckLog for ELB: app/my-lb/0123456789abcdef at \
+                 2026-11-10T21:07:03.000Z",
+            ),
+        ];
+        for (family, expected) in rows {
+            let content = test_file_content(family, "app/my-lb/0123456789abcdef", at());
+            assert_eq!(
+                content, *expected,
+                "case {family:?}: expected {expected:?}, got {content:?}"
+            );
+            // The marker is no record: it opens with the sentence rather than a timestamp,
+            // and carries fewer fields than a record line does — read off this module's own
+            // record rather than stated again.
+            let fields: Vec<&str> = content.split(' ').collect();
+            assert!(
+                ::chrono::DateTime::parse_from_rfc3339(fields[0]).is_err()
+                    && fields.len() < self::fields(&answered().line()).len(),
+                "case {family:?}: a marker is no log record, got {content:?}"
             );
         }
     }

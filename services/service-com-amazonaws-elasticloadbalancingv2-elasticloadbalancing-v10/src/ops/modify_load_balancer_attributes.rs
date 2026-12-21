@@ -28,11 +28,13 @@
 //! `<name>.s3.{enabled,bucket,prefix}` triples that say where a load balancer delivers its
 //! logs. A write that leaves one of them switched on is judged against that destination
 //! before it is stored (`crate::service::access_log_destination`) — the bucket has to be one
-//! Amazon S3 holds, its policy has to admit the delivery's write under the path the
-//! attributes send it to, and the prefix may not open with the segment the layout itself
-//! writes — and a destination the delivery could never write into is the modelled
+//! Amazon S3 holds, its default encryption has to be one the delivery can write under, its
+//! policy has to admit the delivery's write under the path the attributes send it to, and the
+//! prefix may not open with the segment the layout itself writes — and a destination the
+//! delivery could never write into is the modelled
 //! `InvalidConfigurationRequestException`. A destination the write accepted is then verified
-//! the way Elastic Load Balancing verifies one, by writing its own test file into it.
+//! the way Elastic Load Balancing verifies one, by writing that delivery's own test file into
+//! it.
 //!
 //! ## Shape of an operation
 //!
