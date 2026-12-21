@@ -3636,6 +3636,9 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     /// The environment an ARN ADDRESSES: the ARN form of
     /// [`Self::live_environment_in_region`], for the tagging operations, which name a
     /// resource by ARN rather than by id.
+    ///
+    /// Those operations reach it through [`Self::tagged_environment`] (and its mutable
+    /// form), which joins this lookup to the refusal an ARN resolving to nothing draws.
     pub fn live_environment_by_arn(
         &self,
         region: &str,
@@ -3653,6 +3656,47 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     ) -> Option<&mut StoredEnvironment> {
         self.environment_by_arn_mut(region, resource_arn)
             .filter(|environment| environment.is_live())
+    }
+
+    /// The environment a TAGGING request ADDRESSES, or the refusal that request is
+    /// answered with instead of touching a resource.
+    ///
+    /// The whole two-step every operation that names a resource by `resourceArn` applies,
+    /// stated once: the addressed record is the one the ARN form of the ADDRESSING rule
+    /// resolves ([`Self::live_environment_by_arn`]) — held at the endpoint of the Region
+    /// the request was signed for and not yet at [`STATE_DELETED`] — and an ARN that names
+    /// no such record draws the ARN-addressed surface's own not-found refusal
+    /// ([`crate::scaffolded::Scaffolded::tagging_resource_not_found`]: HTTP 400, the fixed
+    /// resource-agnostic message, the request's `resourceArn` echoed), never the
+    /// `environmentId`-addressed [`environment_not_found`], which reports `resourceId` /
+    /// `resourceType` an ARN-addressed call never asked about. It lives beside the two
+    /// halves it joins, so no two ARN-addressed operations of this service can disagree
+    /// about which records an ARN resolves or about how one that resolves to nothing is
+    /// refused.
+    ///
+    /// Generic over the operation's own modelled error enum for the same reason
+    /// [`authorization::denied`] is: the refusal is not one of them, so it travels through
+    /// the error channel's own variant and a handler lifts it with `?` alone.
+    pub fn tagged_environment<E>(
+        &self,
+        region: &str,
+        resource_arn: &str,
+    ) -> Result<&StoredEnvironment, crate::scaffolded::Scaffolded<E>> {
+        self.live_environment_by_arn(region, resource_arn)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::tagging_resource_not_found(resource_arn))
+    }
+
+    /// Mutable form of [`Self::tagged_environment`]: the record a tagging request that
+    /// CHANGES the tag map resolves to, and the same refusal when it resolves to nothing —
+    /// exactly the same records as the reading form, because a resource that is gone is
+    /// gone for a writer too.
+    pub fn tagged_environment_mut<E>(
+        &mut self,
+        region: &str,
+        resource_arn: &str,
+    ) -> Result<&mut StoredEnvironment, crate::scaffolded::Scaffolded<E>> {
+        self.live_environment_by_arn_mut(region, resource_arn)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::tagging_resource_not_found(resource_arn))
     }
 
     /// Whether some environment IN `region` already carries `name`. `CreateEnvironment`

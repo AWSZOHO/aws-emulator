@@ -215,19 +215,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(TagResourceErrorModeled::ValidationException(refusal).into());
         }
 
-        let environment = state
-            .live_environment_by_arn_mut(&region, &input.resource_arn)
-            .ok_or_else(|| {
-                // The tagging surface's own not-found refusal: HTTP 400, the fixed
-                // resource-agnostic message, and the request's `resourceArn` echoed.
-                // NOT `crate::state::environment_not_found`, which is the
-                // environmentId-addressed lookup error (404, `resourceId` /
-                // `resourceType`). The ARN is resolved through the rule every handler
-                // that acts on an environment shares (`live_environment_by_arn_mut`):
-                // against the Region the request was signed for, and only to a record
-                // that has not reached `DELETED`.
-                crate::scaffolded::Scaffolded::tagging_resource_not_found(&input.resource_arn)
-            })?;
+        // The environment the ARN addresses, through the step the ARN-addressed surface
+        // shares
+        // ([`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::tagged_environment_mut`]):
+        // resolved against the Region the request was signed for and only to a record that
+        // has not reached `DELETED`, and otherwise refused with the tagging surface's own
+        // not-found body.
+        let environment = state.tagged_environment_mut(&region, &input.resource_arn)?;
 
         // "If existing tags on a resource are not specified in the request parameters,
         // they aren't changed": the request is merged into the stored tags, and a key

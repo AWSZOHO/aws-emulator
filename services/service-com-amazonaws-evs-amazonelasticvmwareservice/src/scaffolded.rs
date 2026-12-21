@@ -439,8 +439,11 @@ impl<E> Scaffolded<E> {
     /// holds: HTTP 400 `ResourceNotFoundException`, the fixed resource-agnostic
     /// message, and the request's ARN in the `resourceArn` member.
     ///
-    /// Use it from `TagResource` / `ListTagsForResource` / `UntagResource` — the
-    /// operations that address a resource by ARN. An operation that resolves an
+    /// `TagResource` / `ListTagsForResource` / `UntagResource` — the operations that
+    /// address a resource by ARN — reach it through
+    /// [`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::tagged_environment`]
+    /// (and its mutable form), which joins this refusal to the lookup it answers for, so
+    /// the three of them cannot drift apart. An operation that resolves an
     /// environment by `environmentId` answers the MODELED
     /// `ResourceNotFoundException` (`crate::state::environment_not_found`) instead:
     /// that error reports `resourceId`/`resourceType`, which an ARN-addressed tagging
