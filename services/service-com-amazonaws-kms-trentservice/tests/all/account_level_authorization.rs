@@ -54,7 +54,10 @@ fn account_level_operations(account: &str) -> Vec<(&'static str, Value)> {
         ("DescribeCustomKeyStores", json!({})),
         (
             "ListRetirableGrants",
-            json!({"RetiringPrincipal": format!("arn:aws:iam::{account}:role/Retirer")}),
+            // The account ROOT, which every account holds: the reader resolves the
+            // retiring principal it is asked about before it answers, and what this
+            // table is about is the authority over the call rather than that resolution.
+            json!({"RetiringPrincipal": format!("arn:aws:iam::{account}:root")}),
         ),
     ]
 }

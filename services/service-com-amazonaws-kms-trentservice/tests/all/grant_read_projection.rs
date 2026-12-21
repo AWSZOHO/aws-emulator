@@ -32,15 +32,28 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::harness::{b64, create_key, describe, ok, principal, router, text, unb64, wrap};
+use super::harness::{
+    b64, create_key, describe, ok, principal, router_holding_roles, text, unb64, wrap,
+};
 
 /// The grantee of every grant created here. Which principal holds a grant is not what
 /// these rules are about, so one is enough.
 const GRANTEE: &str = "role/Projected";
 
 /// The retiring principal every grant created here carries, so the same grant is
-/// reachable through `ListRetirableGrants` as well as `ListGrants`.
+/// reachable through `ListRetirableGrants` as well as `ListGrants`. The account HOLDS
+/// that role ([`RETIRER_ROLE_NAME`]): the retirable-grant reader resolves the principal it
+/// is asked about, so an ARN naming no identity of the account is refused rather than
+/// answered.
 const RETIRER: &str = "role/Retirer";
+
+/// [`RETIRER`]'s role NAME, which is what IAM mints the role under.
+const RETIRER_ROLE_NAME: &str = "Retirer";
+
+/// The router every case here drives, holding the retiring principal the grants name.
+async fn router() -> MultiServiceRouter {
+    router_holding_roles(&[RETIRER_ROLE_NAME]).await
+}
 
 /// Every `GrantOperation` the model declares, IN THE ORDER it declares them
 /// (`smithy_query(query="shape",shape="GrantOperation")`, whose `values` are listed in
@@ -158,7 +171,7 @@ fn grant_id(case: &str, entry: &Value) -> String {
 /// answers.
 #[tokio::test]
 async fn a_grant_listing_reports_the_number_of_grants_it_carries() {
-    let router = router();
+    let router = router().await;
     let key_id = text("setup", &create_key(&router, &json!({})).await, "KeyId");
 
     // The empty case first, where a client has no list to count for itself: no grant
@@ -221,7 +234,7 @@ async fn a_grant_listing_reports_the_number_of_grants_it_carries() {
 /// Rule 2: every entry carries `Name`, defaulting to the empty string.
 #[tokio::test]
 async fn every_grant_entry_reports_a_name_defaulting_to_the_empty_string() {
-    let router = router();
+    let router = router().await;
     let key_id = text("setup", &create_key(&router, &json!({})).await, "KeyId");
 
     // Rows: the `Name` the grant was created with, or none at all. The named rows span
@@ -274,7 +287,7 @@ async fn every_grant_entry_reports_a_name_defaulting_to_the_empty_string() {
 /// whatever order the request listed them in.
 #[tokio::test]
 async fn every_grant_entry_reports_its_operations_in_the_declared_order() {
-    let router = router();
+    let router = router().await;
 
     // Rows: the key the grant is created on and the operations the request permits, in
     // the order the request lists them. They differ in how many operations are granted,
@@ -399,7 +412,7 @@ fn declared_rank(case: &str, operation: &str) -> usize {
 /// concatenate in that order.
 #[tokio::test]
 async fn a_grant_listing_is_ordered_by_grant_id() {
-    let router = router();
+    let router = router().await;
 
     // Two keys, so the ordering is shown to hold of the listing a reader ANSWERS rather
     // than of one key's grants: `ListRetirableGrants` spans both keys.
@@ -475,7 +488,7 @@ async fn a_grant_listing_is_ordered_by_grant_id() {
 /// is exactly the origin `DescribeKey` reports for that key.
 #[tokio::test]
 async fn create_grant_reports_the_origin_describe_key_reports_for_the_same_key() {
-    let router = router();
+    let router = router().await;
 
     // Rows: the `CreateKey` request, which varies the key material KMS generates and —
     // in the last row — whether KMS generated it at all. `DescribeKey` is granted on

@@ -269,6 +269,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = crate::state::authorization::caller(&*self.engine, ctx);
         let mut state = state.lock();
 
+        // A replica is a key of its own in the Region this member names, so that Region has
+        // to be one this service can hold a key in at all
+        // (`crate::state::unsupported_replica_region`). It is a judgement on the VALUE —
+        // nothing is looked up for it — so it is made before the identifier is read, and a
+        // caller naming a Region that does not exist is told so rather than told about the
+        // key it named.
+        if let Some(message) = crate::state::unsupported_replica_region(&replica_region) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // "Specify the key ID or key ARN of a multi-Region primary key"
         // (`smithy_query(query="doc",shape="ReplicateKeyRequest",member="KeyId")`) —
         // so an identifier that names an ALIAS is not an identifier this operation
@@ -370,16 +380,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The replica must be in a different Amazon Web Services Region than its primary
+        // key"
+        // (`smithy_query(query="doc",shape="ReplicateKeyRequest",member="ReplicaRegion")`).
+        // The Region holding the PRIMARY key is refused on that rule and not as a replica
+        // that already exists: the two conditions are different things — one is a value
+        // the request can never be served for, the other a replica a caller may delete
+        // and retry after — so they carry different error classes, and this one names the
+        // Region it rejected (`crate::state::region_holds_the_primary_message`). Judged
+        // BEFORE the existing-replica check, which the primary's own Region would
+        // otherwise answer, since that Region holds a key of the set too.
+        if replica_region == key.region {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::region_holds_the_primary_message(&replica_region),
+            ));
+        }
+
         // "You cannot create more than one replica of a primary key in any Region. If
         // the Region already includes a replica of the key you're trying to
         // replicate, ReplicateKey returns an AlreadyExistsException error" (same
-        // doc), and "the replica must be in a different Amazon Web Services Region
-        // than its primary key"
-        // (`smithy_query(query="doc",shape="ReplicateKeyRequest",member="ReplicaRegion")`)
-        // — so a Region that already holds ANY key of the set, its primary key
-        // included, already holds the key this call would create. KMS states the rule
-        // itself rather than naming the key or the Region, so the sentence carries no
-        // value from the request.
+        // doc) — so a Region that already holds a replica of the set already holds the
+        // key this call would create. KMS states the rule itself rather than naming the
+        // key or the Region, so the sentence carries no value from the request.
         if state.key_in(&replica_region, &key.key_id).is_some() {
             return Err(ReplicateKeyErrorModeled::AlreadyExistsException(
                 AlreadyExistsException {

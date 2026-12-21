@@ -247,6 +247,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // "You can specify any principal in your Amazon Web Services account" (same
+            // doc): the value names an identity of THIS account, so KMS resolves it
+            // before it answers — an ARN in the right form naming an identity the account
+            // does not hold refers to nothing, and a caller that mistyped a role name is
+            // told so rather than served an empty page it cannot tell from a principal
+            // with nothing to retire
+            // (`crate::state::authorization::account_holds_principal`). Resolved BEFORE
+            // this service's store is locked, since the identities are IAM's, and before
+            // the `Marker` is read, because WHICH grants a marker resumes over is settled
+            // by the principal: a caller told to fix its pagination token would retry the
+            // same unanswerable request.
+            if !crate::state::authorization::account_holds_principal(&*self.engine, principal) {
+                return Err(ListRetirableGrantsErrorModeled::InvalidArnException(
+                    InvalidArnException {
+                        message: Some(crate::state::unresolved_principal_message(principal)),
+                    },
+                )
+                .into());
+            }
         }
 
         // `ListRetirableGrants` names no KMS key, so no key policy is in force: its

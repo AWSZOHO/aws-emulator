@@ -38,7 +38,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
     assert_empty, b64, create_alias, create_key, describe, enabled_key, failure, iam_user,
-    is_lower_hex, ok, ok_as, principal, refused_as, router, router_with_identity_services, text,
+    is_lower_hex, ok, ok_as, principal, refused_as, router, router_holding_roles,
+    router_with_identity_services, text,
 };
 
 /// The length of a grant id: KMS gives a grant 64 lowercase hexadecimal characters.
@@ -1480,7 +1481,9 @@ async fn retire_grant_deletes_the_grant_it_identifies() {
 /// every key, and pages over them in grant id order.
 #[tokio::test]
 async fn list_retirable_grants_selects_by_retiring_principal() {
-    let router = router();
+    // The reader resolves the principal it is asked about, so every role this case lists
+    // by is one the account really holds.
+    let router = router_holding_roles(&["Retirer", "OtherRetirer", "Nobody"]).await;
     let retirer = principal("role/Retirer");
     let other = principal("role/OtherRetirer");
 
@@ -1619,6 +1622,11 @@ async fn list_retirable_grants_selects_by_retiring_principal() {
         (
             "a principal that is not an ARN",
             json!({"RetiringPrincipal": engine::emulator_account_id()}),
+            "InvalidArnException",
+        ),
+        (
+            "an identity ARN naming no principal of this account",
+            json!({"RetiringPrincipal": principal("role/NeverCreated")}),
             "InvalidArnException",
         ),
         (

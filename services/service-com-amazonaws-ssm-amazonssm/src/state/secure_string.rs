@@ -496,7 +496,8 @@ fn resolved_key<'store>(
     region: &str,
     value: &SealedValue,
 ) -> Result<&'store kms_store::Cmk, OpenRefusal> {
-    let identifier = sealing_key_identifier(&value.stored).unwrap_or_else(|| value.key_id.clone());
+    let identifier =
+        sealing_key_identifier(store, region, &value.stored).unwrap_or_else(|| value.key_id.clone());
     match store.resolve(region, &identifier) {
         kms_store::KeyRef::Found(key) => Ok(key),
         // An identifier whose account segment is not an account id is refused for
@@ -517,14 +518,21 @@ fn resolved_key<'store>(
 /// that record none.
 ///
 /// Both forms a `SecureString` is stored in name their own key: the ciphertext a KMS
-/// cryptographic operation answered carries the key that sealed it, and an advanced
-/// parameter's envelope names the key its data key was wrapped for ([`envelope`]).
-fn sealing_key_identifier(stored: &str) -> Option<String> {
+/// cryptographic operation answered names the key that sealed it by the one-way handle its
+/// envelope carries, which the key service matches against the keys it holds
+/// (`kms_store::sealing_key`), and an advanced parameter's envelope names the key its data
+/// key was wrapped for ([`envelope`]).
+fn sealing_key_identifier(
+    store: &kms_store::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    stored: &str,
+) -> Option<String> {
     let bytes = ::aws_smithy_types::base64::decode(stored).ok()?;
     if let Some(envelope) = envelope::parse(&bytes) {
         return Some(envelope.wrapped_data_key().provider_info.clone());
     }
-    kms_store::parse_envelope(&bytes).map(|parsed| parsed.key_id)
+    let parsed = kms_store::parse_envelope(&bytes)?;
+    Some(kms_store::sealing_key(store, region, &parsed)?.arn.clone())
 }
 
 /// Whether `key`'s own key state lets KMS run the decrypt: a key KMS runs no cryptographic

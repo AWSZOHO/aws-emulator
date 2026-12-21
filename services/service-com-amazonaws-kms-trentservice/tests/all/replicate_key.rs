@@ -525,7 +525,7 @@ async fn replicate_key_refuses_what_it_cannot_replicate() {
             REGION,
             json!({"KeyId": primary, "ReplicaRegion": REGION}),
             400,
-            "AlreadyExistsException",
+            "ValidationException",
         ),
         (
             "a Region that already holds a replica of the set",
@@ -657,8 +657,9 @@ async fn replicate_key_refuses_what_it_cannot_replicate() {
 }
 
 /// The refusals carry the wording KMS words them with: a Region that already holds a
-/// key of the set is refused with the rule itself, whichever key of the set that
-/// Region holds, and a key belonging to no set is refused by its own ARN.
+/// REPLICA of the set is refused with the rule itself, the Region holding the set's
+/// PRIMARY key is refused as a value the request may never carry, naming that Region, and
+/// a key belonging to no set is refused by its own ARN.
 #[tokio::test]
 async fn the_refusals_name_what_they_refuse() {
     let router = router();
@@ -675,9 +676,24 @@ async fn the_refusals_name_what_they_refuse() {
     )
     .await;
 
-    // Both Regions of the set already hold a key of it: the one holding the primary
-    // key and the one holding the replica.
-    for replica_region in [REGION, "eu-west-2"] {
+    // Both Regions of the set already hold a key of it — the one holding the primary key
+    // and the one holding the replica — and the two are refused differently: the primary's
+    // own Region is a value the request may never carry, and the Region holding a replica
+    // is the duplicate the rule names.
+    // (the Region asked for, the error code, the sentence it carries)
+    let occupied: Vec<(&str, &str, String)> = vec![
+        (
+            REGION,
+            "ValidationException",
+            format!("{REGION} cannot have a replica because it contains the primary."),
+        ),
+        (
+            "eu-west-2",
+            "AlreadyExistsException",
+            "You can create only one replica of each primary key in each AWS Region.".to_string(),
+        ),
+    ];
+    for (replica_region, expected_code, expected_message) in occupied {
         let (status, payload) = call(
             &router,
             REGION,
@@ -687,15 +703,15 @@ async fn the_refusals_name_what_they_refuse() {
         .await;
         assert_eq!(
             (status, error_code(&payload).as_str()),
-            (400, "AlreadyExistsException"),
+            (400, expected_code),
             "case a key of the set is already in {replica_region}: expected HTTP 400 \
-             AlreadyExistsException, got {status} with {payload}"
+             {expected_code}, got {status} with {payload}"
         );
         assert_eq!(
             message_of(&payload),
-            "You can create only one replica of each primary key in each AWS Region.",
-            "case a key of the set is already in {replica_region}: the refusal states the rule, \
-             got {payload}"
+            expected_message,
+            "case a key of the set is already in {replica_region}: expected \
+             {expected_message:?}, got {payload}"
         );
     }
 
@@ -766,6 +782,118 @@ async fn the_refusals_name_what_they_refuse() {
     assert_eq!(
         code, "NotFoundException",
         "case refusals persist nothing: no key of the set may exist in ap-south-1"
+    );
+}
+
+/// The `ReplicaRegion` a replication is served for, over a TABLE of Regions: a Region this
+/// service can hold a key in and that holds no key of the set is served, the Region holding
+/// the set's PRIMARY key is refused as a value the request may never carry, and a value that
+/// names no Region at all is refused as one — each with the sentence KMS words it with, and
+/// each refusal creating nothing.
+///
+/// The rows differ along what the rule generalises over: how many segments the Region id
+/// carries, which partition it belongs to, and how the value misses being a Region (a
+/// Region-shaped name of no Region, one that merely contains a Region's name, and one
+/// written in the wrong case).
+#[tokio::test]
+async fn the_replica_region_is_read_against_the_regions_this_service_has() {
+    let router = router();
+    let primary = text(
+        "setup",
+        &create_key(&router, &json!({"MultiRegion": true})).await,
+        "KeyId",
+    );
+
+    // (case, the Region asked for, whether this service can hold a replica there)
+    let rows: Vec<(&str, &str, bool)> = vec![
+        ("a three-segment Region", "eu-west-2", true),
+        ("a four-segment Region", "ap-southeast-4", true),
+        ("a Region of another partition", "us-gov-west-1", true),
+        // Region-SHAPED values `RegionType`'s pattern admits that name no Region: the
+        // pattern alone cannot tell them from the rows above.
+        ("a Region-shaped name of no Region", "eu-west-9", false),
+        ("a name of three invented segments", "xx-middle-1", false),
+        (
+            "a four-segment name of no Region",
+            "ap-invented-east-1",
+            false,
+        ),
+        (
+            "a Region's name with its leading segments run together",
+            "useast-east-1",
+            false,
+        ),
+    ];
+
+    for (case, replica_region, served) in rows {
+        let (status, payload) = call(
+            &router,
+            REGION,
+            "ReplicateKey",
+            &json!({"KeyId": primary, "ReplicaRegion": replica_region}),
+        )
+        .await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case} ({replica_region}): expected the replica to be created, got \
+                 {status} with {payload}"
+            );
+            assert_eq!(
+                payload["ReplicaKeyMetadata"]["Arn"],
+                json!(key_arn(replica_region, &primary)),
+                "case {case} ({replica_region}): expected the replica of that Region, got \
+                 {payload}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&payload).as_str()),
+            (400, "ValidationException"),
+            "case {case} ({replica_region}): expected HTTP 400 ValidationException, got \
+             {status} with {payload}"
+        );
+        assert_eq!(
+            message_of(&payload),
+            format!(
+                "Region {replica_region} is not a valid Region or multi-Region keys are not \
+                 supported in Region {replica_region}."
+            ),
+            "case {case} ({replica_region}): the refusal names the Region it rejected, got \
+             {payload}"
+        );
+        let (_, code) = failure_in(
+            &router,
+            replica_region,
+            "DescribeKey",
+            &json!({"KeyId": primary}),
+        )
+        .await;
+        assert_eq!(
+            code, "NotFoundException",
+            "case {case} ({replica_region}): a refused replicate must create no key there"
+        );
+    }
+
+    // The Region holding the PRIMARY key is the other value this member may never carry,
+    // and it is refused by naming that Region rather than as a duplicate replica.
+    let (status, payload) = call(
+        &router,
+        REGION,
+        "ReplicateKey",
+        &json!({"KeyId": primary, "ReplicaRegion": REGION}),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload).as_str()),
+        (400, "ValidationException"),
+        "case the primary key's own Region: expected HTTP 400 ValidationException, got {status} \
+         with {payload}"
+    );
+    assert_eq!(
+        message_of(&payload),
+        format!("{REGION} cannot have a replica because it contains the primary."),
+        "case the primary key's own Region: the refusal names that Region, got {payload}"
     );
 }
 

@@ -481,14 +481,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let source_key = match &envelope {
                 Some(envelope) => {
-                    // The key the envelope names is the only one that can open the
+                    // The key the envelope names — by the one-way handle
+                    // `crate::state::sealing_key` matches against the keys this endpoint
+                    // holds — is the only one that can open the
                     // ciphertext, and this endpoint can use only a key of its OWN
                     // Region: a ciphertext whose key is not held here names material
                     // this endpoint cannot authorize, which is an authorization refusal
                     // rather than a report that the key is missing. Material the keys of
                     // a multi-Region set share is held by every member, so a replica
                     // re-encrypts its primary's ciphertext as usual.
-                    let Some(sealed_under) = state.key_in(&region, &envelope.key_id) else {
+                    let Some(sealed_under) = crate::state::sealing_key(&state, &region, envelope)
+                    else {
                         return Err(crate::state::foreign_key_material(
                             &caller.arn,
                             GRANT_OPERATION_RE_ENCRYPT_FROM,

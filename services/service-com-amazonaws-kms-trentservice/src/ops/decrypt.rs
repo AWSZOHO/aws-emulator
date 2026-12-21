@@ -485,8 +485,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key = match (&envelope, blob) {
             (Some(parsed), _) => {
-                // The envelope names the key whose material sealed it, and this endpoint
-                // can open the ciphertext only with a key of its OWN Region:
+                // The envelope names the key whose material sealed it — by a one-way
+                // handle, which `crate::state::sealing_key` matches against the keys this
+                // endpoint holds — and this endpoint can open the ciphertext only with a
+                // key of its OWN Region:
                 // single-Region key material does not travel, so a ciphertext whose key
                 // is not held here names material this endpoint cannot authorize. That is
                 // an authorization decision and not a lookup — KMS does not disclose
@@ -494,7 +496,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // rather than reported as a missing resource. Material the keys of a
                 // multi-Region set SHARE is held by every member, so a replica opens its
                 // primary's ciphertext here as usual.
-                let Some(key) = state.key_in(&region, &parsed.key_id) else {
+                let Some(key) = crate::state::sealing_key(&state, &region, parsed) else {
                     return Err(crate::state::foreign_key_material(&caller.arn, Self::NAME));
                 };
 

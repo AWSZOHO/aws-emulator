@@ -225,6 +225,44 @@ struct PendingPromotion {
     due: SystemTime,
 }
 
+/// How a replication refuses a `ReplicaRegion` that is no Region this service can hold a
+/// replica in, naming the Region the request asked for.
+///
+/// `RegionType`'s modelled pattern admits any Region-SHAPED text
+/// (`smithy_query(query="shape",shape="RegionType")`), so a value inside it can still name
+/// no Region at all — and a replica is a key of its own in the Region it names, which can
+/// only be created where this service has a Region to create it in. Which Regions those are
+/// is the emulator's one catalog of the Regions the wire may carry
+/// (`::emulator_telemetry::policy::KNOWN_REGIONS`), rather than a second list written here.
+///
+/// AWS does not say WHICH of the two it was — whether the value names no Region, or a
+/// Region without multi-Region keys — so the sentence states both, with the Region the
+/// request named in each half and nothing else of the request in it.
+pub fn unsupported_replica_region(replica_region: &str) -> Option<String> {
+    let known = ::emulator_telemetry::policy::KNOWN_REGIONS
+        .binary_search(&replica_region)
+        .is_ok();
+    (!known).then(|| {
+        format!(
+            "Region {replica_region} is not a valid Region or multi-Region keys are not \
+             supported in Region {replica_region}."
+        )
+    })
+}
+
+/// How a replication refuses the Region that already holds the set's PRIMARY key,
+/// naming the Region the request asked for.
+///
+/// "The replica must be in a different Amazon Web Services Region than its primary key"
+/// (`smithy_query(query="doc",shape="ReplicateKeyRequest",member="ReplicaRegion")`): a
+/// request naming the primary's own Region asks for something no Region can ever hold,
+/// which is a fault in the request itself and NOT the set already having a replica
+/// somewhere — so it is worded as what the Region is, and the Region the request named is
+/// the one part of the sentence that varies.
+pub fn region_holds_the_primary_message(replica_region: &str) -> String {
+    format!("{replica_region} cannot have a replica because it contains the primary.")
+}
+
 /// One key of a multi-Region set, as `MultiRegionConfiguration` names it: the
 /// Region it lives in, and the key ARN that Region's endpoint serves it under.
 fn multi_region_member(key_id: &str, region: &str) -> MultiRegionKey {

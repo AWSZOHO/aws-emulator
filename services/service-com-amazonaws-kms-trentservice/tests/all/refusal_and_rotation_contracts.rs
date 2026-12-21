@@ -9,7 +9,10 @@
 //! * **R1** — a member documented as "the Amazon Resource Name (ARN) of an Amazon Web
 //!   Services principal" is served only for a value that names an IAM or STS IDENTITY;
 //!   anything else is refused `InvalidArnException` (HTTP 400) rather than answered, so a
-//!   malformed principal is never indistinguishable from one that holds nothing.
+//!   malformed principal is never indistinguishable from one that holds nothing — and the
+//!   reader that selects BY a principal of the caller's own account resolves it too, so an
+//!   ARN in the right form naming no identity the account holds is refused as referring to
+//!   no principal.
 //! * **R2** — a `Marker` the service never issued is refused `InvalidMarkerException`
 //!   (HTTP 400) carrying NO message member at all on every paginated operation but the TAG
 //!   listing, whose recorded refusal names the token it rejected.
@@ -25,8 +28,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, call, create_key, describe, error_code, error_message, ok, ok_in, refused, router,
-    settle_rotation, text, REGION,
+    b64, call, create_key, describe, error_code, error_message, iam_user, ok, ok_in, refused,
+    router, router_holding_roles, settle_rotation, text, REGION,
 };
 
 // ---------------------------------------------------------------------------
@@ -47,96 +50,154 @@ use super::harness::{
 /// PATTERN already refuses (one carrying a `*`) is the boundary validator's to reject and
 /// is not a row here.
 ///
-/// (case, the value, whether it names a principal)
-fn principal_rows(account: &str) -> Vec<(&'static str, String, bool)> {
+/// What a principal member answers for one value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// The value names an identity this account HOLDS, so a reader that resolves the
+    /// principal serves it.
+    Resolves,
+    /// The value is written as an identity ARN but names no identity of this account, so a
+    /// reader that resolves the principal reports that the ARN refers to none.
+    NotHeld,
+    /// The value is no identity ARN at all.
+    NotAnIdentityArn,
+}
+
+/// (case, the value, what it answers)
+fn principal_rows(account: &str) -> Vec<(&'static str, String, Admission)> {
     vec![
-        ("the account root", format!("arn:aws:iam::{account}:root"), true),
-        ("an IAM user", format!("arn:aws:iam::{account}:user/Alice"), true),
         (
-            "an IAM user under a path",
+            "the account root, which every account holds",
+            format!("arn:aws:iam::{account}:root"),
+            Admission::Resolves,
+        ),
+        (
+            "an IAM user the account holds",
+            format!("arn:aws:iam::{account}:user/Alice"),
+            Admission::Resolves,
+        ),
+        (
+            "that same user written under a path",
             format!("arn:aws:iam::{account}:user/engineering/Alice"),
-            true,
+            Admission::Resolves,
         ),
-        ("an IAM role", format!("arn:aws:iam::{account}:role/App"), true),
         (
-            "an IAM role under a path",
+            "an IAM role the account holds",
+            format!("arn:aws:iam::{account}:role/App"),
+            Admission::Resolves,
+        ),
+        (
+            "that same role written under a path",
             format!("arn:aws:iam::{account}:role/service-role/App"),
-            true,
+            Admission::Resolves,
         ),
         (
-            "an assumed-role session",
+            "an assumed-role session of a role the account holds",
             format!("arn:aws:sts::{account}:assumed-role/App/session"),
-            true,
+            Admission::Resolves,
         ),
         (
-            "a federated user",
+            "a federated user, which STS names rather than the account holding it",
             format!("arn:aws:sts::{account}:federated-user/Alice"),
-            true,
+            Admission::Resolves,
         ),
         (
-            "an identity of another partition",
+            "an IAM user the account does not hold",
+            format!("arn:aws:iam::{account}:user/NeverCreated"),
+            Admission::NotHeld,
+        ),
+        (
+            "an IAM role the account does not hold",
+            format!("arn:aws:iam::{account}:role/NeverCreated"),
+            Admission::NotHeld,
+        ),
+        (
+            "an assumed-role session of a role the account does not hold",
+            format!("arn:aws:sts::{account}:assumed-role/NeverCreated/session"),
+            Admission::NotHeld,
+        ),
+        (
+            "an identity of another partition, which this account holds none of",
             format!("arn:aws-cn:iam::{account}:role/App"),
-            true,
+            Admission::NotHeld,
+        ),
+        (
+            "an identity of another account",
+            "arn:aws:iam::123456789012:role/App".to_string(),
+            Admission::NotHeld,
         ),
         (
             "an ARN with no IAM resource type at all",
             format!("arn:aws:iam::{account}:this-is-not-a-valid-iam-resource-segment"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "an IAM group, which is no principal",
             format!("arn:aws:iam::{account}:group/Admins"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "an IAM policy, which is no principal",
             format!("arn:aws:iam::{account}:policy/ReadOnly"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "a resource of another service",
             "arn:aws:s3:::bucket/key".to_string(),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "a role ARN naming no role",
             format!("arn:aws:iam::{account}:role/"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "an assumed-role ARN naming no session",
             format!("arn:aws:sts::{account}:assumed-role/App"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "an identity ARN carrying a Region, which IAM never writes",
             format!("arn:aws:iam:{REGION}:{account}:role/App"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "an account that is not twelve digits",
             "arn:aws:iam::12345:role/App".to_string(),
-            false,
+            Admission::NotAnIdentityArn,
         ),
         (
             "a resource field written with a colon, which IAM never writes",
             format!("arn:aws:iam::{account}:role:App"),
-            false,
+            Admission::NotAnIdentityArn,
         ),
-        ("a bare account id", account.to_string(), false),
-        ("no ARN at all", "role/App".to_string(), false),
+        (
+            "a bare account id",
+            account.to_string(),
+            Admission::NotAnIdentityArn,
+        ),
+        (
+            "no ARN at all",
+            "role/App".to_string(),
+            Admission::NotAnIdentityArn,
+        ),
     ]
 }
 
-/// R1: `ListRetirableGrants` answers only for a value that names a principal, and refuses
-/// every other one with `InvalidArnException` instead of an empty page — which a caller
-/// cannot tell from a principal that legitimately holds no retirable grants.
+/// R1: `ListRetirableGrants` answers only for a value that names a principal this account
+/// HOLDS, and refuses every other one with `InvalidArnException` instead of an empty page
+/// — which a caller cannot tell from a principal that legitimately holds no retirable
+/// grants. The two refusals are worded apart: a value that is no identity ARN is not
+/// valid, and one that is an identity ARN refers to no principal.
 #[tokio::test]
-async fn list_retirable_grants_reads_the_principal_arn_grammar() {
-    let router = router();
+async fn list_retirable_grants_resolves_the_retiring_principal() {
+    // The identities the served rows name, held by the account through IAM's own
+    // operations.
+    let router = router_holding_roles(&["App"]).await;
+    iam_user(&router, "Alice", None).await;
     let account = engine::emulator_account_id();
 
-    for (case, principal, names_a_principal) in principal_rows(account) {
+    for (case, principal, admission) in principal_rows(account) {
         let (status, payload) = call(
             &router,
             REGION,
@@ -144,7 +205,7 @@ async fn list_retirable_grants_reads_the_principal_arn_grammar() {
             &json!({"RetiringPrincipal": principal}),
         )
         .await;
-        if names_a_principal {
+        if admission == Admission::Resolves {
             assert_eq!(
                 status, 200,
                 "case {case:?} ({principal}): expected the listing to be served, got {status} \
@@ -155,25 +216,32 @@ async fn list_retirable_grants_reads_the_principal_arn_grammar() {
                 json!([]),
                 "case {case:?} ({principal}): expected no grants, got {payload}"
             );
-        } else {
-            assert_eq!(
-                (status, error_code(&payload).as_str()),
-                (400, "InvalidArnException"),
-                "case {case:?} ({principal}): expected HTTP 400 InvalidArnException, got \
-                 {status} with {payload}"
-            );
-            assert_eq!(
-                error_message(&payload),
-                format!("ARN is not valid: {principal}"),
-                "case {case:?}: the refusal names the value the request gave, got {payload}"
-            );
+            continue;
         }
+        assert_eq!(
+            (status, error_code(&payload).as_str()),
+            (400, "InvalidArnException"),
+            "case {case:?} ({principal}): expected HTTP 400 InvalidArnException, got \
+             {status} with {payload}"
+        );
+        let expected = if admission == Admission::NotHeld {
+            format!("ARN does not refer to a valid principal: {principal}")
+        } else {
+            format!("ARN is not valid: {principal}")
+        };
+        assert_eq!(
+            error_message(&payload),
+            expected,
+            "case {case:?}: expected {expected:?}, got {payload}"
+        );
     }
 }
 
 /// R1, on the other member the same sentence documents: `CreateGrant`'s grantee and
-/// retiring principals are read against the same grammar, so one operation cannot accept
-/// a value the other refuses.
+/// retiring principals are read against the same identity-ARN grammar, so one operation
+/// cannot accept a value the other refuses for its FORM. A grant may name a principal this
+/// endpoint holds no identities for — "the grantee principal can be an identity in another
+/// Amazon Web Services account" — so the form is all `CreateGrant` reads.
 #[tokio::test]
 async fn create_grant_reads_the_same_principal_arn_grammar() {
     let router = router();
@@ -181,24 +249,24 @@ async fn create_grant_reads_the_same_principal_arn_grammar() {
     let key_id = text("setup", &create_key(&router, &json!({})).await, "KeyId");
     let valid = format!("arn:aws:iam::{account}:role/Grantee");
 
-    for (case, principal, names_a_principal) in principal_rows(account) {
+    for (case, principal, admission) in principal_rows(account) {
         for member in ["GranteePrincipal", "RetiringPrincipal"] {
             let mut request = json!({"KeyId": key_id, "Operations": ["Decrypt"]});
             request["GranteePrincipal"] = json!(valid);
             request[member] = json!(principal);
             let (status, payload) = call(&router, REGION, "CreateGrant", &request).await;
-            if names_a_principal {
-                assert_eq!(
-                    status, 200,
-                    "case {case:?} as {member} ({principal}): expected the grant to be \
-                     created, got {status} with {payload}"
-                );
-            } else {
+            if admission == Admission::NotAnIdentityArn {
                 assert_eq!(
                     (status, error_code(&payload).as_str()),
                     (400, "InvalidArnException"),
                     "case {case:?} as {member} ({principal}): expected HTTP 400 \
                      InvalidArnException, got {status} with {payload}"
+                );
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} as {member} ({principal}): expected the grant to be \
+                     created, got {status} with {payload}"
                 );
             }
         }
@@ -237,8 +305,10 @@ async fn an_invalid_marker_is_refused_with_no_message_at_all() {
         ("ListGrants", json!({"KeyId": key_id})),
         (
             "ListRetirableGrants",
+            // The account ROOT: this listing resolves the retiring principal before it
+            // reads a marker, so the row names a principal the account holds.
             json!({"RetiringPrincipal":
-                   format!("arn:aws:iam::{}:role/Retirer", engine::emulator_account_id())}),
+                   format!("arn:aws:iam::{}:root", engine::emulator_account_id())}),
         ),
         ("ListResourceTags", json!({"KeyId": key_id})),
         ("ListKeyRotations", json!({"KeyId": key_id})),

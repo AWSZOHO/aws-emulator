@@ -1110,6 +1110,75 @@ fn undocumented_role_caller(role_arn: &str) -> Caller {
     }
 }
 
+/// Whether this account really holds the identity `principal` names.
+///
+/// [`super::names_a_principal_arn`] reads the FORM an identity ARN is written in; this
+/// reads whether an identity of that form is there, which is the other half of the
+/// question a member documented as "any principal in your Amazon Web Services account"
+/// (`smithy_query(query="doc",shape="ListRetirableGrantsRequest",member="RetiringPrincipal")`)
+/// asks — and the half that separates a mistyped role name from a principal that holds
+/// nothing.
+///
+/// IAM's own store is the authority for the LONG-LIVED identities of an account (the
+/// account itself, its users, its roles), so they are resolved through that store's own
+/// accessor rather than from a second record of them kept here. A TEMPORARY identity STS
+/// mints exists for as long as its credential does and is no record IAM holds, so an
+/// assumed-role session is resolved through the ROLE whose session it is, and a federated
+/// user — which `sts:GetFederationToken` names rather than creates — through its form
+/// alone.
+///
+/// An identity of another partition or another account is not one THIS account holds. With
+/// no IAM store on this engine there is nothing to resolve against, and nothing is refused
+/// on evidence this emulator does not have.
+///
+/// Call it BEFORE this service's store is locked: it takes IAM's own.
+#[must_use]
+pub fn account_holds_principal<Eng: Send + Sync + 'static>(engine: &Eng, principal: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse(principal) else {
+        return false;
+    };
+    if arn.partition != ::service_common::iam_policy_principals::ACCOUNT_PARTITION
+        || arn.account != ::engine::emulator_account_id()
+    {
+        return false;
+    }
+    let Some(iam_state) = iam_store::service_state(engine) else {
+        return true;
+    };
+    let store = iam_state.lock();
+    match arn.vendor {
+        "iam" => {
+            if arn.resource == IAM_ACCOUNT_ROOT_RESOURCE {
+                return true;
+            }
+            if let Some(name) = identity_name(arn.resource, "user") {
+                return store.users.contains_key(&iam_store::name_key(name));
+            }
+            identity_name(arn.resource, "role")
+                .is_some_and(|name| store.roles.contains_key(&iam_store::name_key(name)))
+        }
+        "sts" => {
+            if let Some(role_name) = assumed_role_name(principal) {
+                return store.roles.contains_key(&iam_store::name_key(role_name));
+            }
+            identity_name(arn.resource, "federated-user").is_some()
+        }
+        _ => false,
+    }
+}
+
+/// The resource field of the ARN that names an account's ROOT user, which every account
+/// has and no IAM operation creates.
+const IAM_ACCOUNT_ROOT_RESOURCE: &str = "root";
+
+/// The name an identity ARN's resource field names, for an identity written
+/// `<resource type>/<path…>/<name>`: the LAST `/`-separated segment, since the path is
+/// optional and only the last segment is the name the account holds the identity under.
+fn identity_name<'a>(resource: &'a str, resource_type: &str) -> Option<&'a str> {
+    let named = resource.strip_prefix(resource_type)?.strip_prefix('/')?;
+    named.split('/').next_back().filter(|name| !name.is_empty())
+}
+
 /// The role name an STS assumed-role session ARN names.
 ///
 /// `sts:AssumeRole` reports the session as
@@ -1124,9 +1193,7 @@ fn assumed_role_name(arn: &str) -> Option<&str> {
 /// The user name an IAM user ARN names: the LAST segment of `user/<path…>/<name>`, since
 /// the path is optional and only the last segment is the name.
 fn iam_user_name(arn: &str) -> Option<&str> {
-    let resource = arn_resource(arn, "iam")?;
-    let name = resource.strip_prefix("user/")?.split('/').next_back()?;
-    (!name.is_empty()).then_some(name)
+    identity_name(arn_resource(arn, "iam")?, "user")
 }
 
 /// The resource part of an ARN whose service segment is `service`.

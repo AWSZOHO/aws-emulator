@@ -82,6 +82,20 @@ pub(crate) fn router_with_identity_services() -> MultiServiceRouter {
     router
 }
 
+/// [`router_with_identity_services`], with one IAM ROLE created for each name in
+/// `role_names`, so the account really holds the principals those ARNs name.
+///
+/// The suite of a reader that RESOLVES a principal — `ListRetirableGrants` serves only a
+/// retiring principal the account holds — asks for its principals here, so the ARNs it
+/// lists by are backed by IAM's own records rather than written out of thin air.
+pub(crate) async fn router_holding_roles(role_names: &[&str]) -> MultiServiceRouter {
+    let router = router_with_identity_services();
+    for role_name in role_names {
+        iam_role(&router, role_name).await;
+    }
+    router
+}
+
 /// Call one operation in `region` as [`ACCOUNT_KEY`] and return its HTTP status and JSON
 /// body.
 pub(crate) async fn call(
@@ -298,6 +312,38 @@ pub(crate) async fn iam_user(
     let access_key_id = xml_element(&body, "AccessKeyId")
         .unwrap_or_else(|| panic!("CreateAccessKey must answer an AccessKeyId, got {body}"));
     (access_key_id, arn)
+}
+
+/// Create the IAM ROLE `role_name` through IAM's OWN operations, so this account really
+/// holds the principal its ARN names, and answer that ARN.
+///
+/// The identity operations that resolve a principal — `ListRetirableGrants`, which serves
+/// only a value naming a principal the account holds — read IAM's own store, so a test
+/// whose principal has to EXIST mints it here rather than asserting against an ARN nothing
+/// backs.
+pub(crate) async fn iam_role(router: &MultiServiceRouter, role_name: &str) -> String {
+    let body = iam_query(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", role_name.to_string()),
+            (
+                "AssumeRolePolicyDocument",
+                json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": {"Service": "kms.amazonaws.com"},
+                        "Action": "sts:AssumeRole",
+                    }],
+                })
+                .to_string(),
+            ),
+        ],
+    )
+    .await;
+    xml_element(&body, "Arn")
+        .unwrap_or_else(|| panic!("CreateRole must answer the role Arn, got {body}"))
 }
 
 /// One awsQuery call to IAM as [`ACCOUNT_KEY`], requiring success, with its response body.

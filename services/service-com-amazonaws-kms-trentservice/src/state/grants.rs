@@ -507,6 +507,24 @@ pub fn invalid_principal_arn_message(requested: &str) -> String {
     format!("ARN is not valid: {requested}")
 }
 
+/// How a value that is WRITTEN as an identity ARN but names no identity this account holds
+/// is refused: the same `InvalidArnException`, worded as what is wrong with it — the ARN
+/// refers to nothing — and naming the value the request gave.
+///
+/// It is the OTHER refusal a principal member answers, beside
+/// [`invalid_principal_arn_message`]'s "ARN is not valid: <value>": a value outside the
+/// identity-ARN grammar ([`names_a_principal_arn`]) denotes no identity at all, while one
+/// inside it denotes an identity that simply is not there
+/// ([`super::authorization::account_holds_principal`]). A caller that mistyped a role name
+/// is told the ARN resolves to nothing rather than being served an empty page it cannot
+/// tell from a principal with nothing to retire.
+///
+/// One function for every member that carries a principal, so no two operations word the
+/// same refusal differently.
+pub fn unresolved_principal_message(requested: &str) -> String {
+    format!("ARN does not refer to a valid principal: {requested}")
+}
+
 /// What one `GrantOperation` needs of the KMS key it is granted on.
 ///
 /// "This list must include only operations that are permitted in a grant. Also, the

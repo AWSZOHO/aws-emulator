@@ -53,6 +53,7 @@ pub mod cloud_hsm;
 // The store's remaining concerns, each in its own file of this module and each
 // re-exported here, so every `crate::state::…` path a handler uses is unchanged by
 // where the item lives.
+mod alias_name_form;
 mod asymmetric;
 mod aws_managed;
 mod call_request_id;
@@ -72,6 +73,7 @@ mod pagination;
 mod regional_availability;
 mod signatures;
 
+pub use alias_name_form::*;
 pub use asymmetric::*;
 pub use aws_managed::*;
 pub use call_request_id::*;
@@ -1117,8 +1119,9 @@ fn parse_key_identifier(id: &str) -> Result<KeyIdentifier, IdentifierRefusal> {
 /// nothing as a failure of the kind that was asked for, naming it by its ARN: a key
 /// id becomes the key ARN of this endpoint, an alias name the alias ARN of this
 /// endpoint, and an identifier that was already an ARN is reported as given. So an
-/// alias that resolves to no key is reported as a missing ALIAS, never as a missing
-/// key identifier.
+/// alias that resolves to no key is reported as a missing ALIAS — unless the name is one
+/// no alias could be held under at all, which has no ARN to report
+/// ([`alias_lookup_refusal`]).
 ///
 /// BEFORE that, the ARN's OWN FIELDS, read in the order they appear — the partition,
 /// the service namespace, then the Region: an ARN that names any of them other than
@@ -1165,13 +1168,10 @@ pub fn key_not_found_message(region: &str, requested: &str) -> String {
             not_a_key_arn_message(&arn_region(requested).unwrap_or_default())
         }
         Ok(KeyIdentifier::Alias { alias, scope }) => {
-            // An identifier that already WAS an ARN is reported as given; a bare
-            // `alias/<name>` is reported as this endpoint's alias ARN, which is what
-            // `alias_not_found_message` builds.
-            match scope {
-                Some(_) => format!("Alias {requested} is not found."),
-                None => alias_not_found_message(region, &alias),
-            }
+            // An identifier that already WAS an ARN is reported as given, a bare
+            // `alias/<name>` by this endpoint's alias ARN, and a value no alias could be
+            // held under by itself ([`alias_lookup_refusal`]).
+            alias_lookup_refusal(region, requested, &alias, scope.is_some())
         }
         Ok(KeyIdentifier::KeyId { key_id, scope }) => {
             // A value that is not a key id KMS could have issued names no key it ever
