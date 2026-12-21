@@ -25,6 +25,7 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::hosted_zone_features_envelope::canonical_name;
 use crate::hosted_zone_records::{call, create_zone_ok, router, Reply};
 
 /// The one input error this service's model declares for an input it cannot use.
@@ -240,17 +241,15 @@ async fn a_batch_refusal_states_how_many_changes_failed_and_why_each_one_did() {
 
         // One entry per failing entry, each naming its record and the fixed reason.
         //
-        // The entries are read at `Errors/member/...` because that is where this emulator's
-        // restXml ERROR renderer puts the items of a list reached from an error shape: it
-        // bakes no `@xmlName` for them (vendor/smithy-macros), so a service crate cannot name
-        // the element `ResourceRecordSetProtectionConfig`'s sibling `ProtectionError` the way
-        // the model does for a list in an OUTPUT. What this suite pins is the contract a
-        // client reads — the entries, their codes and their sentences — rather than that
-        // element name, which the renderer owns.
-        let names = reply.all("Errors/member/RecordName");
-        let types = reply.all("Errors/member/RecordType");
-        let codes = reply.all("Errors/member/Code");
-        let messages = reply.all("Errors/member/Message");
+        // The entries are read at `Errors/ProtectionError/...`, the element name the model
+        // gives the list's member (`ProtectionErrors$member` carries
+        // `@xmlName: ProtectionError`), which the service names on the finished document
+        // because the vendored restXml ERROR renderer bakes no `@xmlName` for the items of a
+        // list reached from an error shape (see `src/service/error_list_elements.rs`).
+        let names = reply.all("Errors/ProtectionError/RecordName");
+        let types = reply.all("Errors/ProtectionError/RecordType");
+        let codes = reply.all("Errors/ProtectionError/Code");
+        let messages = reply.all("Errors/ProtectionError/Message");
         let reported: Vec<(String, String, String, String)> = names
             .iter()
             .zip(&types)
@@ -270,7 +269,9 @@ async fn a_batch_refusal_states_how_many_changes_failed_and_why_each_one_did() {
             .iter()
             .map(|(name, rr_type, (code, message))| {
                 (
-                    name.clone(),
+                    // A reported record name is in the ONE canonical form this service
+                    // reports every record name in, whatever spelling the request used.
+                    canonical_name(name),
                     (*rr_type).to_string(),
                     (*code).to_string(),
                     (*message).to_string(),

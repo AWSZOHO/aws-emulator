@@ -54,6 +54,10 @@
 
 pub mod envelope;
 
+/// The element each ENTRY of a list member of an error document is written under: the one the
+/// model names it by, rather than the Smithy default the vendored error serializer writes.
+pub mod error_list_elements;
+
 /// WHERE this service reaches the ONE id a request is answered under — the shared facility
 /// that decides it, the reader a handler takes it from and the reporters that state it.
 pub mod request_correlation;

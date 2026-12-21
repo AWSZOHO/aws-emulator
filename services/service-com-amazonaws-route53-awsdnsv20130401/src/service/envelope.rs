@@ -133,13 +133,15 @@ fn answering_request_id() -> String {
         .unwrap_or_else(super::request_correlation::new_request_id)
 }
 
-/// Every response this service answers, finished: its error envelope names the request it
-/// answers, and its document is announced under the media type this service answers XML
-/// under ([`STATED_MEDIA_TYPE`]).
+/// Every response this service answers, finished: the entries of an error's list member are
+/// named the way the model names them ([`super::error_list_elements`]), its error envelope
+/// names the request it answers, and its document is announced under the media type this
+/// service answers XML under ([`STATED_MEDIA_TYPE`]).
 ///
 /// The ONE exit this crate's seams hand a rendered response to, so a document and its media
 /// type can never come from two different layers.
 pub fn finished(resp: RtResponse) -> RtResponse {
+    let resp = super::error_list_elements::with_modelled_entry_elements(resp);
     STATED_MEDIA_TYPE.announce(with_request_id(resp, &answering_request_id()))
 }
 

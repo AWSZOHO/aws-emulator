@@ -94,7 +94,7 @@
 use super::types::*;
 
 use crate::state::record_set_protection::{
-    batch_refusal_message, batch_too_long_message, create_entry_problem, ProtectionKey,
+    batch_problems, batch_refusal_message, batch_too_long_message, BatchKind, ProtectionKey,
     StoredProtection, MAX_PROTECTIONS_PER_BATCH, MAX_PROTECTIONS_PER_ZONE,
     MAX_REPORTED_PROTECTION_ERRORS, PROTECTION_ERROR_ALREADY_EXISTS,
 };
@@ -227,34 +227,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // EVERY entry is judged before anything is written: "One or more entries in the
         // request couldn't be processed, so Route 53 didn't create or delete any of the
         // protections in the request" (`InvalidResourceRecordSetProtectionBatch`), so a
-        // batch with one unusable entry leaves the zone exactly as it was.
-        let mut errors: Vec<ProtectionError> = Vec::new();
-        let mut failed = 0usize;
-        let mut seen: Vec<ProtectionKey> = Vec::with_capacity(input.protections.len());
-        for entry in &input.protections {
-            if let Some(problem) =
-                create_entry_problem(zone, &entry.record_name, &entry.record_type, &mut seen)
-            {
-                failed += 1;
-                // Past the cap only the COUNT is kept, so a long batch cannot amplify the
-                // error body.
-                if errors.len() < MAX_REPORTED_PROTECTION_ERRORS {
-                    errors.push(problem);
-                }
-            }
-        }
-        if failed > 0 {
+        // batch with one unusable entry leaves the zone exactly as it was. The two passes
+        // the judgement is made in — invalid entries before existing protections — belong to
+        // the batch rule itself ([`batch_problems`]).
+        let entries: Vec<(&str, &str)> = input
+            .protections
+            .iter()
+            .map(|entry| (entry.record_name.as_str(), entry.record_type.as_str()))
+            .collect();
+        let problems = batch_problems(zone, &entries, BatchKind::Create);
+        if !problems.is_empty() {
+            // The MESSAGE counts every failing entry; the list names them up to the cap, so a
+            // long batch cannot amplify the error body.
+            let failed = problems.len();
+            let all_exist = problems
+                .iter()
+                .all(|problem| problem.code == PROTECTION_ERROR_ALREADY_EXISTS);
+            let errors: Vec<ProtectionError> = problems
+                .into_iter()
+                .take(MAX_REPORTED_PROTECTION_ERRORS)
+                .collect();
             // "A protection already exists for every name and type in the request, so
             // Route 53 didn't create any protections" is its OWN refusal
             // (`ProtectionAlreadyExists`, HTTP 409); a batch that failed for any other
             // reason, or for a mix of reasons, is the batch refusal (HTTP 400). Both carry
             // one entry per failing entry, up to the cap, so a caller reads which entries
             // failed and why off either.
-            if failed == input.protections.len()
-                && errors
-                    .iter()
-                    .all(|error| error.code == PROTECTION_ERROR_ALREADY_EXISTS)
-            {
+            if failed == input.protections.len() && all_exist {
                 return Err(
                     CreateResourceRecordSetProtectionsErrorModeled::ProtectionAlreadyExists(
                         ProtectionAlreadyExists {

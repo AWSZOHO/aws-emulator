@@ -556,13 +556,13 @@ async fn a_protection_batch_is_all_or_nothing() {
         outside.body
     );
     assert_eq!(
-        outside.all("Errors/member/RecordName"),
-        vec!["www.example.org"],
+        outside.all("Errors/ProtectionError/RecordName"),
+        vec!["www.example.org."],
         "the refusal names the failing entry only; body {}",
         outside.body
     );
     assert_eq!(
-        outside.all("Errors/member/Code"),
+        outside.all("Errors/ProtectionError/Code"),
         vec!["InvalidInput"],
         "an entry that is not a valid entry fails as InvalidInput; body {}",
         outside.body
@@ -609,7 +609,7 @@ async fn a_protection_batch_is_all_or_nothing() {
         all_exist.body
     );
     assert_eq!(
-        all_exist.all("Errors/member/Code"),
+        all_exist.all("Errors/ProtectionError/Code"),
         vec!["ProtectionAlreadyExists"],
         "the conflict lists the entries that already have a protection; body {}",
         all_exist.body
@@ -651,7 +651,7 @@ async fn a_protection_batch_is_all_or_nothing() {
         missing.body
     );
     assert_eq!(
-        missing.all("Errors/member/Code"),
+        missing.all("Errors/ProtectionError/Code"),
         vec!["ProtectionNotFound"],
         "an entry the zone holds no protection for fails as ProtectionNotFound; body {}",
         missing.body

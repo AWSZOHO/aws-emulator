@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 
 use crate::ops::types::{ProtectionError, ResourceRecordSetProtection};
 use crate::state::{
-    canonical_dns_name, dns_name_fault, dns_name_fault_clause, dns_sort_key, name_is_in_zone,
-    DnsNameKey, StoredZone, MAX_RECORD_SETS_PER_ZONE,
+    canonical_dns_name, dns_name_fault, dns_sort_key, invalid_domain_name_message,
+    name_is_in_zone, name_not_permitted_in_zone_message, DnsNameKey, StoredZone,
+    MAX_RECORD_SETS_PER_ZONE,
 };
 
 /// The most protections one hosted zone may hold.
@@ -31,6 +32,12 @@ pub const MAX_PROTECTIONS_PER_ZONE: usize = MAX_RECORD_SETS_PER_ZONE;
 /// The `ProtectionErrorCode` of an entry that is not a valid entry at all: "the name isn't a
 /// valid DNS name, the name isn't in the hosted zone, the record type can't be protected, or
 /// the same name and type appear more than once in the request".
+///
+/// Four faults under ONE code, so unlike the two codes below this one does not stand for a
+/// single sentence: the entry's own sentence states which of them it fell to, because that is
+/// what tells the caller what to change about the entry. The fourth, a record type that cannot
+/// be protected, is a value outside the modelled `RRType` and so is refused before the batch
+/// is judged at all.
 pub const PROTECTION_ERROR_INVALID_INPUT: &str = "InvalidInput";
 /// The `ProtectionErrorCode` of an entry the zone already holds a protection for.
 pub const PROTECTION_ERROR_ALREADY_EXISTS: &str = "ProtectionAlreadyExists";
@@ -180,74 +187,107 @@ impl StoredProtection {
     }
 }
 
+/// The sentence of an invalid entry the same request already named.
+///
+/// The pair is the variable part: `InvalidInput` covers four faults at once, so unlike the two
+/// sentences above this one has to say WHICH of its entries the caller sent twice.
+fn entry_repeated_sentence(record_name: &str, rr_type: &str) -> String {
+    format!("Name {record_name} and type {rr_type} appear more than once in the request")
+}
+
 /// One entry of a create or delete batch that could not be processed, as the modelled
 /// `ProtectionError` reports it: the entry's name and type, the code that says why, and the
 /// sentence that explains it.
-pub fn protection_error(
-    record_name: &str,
+///
+/// `record_name` is taken as the caller spells it, which is ONE of two forms: the canonical
+/// form this service reports every record name in ([`canonical_dns_name`], the same form the
+/// listing and the stored protection carry, so one entry is named one way wherever it is
+/// read), or — for a name that is no usable DNS name at all and so has no canonical form —
+/// the request's own spelling. [`entry_shape_problem`] is the one place the second form
+/// arises.
+fn protection_error(
+    record_name: String,
     rr_type: &str,
     code: &str,
     message: String,
 ) -> ProtectionError {
     ProtectionError {
-        record_name: record_name.to_string(),
+        record_name,
         record_type: rr_type.to_string(),
         code: code.to_string(),
         message,
     }
 }
 
-/// Why one entry of a CREATE batch cannot be processed, or `None` when it can.
-///
-/// `seen` carries the (name, type) pairs earlier entries of the same request already named,
-/// so "the same name and type appear more than once in the request" is judged across the
-/// whole batch rather than per entry.
-pub fn create_entry_problem(
-    zone: &StoredZone,
-    record_name: &str,
-    rr_type: &str,
-    seen: &mut Vec<ProtectionKey>,
-) -> Option<ProtectionError> {
-    if let Some(problem) = entry_shape_problem(zone, record_name, rr_type, seen) {
-        return Some(problem);
-    }
-    let key = ProtectionKey::of(record_name, rr_type);
-    if zone.protections.contains_key(&key) {
-        return Some(protection_error(
-            record_name,
-            rr_type,
-            PROTECTION_ERROR_ALREADY_EXISTS,
-            ALREADY_EXISTS_ENTRY_MESSAGE.to_string(),
-        ));
-    }
-    seen.push(key);
-    None
+/// Which protections a batch's entries have to name for it to be processed: a CREATE names
+/// pairs the zone protects NO record set of yet, a DELETE names pairs it already protects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    /// `CreateResourceRecordSetProtections`.
+    Create,
+    /// `DeleteResourceRecordSetProtections`.
+    Delete,
 }
 
-/// Why one entry of a DELETE batch cannot be processed, or `None` when it can.
+/// Every entry of a batch that cannot be processed, in the order the batch named them, or an
+/// empty list when the whole batch can be.
 ///
-/// The mirror of [`create_entry_problem`]: the entry has to be a valid entry, and the zone
-/// has to hold the protection it names.
-pub fn delete_entry_problem(
+/// TWO passes, in the order the operation documents: "Route 53 checks for invalid entries
+/// before it checks for existing protections, so if any entry is invalid, the error lists only
+/// the invalid entries." So a batch carrying one entry that is not a usable entry at all is
+/// refused for THAT entry alone, however many of its other entries also name a protection the
+/// zone does or does not hold — the caller has to fix the invalid entry before the rest of the
+/// batch can even be judged.
+///
+/// `entries` is the batch's (name, type) pairs, which is all either pass reads of an entry:
+/// the comment a create carries names no protection.
+pub fn batch_problems(
     zone: &StoredZone,
-    record_name: &str,
-    rr_type: &str,
-    seen: &mut Vec<ProtectionKey>,
-) -> Option<ProtectionError> {
-    if let Some(problem) = entry_shape_problem(zone, record_name, rr_type, seen) {
-        return Some(problem);
+    entries: &[(&str, &str)],
+    kind: BatchKind,
+) -> Vec<ProtectionError> {
+    // Pass one: the entries that are not usable entries. `seen` carries the pairs earlier
+    // entries already named, so "the same name and type appear more than once in the request"
+    // is judged across the whole batch rather than per entry — and only the entries that got
+    // that far count as named, so a second copy of an unusable pair is not reported twice for
+    // two different reasons.
+    let mut seen: Vec<ProtectionKey> = Vec::with_capacity(entries.len());
+    let mut invalid: Vec<ProtectionError> = Vec::new();
+    for (record_name, rr_type) in entries {
+        match entry_shape_problem(zone, record_name, rr_type, &seen) {
+            Some(problem) => invalid.push(problem),
+            None => seen.push(ProtectionKey::of(record_name, rr_type)),
+        }
     }
-    let key = ProtectionKey::of(record_name, rr_type);
-    if !zone.protections.contains_key(&key) {
-        return Some(protection_error(
-            record_name,
-            rr_type,
-            PROTECTION_ERROR_NOT_FOUND,
-            NOT_FOUND_ENTRY_MESSAGE.to_string(),
-        ));
+    if !invalid.is_empty() {
+        return invalid;
     }
-    seen.push(key);
-    None
+
+    // Pass two: the entries whose protection the batch cannot do what it asks with — one a
+    // create would duplicate, or one a delete would remove and the zone does not hold.
+    entries
+        .iter()
+        .filter_map(|(record_name, rr_type)| {
+            let held = zone
+                .protections
+                .contains_key(&ProtectionKey::of(record_name, rr_type));
+            match (kind, held) {
+                (BatchKind::Create, true) => Some(protection_error(
+                    canonical_dns_name(record_name),
+                    rr_type,
+                    PROTECTION_ERROR_ALREADY_EXISTS,
+                    ALREADY_EXISTS_ENTRY_MESSAGE.to_string(),
+                )),
+                (BatchKind::Delete, false) => Some(protection_error(
+                    canonical_dns_name(record_name),
+                    rr_type,
+                    PROTECTION_ERROR_NOT_FOUND,
+                    NOT_FOUND_ENTRY_MESSAGE.to_string(),
+                )),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// What both batches judge about an entry before they look at the protections the zone
@@ -259,41 +299,37 @@ fn entry_shape_problem(
     rr_type: &str,
     seen: &[ProtectionKey],
 ) -> Option<ProtectionError> {
-    if let Some(fault) = dns_name_fault(record_name) {
+    // A name that is no DNS name, and a name of another zone, are stated the way THIS service
+    // states those two faults wherever a name arrives ([`invalid_domain_name_message`] and
+    // [`name_not_permitted_in_zone_message`], the sentences its change batch is refused with):
+    // the fault is a property of the name and the zone rather than of this operation, so one
+    // sentence serves every call that can carry such a name.
+    if let Some(sentence) = invalid_domain_name_message(record_name) {
         return Some(protection_error(
-            record_name,
+            // A name with no canonical form is reported exactly as the request spelled it.
+            record_name.to_string(),
             rr_type,
             PROTECTION_ERROR_INVALID_INPUT,
-            format!(
-                "FATAL problem: {} encountered with '{record_name}'",
-                dns_name_fault_clause(fault)
-            ),
+            sentence,
         ));
     }
     // "The name must be the name of the hosted zone or a subdomain of it"
     // (`ResourceRecordSetProtectionConfig$RecordName`).
     if !name_is_in_zone(record_name, &zone.name) {
         return Some(protection_error(
-            record_name,
+            canonical_dns_name(record_name),
             rr_type,
             PROTECTION_ERROR_INVALID_INPUT,
-            format!(
-                "RRSet with DNS name {} is not permitted in zone {}",
-                canonical_dns_name(record_name),
-                zone.name
-            ),
+            name_not_permitted_in_zone_message(&canonical_dns_name(record_name), &zone.name),
         ));
     }
     let key = ProtectionKey::of(record_name, rr_type);
     if seen.contains(&key) {
         return Some(protection_error(
-            record_name,
+            canonical_dns_name(record_name),
             rr_type,
             PROTECTION_ERROR_INVALID_INPUT,
-            format!(
-                "Name {} and type {rr_type} appear more than once in the request",
-                canonical_dns_name(record_name)
-            ),
+            entry_repeated_sentence(&canonical_dns_name(record_name), rr_type),
         ));
     }
     None
