@@ -1,34 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a DB instance that is not publicly accessible publishes as its endpoint, and WHICH address
-//! that value resolves to.
+//! WHAT a DB instance placed in a DB subnet group publishes as its endpoint, and WHICH address
+//! that value leads to.
 //!
-//! RULE under test: `Endpoint$Address` is "the DNS address of the DB instance", and a DB instance
-//! created with `PubliclyAccessible` false is reached inside the VPC of its DB subnet group alone —
-//! "the DNS endpoint resolves to the public IP address from outside of the DB instance's virtual
-//! private cloud" is what the TRUE value asks for. So such an instance publishes the NAME Amazon
-//! RDS gives it, and that name resolves to the PRIVATE address the instance holds on the interface
-//! Amazon EC2 created for it in one of that group's subnets — an address inside that subnet's own
-//! CIDR — whatever data plane this emulator answers for the instance. A PUBLICLY accessible
-//! instance, which a client outside the VPC reaches, publishes the address that plane is answered
-//! at instead, and a resolver is asked nothing about an address.
+//! RULE under test: `Endpoint$Address` is "the DNS address of the DB instance" — a value the client
+//! that was handed it RESOLVES and then DIALS. So an instance whose data plane this emulator
+//! ANSWERS publishes the address that plane is answered at, whatever network the instance was
+//! placed on and whatever `PubliclyAccessible` says, because the machine a client of this emulator
+//! runs on answers no name this process mints; and an instance it answers NO plane for keeps the
+//! DNS form Amazon RDS gives the endpoint, which the resolvers of this emulator answer with the
+//! address Amazon EC2 assigned the interface it created for the instance in one of its DB subnet
+//! group's subnets. `PubliclyAccessible` decides which clients may reach an instance, not whether
+//! the value it publishes is one a client can dial.
 //!
 //! The rows differ along what the rule generalises over: the ENGINE — both wires this emulator
 //! serves a data plane for (MySQL and PostgreSQL) and one it serves none for — and, for each,
-//! whether the instance is publicly accessible. The name every private row publishes is then held
-//! to the whole rule:
+//! whether the instance is publicly accessible. Every row is then held to the whole rule:
 //!
-//! 1. it is the DNS form Amazon RDS publishes, and no address literal;
-//! 2. the register every resolver of this emulator asks for the names a service published
-//!    (`service_common::published_resource_names`) answers it with exactly the address EC2 assigned
-//!    that instance's interface, and that address lies inside the CIDR of the subnet EC2 placed the
-//!    interface in;
-//! 3. the register the components that carry an in-VPC query ask
-//!    (`service_common::vpc_resource_names`) answers the same name with the same address inside
-//!    that VPC;
-//! 4. every other name under the zone that name sits in is established NOT to exist;
-//! 5. where this emulator serves the instance's engine wire, a client handed that pair reaches the
-//!    instance's own plane — at the name and at the address the name resolves to
+//! 1. an instance whose plane this emulator answers publishes the ADDRESS that plane is answered
+//!    at, and no name of that instance's is answered by the register every resolver of this
+//!    emulator asks (`service_common::published_resource_names`), an address being no name a
+//!    resolver is asked about;
+//! 2. an instance it answers no plane for publishes the DNS form, which that register answers with
+//!    exactly the address EC2 assigned that instance's interface — an address inside the CIDR of
+//!    the subnet EC2 placed the interface in — as does the register the components that carry an
+//!    in-VPC query ask (`service_common::vpc_resource_names`);
+//! 3. every other name under the zone such a name sits in is established NOT to exist;
+//! 4. and the pair a client composes from what the instance published reaches that instance's own
+//!    plane wherever this emulator serves its engine wire
 //!    (`service_common::dialable_data_planes`, the register an in-process client dials through).
 //!
 //! Amazon EC2 is mounted beside Amazon RDS on ONE engine and driven through the AWS SDK over the
@@ -37,9 +36,10 @@
 //! computed the way the code under test computes it.
 //!
 //! The sibling suite `crate::vpc_instance_endpoint_names` drives the in-VPC half of the rule for
-//! the engines this emulator serves no plane for, and `crate::served_endpoint_authority_is_an_own_address`
-//! the published pair of a resource a client outside the VPC reaches; neither covers what a PRIVATE
-//! instance of a served engine publishes, which is this suite's subject.
+//! the engines this emulator serves no plane for, and
+//! `crate::served_endpoint_authority_is_an_own_address` the published pair of every resource kind
+//! this service serves a plane for; neither covers what an instance placed in a DB subnet group and
+//! reachable only inside it publishes, which is this suite's subject.
 
 use ::service_com_amazonaws_ec2_amazonec2::state::cidr_block_contains_address;
 use ::service_common::published_resource_names::{
@@ -74,10 +74,11 @@ struct Row {
     identifier: &'static str,
     /// `Engine`.
     engine: &'static str,
-    /// `PubliclyAccessible`, which is what decides whether the instance publishes its NAME.
+    /// `PubliclyAccessible`.
     publicly_accessible: bool,
-    /// Whether this emulator answers a data plane for that engine's wire, which is what makes the
-    /// published pair one a client of this process can open a session on.
+    /// Whether this emulator answers a data plane for that engine's wire, which is what decides
+    /// whether the instance publishes an ADDRESS of this process or the DNS form Amazon RDS gives
+    /// its endpoint.
     served_wire: bool,
 }
 
@@ -235,7 +236,7 @@ async fn published_endpoint(account: &Account, row: &Row) -> (String, String) {
 
 /// RULE: see the module docs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its_subnets() {
+async fn an_instance_publishes_the_address_its_plane_is_answered_at_or_a_name_that_resolves() {
     let account = Account::new();
     let zones = account.zones().await;
     let vpc = account.create_vpc(VPC_CIDR).await;
@@ -262,36 +263,12 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
             !published.is_empty(),
             "case {case:?}: the instance publishes an Endpoint.Address"
         );
+        let port: u16 = port
+            .parse()
+            .unwrap_or_else(|_| panic!("case {case:?}: the instance publishes a port, got {port:?}"));
 
-        if row.publicly_accessible {
-            // The contrast: an instance a client OUTSIDE the VPC reaches publishes the address its
-            // plane is answered at, which is an address of this machine rather than a name — and a
-            // resolver is asked nothing about an address.
-            assert!(
-                ::service_common::data_plane_addressing::names_the_loopback_interface(&published),
-                "case {case:?}: expected the address this emulator answers the plane at, got \
-                 {published:?}"
-            );
-            let answered = published_names.answer(&published);
-            assert_eq!(
-                answered, None,
-                "case {case:?}: an address is no name this service answers for, got {answered:?}"
-            );
-            continue;
-        }
-
-        // 1. A private instance publishes the DNS form Amazon RDS gives it: the instance's own
-        //    identifier, a server-assigned label, the Region and the endpoint domain — never an
-        //    address literal.
-        assert!(
-            published.starts_with(&format!("{}.", row.identifier))
-                && published.ends_with(&format!(".{REGION}.rds.amazonaws.com"))
-                && published.parse::<std::net::IpAddr>().is_err(),
-            "case {case:?}: expected the DNS form of this instance's endpoint, got {published:?}"
-        );
-
-        // 2. The instance is ON the network, and the published name resolves to the address EC2
-        //    assigned its interface — which lies inside the CIDR of the subnet EC2 placed it in.
+        // The instance is ON the network either way: EC2 placed an interface for it in a subnet of
+        // the group, with an address out of that subnet's own range.
         let held = stored_interface(&account, row.identifier)
             .unwrap_or_else(|| panic!("case {case:?}: the instance holds an interface EC2 created"));
         let (address, subnet_id) = ec2_interface_address(&account, &held.interface_id).await;
@@ -305,6 +282,49 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
             cidr_block_contains_address(&cidr, &address),
             "case {case:?}: expected an address inside the subnet's own range {cidr:?}, got \
              {address:?}"
+        );
+
+        if row.served_wire {
+            // 1. An instance whose plane this emulator answers publishes the ADDRESS that plane is
+            //    answered at — not the DNS form, however the instance's network was configured —
+            //    and a resolver is asked nothing about an address.
+            assert!(
+                ::service_common::data_plane_addressing::names_the_loopback_interface(&published),
+                "case {case:?}: expected the address this emulator answers the plane at, got \
+                 {published:?}"
+            );
+            let answered = published_names.answer(&published);
+            assert_eq!(
+                answered, None,
+                "case {case:?}: an address is no name this service answers for, got {answered:?}"
+            );
+            let minted = format!("{}.{}", row.identifier, held.vpc_id);
+            let answered = published_names.answer(&minted);
+            assert!(
+                !matches!(answered, Some(PublishedNameAnswer::Addresses(_))),
+                "case {case:?}: no name of this instance resolves to an address while it publishes \
+                 one, got {answered:?}"
+            );
+            // 4. And the pair a client composes from it reaches this instance's own plane.
+            let dialled = planes.dialable(&published, port);
+            let served_by = dialled.as_ref().map(|dialled| dialled.served_by.clone());
+            assert_eq!(
+                served_by.as_deref(),
+                Some("rds"),
+                "case {case:?}: expected {published}:{port} to reach this service's own plane, got \
+                 {dialled:?}"
+            );
+            continue;
+        }
+
+        // 2. An instance this emulator answers no plane for keeps the DNS form Amazon RDS gives
+        //    its endpoint: the instance's own identifier, a server-assigned label, the Region and
+        //    the endpoint domain — never an address literal.
+        assert!(
+            published.starts_with(&format!("{}.", row.identifier))
+                && published.ends_with(&format!(".{REGION}.rds.amazonaws.com"))
+                && published.parse::<std::net::IpAddr>().is_err(),
+            "case {case:?}: expected the DNS form of this instance's endpoint, got {published:?}"
         );
         let expected = Some(PublishedNameAnswer::Addresses(vec![address
             .parse()
@@ -323,8 +343,8 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
             "case {case:?}: {qualified:?} names the same instance, got {answered:?}"
         );
 
-        // 3. And inside the VPC the group's subnets are in, the same name is answered with the
-        //    same address.
+        // And inside the VPC the group's subnets are in, the same name is answered with the same
+        // address.
         let in_vpc = in_vpc_names.answer(&vpc, &published);
         assert_eq!(
             in_vpc,
@@ -335,7 +355,7 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
              {in_vpc:?}"
         );
 
-        // 4. Every other name under the zone that name sits in does NOT exist, which is what tells
+        // 3. Every other name under the zone that name sits in does NOT exist, which is what tells
         //    a live endpoint from one nothing published.
         let zone = published
             .splitn(3, '.')
@@ -361,23 +381,17 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
             );
         }
 
-        // 5. And the pair a client composes from the published name is one that reaches THIS
-        //    instance's own plane, at the name and at the address the name resolves to, for an
-        //    engine whose wire this emulator serves.
-        let port: u16 = port
-            .parse()
-            .unwrap_or_else(|_| panic!("case {case:?}: the instance publishes a port, got {port:?}"));
+        // 4. And no plane of this process answers behind that name: this emulator serves the
+        //    engine's wire for no such instance.
         for (dialled_case, host) in [
             ("the published name", published.clone()),
             ("the address it resolves to", address.clone()),
         ] {
             let dialled = planes.dialable(&host, port);
-            let served_by = dialled.as_ref().map(|dialled| dialled.served_by.clone());
-            assert_eq!(
-                served_by.as_deref(),
-                row.served_wire.then_some("rds"),
-                "case {case:?} ({dialled_case}): expected {host}:{port} to reach this service's \
-                 own plane only where it serves the engine's wire, got {dialled:?}"
+            assert!(
+                dialled.is_none(),
+                "case {case:?} ({dialled_case}): this emulator serves no wire for this engine, so \
+                 {host}:{port} reaches no plane of its own, got {dialled:?}"
             );
         }
     }
@@ -386,13 +400,12 @@ async fn a_private_instance_publishes_a_name_that_resolves_to_its_address_in_its
 /// The instance the modification below acts on, created reachable from outside its VPC.
 const MODIFIED: &str = "emu-privname-modified";
 
-/// RULE, over the MODIFICATION of the member that decides it: `ModifyDBInstance` changing
-/// `PubliclyAccessible` moves what the instance publishes with it — to the NAME its own VPC answers
-/// with its private address once it is reachable only there, and back to the address its plane is
-/// answered at once it is reachable from outside — and the pair it publishes NOW is a pair that
-/// reaches this instance's own plane.
+/// RULE, over the MODIFICATION of the member that decides which clients may reach the instance:
+/// `ModifyDBInstance` moving `PubliclyAccessible` does NOT move what the instance publishes — the
+/// value stays the address the plane this emulator answers for it is answered at, and the pair a
+/// client composes from it keeps reaching that instance's own plane.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_modification_moves_what_the_instance_publishes_and_what_reaches_its_plane() {
+async fn a_modification_of_public_access_keeps_the_published_address_dialable() {
     let account = Account::new();
     let zones = account.zones().await;
     let vpc = account.create_vpc("10.64.0.0/16").await;
@@ -450,26 +463,17 @@ async fn a_modification_moves_what_the_instance_publishes_and_what_reaches_its_p
          {served_address:?}"
     );
 
-    // The address EC2 assigned the instance's interface, which is what its name stands for once it
-    // is reachable only inside the VPC.
+    // The interface EC2 placed for the instance, which puts it on the account's own network
+    // whichever clients may reach it.
     let held = stored_interface(&account, MODIFIED)
         .unwrap_or_else(|| panic!("case {case:?}: the instance holds an interface EC2 created"));
-    let (address, _subnet) = ec2_interface_address(&account, &held.interface_id).await;
 
-    // (case, the value the modification sets, whether the instance then publishes its name)
-    let rows: &[(&str, &str, bool)] = &[
-        (
-            "made reachable only inside its VPC",
-            "false",
-            true,
-        ),
-        (
-            "made reachable from outside it again",
-            "true",
-            false,
-        ),
+    // (case, the value the modification sets)
+    let rows: &[(&str, &str)] = &[
+        ("made reachable only inside its VPC", "false"),
+        ("made reachable from outside it again", "true"),
     ];
-    for (case, publicly_accessible, publishes_a_name) in rows {
+    for (case, publicly_accessible) in rows {
         expect_ok(
             case,
             call_in(
@@ -499,37 +503,19 @@ async fn a_modification_moves_what_the_instance_publishes_and_what_reaches_its_p
             .next()
             .unwrap_or_else(|| panic!("case {case:?}: the report carries the instance"));
         let published = text(&reported, "Address");
-        if *publishes_a_name {
-            assert!(
-                published.starts_with(&format!("{MODIFIED}."))
-                    && published.parse::<std::net::IpAddr>().is_err(),
-                "case {case:?}: expected the DNS form of this instance's endpoint, got \
-                 {published:?}"
-            );
-            let answered = published_names.answer(&published);
-            assert_eq!(
-                answered,
-                Some(PublishedNameAnswer::Addresses(vec![address
-                    .parse()
-                    .expect("EC2 assigns an IPv4 address")])),
-                "case {case:?}: the published name {published:?} must resolve to the instance's \
-                 own address {address:?}, got {answered:?}"
-            );
-        } else {
-            assert_eq!(
-                published, served_address,
-                "case {case:?}: expected the address this emulator answers the plane at, got \
-                 {published:?}"
-            );
-            let answered = published_names.answer(&format!("{MODIFIED}.{}", held.vpc_id));
-            assert!(
-                !matches!(answered, Some(PublishedNameAnswer::Addresses(_))),
-                "case {case:?}: no name of this instance resolves to an address while it publishes \
-                 one, got {answered:?}"
-            );
-        }
-        // Whichever it publishes, the pair a client composes from it reaches this instance's own
-        // plane — an endpoint nothing answers at is no endpoint.
+        assert_eq!(
+            published, served_address,
+            "case {case:?}: expected the address this emulator answers the plane at, got \
+             {published:?}"
+        );
+        let answered = published_names.answer(&format!("{MODIFIED}.{}", held.vpc_id));
+        assert!(
+            !matches!(answered, Some(PublishedNameAnswer::Addresses(_))),
+            "case {case:?}: no name of this instance resolves to an address while it publishes \
+             one, got {answered:?}"
+        );
+        // Whatever the member was moved to, the pair a client composes from what was published
+        // reaches this instance's own plane — an endpoint nothing answers at is no endpoint.
         let dialled = planes.dialable(&published, port);
         let served_by = dialled.as_ref().map(|dialled| dialled.served_by.clone());
         assert_eq!(

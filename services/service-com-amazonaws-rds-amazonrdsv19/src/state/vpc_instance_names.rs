@@ -15,14 +15,13 @@
 //! * a name under no such zone is left to the resolver's own reading, since this service
 //!   decides nothing about it.
 //!
-//! An instance whose data plane this emulator serves and which a client OUTSIDE the VPC reaches
-//! publishes the ADDRESS that plane is answered at rather than a name
-//! ([`super::DbInstanceRecord::endpoint_address`]), so it publishes no name in any zone and this
-//! register answers for none of its own: an address literal is not a name a resolver is asked
-//! about. One reached only from inside the VPC publishes its NAME
-//! ([`super::DbInstanceRecord::publishes_its_endpoint_name`]), which is answered here and dialled
-//! through the register of the planes served in process
-//! ([`announce_instance_endpoint_name`]).
+//! An instance whose data plane this emulator SERVES publishes the ADDRESS that plane is answered
+//! at ([`super::DbInstanceRecord::endpoint_address`]) — the one value a client of this emulator can
+//! dial, since the machine it runs on answers no name this process mints — so it publishes no name
+//! in any zone and this register answers for none of its own: an address literal is not a name a
+//! resolver is asked about. One this emulator serves NO plane for publishes its NAME
+//! ([`super::DbInstanceRecord::publishes_its_endpoint_name`]), which is answered here with the
+//! address the instance holds inside its VPC.
 //!
 //! Which names those are and which address each one stands for are this service's records, so
 //! this module records that reading in the register the carrying components ask
@@ -87,51 +86,42 @@ pub fn register_as_the_vpc_instance_names<Eng: Send + Sync + 'static>(engine: &E
     }
 }
 
-/// Record the pair a client composes from the endpoint NAME a DB instance publishes as an address
-/// the plane behind it answers at, together with the address that name is answered with inside the
-/// VPC — so the value the control plane handed a client of that network really reaches this
-/// instance's engine.
+/// Record the ADDRESS a DB instance holds inside the VPC its DB subnet group sits in as an address
+/// the plane behind its endpoint answers at, so a client of that network that dials the address
+/// Amazon EC2 assigned the instance's interface reaches this instance's engine.
 ///
-/// An instance publishes its name only where this emulator answers that name
-/// ([`super::DbInstanceRecord::publishes_its_endpoint_name`]), and a client there either dials the
-/// name as it stands or resolves it first and dials the address it was answered with; both are the
-/// same endpoint, so both are recorded against the SAME protocol handler
+/// The value the control plane PUBLISHES for an instance this emulator serves a plane for is the
+/// address that plane is answered at ([`super::DbInstanceRecord::endpoint_address`]), which the
+/// listener already answers at, so nothing is recorded for it here. What a client of the VPC may
+/// hold besides it is the interface's own address, which Amazon EC2 reports for the instance, and
+/// that address names the same endpoint — so it is recorded against the SAME protocol handler
 /// (`service_common::dialable_data_planes`, the register an in-process client of this emulator
-/// opens its connection through). Nothing is recorded for an instance that publishes the address
-/// its plane is answered at, which that listener already answers at.
+/// opens its connection through).
 ///
 /// Called by every operation that writes what the pair is READ off — the creates and restores that
-/// place the instance's interface, and the modification that changes whether the instance publishes
-/// a name at all — with the instance's `served_endpoint`, `vpc_interface` and
-/// `publicly_accessible` already set: the pair is read off the record itself, so what is recorded
-/// here and what the control plane publishes cannot drift. A second call REPLACES what the first
-/// recorded, which is what an instance that has stopped publishing a name needs.
+/// place the instance's interface, and the modification that can move it — with the instance's
+/// `served_endpoint` and `vpc_interface` already set: the address is read off the record itself, so
+/// what is recorded here and what the control plane publishes cannot drift. A second call REPLACES
+/// what the first recorded, which is what an instance whose interface has moved needs.
 pub fn announce_instance_endpoint_name<Eng: Send + Sync + 'static>(
     engine: &Eng,
     record: &super::DbInstanceRecord,
     endpoint: &mut super::data_plane::DbEngineEndpoint,
 ) {
-    // An instance that publishes the ADDRESS its plane is answered at has nothing to record here:
-    // the listener already answers at it. Recording nothing also WITHDRAWS the pair an earlier call
-    // recorded, which is the instance that no longer publishes a name.
+    // An instance Amazon EC2 placed no interface for holds no address inside any VPC, so there is
+    // nothing to record. Recording nothing also WITHDRAWS what an earlier call recorded, which is
+    // the instance whose interface is gone.
     let announced: Vec<String> = match (
-        record.publishes_its_endpoint_name(),
+        record.private_vpc_address(),
         u16::try_from(record.published_port()).ok(),
     ) {
         // A port outside the range a client can dial is no pair to announce: a record under it
         // could never be matched, and the listener's own address still answers.
-        (true, Some(port)) => {
-            let authority = |host: String| {
-                ::service_common::data_plane_addressing::host_port_authority(&host, port)
-            };
-            [
-                Some(record.endpoint_address()),
-                record.private_vpc_address().map(|address| address.to_string()),
-            ]
-            .into_iter()
-            .flatten()
-            .map(authority)
-            .collect()
+        (Some(address), Some(port)) => {
+            vec![::service_common::data_plane_addressing::host_port_authority(
+                &address.to_string(),
+                port,
+            )]
         }
         _ => Vec::new(),
     };

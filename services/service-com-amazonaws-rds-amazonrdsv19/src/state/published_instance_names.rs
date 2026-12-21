@@ -4,11 +4,9 @@
 //! address each one stands for, as the resolvers of this emulator reach them.
 //!
 //! `Endpoint$Address` is "the DNS address of the DB instance" — the value a client is handed and
-//! then RESOLVES, wherever that client runs. A DB instance created with `PubliclyAccessible`
-//! false is reached inside its own VPC alone — "the DNS endpoint resolves to the public IP address
-//! from outside of the DB instance's virtual private cloud" is what the TRUE value asks for — so
-//! the name such an instance publishes stands for the PRIVATE address it holds on the interface
-//! Amazon EC2 created for it in one of its DB subnet group's subnets
+//! then RESOLVES, wherever that client runs. A DB instance this emulator answers no data plane for
+//! publishes the DNS form Amazon RDS gives it, and that name stands for the address the instance
+//! holds on the interface Amazon EC2 created for it in one of its DB subnet group's subnets
 //! ([`super::instance_interfaces`]), and for nothing else. A resolver anywhere is answered that
 //! address: the name is published for every client, and only a client of that network can open a
 //! connection to what it stands for.
@@ -28,8 +26,8 @@
 //! created, renamed or deleted is observed by the next query, and neither holds a copy of the
 //! instances or of the addresses.
 //!
-//! An instance whose published value is an ADDRESS rather than a name — one a client OUTSIDE the
-//! VPC reaches, which publishes the address this emulator answers its plane at
+//! An instance whose published value is an ADDRESS rather than a name — one whose data plane this
+//! emulator serves, which publishes the address that plane is answered at
 //! ([`super::DbInstanceRecord::endpoint_address`]) — is answered for by nothing here: an address
 //! literal is not a name a resolver is asked about.
 //!
@@ -152,32 +150,29 @@ mod tests {
     /// The address Amazon EC2 assigned the private instance's interface, out of its subnet's range.
     const PRIVATE_ADDRESS: &str = "10.63.1.47";
 
-    /// A store holding two DB instances of one Region: one reached only inside its VPC, which
-    /// publishes the NAME of its endpoint, and one a client outside reaches, which publishes the
-    /// address this emulator answers its plane at.
+    /// A store holding two DB instances of one Region: one this emulator answers no data plane
+    /// for, which publishes the NAME of its endpoint, and one whose engine wire it serves, which
+    /// publishes the address that plane is answered at.
     fn store() -> ComAmazonawsRdsAmazonrdsv19State {
         let mut state = ComAmazonawsRdsAmazonrdsv19State::default();
-        let mut private = settled_db_instance_for_tests("emu-pubname-private");
-        private.engine = "mysql".to_string();
-        private.publicly_accessible = false;
-        private.served_endpoint = Some(ServedEndpoint {
-            host: "127.0.0.1".to_string(),
-            port: 41_017,
-        });
-        private.vpc_interface = Some(VpcNetworkInterface {
+        let mut unserved = settled_db_instance_for_tests("emu-pubname-private");
+        unserved.engine = "oracle-se2".to_string();
+        unserved.publicly_accessible = false;
+        unserved.served_endpoint = None;
+        unserved.vpc_interface = Some(VpcNetworkInterface {
             interface_id: "eni-0a1b2c3d4e5f60718".to_string(),
             private_address: PRIVATE_ADDRESS.to_string(),
             vpc_id: "vpc-0a1b2c3d4e5f60718".to_string(),
         });
-        let mut public = settled_db_instance_for_tests("emu-pubname-public");
-        public.engine = "mysql".to_string();
-        public.publicly_accessible = true;
-        public.served_endpoint = Some(ServedEndpoint {
+        let mut served = settled_db_instance_for_tests("emu-pubname-public");
+        served.engine = "mysql".to_string();
+        served.publicly_accessible = false;
+        served.served_endpoint = Some(ServedEndpoint {
             host: "127.0.0.1".to_string(),
             port: 41_018,
         });
-        public.vpc_interface = private.vpc_interface.clone();
-        for record in [private, public] {
+        served.vpc_interface = unserved.vpc_interface.clone();
+        for record in [unserved, served] {
             state.db_instances.insert(
                 (record.region.clone(), record.identifier.clone()),
                 record,
@@ -188,15 +183,15 @@ mod tests {
 
     /// RULE: the endpoint NAME a DB instance publishes resolves to the private address it holds in
     /// its VPC; every other name under the zone that name sits in is established not to exist; and
-    /// a name under no endpoint zone of this service — the ADDRESS a publicly accessible instance
-    /// publishes among them — is a name this service decides nothing about.
+    /// a name under no endpoint zone of this service — the ADDRESS an instance whose plane this
+    /// emulator serves publishes among them — is a name this service decides nothing about.
     #[test]
     fn a_published_endpoint_name_resolves_to_the_address_the_instance_holds() {
         let store = store();
         let held = store
             .db_instances
             .get(&("us-west-2".to_string(), "emu-pubname-private".to_string()))
-            .expect("the store holds the private instance");
+            .expect("the store holds the instance that publishes a name");
         let published = held.endpoint_address();
         let address = Some(PublishedNameAnswer::Addresses(vec![IpAddr::V4(
             PRIVATE_ADDRESS
@@ -207,7 +202,7 @@ mod tests {
         let absent = || Some(PublishedNameAnswer::Nonexistent(zone_authority(zone)));
         // The rows span what the reading generalises over: the published name and the spellings a
         // resolver may be handed it in, another name under the same zone, a deeper name under it,
-        // the name of the instance a client outside the VPC reaches (which publishes an address
+        // the name of the instance whose plane this emulator serves (which publishes an address
         // and so no name at all), a name under another zone, and no name at all.
         let rows: &[(&str, String, Option<PublishedNameAnswer>)] = &[
             ("the published name", published.clone(), address.clone()),

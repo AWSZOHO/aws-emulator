@@ -1212,9 +1212,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sits in, placed in the service that OWNS network interfaces, exactly as an
         // instance's own create places one ([`crate::state::place_instance_interface`]).
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
-        // A restored instance reached only from inside that VPC publishes the NAME of its
-        // endpoint, whose pair is recorded as an address its own plane answers at, exactly as an
-        // instance's own create records it ([`crate::state::announce_instance_endpoint_name`]).
+        // The address the restored instance holds on that interface is recorded as an address
+        // its own plane answers at, exactly as an instance's own create records it
+        // ([`crate::state::announce_instance_endpoint_name`]).
         if let Some(endpoint) = endpoint.as_mut() {
             crate::state::announce_instance_endpoint_name(&*self.engine, &record, endpoint);
         }

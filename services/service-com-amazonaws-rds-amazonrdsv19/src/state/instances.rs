@@ -1010,15 +1010,17 @@ impl DbInstanceRecord {
     /// in that name is answered with the address the instance holds there
     /// ([`super::vpc_instance_names`], which reads this very projection).
     ///
-    /// An instance whose engine this emulator SERVES publishes the host its own listener
-    /// is bound to instead — that is the address a client outside the VPC connects to, and a
-    /// name nothing on that client's machine resolves would be no endpoint at all — EXCEPT one
-    /// reached only from INSIDE its own VPC ([`Self::publishes_its_endpoint_name`]), where the
-    /// name IS answered, with the address the instance holds there.
+    /// An instance whose engine this emulator SERVES publishes the host its own listener is
+    /// bound to instead, whatever network the instance was placed on: that is the address a
+    /// client of this emulator connects to, and a name nothing on that client's machine
+    /// resolves would be no endpoint at all. The same reading as every other endpoint member
+    /// of this service — a DB cluster's ([`super::clusters::DbClusterRecord::endpoint`]) and a
+    /// DB proxy's ([`super::db_proxies::DbProxyRecord::endpoint`]) — so no endpoint this
+    /// emulator publishes in front of a plane it answers names a zone nothing here resolves.
     pub fn endpoint_address(&self) -> String {
         match &self.served_endpoint {
-            Some(served) if !self.publishes_its_endpoint_name() => served.host.clone(),
-            _ => self.endpoint_name(),
+            Some(served) => served.host.clone(),
+            None => self.endpoint_name(),
         }
     }
 
@@ -1034,27 +1036,23 @@ impl DbInstanceRecord {
         )
     }
 
-    /// Whether this instance publishes the NAME of its endpoint ([`Self::endpoint_name`]) even
-    /// though this emulator answers a data plane for it.
+    /// Whether this instance publishes the NAME of its endpoint ([`Self::endpoint_name`])
+    /// rather than the address a plane of its own is answered at.
     ///
-    /// `PubliclyAccessible` is what decides it. An instance created with it false is reached only
-    /// from inside the VPC its DB subnet group sits in — "the DNS endpoint resolves to the public
-    /// IP address from outside of the DB instance's virtual private cloud" is what the TRUE value
-    /// asks for — and INSIDE that VPC the name is answered, with the private address the instance
-    /// holds on the interface Amazon EC2 created for it in one of that group's subnets
-    /// ([`super::vpc_instance_names`], [`super::instance_interfaces`]). So the name leads a client
-    /// of that network to this instance, which is what an endpoint member has to do, and the
-    /// address the core bound its listeners on — the loopback interface, which lies in no subnet
-    /// of the group — would lead one nowhere near it.
+    /// It is the instance this emulator answers NO data plane for: there is no address of this
+    /// process in front of its engine, so the DNS form Amazon RDS gives the endpoint is the
+    /// only value there is to publish, and inside the VPC its DB subnet group sits in that name
+    /// is answered with the address the instance holds on the interface Amazon EC2 created for
+    /// it ([`super::vpc_instance_names`], [`super::instance_interfaces`]).
     ///
-    /// An instance holding no such interface publishes the served address all the same: there is
-    /// no address inside any VPC for its name to be answered with, so the name would lead a client
-    /// nowhere. And a PUBLICLY accessible instance publishes it too, because such an instance is
-    /// reached from OUTSIDE the VPC, where this emulator answers no name of its own
-    /// (`vendor/server/src/listeners.rs`) and the address its plane is answered at is the only
-    /// value a client there can open a session on.
+    /// An instance whose engine this emulator DOES serve publishes the address that plane is
+    /// answered at ([`Self::endpoint_address`]) however its network was configured: a client of
+    /// this emulator resolves names through its own machine, which answers no name this process
+    /// mints, so a published name would lead such a client nowhere — and `PubliclyAccessible`
+    /// decides which clients may reach the instance, not whether the value it publishes is one
+    /// a client can dial.
     pub fn publishes_its_endpoint_name(&self) -> bool {
-        !self.publicly_accessible && self.private_vpc_address().is_some()
+        self.served_endpoint.is_none()
     }
 
     /// The address this instance holds inside the VPC its DB subnet group sits in, for an
@@ -2001,6 +1999,55 @@ mod tests {
                 (setting.reported)(&values),
                 "case {:?}: it is still reported as pending, got {values:?}",
                 setting.case
+            );
+        }
+    }
+
+    /// RULE: `Endpoint$Address` is a value its holder resolves and then dials, so an instance
+    /// whose data plane this emulator ANSWERS publishes the address that plane is answered at,
+    /// and only an instance it answers no plane for publishes the DNS form Amazon RDS gives the
+    /// endpoint — `PubliclyAccessible` and the network the instance was placed on deciding
+    /// neither.
+    #[test]
+    fn an_instance_publishes_the_address_its_plane_is_answered_at_wherever_one_is_served() {
+        /// The host the core reports for a listener it opened for an instance's engine.
+        const SERVED_HOST: &str = "127.0.0.1";
+        // The rows span what the rule generalises over: whether this emulator answers a plane for
+        // the instance, whether the instance holds an address inside a VPC, and whether it is
+        // publicly accessible.
+        let rows: &[(&str, Option<&str>, bool, bool)] = &[
+            ("a served engine, on a VPC interface, private", Some(SERVED_HOST), true, false),
+            ("a served engine, on a VPC interface, public", Some(SERVED_HOST), true, true),
+            ("a served engine, on no interface, private", Some(SERVED_HOST), false, false),
+            ("a served engine, on no interface, public", Some(SERVED_HOST), false, true),
+            ("an unserved engine, on a VPC interface, private", None, true, false),
+            ("an unserved engine, on a VPC interface, public", None, true, true),
+            ("an unserved engine, on no interface, private", None, false, false),
+        ];
+        for (case, served_host, on_an_interface, publicly_accessible) in rows {
+            let mut record = settled_db_instance_for_tests("emu-endpoint-address");
+            record.publicly_accessible = *publicly_accessible;
+            record.served_endpoint = served_host.map(|host| ServedEndpoint {
+                host: host.to_string(),
+                port: 41_017,
+            });
+            record.vpc_interface = on_an_interface.then(|| VpcNetworkInterface {
+                interface_id: "eni-0a1b2c3d4e5f60718".to_string(),
+                private_address: "10.63.1.47".to_string(),
+                vpc_id: "vpc-0a1b2c3d4e5f60718".to_string(),
+            });
+            let published = record.endpoint_address();
+            let expected = served_host.map_or_else(|| record.endpoint_name(), str::to_string);
+            assert_eq!(
+                published, expected,
+                "case {case:?}: expected {expected:?}, got {published:?}"
+            );
+            let publishes_a_name = record.publishes_its_endpoint_name();
+            assert_eq!(
+                publishes_a_name,
+                served_host.is_none(),
+                "case {case:?}: only an instance this emulator answers no plane for publishes a \
+                 name, got {publishes_a_name}"
             );
         }
     }

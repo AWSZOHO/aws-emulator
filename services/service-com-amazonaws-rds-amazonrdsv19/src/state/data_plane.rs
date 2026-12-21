@@ -459,9 +459,9 @@ impl DbEngineEndpoint {
     /// dropped exactly as the ports are closed, and a second call REPLACES them — which is what
     /// a cluster whose names have moved needs (`ModifyDBCluster` renaming it), the names it
     /// published before being withdrawn with the records that held them.
-    /// Each plane takes every authority recorded for it, because ONE published name can be
-    /// reached at more than one address: an endpoint published as a NAME is dialled both by the
-    /// name itself and by the address a client that resolved it opens its connection to
+    /// Each plane takes every authority recorded for it, because ONE plane can be reached at more
+    /// than one address: a DB instance's plane is reached at the address its endpoint publishes and
+    /// at the address the instance holds inside its own VPC
     /// ([`crate::state::vpc_instance_names::announce_instance_endpoint_name`]).
     pub(crate) fn answer_at_announced_names<Eng: Send + Sync + 'static>(
         &mut self,

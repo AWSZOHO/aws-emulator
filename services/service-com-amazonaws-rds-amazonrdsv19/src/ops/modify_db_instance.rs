@@ -1390,11 +1390,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it: the listener a client is connected to stays the endpoint this instance
         // publishes, whatever it is now called.
         store.move_engine_endpoint(&key, &renamed_key);
-        // And the pair the control plane publishes for it is recorded as an address its own
-        // plane answers at, out of the record as it stands NOW: a modification can change
-        // whether the instance publishes the NAME its VPC answers or the address its plane is
-        // answered at (`PubliclyAccessible`), and can rename the instance, so what was
-        // recorded before is replaced with what this modification published
+        // And the address the instance holds inside its own VPC is recorded as an address its
+        // own plane answers at, out of the record as it stands NOW: a modification can move the
+        // instance onto another network and can rename it, so what was recorded before is
+        // replaced with what this modification left
         // ([`crate::state::announce_instance_endpoint_name`]).
         if let (Some(record), Some(endpoint)) = (
             store.db_instances.get(&renamed_key).cloned(),
