@@ -1852,6 +1852,11 @@ async fn read_input_file(
              Amazon S3 object inputFile names.",
         ));
     };
+    // A key ending in `/` names a folder, not a document: it addresses no stored object at
+    // all, so it is refused as a malformed request before object storage is asked.
+    if crate::state::key_names_a_folder(key) {
+        return Err(validation(crate::state::key_not_a_file_name("inputFile")));
+    }
 
     // The ONE Amazon S3 client this service reads an object through
     // (`crate::state::s3_client`): the in-process callback into this same emulator, so

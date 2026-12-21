@@ -22,6 +22,9 @@
 //!   its `s3://` URI, with no dependency error code in the sentence — the same wording
 //!   whichever operation read it. The rows span the operation, a missing key, a missing
 //!   bucket and the shape of the key.
+//! * a key that names a FOLDER is refused at input validation as not a file name, with the
+//!   modelled `ValidationException` naming the member it arrived in, whichever operation
+//!   would have read the document.
 //! * a transformer job that resolves to nothing is reported by the job id the request
 //!   carried and the account the job would have belonged to. The rows span the job id and
 //!   whether the transformer it was paired with exists.
@@ -607,6 +610,105 @@ async fn a_missing_input_object_is_reported_as_the_s3_uri_that_does_not_exist() 
         assert!(
             !text(&body, "message").contains("NoSuch"),
             "case {case:?}: the sentence must carry no storage error code, got {body}"
+        );
+    }
+}
+
+/// RULE: a member that must address ONE stored document is refused at input validation
+/// when its key names a folder — a key whose last character is `/` — with the modelled
+/// `ValidationException` naming that member, and never with a not-found: the two are
+/// different branches for a client, since a folder key is permanently malformed rather
+/// than an object that has not landed yet.
+///
+/// The rows span the operation and the member it reads a document through, the depth of
+/// the folder, and whether the bucket exists at all — the lookup never happens, so it
+/// cannot matter.
+#[tokio::test]
+async fn an_input_key_that_names_a_folder_is_refused_as_not_a_file_name() {
+    use service_com_amazonaws_b2bi_b2bi::state::key_not_a_file_name;
+
+    let router = b2bi_router();
+    given_bucket(&router, "edi-objects").await;
+
+    // Each row: the case, the operation, the member the key arrives in, the bucket and the
+    // folder-shaped key.
+    let cases: Vec<(&str, &str, &str, &str, &str)> = vec![
+        (
+            "TestParsing, a one-level folder",
+            "TestParsing",
+            "inputFile",
+            "edi-objects",
+            "inbound/",
+        ),
+        (
+            "TestParsing, a deep folder",
+            "TestParsing",
+            "inputFile",
+            "edi-objects",
+            "year/2026/month/01/",
+        ),
+        (
+            "TestParsing, the bucket root, in a bucket nobody holds",
+            "TestParsing",
+            "inputFile",
+            "no-such-edi-bucket",
+            "/",
+        ),
+        (
+            "CreateStarterMappingTemplate, a sample folder",
+            "CreateStarterMappingTemplate",
+            "outputSampleLocation",
+            "edi-objects",
+            "samples/",
+        ),
+        (
+            "CreateStarterMappingTemplate, a deep sample folder",
+            "CreateStarterMappingTemplate",
+            "outputSampleLocation",
+            "edi-objects",
+            "samples/x12/850/",
+        ),
+    ];
+
+    for (case, operation, member, bucket, key) in cases {
+        let request = if operation == "TestParsing" {
+            test_parsing_request(bucket, key)
+        } else {
+            json!({
+                "mappingType": "JSONATA",
+                "templateDetails": {
+                    "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                },
+                "outputSampleLocation": { "bucketName": bucket, "key": key }
+            })
+        };
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected {CLIENT_ERROR_STATUS}, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: a folder key is the caller's mistake, got {body}"
+        );
+        // Which member the sentence sits in is the operation's own refusal envelope, not
+        // part of this rule: the modelled shape spells it `Message`, and this service's
+        // scaffolded refusal channel — which is what `CreateStarterMappingTemplate`
+        // refuses through — spells it `message`.
+        let sentence = if text(&body, "Message").is_empty() {
+            text(&body, "message")
+        } else {
+            text(&body, "Message")
+        };
+        assert_eq!(
+            sentence,
+            key_not_a_file_name(member),
+            "case {case:?}: expected the not-a-file-name sentence for {member}, got {body}"
+        );
+        assert!(
+            !sentence.contains(bucket) && !sentence.contains(key),
+            "case {case:?}: the sentence carries nothing of the location, got {body}"
         );
     }
 }

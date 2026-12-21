@@ -18,6 +18,12 @@
 //! well, because the object a required location addresses has to be there for the request
 //! to be one this service can serve at all.
 //!
+//! An `inputFile` whose key ends in `/` is answered BEFORE any of that: such a key names a
+//! folder rather than a document, so it addresses no object whatever object storage holds,
+//! and the request is malformed — the modelled `ValidationException`, not a not-found
+//! ([`crate::state::key_names_a_folder`]). `outputLocation` is "an Amazon S3 bucket and
+//! prefix", and a prefix is exactly what a trailing `/` names, so it is not asked.
+//!
 //! The run itself is performed by THIS call (nothing is deferred to a task that could
 //! outlive the request), so the job the call answers with has already reached the status
 //! `GetTransformerJob` reports for it — a client's first read of the job sees its outcome,
@@ -971,6 +977,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(
                 "inputFile must name the Amazon S3 key of the EDI file to transform",
             ));
+        }
+        // …and that key has to name a FILE. A key ending in `/` is a folder, not a
+        // document, so no object is addressed by it however object storage is filled:
+        // refused here, as the caller's malformed request, before the bucket's Region or
+        // the object itself is looked up. `outputLocation` is exempt by its own
+        // definition — "an Amazon S3 bucket and prefix" — a prefix being exactly what a
+        // trailing `/` names.
+        if crate::state::key_names_a_folder(input.input_file.key.as_deref().unwrap_or_default()) {
+            return Err(validation(crate::state::key_not_a_file_name("inputFile")));
         }
 
         // What this request asks for, as the `@idempotencyToken` replay check compares it

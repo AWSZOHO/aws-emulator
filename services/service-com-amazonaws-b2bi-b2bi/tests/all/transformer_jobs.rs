@@ -851,7 +851,7 @@ async fn listing_under_output_prefix(
 ///
 /// The rows differ along what the rule generalises over: the shape of the key that
 /// addresses nothing (deeply prefixed, no prefix at all, a sibling of the object that IS
-/// stored, its prefix, and a directory marker) and the transformer's configuration —
+/// stored, and its prefix) and the transformer's configuration —
 /// including transformations this emulator cannot perform at all, so the refusal is shown
 /// to precede the job's own plan. The same sentence over the other two operations that
 /// read an input object is asserted by `tests/all/client_error_bodies.rs`.
@@ -882,15 +882,12 @@ async fn a_job_over_an_input_object_that_is_not_there_is_refused() {
         ),
         (
             // The prefix of a stored object is not an object: a listing finds something
-            // under it, a read of it finds nothing.
+            // under it, a read of it finds nothing. (A key that ENDS in `/` is a folder
+            // name, refused at input validation instead — see
+            // `an_input_key_that_names_a_folder_is_refused_as_not_a_file_name`.)
             "no mapping, the prefix of the object that IS stored",
             inbound(None),
             "inbound/stored",
-        ),
-        (
-            "no mapping, a key that is a directory marker",
-            inbound(None),
-            "inbound/stored/",
         ),
         (
             "an XSLT mapping, which this emulator cannot evaluate",
@@ -960,6 +957,129 @@ async fn a_job_over_an_input_object_that_is_not_there_is_refused() {
              {ABSENT_INPUT_OUTPUT_PREFIX}, got {listing}"
         );
     }
+}
+
+/// RULE: a member that must address ONE stored document cannot be satisfied by a key whose
+/// last character is `/` — that names a folder, not a document — so such a request is
+/// refused at input validation with the modelled `ValidationException` (400) naming the
+/// member, before any object lookup, and a real document under that same folder is accepted
+/// and runs. The output location is exempt: it is documented as "an Amazon S3 bucket and
+/// prefix", which is exactly what a trailing `/` names.
+///
+/// The rows differ along what the rule generalises over: the depth of the folder (the
+/// bucket root, one level, several), whether the folder holds a stored object at all, and
+/// the transformer's configuration.
+#[tokio::test]
+async fn an_input_key_that_names_a_folder_is_refused_as_not_a_file_name() {
+    use service_com_amazonaws_b2bi_b2bi::state::key_not_a_file_name;
+
+    let router = b2bi_router();
+    // One real document, inside the folder the rows below name: the folder exists in
+    // object storage, and is still not a document.
+    let stored = "drop/2024-02/order-5120.x12";
+    given_object(&router, stored, X12_850).await;
+
+    // The sentence, pinned literally: it is entirely fixed text naming the member the key
+    // arrived in, with nothing of the request or the store in it.
+    assert_eq!(
+        key_not_a_file_name("inputFile"),
+        "inputFile key is not a file name",
+        "the refusal must state the recorded sentence"
+    );
+
+    // Each row: the case, the transformer's configuration, and the folder-shaped key.
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "no mapping, the folder that holds the stored document",
+            inbound(None),
+            "drop/2024-02/",
+        ),
+        (
+            "a JSONATA mapping, a one-level folder",
+            inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+            "drop/",
+        ),
+        (
+            "a JSONATA mapping, a deep folder nothing is stored under",
+            inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+            "inbound/2026/01/27/",
+        ),
+        (
+            "no mapping, the bucket root itself",
+            inbound(None),
+            "/",
+        ),
+        (
+            // The deprecated configuration style carries the same input validation.
+            "the deprecated configuration members, a folder key",
+            json!({ "fileFormat": "JSON", "mappingTemplate": "$" }),
+            "legacy/drop/",
+        ),
+    ];
+
+    for (index, (case, configuration, key)) in cases.into_iter().enumerate() {
+        let transformer_id =
+            given_active_transformer(&router, &format!("folder-key-{index}"), configuration).await;
+
+        let (status, body) = call(
+            &router,
+            "StartTransformerJob",
+            start_request_out(&transformer_id, key),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a folder-shaped inputFile key must be refused with 400, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body}"
+        );
+        // The modelled `ValidationException`'s message member is `Message`
+        // (`smithy_query(query="shape",shape="ValidationException")`).
+        assert_eq!(
+            body["Message"].as_str().unwrap_or_default(),
+            key_not_a_file_name("inputFile"),
+            "case {case:?}: expected the not-a-file-name sentence, got {body}"
+        );
+        assert!(
+            body["transformerJobId"].is_null(),
+            "case {case:?}: a refused start answers with no job id, got {body}"
+        );
+
+        let listing = listing_under_output_prefix(&router).await;
+        assert!(
+            !listing.contains("<Key>"),
+            "case {case:?}: a refused start must write nothing under \
+             {ABSENT_INPUT_OUTPUT_PREFIX}, got {listing}"
+        );
+    }
+
+    // The same folder, with the document under it named: served, and the output written
+    // under an `outputLocation` key that is itself a prefix ending in `/`.
+    let transformer_id = given_active_transformer(&router, "folder-key-served", inbound(None)).await;
+    let (status, started) = call(
+        &router,
+        "StartTransformerJob",
+        start_request_out(&transformer_id, stored),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a document under that same folder must be served, got {status} {started}"
+    );
+    let job_id = started["transformerJobId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let report = await_job(&router, &transformer_id, &job_id).await;
+    assert_eq!(
+        report["status"],
+        json!("succeeded"),
+        "the job over the named document must succeed, got {report}"
+    );
 }
 
 /// RULE (the other side of that precondition): the refusal is about the REQUEST, so

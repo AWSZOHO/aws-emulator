@@ -395,7 +395,8 @@ pub(crate) async fn given_partnership(
 
 /// RULE: `CreateProfile` mints a profile, persists it, and answers with the stored
 /// record; the ARN names the request's signing region and the canonical account; a
-/// `logGroupName` exists exactly when `logging` is `ENABLED`, as `b2bi/<profileId>-Logs`;
+/// `logGroupName` exists exactly when `logging` is `ENABLED`, as the per-profile vended
+/// log group `/aws/vendedlogs/b2bi/profile/<profileId>`;
 /// and `GetProfile` / `ListProfiles` report that same record.
 ///
 /// The rows span both values of the modelled `Logging` enum, the optional `email`
@@ -466,7 +467,7 @@ async fn a_created_profile_is_readable_listable_and_carries_its_derived_members(
         );
 
         let expected_log_group = if *logging == "ENABLED" {
-            json!(format!("b2bi/{profile_id}-Logs"))
+            json!(format!("/aws/vendedlogs/b2bi/profile/{profile_id}"))
         } else {
             Value::Null
         };

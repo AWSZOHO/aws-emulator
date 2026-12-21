@@ -46,6 +46,13 @@ const UNKNOWN_IDS: &[(&str, &str)] = &[
 /// resource's id, the request member carrying the id, and the message template.
 type NotFoundCase<'a> = (&'a str, [&'a str; 2], &'a str, fn(&str) -> String);
 
+/// The namespace a logging-ENABLED profile's log group is vended into, written out here
+/// rather than read from the service so the test pins the name instead of echoing it.
+/// `logGroupName` is modelled only as a `LogGroupName` (len 1..512,
+/// `smithy_query(query="shape",shape="LogGroupName")`), so the group's name is what B2BI
+/// vends per profile: this prefix followed by the profile's own id.
+const VENDED_PREFIX: &str = "/aws/vendedlogs/b2bi/profile/";
+
 /// Ask the CloudWatch Logs service, over the wire, for every log group whose name starts
 /// with `prefix` — the call a client makes when it follows a profile's `logGroupName`.
 async fn describe_log_groups(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
@@ -421,8 +428,11 @@ async fn a_range_violation_names_the_member_and_the_bound_but_not_the_value() {
 }
 
 /// RULE: `logging` ENABLED means the service PROVISIONS the log group the profile
-/// reports, so `logGroupName` resolves in CloudWatch Logs; `logging` DISABLED provisions
-/// none and reports none. Rows span both enum values and two signing regions.
+/// reports, and vends it per profile under `/aws/vendedlogs/b2bi/profile/<profileId>`, so
+/// `logGroupName` resolves in CloudWatch Logs and matches the vended-logs prefix a client
+/// grants and filters on; every reader of the profile reports that same value. `logging`
+/// DISABLED provisions none and reports none. Rows span both enum values and two signing
+/// regions.
 #[tokio::test]
 async fn a_logging_enabled_profile_has_a_real_log_group_and_a_disabled_one_has_none() {
     let router = b2bi_router();
@@ -456,14 +466,37 @@ async fn a_logging_enabled_profile_has_a_real_log_group_and_a_disabled_one_has_n
             let log_group = text(&created, "logGroupName");
             assert_eq!(
                 log_group,
-                format!("b2bi/{profile_id}-Logs"),
-                "case {case:?}: expected the service's log-group name form, got {log_group:?}"
+                format!("{VENDED_PREFIX}{profile_id}"),
+                "case {case:?}: expected the per-profile vended log group, got {log_group:?}"
             );
             let found = describe_log_groups(&router, &log_group).await;
             assert!(
                 found.contains(&log_group),
                 "case {case:?}: the reported log group {log_group:?} must exist in CloudWatch \
                  Logs, found {found:?}"
+            );
+            // The same value is reported by every reader of the profile: a client that
+            // read it from one of them addresses the group the others name.
+            let (_, fetched) =
+                call(&router, "GetProfile", json!({ "profileId": profile_id })).await;
+            assert_eq!(
+                text(&fetched, "logGroupName"),
+                log_group,
+                "case {case:?}: GetProfile must report the same logGroupName, got {fetched}"
+            );
+            let (_, listed) = call(&router, "ListProfiles", json!({})).await;
+            let entry = listed["profiles"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .find(|profile| text(profile, "profileId") == profile_id)
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                entry["logGroupName"],
+                json!(log_group),
+                "case {case:?}: the ListProfiles entry must report the same logGroupName, \
+                 got {entry}"
             );
             expected_groups.push(log_group);
         } else {
@@ -472,7 +505,7 @@ async fn a_logging_enabled_profile_has_a_real_log_group_and_a_disabled_one_has_n
                 Value::Null,
                 "case {case:?}: a DISABLED profile reports no logGroupName, got {created}"
             );
-            let found = describe_log_groups(&router, &format!("b2bi/{profile_id}-Logs")).await;
+            let found = describe_log_groups(&router, &format!("{VENDED_PREFIX}{profile_id}")).await;
             assert!(
                 found.is_empty(),
                 "case {case:?}: a DISABLED profile must leave no log group, found {found:?}"
@@ -480,9 +513,9 @@ async fn a_logging_enabled_profile_has_a_real_log_group_and_a_disabled_one_has_n
         }
     }
 
-    // Exactly the ENABLED profiles' groups exist under this service's prefix — the
-    // DISABLED ones added nothing.
-    let mut under_prefix = describe_log_groups(&router, "b2bi/").await;
+    // Exactly the ENABLED profiles' groups exist under the vended namespace — the
+    // DISABLED ones added nothing, and nothing was vended outside it.
+    let mut under_prefix = describe_log_groups(&router, VENDED_PREFIX).await;
     under_prefix.sort();
     expected_groups.sort();
     assert_eq!(
@@ -563,7 +596,7 @@ async fn concurrent_creates_past_the_quota_are_refused_not_served() {
         );
         // Every profile that WAS created owns a log group when logging is on, and the
         // refused racers left none behind.
-        let groups = describe_log_groups(&router, "b2bi/").await;
+        let groups = describe_log_groups(&router, VENDED_PREFIX).await;
         let expected_groups = if logging == "ENABLED" { limit } else { 0 };
         assert_eq!(
             groups.len(),
@@ -662,7 +695,7 @@ async fn the_profile_quota_is_enforced_charged_and_released() {
 
     // A refused create leaves no log group behind: the quota is charged before anything
     // is provisioned, so the whole account holds only the groups of profiles that exist.
-    let groups = describe_log_groups(&router, "b2bi/").await;
+    let groups = describe_log_groups(&router, VENDED_PREFIX).await;
     assert!(
         groups.is_empty(),
         "the five stored profiles have logging DISABLED and the refused ENABLED create \

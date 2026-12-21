@@ -827,13 +827,21 @@ pub fn transformer_job_not_found(transformer_job_id: &str, account_id: &str) -> 
     format!("Found no transformer job {transformer_job_id} for customer {account_id}")
 }
 
-/// The CloudWatch Logs log group a logging-ENABLED profile reports as `logGroupName`,
-/// in the `b2bi/<profileId>-Logs` form this service's own model example carries.
+/// The namespace a service vends a CloudWatch Logs group into on its customer's behalf:
+/// `/aws/vendedlogs/<service>/<resource type>/`, which is what an identity policy or a
+/// retention/cleanup job keyed on `/aws/vendedlogs/b2bi/*` matches. This service vends one
+/// group per PROFILE, so the resource type that completes the prefix is the profile.
+pub const VENDED_LOG_GROUP_PREFIX: &str = "/aws/vendedlogs/b2bi/profile/";
+
+/// The CloudWatch Logs log group a logging-ENABLED profile reports as `logGroupName`: the
+/// vended namespace ([`VENDED_LOG_GROUP_PREFIX`]) followed by the profile's own id, the
+/// single variable part of the name.
 ///
 /// The group with this name is PROVISIONED in CloudWatch Logs when the profile is
-/// created (`CreateProfile`), so the name a caller reads back resolves there.
+/// created (`CreateProfile`), so the name a caller reads back resolves there — and it
+/// resolves under the prefix a caller grants and filters on.
 pub fn log_group_name(profile_id: &str) -> String {
-    format!("b2bi/{profile_id}-Logs")
+    format!("{VENDED_LOG_GROUP_PREFIX}{profile_id}")
 }
 
 /// The key a `clientToken` is remembered under, scoped by resource type.
@@ -1299,7 +1307,8 @@ pub async fn bucket_region(
 /// is a fault of this service (500).
 #[derive(Debug, Clone)]
 pub enum ObjectError {
-    /// The location names no bucket or no key, so it addresses no object.
+    /// The location names no bucket, no key, or a key that is a folder rather than a
+    /// document, so it addresses no single stored object.
     Incomplete(String),
     /// Nothing is stored under that bucket and key.
     NotFound(String),
@@ -1322,7 +1331,28 @@ impl ObjectError {
     }
 }
 
+/// Whether `key` names a FOLDER rather than a document: an Amazon S3 key whose last
+/// character is `/` is the prefix a console shows as a folder, and no document is stored
+/// under exactly that name.
+///
+/// A member that addresses one stored document therefore cannot be satisfied by such a
+/// key, whatever object storage holds — which is why it is answered at input validation
+/// ([`key_not_a_file_name`]) rather than by a lookup.
+pub fn key_names_a_folder(key: &str) -> bool {
+    key.ends_with('/')
+}
+
+/// The `ValidationException` message for a member whose key names a folder, worded about
+/// the member it arrived in.
+pub fn key_not_a_file_name(member: &str) -> String {
+    format!("{member} key is not a file name")
+}
+
 /// The bucket and key an `S3Location` addresses, or why it addresses nothing.
+///
+/// A key naming a folder is refused here as well, BEFORE any lookup: the member addresses
+/// one stored document and a folder is not one, so the request is malformed rather than
+/// early.
 pub fn object_path(location: &S3Location, member: &str) -> Result<(String, String), ObjectError> {
     let bucket = location.bucket_name.as_deref().unwrap_or_default();
     let key = location.key.as_deref().unwrap_or_default();
@@ -1330,6 +1360,9 @@ pub fn object_path(location: &S3Location, member: &str) -> Result<(String, Strin
         return Err(ObjectError::Incomplete(format!(
             "{member} must name both an Amazon S3 bucketName and a key"
         )));
+    }
+    if key_names_a_folder(key) {
+        return Err(ObjectError::Incomplete(key_not_a_file_name(member)));
     }
     Ok((bucket.to_string(), key.to_string()))
 }
