@@ -29,7 +29,9 @@
 //! * a parameters member a configuration carries has to configure the kind of resource the
 //!   pipe's own `Source` or `Target` names — each member of `PipeSourceParameters` and
 //!   `PipeTargetParameters` configures exactly one kind of resource — so one for another kind
-//!   is refused naming that member, because no delivery of this pipe could ever apply it.
+//!   is refused naming that member, because no delivery of this pipe could ever apply it, and
+//!   the target side states it in ONE sentence that names no kind of resource, whatever kind of
+//!   target the pipe delivers to.
 //!
 //! So this is where those rules' whole table lives: both which configurations they refuse and
 //! what the refusal says, over both writes that can configure a pipe.
@@ -718,19 +720,18 @@ async fn an_update_into_a_target_configuration_the_rules_refuse_is_refused() {
 }
 
 /// The sentence a parameters member that configures ANOTHER kind of resource is refused with,
-/// one for each half of the pipe: fixed text whose only variable part is the kind of resource
-/// the pipe's own `Source`/`Target` resolves to — the service namespace of that resource's ARN
-/// — so a row that changes the resource's name or account changes nothing in the refusal.
+/// one for each half of the pipe.
 ///
-/// The source side's spelling is the one `tests/all/pipe_refusal_bodies.rs` already pins for
-/// the same class on `UpdatePipe`; the target side states it in the same words.
+/// The source side is fixed text whose only variable part is the kind of resource the pipe's own
+/// `Source` resolves to — the service namespace of that resource's ARN — as
+/// `tests/all/pipe_refusal_bodies.rs` already pins it for `UpdatePipe`. The TARGET side is ONE
+/// fixed sentence for the whole class: it ends at `target.` and names no kind of resource at
+/// all, so a row that changes the target's kind, name, account or region changes nothing in it.
 fn mismatch_source_message(source_type: &str) -> String {
     format!("Invalid source parameter provided for source {source_type}.")
 }
 
-fn mismatch_target_message(target_type: &str) -> String {
-    format!("Invalid target parameter provided for target {target_type}.")
-}
+const MISMATCH_TARGET_MESSAGE: &str = "Invalid target parameter provided for target.";
 
 /// The members such a refusal names, as the model names them: the member that carried the
 /// parameters, which is how this service already reports the source side of this rule. Source:
@@ -742,6 +743,7 @@ const FUNCTION_PARAMETERS_MEMBER: &str = "LambdaFunctionParameters";
 const STREAM_PARAMETERS_MEMBER: &str = "KinesisStreamParameters";
 const BUS_PARAMETERS_MEMBER: &str = "EventBridgeEventBusParameters";
 const LOGS_PARAMETERS_MEMBER: &str = "CloudWatchLogsParameters";
+const PIPELINE_PARAMETERS_MEMBER: &str = "SageMakerPipelineParameters";
 
 /// The resources the rows below name, beside the ones the suite already declares.
 const SOURCE_KINESIS: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/events";
@@ -753,12 +755,12 @@ const TARGET_API_DESTINATION: &str =
     "arn:aws:events:us-west-2:000000000000:api-destination/partner/1a2b3c";
 const TARGET_LOG_GROUP: &str = "arn:aws:logs:us-west-2:000000000000:log-group:/aws/pipes/demo";
 
-/// Which member a row's refusal names, and the kind of resource the pipe resolves to that
-/// makes the member inapplicable: a `SourceParameters` member against the source's kind, or a
-/// `TargetParameters` member against the target's.
+/// Which member a row's refusal names: a `SourceParameters` member beside the kind of source the
+/// pipe resolves to that makes it inapplicable, or a `TargetParameters` member on its own — the
+/// target side's sentence carrying no kind of resource to state.
 enum Refusal {
     Source(&'static str, &'static str),
-    Target(&'static str, &'static str),
+    Target(&'static str),
 }
 
 impl Refusal {
@@ -768,9 +770,7 @@ impl Refusal {
             Refusal::Source(member, source_type) => {
                 (member, mismatch_source_message(source_type))
             }
-            Refusal::Target(member, target_type) => {
-                (member, mismatch_target_message(target_type))
-            }
+            Refusal::Target(member) => (member, MISMATCH_TARGET_MESSAGE.to_string()),
         }
     }
 }
@@ -805,10 +805,11 @@ fn mismatch_body(row: &Mismatch) -> Value {
 /// RULE: every member of `SourceParameters` and of `TargetParameters` configures exactly ONE
 /// kind of resource, so a configuration carrying a member for a kind of resource the pipe's own
 /// `Source` or `Target` does not name is refused with `ValidationException` (400) naming that
-/// member and the kind of resource the pipe resolves to — the same entry in the exception's
-/// `ValidationErrorFields` document and in the modelled `fieldList` — and no pipe is stored; a
-/// configuration whose members all configure the kinds of resource the pipe does name is
-/// accepted and reads back.
+/// member — the same entry in the exception's `ValidationErrorFields` document and in the
+/// modelled `fieldList` — and no pipe is stored; a configuration whose members all configure the
+/// kinds of resource the pipe does name is accepted and reads back. The target side's sentence
+/// is ONE fixed sentence for the whole class, naming no kind of resource at all
+/// ([`MISMATCH_TARGET_MESSAGE`]); the source side's names the kind of source, as it is recorded.
 ///
 /// The rows differ along what the rule generalises over: which half of the pipe carries the
 /// stray member (the source's, the target's), which member it is (a queue's, a function's, a
@@ -828,7 +829,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             source_parameters: Value::Null,
             target: TARGET_LAMBDA,
             target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
-            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda")),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER)),
         },
         Mismatch {
             // Another account, another region, another function name: the refusal states the
@@ -838,7 +839,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             source_parameters: Value::Null,
             target: "arn:aws:lambda:eu-west-1:111122223333:function:eu-handler",
             target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
-            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda")),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER)),
         },
         Mismatch {
             case: "queue-target-given-a-functions-parameters",
@@ -848,7 +849,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             target_parameters: json!({
                 "LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"},
             }),
-            refused: Some(Refusal::Target(FUNCTION_PARAMETERS_MEMBER, "sqs")),
+            refused: Some(Refusal::Target(FUNCTION_PARAMETERS_MEMBER)),
         },
         Mismatch {
             case: "function-target-given-a-streams-parameters",
@@ -856,7 +857,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             source_parameters: Value::Null,
             target: TARGET_LAMBDA,
             target_parameters: json!({"KinesisStreamParameters": {"PartitionKey": "orders"}}),
-            refused: Some(Refusal::Target(STREAM_PARAMETERS_MEMBER, "lambda")),
+            refused: Some(Refusal::Target(STREAM_PARAMETERS_MEMBER)),
         },
         Mismatch {
             case: "event-bus-target-given-a-log-streams-parameters",
@@ -864,7 +865,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             source_parameters: Value::Null,
             target: TARGET_EVENT_BUS,
             target_parameters: json!({"CloudWatchLogsParameters": {"LogStreamName": "stream"}}),
-            refused: Some(Refusal::Target(LOGS_PARAMETERS_MEMBER, "events")),
+            refused: Some(Refusal::Target(LOGS_PARAMETERS_MEMBER)),
         },
         Mismatch {
             case: "log-group-target-given-an-event-buss-parameters",
@@ -872,7 +873,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
             source_parameters: Value::Null,
             target: TARGET_LOG_GROUP,
             target_parameters: json!({"EventBridgeEventBusParameters": {"DetailType": "order"}}),
-            refused: Some(Refusal::Target(BUS_PARAMETERS_MEMBER, "logs")),
+            refused: Some(Refusal::Target(BUS_PARAMETERS_MEMBER)),
         },
         Mismatch {
             // The member for the target's OWN kind beside one for another kind: the pipe could
@@ -885,7 +886,7 @@ async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member(
                 "KinesisStreamParameters": {"PartitionKey": "orders"},
                 "SqsQueueParameters": {"MessageGroupId": "g1"},
             }),
-            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "kinesis")),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER)),
         },
         Mismatch {
             case: "queue-source-given-a-streams-parameters",
@@ -1025,12 +1026,12 @@ async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
                 "RoleArn": ROLE,
                 "TargetParameters": {"SqsQueueParameters": {"MessageGroupId": "g1"}},
             }),
-            Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda"),
+            Refusal::Target(QUEUE_PARAMETERS_MEMBER),
         ),
         (
             "moved-to-a-queue-target-under-the-functions-parameters",
             json!({"RoleArn": ROLE, "Target": TARGET_QUEUE}),
-            Refusal::Target(FUNCTION_PARAMETERS_MEMBER, "sqs"),
+            Refusal::Target(FUNCTION_PARAMETERS_MEMBER),
         ),
         (
             "source-parameters-replaced-by-a-streams",
@@ -1076,6 +1077,95 @@ async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
             ),
             "case {case:?}: a refused update must leave the stored target configuration as it \
              was, got {described:?}"
+        );
+    }
+}
+
+/// RULE: the sentence that refusal states is ONE sentence for the whole class — it names no
+/// kind of target at all — so every kind of target a pipe may deliver to is refused a stray
+/// `TargetParameters` member in exactly the same words, and only the FIELD says which member
+/// was refused.
+///
+/// The rows differ along the kind of target the `Target` names (a function, a state machine, an
+/// Amazon ECS task, a Batch job, a Timestream table, a Redshift Serverless workgroup, a Firehose
+/// delivery stream — kinds the table above does not cite, beside the recorded function case) and
+/// along which member is the stray one (a queue's, a function's, a log stream's, an event bus's,
+/// a stream's, a SageMaker pipeline's). Source for the members and the kind of target each
+/// configures: `PipeTargetParameters` in `smithy-model/com-amazonaws-pipes-pipes.json`
+/// (`smithy_query(query="shape", shape="PipeTargetParameters")`).
+#[tokio::test]
+async fn the_mismatched_target_parameter_sentence_names_no_kind_of_target() {
+    // (the case, which is also the pipe's name; the `Target`; the stray member; the
+    // `TargetParameters` the request carries)
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "function-target-given-a-queues-parameters",
+            TARGET_LAMBDA,
+            QUEUE_PARAMETERS_MEMBER,
+            json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
+        ),
+        (
+            "state-machine-target-given-a-functions-parameters",
+            "arn:aws:states:us-west-2:000000000000:stateMachine:orders",
+            FUNCTION_PARAMETERS_MEMBER,
+            json!({"LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"}}),
+        ),
+        (
+            "ecs-task-target-given-a-queues-parameters",
+            "arn:aws:ecs:us-west-2:000000000000:cluster/orders",
+            QUEUE_PARAMETERS_MEMBER,
+            json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
+        ),
+        (
+            "batch-job-queue-target-given-a-log-streams-parameters",
+            "arn:aws:batch:us-west-2:000000000000:job-queue/orders",
+            LOGS_PARAMETERS_MEMBER,
+            json!({"CloudWatchLogsParameters": {"LogStreamName": "stream"}}),
+        ),
+        (
+            "timestream-table-target-given-an-event-buss-parameters",
+            "arn:aws:timestream:us-west-2:000000000000:database/orders/table/records",
+            BUS_PARAMETERS_MEMBER,
+            json!({"EventBridgeEventBusParameters": {"DetailType": "order"}}),
+        ),
+        (
+            "redshift-serverless-workgroup-target-given-a-streams-parameters",
+            "arn:aws:redshift-serverless:us-west-2:000000000000:workgroup/analytics",
+            STREAM_PARAMETERS_MEMBER,
+            json!({"KinesisStreamParameters": {"PartitionKey": "orders"}}),
+        ),
+        (
+            "delivery-stream-target-given-a-pipelines-parameters",
+            "arn:aws:firehose:us-west-2:000000000000:deliverystream/records",
+            PIPELINE_PARAMETERS_MEMBER,
+            json!({"SageMakerPipelineParameters": {"PipelineParameterList": []}}),
+        ),
+    ];
+
+    for (case, target, member, parameters) in rows {
+        let router = router();
+        let created = create(
+            &router,
+            case,
+            create_body(SOURCE_SQS, target, json!({"TargetParameters": parameters})),
+        )
+        .await;
+        assert_refused(case, &created, member, MISMATCH_TARGET_MESSAGE);
+
+        // Nothing read off the `Target` reaches the sentence: the kind of target it names is
+        // what a divergent spelling of this class would state after `target`.
+        let kind = target.split(':').nth(2).unwrap_or_default();
+        let reported = created.message();
+        assert!(
+            !reported.contains(&format!("target {kind}")),
+            "case {case:?}: the refusal states one sentence for the class, so the kind of target \
+             {kind:?} may not appear in it, got {reported:?}"
+        );
+
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
         );
     }
 }

@@ -864,17 +864,18 @@ pub(crate) fn invalid_source_parameter_reason(source_type: &str) -> String {
     format!("Invalid source parameter provided for source {source_type}.")
 }
 
-/// The same for the other half of the pipe: a `TargetParameters` member that configures
-/// another kind of target, with the kind of target the `Target` resolves to as its one
-/// variable part — the kind read off the `Target` ARN exactly as the target token of the
-/// batch-size refusal above is.
+/// What this service reports for the other half of the pipe: a `TargetParameters` member that
+/// configures another kind of target.
 ///
-/// AWS publishes no wording of its own for the target side of this class, so it is stated in
-/// the words this service's RECORDED source-side sentence uses, with `target` for `source`:
-/// one sentence, the same grammar, and the kind of resource as its only variable part.
-fn invalid_target_parameter_reason(target_type: &str) -> String {
-    format!("Invalid target parameter provided for target {target_type}.")
-}
+/// ONE fixed sentence for the whole class, with NOTHING taken from the request and no kind of
+/// resource in it — unlike the source side above, whose recorded wording names the kind of
+/// source. Which member was refused is the field's own to say, and the kind of target that
+/// makes the member inapplicable is read off the `Target` the request already carries, so
+/// stating it again would only make one class of refusal read in as many ways as there are
+/// kinds of target.
+///
+/// RECORDED for the target side, as `tests/all/pipe_target_parameter_refusal.rs` pins it.
+const INVALID_TARGET_PARAMETER_MESSAGE: &str = "Invalid target parameter provided for target.";
 
 /// The member a `Target` naming no supported pipe target is reported at: the one that
 /// carried the ARN, as the model names it.
@@ -1275,11 +1276,12 @@ fn missing_target_parameters_field(
 /// own rule, and it is decided from the `Target` and the parameters alone — before anything is
 /// stored, by both writes that can configure a pipe.
 ///
-/// Reported at the member that carried the parameters, with the one sentence this service
-/// refuses a parameters member for another kind of resource with
-/// ([`invalid_target_parameter_reason`]) — the same words, and the same field spelling, as the
-/// source side of this rule. The `InputTemplate` a target of any kind may carry belongs to no
-/// type and is never reported here.
+/// Reported at the member that carried the parameters, with the one FIXED sentence this
+/// service refuses a target parameters member for another kind of target with
+/// ([`INVALID_TARGET_PARAMETER_MESSAGE`]) — the same field spelling as the source side of this
+/// rule, and the same sentence whatever kind of target the pipe delivers to. The
+/// `InputTemplate` a target of any kind may carry belongs to no type and is never reported
+/// here.
 fn mismatched_target_parameters_field(
     target: &str,
     target_parameters: Option<&PipeTargetParameters>,
@@ -1294,9 +1296,7 @@ fn mismatched_target_parameters_field(
                 .iter()
                 .any(|other| other.member == entry.member && other.target_type == target_type)
         })
-        .map(|entry| {
-            validation_field(entry.member, invalid_target_parameter_reason(target_type))
-        })
+        .map(|entry| validation_field(entry.member, INVALID_TARGET_PARAMETER_MESSAGE))
 }
 
 /// The same rule for the other half of a pipe: the field a configuration carrying a
