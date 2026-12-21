@@ -110,6 +110,12 @@ mod buildspec;
 mod environment_overrides;
 /// The SHAPE of the identifiers the operations that take one as a plain string accept.
 mod identifiers;
+/// Whether the CALLER's own identity-based IAM policies allow the action a request asks for
+/// on the resource it addresses, decided before anything the request names is resolved.
+pub mod identity_authorization;
+/// Whether CodeBuild could assume the service role a request hands it, and the sentence a
+/// request naming one it could not is refused with.
+mod service_role_trust;
 /// What a project identifier names: a project NAME, or an ARN whose fields are read
 /// before anything is looked up.
 mod project_reference;
@@ -165,6 +171,7 @@ pub use report_references::*;
 pub use resource_policy_document::*;
 pub use runtime_versions::*;
 pub use sandbox_shell::{CommandOutcome, SandboxShell};
+pub use service_role_trust::*;
 pub use vpc_network::*;
 
 /// The ARN service segment for this service, as `emulator_arn`'s first argument
@@ -3930,6 +3937,10 @@ pub enum AuditOutcome {
     FleetDeleted,
     /// The request was refused as invalid (400 `InvalidInputException`).
     ValidationRefused,
+    /// The caller's own identity-based policies do not allow the action the request asked
+    /// for on the resource it addressed (403 `AccessDeniedException`), so nothing was read
+    /// or written for it ([`identity_authorization`]).
+    AuthorizationRefused,
     /// A resource of that name already exists (400
     /// `ResourceAlreadyExistsException`).
     AlreadyExists,
@@ -3972,6 +3983,7 @@ impl AuditOutcome {
             Self::FleetUpdated => "fleet-updated",
             Self::FleetDeleted => "fleet-deleted",
             Self::ValidationRefused => "validation-refused",
+            Self::AuthorizationRefused => "authorization-refused",
             Self::AlreadyExists => "already-exists",
             Self::QuotaExceeded => "quota-exceeded",
             Self::ProjectCreated => "project-created",

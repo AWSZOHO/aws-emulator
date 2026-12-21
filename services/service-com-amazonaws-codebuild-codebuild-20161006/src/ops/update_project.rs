@@ -151,9 +151,12 @@ pub enum UpdateProjectErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::update_project::UpdateProjectError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateProjectError = crate::scaffolded::Scaffolded<UpdateProjectErrorModeled>;
+/// (`crate::ops::update_project::UpdateProjectError`): the operation's own channel — its
+/// modeled errors and the scaffold's 501 — widened by the refusal this service words itself
+/// (`crate::state::wire_refusals`), which is how a request the caller's own identity-based
+/// policies do not allow is answered at all, no operation of this service modeling an
+/// authorization error.
+pub type UpdateProjectError = crate::state::wire_refusals::Refusable<UpdateProjectErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -161,7 +164,9 @@ pub type UpdateProjectError = crate::scaffolded::Scaffolded<UpdateProjectErrorMo
 /// this operation is implemented.
 impl From<UpdateProjectErrorModeled> for UpdateProjectError {
     fn from(modeled: UpdateProjectErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::wire_refusals::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(
+            modeled,
+        ))
     }
 }
 
@@ -207,13 +212,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // only honest answer for "this emulator cannot serve the call at all".
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "UpdateProject (this engine carries no CodeBuild state)",
-            ));
+            )
+            .into());
         };
 
         let region = crate::state::request_region(ctx.parts());
         let now = crate::state::now_millis();
         let name = input.name.clone();
         let arn = crate::state::project_arn(&region, &name);
+
+        // AUTHORIZATION comes before every lookup and before every value is judged, as AWS
+        // decides it: the caller's own identity-based policies have to allow
+        // `codebuild:UpdateProject` on the ARN of the project this request addresses, so a
+        // grant scoped to one project does not reach another one
+        // (`crate::state::identity_authorization`). The resource is COMPUTED from the
+        // request rather than looked up, so a caller holding no grant cannot learn from the
+        // refusal whether that project exists, and a refused call changes nothing.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &arn,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::AuthorizationRefused,
+                Some(&arn),
+            );
+            return Err(crate::state::wire_refusals::WireRefusal::not_authorized(message).into());
+        }
 
         // `name` takes the project's name as a plain string (`NonEmptyString`), so the
         // floor the model gives a project name is the service's to apply, and it is
@@ -261,6 +289,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // And then the half of that question only IAM can answer: WHICH role of this account
+        // the value names, and whether that role's trust policy admits this service. Asked
+        // through the one reading this service has of it
+        // (`crate::state::service_role_assume_refusal`, the same question `CreateProject`
+        // asks of the role a project is stored with), while no state of this service is held
+        // and before the stored project is touched — so a project is never left configured
+        // with a role CodeBuild can never assume, and a refused update keeps the role the
+        // project already had.
+        if let Some(role_arn) = input.service_role.as_deref() {
+            if let Some(message) =
+                crate::state::service_role_assume_refusal(ctx, &region, role_arn).await
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx.parts(),
+                    crate::state::AuditOutcome::ValidationRefused,
+                    Some(&arn),
+                );
+                return Err(UpdateProjectErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
         }
 
         // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security

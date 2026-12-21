@@ -309,8 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service, could never run a build. The VALUE is judged first — a value that is
         // not an IAM role ARN of this account names no role to ask about, the rule
         // `crate::state::service_role_violation` states — and then the question is asked of
-        // IAM itself (the shared reading in `service_common::iam_role`), while no state of
-        // this service is held, and before anything is persisted.
+        // IAM itself (`crate::state::service_role_assume_refusal`, the one reading this
+        // service has of what IAM answered about a role and of the sentence that answer is
+        // refused with), while no state of this service is held, and before anything is
+        // persisted.
         if let Some(message) = crate::state::service_role_violation(&input.service_role) {
             crate::state::audit(
                 Self::NAME,
@@ -326,13 +328,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if service_common::iam_role::role_is_unassumable(
-            ctx,
-            &region,
-            &input.service_role,
-            crate::state::SERVICE_PRINCIPAL,
-        )
-        .await
+        if let Some(message) =
+            crate::state::service_role_assume_refusal(ctx, &region, &input.service_role).await
         {
             crate::state::audit(
                 Self::NAME,
@@ -342,12 +339,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(CreateProjectErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::UNASSUMABLE_SERVICE_ROLE_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into());
         }
-
         // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security
         // groups it names have to belong to the VPC it names — the rule
         // `crate::state::vpc_config_violation` states, asked of the service that OWNS those

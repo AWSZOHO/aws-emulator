@@ -8,9 +8,10 @@
 //! this account is not authorized to make is neither: no operation of this service
 //! declares an authorization error, because authorization is not a property of the request
 //! the model describes. AWS answers it from its common-error table
-//! (`AccessDeniedException`, "You do not have sufficient access to perform this action",
-//! HTTP 400 for this service's recorded refusal), so it cannot be constructed as a plain
-//! variant of an operation's `#[operation_error]` enum.
+//! (`AccessDeniedException`, at the status this service's recorded refusal of that class
+//! carries — HTTP 400 for a resource of another account, HTTP 403 for a request no identity
+//! policy allows), so it cannot be constructed as a plain variant of an operation's
+//! `#[operation_error]` enum.
 //!
 //! It lives here, once, rather than in each operation's file: what a refusal looks like on
 //! the wire is a property of the SERVICE, and two operations that reach the same decision
@@ -31,6 +32,13 @@ const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 /// service's own model declares is a 400 too, so one status answers a client's mistake
 /// whatever the reason for it.
 const ACCESS_DENIED_STATUS: u16 = 400;
+
+/// The status a refusal the CALLER's own identity-based policies decided is answered at: the
+/// forbidden status, which is what this service's recorded refusal of a request no identity
+/// policy allows carries. It is not the status above because the two are different answers:
+/// one reports a resource this account cannot reach at all, the other reports that the
+/// principal that signed may not perform the action it asked for.
+const NOT_AUTHORIZED_STATUS: u16 = 403;
 
 /// The IAM action namespace this service publishes its actions under — the model's own
 /// `arnNamespace` and sigv4 signing name (`smithy_query(query="service_info")`), which are
@@ -110,6 +118,9 @@ pub enum WireRefusal {
     /// A request addressing a resource of ANOTHER account, which no resource-based policy
     /// readable here grants this account.
     AccessDenied(AccessDenied),
+    /// A request the identity-based policies in force on the principal that signed it do not
+    /// allow ([`crate::state::identity_authorization`]).
+    NotAuthorized(AccessDenied),
 }
 
 impl WireRefusal {
@@ -129,17 +140,27 @@ impl WireRefusal {
         })
     }
 
+    /// The refusal of a request the calling principal's own identity-based policies do not
+    /// allow, carrying the sentence the gate that took that decision worded
+    /// ([`crate::state::identity_authorization::refusal`]): the principal that signed, the
+    /// action it asked for, the resource it addressed and which of IAM's rules withheld the
+    /// grant. Every part of it comes from the request and from the policies in force, so
+    /// nothing about the resource is looked up to state it.
+    pub fn not_authorized(message: String) -> Self {
+        Self::NotAuthorized(AccessDenied { message })
+    }
+
     /// The body this refusal serializes.
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
-            Self::AccessDenied(e) => e,
+            Self::AccessDenied(e) | Self::NotAuthorized(e) => e,
         }
     }
 
     /// The schema the answer is written against.
     fn variant_schema(&self) -> &'static Schema {
         match self {
-            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
+            Self::AccessDenied(_) | Self::NotAuthorized(_) => &ACCESS_DENIED_SCHEMA,
         }
     }
 
@@ -147,7 +168,7 @@ impl WireRefusal {
     /// rather than from the schema.
     fn error_code(&self) -> &'static str {
         match self {
-            Self::AccessDenied(_) => ACCESS_DENIED_CODE,
+            Self::AccessDenied(_) | Self::NotAuthorized(_) => ACCESS_DENIED_CODE,
         }
     }
 
@@ -155,13 +176,14 @@ impl WireRefusal {
     fn http_status(&self) -> u16 {
         match self {
             Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
+            Self::NotAuthorized(_) => NOT_AUTHORIZED_STATUS,
         }
     }
 
     /// The sentence the body states, for the [`std::fmt::Display`] rendering below.
     fn message(&self) -> &str {
         match self {
-            Self::AccessDenied(e) => &e.message,
+            Self::AccessDenied(e) | Self::NotAuthorized(e) => &e.message,
         }
     }
 }

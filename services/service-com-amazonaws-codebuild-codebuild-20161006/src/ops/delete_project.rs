@@ -79,9 +79,12 @@ pub enum DeleteProjectErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::delete_project::DeleteProjectError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteProjectError = crate::scaffolded::Scaffolded<DeleteProjectErrorModeled>;
+/// (`crate::ops::delete_project::DeleteProjectError`): the operation's own channel — its
+/// modeled errors and the scaffold's 501 — widened by the refusal this service words itself
+/// (`crate::state::wire_refusals`), which is how a request the caller's own identity-based
+/// policies do not allow is answered at all, no operation of this service modeling an
+/// authorization error.
+pub type DeleteProjectError = crate::state::wire_refusals::Refusable<DeleteProjectErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -89,7 +92,9 @@ pub type DeleteProjectError = crate::scaffolded::Scaffolded<DeleteProjectErrorMo
 /// this operation is implemented.
 impl From<DeleteProjectErrorModeled> for DeleteProjectError {
     fn from(modeled: DeleteProjectErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::wire_refusals::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(
+            modeled,
+        ))
     }
 }
 
@@ -132,8 +137,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "DeleteProject (this engine carries no CodeBuild state)",
-            ));
+            )
+            .into());
         };
+
+        // AUTHORIZATION comes before every lookup and before the value is judged, as AWS
+        // decides it: the caller's own identity-based policies have to allow
+        // `codebuild:DeleteProject` on the ARN of the project this request addresses, so a
+        // grant scoped to one project deletes no other one
+        // (`crate::state::identity_authorization`). The resource is COMPUTED from the request
+        // rather than looked up, so a caller holding no grant cannot learn from the refusal
+        // whether that project exists, and a refused delete removes nothing.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::project_arn(&crate::state::request_region(ctx.parts()), &input.name),
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::AuthorizationRefused,
+                Some(&input.name),
+            );
+            return Err(crate::state::wire_refusals::WireRefusal::not_authorized(message).into());
+        }
 
         // `name` takes the project's name as a plain string (`NonEmptyString`), so the floor
         // the model gives a project name is the service's to apply: a value shorter than it

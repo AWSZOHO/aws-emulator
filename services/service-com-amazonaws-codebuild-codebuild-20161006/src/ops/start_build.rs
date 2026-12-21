@@ -204,9 +204,12 @@ pub enum StartBuildErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::start_build::StartBuildError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type StartBuildError = crate::scaffolded::Scaffolded<StartBuildErrorModeled>;
+/// (`crate::ops::start_build::StartBuildError`): the operation's own channel — its modeled
+/// errors and the scaffold's 501 — widened by the refusal this service words itself
+/// (`crate::state::wire_refusals`), which is how a request the caller's own identity-based
+/// policies do not allow is answered at all, no operation of this service modeling an
+/// authorization error.
+pub type StartBuildError = crate::state::wire_refusals::Refusable<StartBuildErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -214,7 +217,9 @@ pub type StartBuildError = crate::scaffolded::Scaffolded<StartBuildErrorModeled>
 /// this operation is implemented.
 impl From<StartBuildErrorModeled> for StartBuildError {
     fn from(modeled: StartBuildErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::wire_refusals::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(
+            modeled,
+        ))
     }
 }
 
@@ -257,7 +262,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "StartBuild (this engine carries no CodeBuild state)",
-            ));
+            )
+            .into());
         };
 
         let region = crate::state::request_region(ctx.parts());
@@ -270,6 +276,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing — and no member of StartBuild's input closure is `@sensitive`
         // anyway, so a difference in ANY member changes the fingerprint.
         let fingerprint = crate::state::request_fingerprint(&format!("{input:?}"));
+
+        // AUTHORIZATION comes before every lookup and before every value is judged, as AWS
+        // decides it: the caller's own identity-based policies have to allow
+        // `codebuild:StartBuild` on the ARN of the project this request addresses, so a grant
+        // scoped to one project starts no build of another one
+        // (`crate::state::identity_authorization`). The resource is COMPUTED from the request
+        // rather than looked up, so a caller holding no grant cannot learn from the refusal
+        // whether that project exists — and a refused request spends neither a build id nor a
+        // build number.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::project_arn(&region, &input.project_name),
+        ) {
+            return Err(crate::state::wire_refusals::WireRefusal::not_authorized(message).into());
+        }
 
         // The project's NAME has to be one a project could have been created under at all:
         // `projectName` is a plain `NonEmptyString`, so the floor the model gives a project
@@ -373,23 +396,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CodeBuild can assume: `serviceRoleOverride` is "The name of a service role for
         // this build that overrides the one specified in the build project", and a build
         // started under a role this account does not hold, or one whose trust policy does
-        // not admit this service, could never run. Asked of IAM itself (the shared reading
-        // in `service_common::iam_role`, the same question `CreateProject` asks of the
-        // role a project is stored with) before any state of this service is touched, so a
+        // not admit this service, could never run. Asked of IAM itself
+        // (`crate::state::service_role_assume_refusal`, the same question `CreateProject`
+        // asks of the role a project is stored with) before any state of this service is
+        // touched, so a
         // refused request starts no build. A request that overrides nothing is not asked:
         // the project's own role was settled when the project was stored.
         if let Some(role_arn) = input.service_role_override.as_deref() {
-            if service_common::iam_role::role_is_unassumable(
-                ctx,
-                &region,
-                role_arn,
-                crate::state::SERVICE_PRINCIPAL,
-            )
-            .await
+            if let Some(message) =
+                crate::state::service_role_assume_refusal(ctx, &region, role_arn).await
             {
                 return Err(StartBuildErrorModeled::InvalidInputException(
                     InvalidInputException {
-                        message: Some(crate::state::UNASSUMABLE_SERVICE_ROLE_MESSAGE.to_string()),
+                        message: Some(message),
                     },
                 )
                 .into());

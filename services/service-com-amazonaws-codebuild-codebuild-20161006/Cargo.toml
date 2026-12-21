@@ -115,6 +115,13 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # (`DescribeSubnets` / `DescribeSecurityGroups`) before the attachment is stored
 # (`crate::state::vpc_network`). A LIBRARY: it opens no connection of its own here.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# Whether the CALLER's own identity-based policies allow the action a request asks for is
+# decided from the documents IAM holds for that principal and the session STS resolves the
+# request's access key id to, read through those services' own state accessors rather than
+# from a second copy of them here (`state::identity_authorization`). No cycle: neither crate
+# depends on this one.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # `roxmltree`: the test-result and code-coverage files a build's `reports` sections declare
 # are XML documents the build's own commands wrote (JUnit, NUnit, TestNG, Visual Studio,
 # JaCoCo, Cobertura, Clover), and roxmltree is the pure-Rust, read-only XML reader this
@@ -131,11 +138,11 @@ automod = { workspace = true }
 # The settle test has to let real time pass; the timer is enabled for the test
 # targets only, so the production dependency does not carry it.
 tokio = { workspace = true, features = ["time"] }
-# The suite that drives a build's own ECR login and image push end to end mounts the two
-# services that own what the build's commands reach: IAM holds the service role's policies,
-# and Amazon ECR holds the registry the push uploads to. Test-only: the service code reaches
-# ECR through the AWS SDK over the in-process callback, never through that crate.
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The suite that drives a build's own ECR login and image push end to end mounts the service
+# that owns what the build's commands reach: Amazon ECR holds the registry the push uploads
+# to. Test-only: the service code reaches ECR through the AWS SDK over the in-process
+# callback, never through that crate. (IAM, which holds the service role's policies, is a
+# dependency of this crate itself — see `state::identity_authorization` above.)
 service-com-amazonaws-ecr-amazonec2containerregistry-v20150921 = { workspace = true }
 # The suite that reads a build's own log events back mounts the service that HOLDS them:
 # a build's output is delivered to CloudWatch Logs, so what the group and stream a build
