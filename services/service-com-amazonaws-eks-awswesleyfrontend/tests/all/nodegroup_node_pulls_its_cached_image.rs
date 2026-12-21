@@ -254,7 +254,14 @@ pub(crate) async fn node_role(
 
 /// `DescribeNodegroup` until the group reports `ACTIVE`, which is the span this service
 /// owes its create.
-async fn poll_until_nodegroup_active(router: &MultiServiceRouter, cluster: &str, nodegroup: &str) {
+///
+/// Reachable from the sibling suites of this test binary, so a suite that waits for a node
+/// group's create to settle waits on the same read rather than a copy of it.
+pub(crate) async fn poll_until_nodegroup_active(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    nodegroup: &str,
+) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let described = call(
