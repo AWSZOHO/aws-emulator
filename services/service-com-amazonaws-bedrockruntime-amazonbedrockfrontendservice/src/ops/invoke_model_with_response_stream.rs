@@ -186,12 +186,15 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
         // A TEXT-EMBEDDING model, which this plane DOES serve — on the invoke action, in
         // the provider's own embedding envelope ([`crate::state::embedding`]) — but not
         // here: a vector is one value rather than a turn arriving in increments, so there
-        // is no stream of content to frame. The refusal is therefore about the ACTION the
-        // model was named on, in the invoke family's own words for that class, rather than
-        // the model-processing error a modality nothing is computed for earns.
-        if model.embedding.is_some() {
+        // is no stream of content to frame. The model is PRESENT and served by the unary
+        // action, so the refusal is the streaming-capability one rather than the sentence
+        // that reports an identifier as unknown
+        // (`crate::state::model_surface::NO_RESPONSE_STREAM_MODEL_MESSAGE`). Delivered as
+        // the operation's error rather than in the stream: the refusal is decided before the
+        // response begins.
+        if !model.serves_response_stream() {
             return Err(validation(
-                crate::state::model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+                crate::state::model_surface::NO_RESPONSE_STREAM_MODEL_MESSAGE.to_string(),
             ));
         }
 

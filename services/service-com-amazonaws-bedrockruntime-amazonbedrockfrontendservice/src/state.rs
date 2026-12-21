@@ -1069,15 +1069,19 @@ pub const CONVERSE_UNSUPPORTED_MODEL_MESSAGE: &str =
     "This action doesn't support the model that you provided. Try again with a supported \
      text or chat model.";
 
-/// The service's fixed message for a call to the STREAMING surface of the Converse API
-/// naming a model it cannot stream a turn against ([`ModelEntry::supports_converse`]): what
-/// that surface states is that the model cannot be STREAMED, which is the capability the
-/// action needs and the one a client picks another model for. A model no unary action serves
-/// at all ([`ModelEntry::serves_unary_inference`]) is a different class, and that one states
+/// The service's fixed message for a call to a STREAMING inference surface naming a model
+/// it cannot stream a turn against: `ConverseStream` for a model that API does not stream
+/// ([`ModelEntry::supports_converse`]), and the invoke family's response-stream action for a
+/// model whose answer is one value rather than a turn
+/// ([`ModelEntry::serves_response_stream`], which binds this same sentence as
+/// [`model_surface::NO_RESPONSE_STREAM_MODEL_MESSAGE`]). What such a surface states is that
+/// the model cannot be STREAMED, which is the capability the action needs and the one a
+/// client picks another model for. A model no unary action serves at all
+/// ([`ModelEntry::serves_unary_inference`]) is a different class, and that one states
 /// [`CONVERSE_UNSUPPORTED_MODEL_MESSAGE`] on this surface too.
 ///
-/// RECORDED, not modelled: the model states only that `ConverseStream` answers a
-/// `ValidationException` for such a request, and this is the sentence that action puts on
+/// RECORDED, not modelled: the model states only that these operations answer a
+/// `ValidationException` for such a request, and this is the sentence they put on
 /// the wire for the class — read by every caller that streams a turn on a client's behalf,
 /// so the sentence a proxying caller reports is this one rather than the unary surface's.
 pub const CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE: &str =

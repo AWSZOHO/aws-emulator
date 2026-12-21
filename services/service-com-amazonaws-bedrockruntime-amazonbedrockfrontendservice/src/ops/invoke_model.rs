@@ -496,6 +496,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InvokeModel<Eng> 
     /// a conversation and intervenes in what the model GENERATES, and an embedding model
     /// generates none — which is why this emulator's guardrail stages read a text family's
     /// own request object (`crate::state::invoke_guardrail`).
+    ///
+    /// Like every synchronous, CPU-bound stage of this service over caller-supplied text, the
+    /// vector is computed off the async worker, under the one budget a caller waits for
+    /// (`crate::state::turn_composition::off_worker`).
     async fn embedding_answer(
         &self,
         spec: &crate::state::embedding::EmbeddingSpec,
@@ -527,8 +531,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InvokeModel<Eng> 
         let request_id = state
             .lock()
             .mint_embedding_id(&model.model_id, crate::state::now_millis());
-        let served = crate::state::embedding::serve_embedding(spec, model, body, &request_id)
-            .map_err(validation)?;
+        // Computing the vector is synchronous, CPU-bound work over caller-supplied text —
+        // the tokenizer over the submitted text and, where the request asked for the
+        // quantized representation, the projection of the vector onto the model's published
+        // number of hyperplanes — so it runs off the async worker, through the one seam of
+        // this service that owns the blocking pool and the budget a caller waits for. A
+        // served turn reaches its own stage the same way.
+        let served = {
+            let spec = *spec;
+            let model = model.clone();
+            let body = body.to_vec();
+            match crate::state::turn_composition::off_worker(move || {
+                crate::state::embedding::serve_embedding(&spec, &model, &body, &request_id)
+            })
+            .await
+            {
+                Ok(served) => served.map_err(validation)?,
+                Err(failed) => {
+                    return Err(InvokeModelErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(failed.message),
+                        },
+                    )
+                    .into())
+                }
+            }
+        };
         self.answered(
             ctx,
             input,

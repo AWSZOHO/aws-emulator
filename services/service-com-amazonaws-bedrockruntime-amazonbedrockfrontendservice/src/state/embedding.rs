@@ -41,9 +41,10 @@
 //!
 //! Sources for the request and response envelopes, both in the Amazon Bedrock User Guide's
 //! "Inference request parameters and response fields for foundation models": "Amazon Titan
-//! Text Embeddings" (`inputText` in, with the `dimensions` the V2 model publishes and
-//! `normalize`; `embedding` and `inputTextTokenCount` out) and "Cohere Embed" (`texts` and
-//! `input_type` in, with `truncate`; `embeddings`, `id`, `texts` and `response_type` out).
+//! Text Embeddings" (`inputText` in, with the `dimensions`, `normalize` and `embeddingTypes`
+//! the V2 model publishes; `embedding`, `embeddingsByType` and `inputTextTokenCount` out)
+//! and "Cohere Embed" (`texts` and `input_type` in, with `truncate`; `embeddings`, `id`,
+//! `texts` and `response_type` out).
 
 use serde_json::{json, Value};
 
@@ -74,6 +75,11 @@ pub struct EmbeddingSpec {
     /// `dimensions` out of such a model's request schema. Held as the schema reader
     /// compares a submitted number, so the published set is written once.
     pub selectable_dimensions: &'static [i64],
+    /// The REPRESENTATIONS the request may ask the vector back in, where the model
+    /// publishes an `embeddingTypes` parameter — empty for a model that publishes none,
+    /// which keeps that member out of such a model's request schema and the per-type
+    /// member out of its response envelope ([`served_body`]).
+    pub embedding_types: &'static [&'static str],
 }
 
 /// The most texts one Cohere Embed request carries: "the maximum number of texts per call
@@ -91,6 +97,39 @@ const DIMENSIONS: &str = "dimensions";
 /// ("normalize – flag indicating whether or not to normalize the output embeddings.
 /// Defaults to true").
 const NORMALIZE: &str = "normalize";
+
+/// The member a Titan Text Embeddings V2 request asks for its vector's REPRESENTATIONS
+/// under ("embeddingTypes" in "Amazon Titan Text Embeddings").
+const EMBEDDING_TYPES: &str = "embeddingTypes";
+
+/// The member a Titan Text Embeddings response reports one vector per asked-for
+/// representation under, and the member it reports the floating-point vector under at the
+/// top level.
+const EMBEDDINGS_BY_TYPE: &str = "embeddingsByType";
+const EMBEDDING: &str = "embedding";
+
+/// The representations a Titan Text Embeddings V2 vector is published in: the
+/// floating-point values themselves, and their one-bit quantization.
+const EMBEDDING_TYPE_FLOAT: &str = "float";
+const EMBEDDING_TYPE_BINARY: &str = "binary";
+
+/// The `embeddingTypes` values that model publishes, which is both the set its request
+/// accepts and the set its response can report a vector under.
+pub const TITAN_V2_EMBEDDING_TYPES: &[&str] = &[EMBEDDING_TYPE_FLOAT, EMBEDDING_TYPE_BINARY];
+
+/// The characters one Titan Text Embeddings `inputText` may carry: at least one, and at
+/// most the published maximum of the model's own page ("Amazon Titan Text Embeddings":
+/// 50,000 characters of input text). A text outside the bounds is refused rather than
+/// embedded in part.
+const INPUT_TEXT_MIN_LENGTH: usize = 1;
+const INPUT_TEXT_MAX_LENGTH: usize = 50_000;
+
+/// How a Titan Text Embeddings request naming a vector size the model does not publish
+/// breaks that provider's schema: the published sizes are stated as a CHOICE of subschemas,
+/// so a body naming anything else satisfies only the one of them that does not constrain the
+/// size, and the complaint is reported at the document root rather than on the member — the
+/// whole sentence is fixed text, naming neither the member nor the rejected value.
+const DIMENSIONS_SUBSCHEMA_DETAIL: &str = "#: only 1 subschema matches out of 2";
 
 /// The member a Cohere Embed request carries its texts under.
 const TEXTS: &str = "texts";
@@ -157,10 +196,7 @@ pub fn serve_embedding(
         Ok(value @ Value::Object(_)) => value,
         Ok(_) | Err(_) => return Err(MALFORMED_BODY_MESSAGE.to_string()),
     };
-    if let Some(detail) = request_rules(spec)
-        .iter()
-        .find_map(|rule| input_rule_violation(rule, &parsed))
-    {
+    if let Some(detail) = request_violation(spec, &parsed) {
         return Err(malformed_embedding_request(&detail));
     }
     let submitted = submitted_texts(spec, &parsed)?;
@@ -168,8 +204,9 @@ pub fn serve_embedding(
     // length": a request that asked for truncation is served on the text that fits, from the
     // end the member names, and one that asked for none (its default) is refused — never
     // embedded in part silently. The member belongs to the provider that publishes it, so a
-    // body of the family whose schema has no `truncate` ([`request_rules`]) truncates
-    // nothing, whatever it carries under that name.
+    // body of the family whose schema does not declare `truncate` truncates nothing: the
+    // Titan family's request object is closed around the members it publishes, so a body
+    // carrying that name is already refused ([`titan_request_violation`]).
     let truncate = match spec.family {
         EmbeddingFamily::CohereEmbed => parsed.get(TRUNCATE).and_then(Value::as_str),
         EmbeddingFamily::TitanTextEmbeddings => None,
@@ -193,18 +230,26 @@ pub fn serve_embedding(
         .fold(0_u32, u32::saturating_add);
     let dimensions = requested_dimensions(spec, &parsed);
     // "normalize – flag indicating whether or not to normalize the output embeddings.
-    // Defaults to true": every embedding answered here is a unit vector unless the one
-    // model that publishes the parameter was asked for an unscaled one.
-    let normalize = parsed
-        .get(NORMALIZE)
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    // Defaults to true": every embedding answered here is a unit vector unless the family
+    // that publishes the parameter was asked for an unscaled one. The member belongs to the
+    // provider that publishes it, as `truncate` above does, so a body of the other family
+    // scales nothing, whatever it carries under that name.
+    let normalize = match spec.family {
+        EmbeddingFamily::TitanTextEmbeddings => parsed
+            .get(NORMALIZE)
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        EmbeddingFamily::CohereEmbed => true,
+    };
     let vectors: Vec<Vec<f32>> = texts
         .iter()
         .map(|text| text_vector(text, dimensions, normalize))
         .collect();
+    // The representations the answer carries the vector in: what the request asked for
+    // under the member the invoked model publishes for it, or that model's default.
+    let types = answered_embedding_types(spec, &parsed);
     Ok(ServedEmbedding {
-        response: served_body(spec, &texts, &vectors, input_tokens, request_id),
+        response: served_body(spec, &texts, &vectors, input_tokens, request_id, &types),
         input_tokens,
     })
 }
@@ -242,31 +287,42 @@ fn malformed_embedding_request(detail: &str) -> String {
     format!("Malformed input request: {detail}, please reformat your input and try again.")
 }
 
-/// The published request schema of an embedding model of `spec`'s family.
+/// How an embedding body breaks the invoked provider's published request schema, as the
+/// detail of a [`malformed_embedding_request`], or `None` when it satisfies it.
+///
+/// Each provider states its own schema, and therefore its own complaints: the Titan family's
+/// request is a closed object whose length bounds and published vector sizes are reported
+/// without naming the member ([`titan_request_violation`]), while a Cohere body is read by
+/// the one published-schema reader this service has ([`super::input_rule_violation`]).
+fn request_violation(spec: &EmbeddingSpec, parsed: &Value) -> Option<String> {
+    match spec.family {
+        EmbeddingFamily::TitanTextEmbeddings => titan_request_violation(spec, parsed),
+        EmbeddingFamily::CohereEmbed => schema_rule_violation(spec, parsed),
+    }
+}
+
+/// How a body breaks the rules of its model's schema that the one published-schema reader of
+/// this service states ([`request_rules`]).
+fn schema_rule_violation(spec: &EmbeddingSpec, parsed: &Value) -> Option<String> {
+    request_rules(spec)
+        .iter()
+        .find_map(|rule| input_rule_violation(rule, parsed))
+}
+
+/// The rules of an embedding model's published request schema that the one published-schema
+/// reader of this service states — a member that must be there, and the JSON type each one
+/// is declared as.
+///
+/// The Titan family's CLOSED key set, its text-length bounds and its published vector sizes
+/// are not among them: that provider words those complaints differently
+/// ([`titan_request_violation`]).
 fn request_rules(spec: &EmbeddingSpec) -> Vec<InputRule> {
     match spec.family {
-        EmbeddingFamily::TitanTextEmbeddings => {
-            let mut rules = vec![
-                required(&[INPUT_TEXT]),
-                rule(
-                    &[INPUT_TEXT],
-                    InputConstraint::Text {
-                        min_length: 1,
-                        max_length: usize::MAX,
-                    },
-                ),
-                rule(&[NORMALIZE], InputConstraint::Flag),
-            ];
-            // The vector size is a member of the schema only of a model that publishes a
-            // choice of sizes, and that published choice is what it accepts.
-            if !spec.selectable_dimensions.is_empty() {
-                rules.push(rule(
-                    &[DIMENSIONS],
-                    InputConstraint::OneOfNumber(spec.selectable_dimensions),
-                ));
-            }
-            rules
-        }
+        EmbeddingFamily::TitanTextEmbeddings => vec![
+            required(&[INPUT_TEXT]),
+            rule(&[NORMALIZE], InputConstraint::Flag),
+            rule(&[EMBEDDING_TYPES], InputConstraint::Items),
+        ],
         EmbeddingFamily::CohereEmbed => vec![
             required(&[TEXTS]),
             rule(&[TEXTS], InputConstraint::Items),
@@ -275,6 +331,161 @@ fn request_rules(spec: &EmbeddingSpec) -> Vec<InputRule> {
             rule(&[TRUNCATE], InputConstraint::OneOfText(TRUNCATIONS)),
         ],
     }
+}
+
+/// The members a Titan Text Embeddings request may carry: the text, and the parameters the
+/// INVOKED model publishes beside it.
+///
+/// Source: the request object of "Amazon Titan Text Embeddings" in the Amazon Bedrock User
+/// Guide (`inputText`, with `dimensions`, `normalize` and `embeddingTypes` where the model
+/// publishes them).
+fn titan_declared_members(spec: &EmbeddingSpec) -> Vec<&'static str> {
+    let mut members = vec![INPUT_TEXT, NORMALIZE];
+    if !spec.selectable_dimensions.is_empty() {
+        members.push(DIMENSIONS);
+    }
+    if !spec.embedding_types.is_empty() {
+        members.push(EMBEDDING_TYPES);
+    }
+    members
+}
+
+/// How a Titan Text Embeddings body breaks that provider's published request schema, or
+/// `None` when it fits.
+///
+/// The schema is CLOSED, so a key the invoked model's request does not declare — a
+/// text-generation parameter mixed into an embedding body, a misspelling — is refused rather
+/// than dropped, and the complaint names that key. The member-level constraints follow, read
+/// through the one schema reader of this service where it states them
+/// ([`schema_rule_violation`]), and the ones this provider words its own way are stated here:
+/// the text's published length bounds, reported as the bound and the text's own length
+/// without naming the member, and the vector size, reported as the document-root choice it is
+/// ([`DIMENSIONS_SUBSCHEMA_DETAIL`]).
+fn titan_request_violation(spec: &EmbeddingSpec, parsed: &Value) -> Option<String> {
+    let declared = titan_declared_members(spec);
+    if let Some(key) = parsed
+        .as_object()
+        .and_then(|members| members.keys().find(|key| !declared.contains(&key.as_str())))
+    {
+        return Some(format!("extraneous key [{key}] is not permitted"));
+    }
+    schema_rule_violation(spec, parsed)
+        .or_else(|| titan_input_text_violation(parsed))
+        .or_else(|| titan_dimensions_violation(spec, parsed))
+        .or_else(|| titan_embedding_types_violation(spec, parsed))
+}
+
+/// How the TEXT a Titan Text Embeddings body carries breaks the schema: it is a string, of
+/// the published number of characters.
+///
+/// A text outside the bounds is reported as the bound and the text's own character count,
+/// with no member named — the length sentence this provider's schema states — while a member
+/// bound to another JSON type is reported as every other body of this service reports one,
+/// by its pointer. An ABSENT text is the required-member rule's own answer
+/// ([`request_rules`]) and is silent here.
+fn titan_input_text_violation(parsed: &Value) -> Option<String> {
+    let member = parsed.get(INPUT_TEXT).filter(|value| !value.is_null())?;
+    let Some(text) = member.as_str() else {
+        return Some(format!(
+            "#/{INPUT_TEXT}: {} is not of the expected type",
+            super::shown_input_value(member)
+        ));
+    };
+    let length = text.chars().count();
+    if length < INPUT_TEXT_MIN_LENGTH {
+        return Some(format!(
+            "expected minLength: {INPUT_TEXT_MIN_LENGTH}, actual: {length}"
+        ));
+    }
+    (length > INPUT_TEXT_MAX_LENGTH).then(|| {
+        format!("expected maxLength: {INPUT_TEXT_MAX_LENGTH}, actual: {length}")
+    })
+}
+
+/// How the vector SIZE a Titan Text Embeddings body asked for breaks the schema: the size is
+/// one of the set the invoked model publishes, and anything else — another number, or a
+/// value of another type — is the root-level choice failure that set is stated as.
+///
+/// A model that publishes no choice of size declares no such member at all, so a body
+/// carrying one is already refused as an extraneous key ([`titan_request_violation`]).
+fn titan_dimensions_violation(spec: &EmbeddingSpec, parsed: &Value) -> Option<String> {
+    let member = parsed.get(DIMENSIONS).filter(|value| !value.is_null())?;
+    let published = member
+        .as_i64()
+        .is_some_and(|size| spec.selectable_dimensions.contains(&size));
+    (!published).then(|| DIMENSIONS_SUBSCHEMA_DETAIL.to_string())
+}
+
+/// How the REPRESENTATIONS a Titan Text Embeddings body asked for break the schema: every
+/// entry is one of the set the invoked model publishes, and the list is no longer than that
+/// set.
+///
+/// The member being a list at all is the type rule's answer ([`request_rules`]). The member
+/// asks for a SET of the published representations, so a list carrying more entries than the
+/// model publishes representations cannot be one, and is refused by the count — the same
+/// `maxItems` form this module refuses an over-long list of texts by. An entry outside the
+/// published set is stated as this service states every other value outside a published set,
+/// by the entry's own pointer: the recorded corpus carries no refusal of either class to word
+/// it from.
+fn titan_embedding_types_violation(spec: &EmbeddingSpec, parsed: &Value) -> Option<String> {
+    let entries = parsed.get(EMBEDDING_TYPES).and_then(Value::as_array)?;
+    let published = spec.embedding_types.len();
+    if entries.len() > published {
+        return Some(format!(
+            "#/{EMBEDDING_TYPES}: expected maxItems: {published}, actual: {}",
+            entries.len()
+        ));
+    }
+    entries.iter().enumerate().find_map(|(index, entry)| {
+        let published = entry
+            .as_str()
+            .is_some_and(|name| spec.embedding_types.contains(&name));
+        (!published).then(|| {
+            format!(
+                "#/{EMBEDDING_TYPES}/{index}: {} is not a valid enum value",
+                super::shown_input_value(entry)
+            )
+        })
+    })
+}
+
+/// The representations one answer carries its vector in: the published types the request
+/// ASKED for, and the floating-point one a request that asked for none is answered in
+/// ("embeddingTypes" defaults to the floating-point vector, which is the one the envelope
+/// reports at the top level).
+///
+/// One entry per PUBLISHED representation the request named, in the order the model publishes
+/// them: the member asks for a set, so naming one twice asks for nothing more, and the
+/// answered set is therefore never larger than the published one however many entries the
+/// body carried — which is what bounds the quantization work a request can ask for
+/// ([`vector_as`]) by the catalogue rather than by the body.
+///
+/// Empty for a model whose request publishes no such choice: that model's envelope reports
+/// the single vector alone, with no per-type member.
+fn answered_embedding_types(spec: &EmbeddingSpec, parsed: &Value) -> Vec<&'static str> {
+    if spec.embedding_types.is_empty() {
+        return Vec::new();
+    }
+    let entries = parsed
+        .get(EMBEDDING_TYPES)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let asked: Vec<&'static str> = spec
+        .embedding_types
+        .iter()
+        .copied()
+        .filter(|published| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|name| name == *published)
+        })
+        .collect();
+    if asked.is_empty() {
+        return vec![EMBEDDING_TYPE_FLOAT];
+    }
+    asked
 }
 
 /// The texts one request submits, in the order it carries them: the one `inputText` of a
@@ -331,18 +542,37 @@ fn requested_dimensions(spec: &EmbeddingSpec, parsed: &Value) -> usize {
 
 /// The response body one served embedding request answers with, in the provider's own
 /// envelope.
+///
+/// `types` are the representations the Titan envelope reports the vector in
+/// ([`answered_embedding_types`]): one member of `embeddingsByType` per representation, and
+/// the top-level `embedding` only where the floating-point one is among them — a request
+/// that asked for the quantized vector alone is answered that vector alone, so a client
+/// reading the member it asked for never finds the other representation under it.
 fn served_body(
     spec: &EmbeddingSpec,
     texts: &[String],
     vectors: &[Vec<f32>],
     input_tokens: u32,
     request_id: &str,
+    types: &[&str],
 ) -> Value {
     match spec.family {
-        EmbeddingFamily::TitanTextEmbeddings => json!({
-            "embedding": vectors.first().cloned().unwrap_or_default(),
-            "inputTextTokenCount": input_tokens,
-        }),
+        EmbeddingFamily::TitanTextEmbeddings => {
+            let vector = vectors.first().map(Vec::as_slice).unwrap_or_default();
+            let mut response = serde_json::Map::new();
+            if types.is_empty() || types.contains(&EMBEDDING_TYPE_FLOAT) {
+                response.insert(EMBEDDING.to_string(), json!(vector));
+            }
+            if !types.is_empty() {
+                let by_type: serde_json::Map<String, Value> = types
+                    .iter()
+                    .map(|name| ((*name).to_string(), vector_as(name, vector)))
+                    .collect();
+                response.insert(EMBEDDINGS_BY_TYPE.to_string(), Value::Object(by_type));
+            }
+            response.insert("inputTextTokenCount".to_string(), json!(input_tokens));
+            Value::Object(response)
+        }
         EmbeddingFamily::CohereEmbed => json!({
             "id": request_id,
             "embeddings": vectors,
@@ -350,6 +580,109 @@ fn served_body(
             "response_type": EMBEDDINGS_FLOATS,
         }),
     }
+}
+
+/// One vector in the representation `name` names.
+///
+/// The floating-point representation is the computed vector itself; the BINARY one is that
+/// same vector quantized to one bit per value ([`quantized_vector`]).
+fn vector_as(name: &str, vector: &[f32]) -> Value {
+    if name == EMBEDDING_TYPE_BINARY {
+        return json!(quantized_vector(vector));
+    }
+    json!(vector)
+}
+
+/// The BINARY representation of `vector`: one bit per value, each the side of one hyperplane
+/// the vector lies on.
+///
+/// What a binary embedding is FOR is Hamming distance standing in for the floating-point
+/// vector's angle, so that a bit-packed index ranks texts the way the vectors themselves do.
+/// That is a property of the quantization, and the quantization with it is the random
+/// hyperplane projection of locality-sensitive hashing (Charikar, *Similarity Estimation
+/// Techniques from Rounding Algorithms*, 2002): bit `b` is the side of hyperplane `b` the
+/// vector lies on, and two vectors therefore agree on a bit with probability `1 - θ/π` for
+/// the angle `θ` between them — two texts whose vectors are close agree on more bits than
+/// two whose vectors are not, and half the bits of any one vector are set, as a quantized
+/// index requires.
+///
+/// Quantizing the values' own signs instead would not do it: the vector these bits quantize
+/// is a term-frequency vector ([`text_vector`]), whose values are counts — never negative,
+/// and zero at every coordinate the text's terms do not occupy — so the sign of each value
+/// carries only which coordinates are occupied and every pair of texts would agree on nearly
+/// every bit.
+///
+/// The hyperplanes are fixed (their coordinates are a derived standard normal draw,
+/// [`hyperplane_coordinate`]), so one vector always quantizes to one bit string
+/// and a client that stored the bits of a text finds them again. Only the coordinates the
+/// text OCCUPIES contribute, so the work is bounded by the invoked model's published vector
+/// size — at worst that size times itself — and never by the length of the request.
+fn quantized_vector(vector: &[f32]) -> Vec<u8> {
+    let mut projections = vec![0.0_f32; vector.len()];
+    for (coordinate, value) in vector.iter().enumerate() {
+        if *value == 0.0 {
+            continue;
+        }
+        for (bit, projection) in projections.iter_mut().enumerate() {
+            *projection += value * hyperplane_coordinate(bit, coordinate);
+        }
+    }
+    projections
+        .iter()
+        .map(|projection| u8::from(*projection > 0.0))
+        .collect()
+}
+
+/// The coordinate `coordinate` of the hyperplane bit `bit` is the side of.
+///
+/// The hyperplanes are drawn from the STANDARD NORMAL distribution, which is the draw the
+/// `1 - θ/π` law above holds for: a hyperplane whose coordinates are standard normal has a
+/// uniformly distributed direction, so the probability that it separates two vectors is
+/// exactly their angle over `π`. Drawing the coordinates from `{-1, 1}` instead would not
+/// do it for the vectors quantized here — a term-frequency vector occupies few coordinates,
+/// so such a projection takes few discrete values and lands on zero often, which biases
+/// every text's bits the same way and flattens the ranking.
+///
+/// The draw is DERIVED rather than random: each coordinate is the Box–Muller transform of two
+/// uniforms mixed from the hyperplane, the coordinate and which of the two it is
+/// ([`hashed_uniform`]), so every process draws the same hyperplanes and one vector always
+/// quantizes to one bit string.
+fn hyperplane_coordinate(bit: usize, coordinate: usize) -> f32 {
+    // Box–Muller: two uniforms in (0, 1] become one standard normal value.
+    let first = hashed_uniform(bit, coordinate, 0);
+    let second = hashed_uniform(bit, coordinate, 1);
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        ((-2.0 * first.ln()).sqrt() * (2.0 * ::std::f64::consts::PI * second).cos()) as f32
+    }
+}
+
+/// One uniform value in `(0, 1]`, mixed from `(bit, coordinate, ordinal)`.
+///
+/// The mixing is this module's own (the SplitMix64 finalizer — Steele, Lea and Flood, *Fast
+/// Splittable Pseudorandom Number Generators*, 2014 — whose avalanche sends neighbouring
+/// inputs far apart) rather than a hasher whose algorithm the standard library does not
+/// promise across releases: the bits a client stored for a text are the bits this emulator
+/// answers for it after a toolchain change as well.
+fn hashed_uniform(bit: usize, coordinate: usize, ordinal: u64) -> f64 {
+    let bit = u64::try_from(bit).unwrap_or_default();
+    let coordinate = u64::try_from(coordinate).unwrap_or_default();
+    let seed = mixed(bit)
+        .wrapping_add(mixed(coordinate).rotate_left(32))
+        .wrapping_add(ordinal);
+    #[allow(clippy::cast_precision_loss)]
+    {
+        // The open end at zero is what keeps the logarithm above finite.
+        (mixed(seed) as f64 + 1.0) / (u64::MAX as f64 + 1.0)
+    }
+}
+
+/// `value` mixed so that every bit of it reaches every bit of the result.
+fn mixed(value: u64) -> u64 {
+    let mut mixed = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
 }
 
 /// The vector of `text`: `dimensions` values computed from the text itself, scaled to unit
@@ -397,6 +730,16 @@ mod tests {
         family: EmbeddingFamily::TitanTextEmbeddings,
         dimensions: 1024,
         selectable_dimensions: &[256, 512, 1024],
+        embedding_types: TITAN_V2_EMBEDDING_TYPES,
+    };
+
+    /// The first-generation Titan Text Embeddings spec, which publishes neither a choice of
+    /// vector size nor a choice of representation.
+    const TITAN_G1: EmbeddingSpec = EmbeddingSpec {
+        family: EmbeddingFamily::TitanTextEmbeddings,
+        dimensions: 1536,
+        selectable_dimensions: &[],
+        embedding_types: &[],
     };
 
     /// The Cohere Embed spec, as the catalogue carries it.
@@ -404,6 +747,7 @@ mod tests {
         family: EmbeddingFamily::CohereEmbed,
         dimensions: 1024,
         selectable_dimensions: &[],
+        embedding_types: &[],
     };
 
     /// A model entry of the catalogue's shape, with the context window the published model
@@ -635,11 +979,11 @@ mod tests {
                 INPUT_TEXT,
             ),
             (
-                "a Titan text past the context window, carrying a truncation its provider \
-                 does not publish",
+                "a Titan text past the context window, which that provider publishes no \
+                 truncation for",
                 &TITAN_V2,
                 &entry("amazon.titan-embed-text-v2:0", 8),
-                r#"{"inputText":"one two three four five six seven eight nine ten","truncate":"END"}"#,
+                r#"{"inputText":"one two three four five six seven eight nine ten"}"#,
                 "Input Tokens Exceeded",
             ),
             (
@@ -647,7 +991,7 @@ mod tests {
                 &TITAN_V2,
                 &titan_model,
                 r#"{"inputText":"a cat","dimensions":768}"#,
-                DIMENSIONS,
+                DIMENSIONS_SUBSCHEMA_DETAIL,
             ),
             (
                 "no texts at all",
@@ -754,6 +1098,394 @@ mod tests {
                 kept.contains(surviving),
                 "case {case:?}: expected the text from the kept end ({surviving:?}), got \
                  {kept:?}"
+            );
+        }
+    }
+
+    /// A Titan model entry whose context window is far wider than any text these rows carry,
+    /// so what a row proves is the SCHEMA rule under test rather than the separate
+    /// context-window stage that reads the text afterwards.
+    fn wide_titan_entry() -> ModelEntry {
+        entry("amazon.titan-embed-text-v2:0", u32::MAX)
+    }
+
+    /// RULE: a Titan Text Embeddings body is checked against the CLOSED request object the
+    /// invoked model publishes — a key it does not declare, a text outside the published
+    /// character bounds and a vector size outside the published set are each refused, in that
+    /// provider's own wording for the class.
+    #[test]
+    fn a_titan_embedding_body_outside_the_published_schema_is_refused_in_that_providers_wording()
+    {
+        let model = wide_titan_entry();
+        let over_long = "a".repeat(INPUT_TEXT_MAX_LENGTH + 1);
+        // (case, the spec, the body, the whole refusal owed)
+        let rows: [(&str, &EmbeddingSpec, Value, String); 11] = [
+            (
+                "an empty text",
+                &TITAN_V2,
+                json!({"inputText": "", "dimensions": 256}),
+                "Malformed input request: expected minLength: 1, actual: 0, please reformat \
+                 your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a text one character past the published maximum",
+                &TITAN_V2,
+                json!({"inputText": over_long, "dimensions": 256}),
+                format!(
+                    "Malformed input request: expected maxLength: {INPUT_TEXT_MAX_LENGTH}, \
+                     actual: {}, please reformat your input and try again.",
+                    INPUT_TEXT_MAX_LENGTH + 1
+                ),
+            ),
+            (
+                "a text-generation parameter mixed into an embedding body",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "dimensions": 256, "maxTokenCount": 5}),
+                "Malformed input request: extraneous key [maxTokenCount] is not permitted, \
+                 please reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a misspelled member",
+                &TITAN_V2,
+                json!({"inputtext": "a cat"}),
+                "Malformed input request: extraneous key [inputtext] is not permitted, please \
+                 reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a vector size between two the model publishes",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "dimensions": 384}),
+                "Malformed input request: #: only 1 subschema matches out of 2, please \
+                 reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a vector size below every one the model publishes",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "dimensions": 128}),
+                "Malformed input request: #: only 1 subschema matches out of 2, please \
+                 reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a vector size written as a string",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "dimensions": "256"}),
+                "Malformed input request: #: only 1 subschema matches out of 2, please \
+                 reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a vector size asked of a model that publishes no choice of size",
+                &TITAN_G1,
+                json!({"inputText": "a cat", "dimensions": 256}),
+                "Malformed input request: extraneous key [dimensions] is not permitted, \
+                 please reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a representation asked of a model that publishes no choice of representation",
+                &TITAN_G1,
+                json!({"inputText": "a cat", "embeddingTypes": ["binary"]}),
+                "Malformed input request: extraneous key [embeddingTypes] is not permitted, \
+                 please reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "a representation outside the published set",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "embeddingTypes": ["int8"]}),
+                "Malformed input request: #/embeddingTypes/0: int8 is not a valid enum \
+                 value, please reformat your input and try again."
+                    .to_string(),
+            ),
+            (
+                "more representations than the model publishes",
+                &TITAN_V2,
+                json!({"inputText": "a cat", "embeddingTypes": ["float", "binary", "float"]}),
+                "Malformed input request: #/embeddingTypes: expected maxItems: 2, actual: 3, \
+                 please reformat your input and try again."
+                    .to_string(),
+            ),
+        ];
+        for (case, spec, body, expected) in rows {
+            let answered = serve_embedding(spec, &model, body.to_string().as_bytes(), "an-id");
+            let actual = match answered {
+                Err(message) => message,
+                Ok(served) => panic!(
+                    "case {case:?}: expected the request to be refused, got {}",
+                    served.response
+                ),
+            };
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // The bounds themselves are INSIDE the schema: a text of exactly the published
+        // maximum, and one of the published minimum, are embedded rather than refused.
+        for (case, length) in [
+            ("the published maximum", INPUT_TEXT_MAX_LENGTH),
+            ("the published minimum", INPUT_TEXT_MIN_LENGTH),
+        ] {
+            let body = json!({"inputText": "a".repeat(length), "dimensions": 256});
+            let served = serve_embedding(&TITAN_V2, &model, body.to_string().as_bytes(), "an-id");
+            assert!(
+                served.is_ok(),
+                "case {case:?}: expected a text of {length} characters to be embedded, got {:?}",
+                served.err()
+            );
+        }
+    }
+
+    /// One row of the envelope table: the model's spec, the body a client submits, the
+    /// members the answer must carry and the representations `embeddingsByType` must hold.
+    struct EnvelopeRow {
+        case: &'static str,
+        spec: &'static EmbeddingSpec,
+        body: Value,
+        members: Vec<&'static str>,
+        representations: Vec<&'static str>,
+    }
+
+    /// RULE: a Titan Text Embeddings answer reports its vector under every representation the
+    /// invoked model publishes and the request asked for, and the top-level `embedding`
+    /// carries the floating-point one — only where that one was asked for.
+    #[test]
+    fn the_envelope_reports_the_vector_under_every_representation_the_request_asked_for() {
+        let model = wide_titan_entry();
+        let rows: [EnvelopeRow; 6] = [
+            EnvelopeRow {
+                case: "a request that names one representation twice",
+                spec: &TITAN_V2,
+                body: json!({
+                    "inputText": "a cat",
+                    "dimensions": 256,
+                    "embeddingTypes": ["binary", "binary"],
+                }),
+                members: vec![EMBEDDINGS_BY_TYPE, "inputTextTokenCount"],
+                representations: vec![EMBEDDING_TYPE_BINARY],
+            },
+            EnvelopeRow {
+                case: "a request that asks for no representation",
+                spec: &TITAN_V2,
+                body: json!({
+                    "inputText": "a cat sat on the mat",
+                    "dimensions": 1024,
+                    "normalize": true,
+                }),
+                members: vec![EMBEDDING, EMBEDDINGS_BY_TYPE, "inputTextTokenCount"],
+                representations: vec![EMBEDDING_TYPE_FLOAT],
+            },
+            EnvelopeRow {
+                case: "a request that asks for the floating-point vector",
+                spec: &TITAN_V2,
+                body: json!({"inputText": "a cat", "dimensions": 256, "embeddingTypes": ["float"]}),
+                members: vec![EMBEDDING, EMBEDDINGS_BY_TYPE, "inputTextTokenCount"],
+                representations: vec![EMBEDDING_TYPE_FLOAT],
+            },
+            EnvelopeRow {
+                case: "a request that asks for the quantized vector alone",
+                spec: &TITAN_V2,
+                body: json!({
+                    "inputText": "a cat",
+                    "dimensions": 256,
+                    "embeddingTypes": ["binary"],
+                }),
+                members: vec![EMBEDDINGS_BY_TYPE, "inputTextTokenCount"],
+                representations: vec![EMBEDDING_TYPE_BINARY],
+            },
+            EnvelopeRow {
+                case: "a request that asks for both",
+                spec: &TITAN_V2,
+                body: json!({
+                    "inputText": "a cat",
+                    "dimensions": 512,
+                    "embeddingTypes": ["float", "binary"],
+                }),
+                members: vec![EMBEDDING, EMBEDDINGS_BY_TYPE, "inputTextTokenCount"],
+                representations: vec![EMBEDDING_TYPE_FLOAT, EMBEDDING_TYPE_BINARY],
+            },
+            EnvelopeRow {
+                case: "a model that publishes no choice of representation",
+                spec: &TITAN_G1,
+                body: json!({"inputText": "a cat"}),
+                members: vec![EMBEDDING, "inputTextTokenCount"],
+                representations: Vec::new(),
+            },
+        ];
+        for EnvelopeRow {
+            case,
+            spec,
+            body,
+            members,
+            representations,
+        } in rows
+        {
+            let served = serve_embedding(spec, &model, body.to_string().as_bytes(), "an-id")
+                .unwrap_or_else(|message| {
+                    panic!("case {case:?}: expected the embedding to be served, got {message:?}")
+                });
+            let answered = served
+                .response
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: expected an envelope, got {served:?}"));
+            let mut carried: Vec<&str> = answered.keys().map(String::as_str).collect();
+            carried.sort_unstable();
+            let mut expected = members.clone();
+            expected.sort_unstable();
+            assert_eq!(
+                carried, expected,
+                "case {case:?}: expected the envelope to carry {expected:?}, got {carried:?}"
+            );
+            if representations.is_empty() {
+                continue;
+            }
+            let by_type = served.response[EMBEDDINGS_BY_TYPE]
+                .as_object()
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected one vector per representation, got {served:?}")
+                });
+            let mut held: Vec<&str> = by_type.keys().map(String::as_str).collect();
+            held.sort_unstable();
+            let mut asked = representations.clone();
+            asked.sort_unstable();
+            assert_eq!(
+                held, asked,
+                "case {case:?}: expected the representations {asked:?}, got {held:?}"
+            );
+            let size = body["dimensions"].as_u64().map_or(spec.dimensions, |size| {
+                usize::try_from(size).unwrap_or(spec.dimensions)
+            });
+            for (name, vector) in &by_type {
+                let values = vector.as_array().unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {name} to carry a vector, got {vector}")
+                });
+                assert_eq!(
+                    values.len(),
+                    size,
+                    "case {case:?}: expected {size} values under {name}, got {}",
+                    values.len()
+                );
+                if name == EMBEDDING_TYPE_BINARY {
+                    assert!(
+                        values
+                            .iter()
+                            .all(|value| matches!(value.as_u64(), Some(0 | 1))),
+                        "case {case:?}: the quantized vector carries one bit per value, got \
+                         {vector}"
+                    );
+                }
+            }
+            // The floating-point representation and the top-level member are ONE vector, so
+            // a client reading either finds the same values.
+            if representations.contains(&EMBEDDING_TYPE_FLOAT) {
+                assert_eq!(
+                    by_type[EMBEDDING_TYPE_FLOAT], served.response[EMBEDDING],
+                    "case {case:?}: expected the floating-point representation to be the \
+                     top-level vector, got {served:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the quantized representation is a locality-sensitive quantization of the
+    /// computed vector — a stable bit per value, about half of them set, whose AGREEMENT
+    /// ranks texts the way the vectors themselves do, which is what a bit-packed index
+    /// searches by.
+    #[test]
+    fn the_quantized_representation_ranks_texts_the_way_the_vectors_themselves_do() {
+        let model = wide_titan_entry();
+        // The bits of a text, at the smallest vector size the model publishes — the width a
+        // quantized index is narrowest at, so the margin below is the hardest one to hold.
+        const WIDTH: usize = 256;
+        let bits = |text: &str| -> Vec<u64> {
+            let body = json!({
+                "inputText": text,
+                "dimensions": WIDTH,
+                "embeddingTypes": ["binary"],
+            });
+            let served = serve_embedding(&TITAN_V2, &model, body.to_string().as_bytes(), "an-id")
+                .unwrap_or_else(|message| {
+                    panic!("case {text:?}: expected the embedding to be served, got {message:?}")
+                });
+            served.response[EMBEDDINGS_BY_TYPE][EMBEDDING_TYPE_BINARY]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|value| value.as_u64().unwrap_or_default())
+                .collect()
+        };
+        let agreement = |left: &[u64], right: &[u64]| -> f64 {
+            let agreed = left
+                .iter()
+                .zip(right)
+                .filter(|(left, right)| left == right)
+                .count();
+            #[allow(clippy::cast_precision_loss)]
+            {
+                agreed as f64 / WIDTH as f64
+            }
+        };
+        // (case, a text, a text that says nearly the same, a text about something else)
+        let rows: [(&str, &str, &str, &str); 3] = [
+            (
+                "a sleeping cat",
+                "A kitten is sleeping on the sofa",
+                "A small cat naps on the couch",
+                "Quarterly tax filing deadlines",
+            ),
+            (
+                "a crossing fox",
+                "the quick brown fox jumps over the lazy dog",
+                "a quick brown fox leaps over a lazy dog",
+                "entirely unrelated wording about submarines",
+            ),
+            (
+                "a delayed train",
+                "the morning train to the harbour was delayed again",
+                "the harbour train ran late this morning",
+                "photosynthesis converts light into chemical energy",
+            ),
+        ];
+        for (case, base_text, paraphrase, unrelated) in rows {
+            let base = bits(base_text);
+            assert_eq!(
+                base.len(),
+                WIDTH,
+                "case {case:?}: expected {WIDTH} bits, got {}",
+                base.len()
+            );
+            assert!(
+                base.iter().all(|bit| *bit <= 1),
+                "case {case:?}: every value of the quantized vector is one bit, got {base:?}"
+            );
+            // The same text always quantizes to the same bits, so a client that stored them
+            // finds them again.
+            assert_eq!(
+                bits(base_text),
+                base,
+                "case {case:?}: one text has one bit string"
+            );
+            // About half the bits are set: a quantization that set nearly all of them, or
+            // nearly none, would rank every pair of texts alike.
+            let set = base.iter().filter(|bit| **bit == 1).count();
+            assert!(
+                (WIDTH / 4..=WIDTH * 3 / 4).contains(&set),
+                "case {case:?}: expected a balanced bit string, got {set} of {WIDTH} set"
+            );
+            let near = agreement(&base, &bits(paraphrase));
+            let far = agreement(&base, &bits(unrelated));
+            assert!(
+                near > far + 0.07,
+                "case {case:?}: expected the paraphrase to agree on clearly more bits than \
+                 the unrelated text, got {near} and {far}"
             );
         }
     }

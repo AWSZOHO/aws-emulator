@@ -38,6 +38,27 @@ use super::{ModelEntry, ModelModality};
 pub const INVOKE_UNSUPPORTED_MODEL_MESSAGE: &str =
     "The provided model ID is not supported. Try again with valid model ID.";
 
+/// The service's fixed message for a call to the invoke family's RESPONSE-STREAM action
+/// naming a model the unary action serves but that cannot be streamed.
+///
+/// A model whose answer is ONE value rather than a turn generated in increments — a
+/// text-embedding model, whose answer is a vector — is published on `InvokeModel` and not on
+/// the action that frames increments, so that action refuses the request on the streaming
+/// CAPABILITY rather than reporting the identifier as one it does not know
+/// ([`INVOKE_UNSUPPORTED_MODEL_MESSAGE`]): the two say different things to a client, which
+/// has to tell "this model cannot stream, call the unary action" from "this identifier is
+/// wrong, stop retrying", and the same identifier being served by `InvokeModel` would make
+/// the latter a contradiction.
+///
+/// ONE spelling for the class, which is why this is a binding of the sentence the service's
+/// other streaming surface states rather than a second copy of it: the unsupported-MODEL
+/// class is worded per API family ([`INVOKE_UNSUPPORTED_MODEL_MESSAGE`] against
+/// [`super::CONVERSE_UNSUPPORTED_MODEL_MESSAGE`]), while the streaming CAPABILITY is one
+/// sentence on every surface that frames a turn into increments
+/// ([`super::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE`], recorded for both). It is bound
+/// here under the name this family's gate reads it by, so the two cannot drift.
+pub const NO_RESPONSE_STREAM_MODEL_MESSAGE: &str = super::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE;
+
 impl ModelEntry {
     /// Whether a UNARY inference action serves this model — one that takes a whole request
     /// and answers either a whole response or a one-way response stream: `Converse`,
@@ -54,5 +75,18 @@ impl ModelEntry {
     #[must_use]
     pub fn serves_unary_inference(&self) -> bool {
         self.modality != ModelModality::Speech
+    }
+
+    /// Whether the action that delivers a generated turn in INCREMENTS serves this model.
+    ///
+    /// A text-embedding model answers one vector rather than a turn, so there is no sequence
+    /// of content for that action to frame: the unary action serves the model
+    /// ([`super::embedding`]) and the response-stream action refuses it on that capability,
+    /// in its own words for the class ([`NO_RESPONSE_STREAM_MODEL_MESSAGE`]) rather than as
+    /// an identifier it does not know. Every other model a unary action serves is served in
+    /// increments too, because what it answers is a generated turn.
+    #[must_use]
+    pub fn serves_response_stream(&self) -> bool {
+        self.embedding.is_none()
     }
 }

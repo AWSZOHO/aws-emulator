@@ -223,14 +223,17 @@ const TITAN_EMBED_G1: Served = Served::TextEmbedding(EmbeddingSpec {
     family: EmbeddingFamily::TitanTextEmbeddings,
     dimensions: 1_536,
     selectable_dimensions: &[],
+    embedding_types: &[],
 });
 
-/// Amazon Titan Text Embeddings V2, which publishes a choice of vector size and answers
-/// 1 024 values when a request names none ("Amazon Titan Text Embeddings").
+/// Amazon Titan Text Embeddings V2, which publishes a choice of vector size and a choice of
+/// representation, and answers 1 024 values when a request names no size ("Amazon Titan Text
+/// Embeddings").
 const TITAN_EMBED_V2: Served = Served::TextEmbedding(EmbeddingSpec {
     family: EmbeddingFamily::TitanTextEmbeddings,
     dimensions: 1_024,
     selectable_dimensions: &[256, 512, 1_024],
+    embedding_types: super::embedding::TITAN_V2_EMBEDDING_TYPES,
 });
 
 /// Cohere Embed, whose text models answer 1 024 values in that provider's own envelope.
@@ -238,6 +241,7 @@ const COHERE_EMBED: Served = Served::TextEmbedding(EmbeddingSpec {
     family: EmbeddingFamily::CohereEmbed,
     dimensions: 1_024,
     selectable_dimensions: &[],
+    embedding_types: &[],
 });
 
 /// The catalogued models that are NOT offered for on-demand invocation, so an
