@@ -204,6 +204,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // What the REQUEST has to carry to be read at all, before anything is resolved from
+        // it and before the caller is judged: `ProductCode` is `@required`, and the shape it
+        // targets admits the empty string (`@length` 0..255), so a request that named no
+        // product is refused as the constraint violation it is rather than treated as naming
+        // a product nobody published — the same refusal whatever credential signed it, as
+        // its sibling `MeterUsage` answers for the same member.
+        if let Some(clause) = crate::service::required_members::empty_required_member(
+            crate::service::required_members::PRODUCT_CODE_MEMBER,
+            &input.product_code,
+        ) {
+            return Err(RegisterUsageError::validation(clause));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterUsageErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {
@@ -225,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store already holds is a call from an instance that already registered.
         let stored = state.registrations.get(&key).cloned();
 
-        // WHERE the caller is metering from, judged only on that initial call:
+        // Then WHERE the caller is metering from, judged only on that initial call:
         // `PlatformNotSupportedException` is this operation's modelled refusal for a platform
         // the service does not meter from, and the platforms it does meter from sign with
         // their own role credential, so a caller presenting any other credential is refused
@@ -247,19 +260,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
-
-        // Then what the REQUEST has to carry to be read at all: `ProductCode` is
-        // `@required`, and the shape it targets admits the empty string (`@length` 0..255),
-        // so a request that named no product is refused as the constraint violation it is
-        // rather than treated as naming a product nobody published. Nothing can be stored
-        // under an empty product code — a registration is only minted for a published
-        // product — so this clause is reached by every request that breaks it.
-        if let Some(clause) = crate::service::required_members::empty_required_member(
-            crate::service::required_members::PRODUCT_CODE_MEMBER,
-            &input.product_code,
-        ) {
-            return Err(RegisterUsageError::validation(clause));
         }
 
         // Whether the catalog holds the code the request named, and the sentence a code it

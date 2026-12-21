@@ -3085,9 +3085,9 @@ struct PlatformRow {
 }
 
 /// An operation served only to software signing with the compute platform's own role
-/// refuses every other caller, before it reads anything of the request's own that the
-/// boundary did not already read — and an operation with no such requirement serves the
-/// same caller.
+/// refuses every other caller, before anything of the request is resolved against the
+/// seller's catalog but after the refusals the request's own members decide — and an
+/// operation with no such requirement serves the same caller.
 ///
 /// The rows differ along the operation, whether the caller presents the platform's
 /// temporary credential, and what the request itself carries.
@@ -3174,13 +3174,13 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
             unsupported,
         ),
         refused(
-            "RegisterUsage naming no product at all: the platform decides first",
+            "RegisterUsage naming no product at all: the request is read first",
             "RegisterUsage",
             false,
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
-            "PlatformNotSupportedException",
+            "ValidationException",
             "message",
-            unsupported,
+            "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1",
         ),
         served(
             "MeterUsage from the platform's own role",
