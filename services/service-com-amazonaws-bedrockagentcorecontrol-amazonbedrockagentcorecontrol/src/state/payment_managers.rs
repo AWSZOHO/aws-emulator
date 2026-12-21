@@ -102,14 +102,14 @@ pub const PAYMENT_MANAGER_SETTLE_DELAY: Duration = super::REGISTRY_SETTLE_DELAY;
 /// it, so a caller looping on create cannot grow this process's memory without bound.
 pub const MAX_PAYMENT_MANAGERS: usize = 1_000;
 
-/// The member `CreatePaymentManager` refuses a `CUSTOM_JWT` request for when it
-/// carries no authorizer configuration.
-///
-/// The model states the rule in prose on the operation itself — "If you specify
-/// CUSTOM_JWT as the authorizerType, you must provide an authorizerConfiguration"
-/// (`smithy_query doc shape=CreatePaymentManager`) — so the framework's constraint
-/// walk cannot refuse it.
-pub const AUTHORIZER_CONFIGURATION_MEMBER: &str = "authorizerConfiguration";
+// The member `CreatePaymentManager` refuses a `CUSTOM_JWT` request for when it
+// carries no authorizer configuration — the rule the model states in prose on the
+// operation itself ("If you specify CUSTOM_JWT as the authorizerType, you must
+// provide an authorizerConfiguration", `smithy_query doc
+// shape=CreatePaymentManager`), which the framework's constraint walk cannot
+// refuse — is the one member every writer of this service carries an inbound
+// authorizer in, so it is named once for all of them in
+// [`super::jwt_authorizer_discovery::AUTHORIZER_CONFIGURATION_MEMBER`].
 
 /// One payment manager: everything `CreatePaymentManager` persisted for it, and the
 /// status the clock owes it.

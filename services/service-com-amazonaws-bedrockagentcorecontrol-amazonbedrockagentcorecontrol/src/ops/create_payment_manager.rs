@@ -223,22 +223,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
-
         // A manager whose accepted deletion the clock has already made due is gone
         // before this call reads the store, so it neither replays a token nor counts
-        // against the ceiling below.
-        store.expire_deleted_payment_managers(now);
+        // against the ceiling below. A replayed request carrying the same
+        // `clientToken` answers with the payment manager that token first produced,
+        // rather than minting a second one ("If this token matches a previous
+        // request, the service ignores the request, but doesn't return an error"),
+        // and nothing is resolved for it again. Both are decided under their own
+        // guard, which is DROPPED before the cross-service call below: a lock is not
+        // held across an await.
+        let replayed = {
+            let mut store = state.lock();
+            store.expire_deleted_payment_managers(now);
+            store
+                .replayed_payment_manager_result(Self::NAME, input.client_token.as_deref())
+                .and_then(|payment_manager_id| {
+                    // `replayed_payment_manager_result` answers only for a manager
+                    // the store still holds, so this lookup cannot miss.
+                    store
+                        .payment_managers
+                        .get(&payment_manager_id)
+                        .map(|record| record.create_output(now))
+                })
+        };
+        if let Some(output) = replayed {
+            return Ok(output);
+        }
 
-        // A replayed request carrying the same `clientToken` answers with the payment
-        // manager that token first produced, rather than minting a second one: "If
-        // this token matches a previous request, the service ignores the request, but
-        // doesn't return an error."
+        // A payment manager AUTHENTICATES its inbound callers against the identity
+        // provider its `authorizerConfiguration` names, so the provider's discovery
+        // document is resolved before anything is written: a `discoveryUrl` whose
+        // provider publishes no document there names nothing that could validate an
+        // inbound token, so the request is the operation's modelled validation error
+        // and no manager is stored. The resolution opens NO socket and makes no
+        // outbound connection: the document is asked for over the emulator's own
+        // in-process transport, only at an address this emulator itself answers, and
+        // bounded by the span one in-process call is given
+        // (`crate::state::unfetchable_in_process_discovery_document`).
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
+        )
+        .await
+        {
+            return Err(CreatePaymentManagerErrorModeled::ValidationException(refusal).into());
+        }
+
+        let mut store = state.lock();
+
+        // Read again under the guard that WRITES: the guard above was dropped for
+        // the call in between, so two requests carrying one token could both have
+        // got past it, and only this read is serialized with the insert.
+        store.expire_deleted_payment_managers(now);
         if let Some(payment_manager_id) =
             store.replayed_payment_manager_result(Self::NAME, input.client_token.as_deref())
         {
-            // `replayed_payment_manager_result` answers only for a manager the store
-            // still holds, so this lookup cannot miss.
             if let Some(record) = store.payment_managers.get(&payment_manager_id) {
                 return Ok(record.create_output(now));
             }

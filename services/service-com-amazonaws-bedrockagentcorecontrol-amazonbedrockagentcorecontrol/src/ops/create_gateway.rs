@@ -249,9 +249,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // A replayed request carrying the same `clientToken` answers with the
+        // gateway that token first produced, rather than minting a second one, and
+        // nothing is resolved for it again. Decided under its own guard, which is
+        // DROPPED before the cross-service call below: a lock is not held across
+        // an await.
+        let replayed = {
+            let mut store = state.lock();
+            // A gateway whose deletion the clock has already made due is gone
+            // before this call looks for it, so its name is free for the create
+            // below.
+            store.expire_deleted_gateways_and_targets(now);
+            store
+                .replayed_gateway_result(Self::NAME, input.client_token.as_deref())
+                .and_then(|(gateway_id, _)| {
+                    store
+                        .gateways
+                        .get(&gateway_id)
+                        .map(|record| record.create_output(now, ctx.parts(), ctx.endpoint().as_str()))
+                })
+        };
+        if let Some(output) = replayed {
+            return Ok(output);
+        }
+
+        // A gateway AUTHENTICATES its inbound callers against the identity
+        // provider its `authorizerConfiguration` names, so the provider's
+        // discovery document is resolved before anything is written: a
+        // `discoveryUrl` whose provider publishes no document there names nothing
+        // that could validate an inbound token, so the request is the operation's
+        // modelled validation error and no gateway is stored. The resolution opens
+        // NO socket and makes no outbound connection: the document is asked for
+        // over the emulator's own in-process transport, only at an address this
+        // emulator itself answers, and bounded by the span one in-process call is
+        // given (`crate::state::unfetchable_in_process_discovery_document`).
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
+        )
+        .await
+        {
+            return Err(CreateGatewayErrorModeled::ValidationException(refusal).into());
+        }
+
         let mut store = state.lock();
-        // A gateway whose deletion the clock has already made due is gone before
-        // this call looks for it, so its name is free for the create below.
+        // Read again under the guard that WRITES: the guard above was dropped for
+        // the call in between, so two requests carrying one token could both have
+        // got past it, and only this read is serialized with the insert.
         store.expire_deleted_gateways_and_targets(now);
 
         // A replayed request carrying the same `clientToken` answers with the

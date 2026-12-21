@@ -243,19 +243,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // A gateway whose deletion the clock has already made due is gone before
-        // this call looks for it.
-        store.expire_deleted_gateways_and_targets(now);
 
         // The resource the PATH addresses is resolved BEFORE this operation's own
         // judgement of the body: `gatewayIdentifier` is the `gatewayId` the create
         // minted, which is how the store is keyed, and an identifier naming no
         // stored gateway is the modelled 404 — whatever else the request carries —
-        // rather than a gateway minted by an update. The only members refused
-        // ahead of this lookup are the ones the MODEL constrains, which the
-        // protocol boundary enforces; every rule THIS service has about the body
-        // is judged below, once the gateway is known to be there.
+        // rather than a gateway minted by an update. Decided under its own guard,
+        // which is DROPPED before the cross-service call below — a lock is not
+        // held across an await — and the gateway is read again under the guard
+        // that WRITES, because nothing promises it is still there.
+        {
+            let mut store = state.lock();
+            // A gateway whose deletion the clock has already made due is gone
+            // before this call looks for it.
+            store.expire_deleted_gateways_and_targets(now);
+            if !store.gateways.contains_key(&input.gateway_identifier) {
+                return Err(UpdateGatewayErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
+                )
+                .into());
+            }
+        }
+
+        // The gateway this request would reconfigure authenticates its inbound
+        // callers against the identity provider its `authorizerConfiguration`
+        // names, so that provider's discovery document is resolved before anything
+        // is written — the same gate `CreateGateway` applies to the configuration
+        // it stores, which opens no socket and makes no outbound connection: the
+        // document is asked for over the emulator's own in-process transport, only
+        // at an address this emulator itself answers, and bounded by the span one
+        // in-process call is given.
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
+        )
+        .await
+        {
+            return Err(UpdateGatewayErrorModeled::ValidationException(refusal).into());
+        }
+
+        let mut store = state.lock();
+        // A gateway whose deletion the clock has already made due is gone before
+        // this call looks for it.
+        store.expire_deleted_gateways_and_targets(now);
+
+        // Read again under the guard that WRITES: the guard above was dropped for
+        // the call in between, so nothing promises the gateway the path named is
+        // still there. Every rule THIS service has about the body is judged below,
+        // once the gateway is known to be there; the only members refused ahead of
+        // the lookup are the ones the MODEL constrains, which the protocol
+        // boundary enforces.
         let record = store
             .gateways
             .get_mut(&input.gateway_identifier)

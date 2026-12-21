@@ -292,6 +292,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateAgentRuntimeErrorModeled::ValidationException(refusal).into());
         }
 
+        // The version this request would publish authenticates its inbound
+        // callers against the identity provider its `authorizerConfiguration`
+        // names, so that provider's discovery document is resolved before
+        // anything is written — the same gate `CreateAgentRuntime` applies to the
+        // configuration it stores, which opens no socket and makes no outbound
+        // connection: the document is asked for over the emulator's own
+        // in-process transport, only at an address this emulator itself answers,
+        // and bounded by the span one in-process call is given.
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
+        )
+        .await
+        {
+            return Err(UpdateAgentRuntimeErrorModeled::ValidationException(refusal).into());
+        }
+
         let mut store = state.lock();
         // A runtime whose deletion the clock has already made due is gone before this
         // update looks for it.

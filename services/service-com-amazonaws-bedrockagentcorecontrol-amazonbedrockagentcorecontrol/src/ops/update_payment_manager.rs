@@ -188,13 +188,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdatePaymentManagerErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the payment manager store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
+
+        // A replayed request carrying the same `clientToken` answers with the manager
+        // as that token's update left it, and the resource the PATH addresses has to
+        // be there before this operation judges the body: both are decided under
+        // their own guard, which is DROPPED before the cross-service call below — a
+        // lock is not held across an await — and both are read again under the guard
+        // that WRITES, because nothing promises the manager is still there.
+        let replayed = {
+            let mut store = state.lock();
+            // A manager whose accepted deletion the clock has already made due is
+            // gone before this call looks for it, so an update of it is the modelled
+            // 404.
+            store.expire_deleted_payment_managers(now);
+            if let Some(payment_manager_id) =
+                store.replayed_payment_manager_result(Self::NAME, input.client_token.as_deref())
+            {
+                store
+                    .payment_managers
+                    .get(&payment_manager_id)
+                    .map(|record| record.update_output(now))
+            } else if store
+                .payment_managers
+                .contains_key(&input.payment_manager_id)
+            {
+                None
+            } else {
+                return Err(UpdatePaymentManagerErrorModeled::ResourceNotFoundException(
+                    crate::state::payment_manager_not_found(&input.payment_manager_id),
+                )
+                .into());
+            }
+        };
+        if let Some(output) = replayed {
+            return Ok(output);
+        }
+
+        // The manager this request would reconfigure authenticates its inbound
+        // callers against the identity provider its `authorizerConfiguration` names,
+        // so that provider's discovery document is resolved before anything is
+        // written — the same gate `CreatePaymentManager` applies to the
+        // configuration it stores, which opens no socket and makes no outbound
+        // connection: the document is asked for over the emulator's own in-process
+        // transport, only at an address this emulator itself answers, and bounded by
+        // the span one in-process call is given.
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
+        )
+        .await
+        {
+            return Err(UpdatePaymentManagerErrorModeled::ValidationException(refusal).into());
+        }
 
         let mut store = state.lock();
 

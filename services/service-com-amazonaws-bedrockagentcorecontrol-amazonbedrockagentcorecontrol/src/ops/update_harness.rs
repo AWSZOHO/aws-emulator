@@ -173,6 +173,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // A replayed request carrying the same `clientToken` answers with the harness that
+        // token already changed, rather than publishing a second version, and the resource
+        // the PATH addresses has to be there before this operation judges the body: both
+        // are decided under their own guard, which is DROPPED before the cross-service call
+        // below — a lock is not held across an await — and both are read again under the
+        // guard that WRITES, because nothing promises the harness is still there.
+        let replayed = {
+            let store = state.lock();
+            if let Some(harness_id) =
+                store.replayed_harness_result(Self::NAME, input.client_token.as_deref())
+            {
+                store
+                    .harnesses
+                    .get(&harness_id)
+                    .map(|record| UpdateHarnessOutput {
+                        harness: record.harness(now),
+                    })
+            } else if store.harnesses.contains_key(&input.harness_id) {
+                None
+            } else {
+                return Err(UpdateHarnessErrorModeled::ResourceNotFoundException(
+                    crate::state::harness_not_found(&input.harness_id),
+                )
+                .into());
+            }
+        };
+        if let Some(output) = replayed {
+            return Ok(output);
+        }
+
+        // The harness this request would reconfigure authenticates its inbound callers
+        // against the identity provider its `authorizerConfiguration` names, so that
+        // provider's discovery document is resolved before anything is written — the same
+        // gate `CreateHarness` applies to the configuration it stores, which opens no socket
+        // and makes no outbound connection: the document is asked for over the emulator's own
+        // in-process transport, only at an address this emulator itself answers, and bounded
+        // by the span one in-process call is given. The member is the PATCH wrapper's own, so
+        // a refusal names where the request carried the value.
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::UPDATED_AUTHORIZER_CONFIGURATION_MEMBER,
+            input
+                .authorizer_configuration
+                .as_ref()
+                .and_then(|wrapper| wrapper.optional_value.as_ref()),
+        )
+        .await
+        {
+            return Err(UpdateHarnessErrorModeled::ValidationException(refusal).into());
+        }
+
         let mut store = state.lock();
 
         // A replayed request carrying the same `clientToken` answers with the harness that

@@ -12,7 +12,9 @@
 //! stored — and it RUNS AS the execution role the caller names, so that role is
 //! resolved against IAM next: a request naming a role that does not exist in this
 //! account, or whose trust policy does not let this service assume it, is refused the
-//! same way.
+//! same way. The runtime AUTHENTICATES its inbound callers against the identity provider
+//! an `authorizerConfiguration` names, so that provider's discovery document is fetched
+//! too, and a configuration whose provider publishes none is refused the same way.
 //!
 //! A served create also ESTABLISHES the runtime's default endpoint — the
 //! service-managed endpoint that tracks the runtime's newest published version, so the
@@ -260,6 +262,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .network_configuration
                 .as_ref()
                 .and_then(|configuration| configuration.network_mode_config.as_ref()),
+        )
+        .await
+        {
+            return Err(CreateAgentRuntimeErrorModeled::ValidationException(refusal).into());
+        }
+
+        // The runtime AUTHENTICATES its inbound callers against the identity
+        // provider its `authorizerConfiguration` names, so the provider's
+        // discovery document is resolved before anything is written: a
+        // `discoveryUrl` whose provider publishes no document there names nothing
+        // that could validate an inbound token, so the request is the operation's
+        // modelled validation error and no runtime is stored. The resolution opens
+        // NO socket and makes no outbound connection: the document is asked for
+        // over the emulator's own in-process transport, only at an address this
+        // emulator itself answers, and bounded by the span one in-process call is
+        // given (`crate::state::unfetchable_in_process_discovery_document`).
+        if let Some(refusal) = crate::state::unfetchable_in_process_discovery_document(
+            ctx,
+            crate::state::AUTHORIZER_CONFIGURATION_MEMBER,
+            input.authorizer_configuration.as_ref(),
         )
         .await
         {

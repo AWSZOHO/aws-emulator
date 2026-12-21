@@ -122,6 +122,11 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # Mounted beside this service in the VPC-placement suite, so the subnets and security
 # groups a create resolves are ones the emulator's own EC2 really holds.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Mounted beside this service in the JWT-authorizer-discovery suite, so the provider an
+# inbound authorizer's `discoveryUrl` names is a user pool the emulator's own identity
+# service really holds, and the discovery document the create resolves is one that service
+# really publishes.
+service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
 # Mounted beside this service in the REST-API-stage-target suite, so the tools a
 # gateway projects are the methods the emulator's own API Gateway really holds and a
 # tool call reaches that api's deployed stage.
