@@ -89,6 +89,56 @@ pub struct ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
 }
 
 impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
+    /// Resolve the cluster a request ADDRESSES by `clusterArn`, or the refusal it is
+    /// answered when this store holds none under that ARN.
+    ///
+    /// Every operation addressed to one cluster reaches its record through this reader, so
+    /// the 404 such a request is answered is worded in ONE place: the resource class, the
+    /// sentence and the identifier the refusal reports ([`not_found`]) are stated here and
+    /// nowhere else, and a handler that resolves the cluster twice in one critical section
+    /// cannot word the two refusals differently.
+    ///
+    /// The reader itself writes NOTHING — a caller that acts on the record settles it
+    /// ([`ClusterRecord::settle_unless_in_flight`]) and a caller that reports it settles it
+    /// as a report ([`ClusterRecord::settle_reported`]), because which of the two a call
+    /// owes the record is the calling operation's own contract.
+    pub fn cluster_mut(
+        &mut self,
+        cluster_arn: &str,
+    ) -> Result<&mut ClusterRecord, ResourceNotFoundException> {
+        self.clusters
+            .get_mut(cluster_arn)
+            .ok_or_else(|| not_found(ResourceKind::Cluster, cluster_arn))
+    }
+
+    /// Resolve the snapshot a request ADDRESSES by `snapshotArn`, or the refusal it is
+    /// answered when this store holds none under that ARN.
+    ///
+    /// The snapshot class's half of [`cluster_mut`](Self::cluster_mut), with the same
+    /// contract: one site words the refusal, and the reader writes nothing of its own.
+    pub fn snapshot_mut(
+        &mut self,
+        snapshot_arn: &str,
+    ) -> Result<&mut SnapshotRecord, ResourceNotFoundException> {
+        self.snapshots
+            .get_mut(snapshot_arn)
+            .ok_or_else(|| not_found(ResourceKind::ClusterSnapshot, snapshot_arn))
+    }
+
+    /// Take the snapshot a delete addresses OUT of this store, or answer that same refusal
+    /// when it holds none under that ARN.
+    ///
+    /// A delete resolves and removes the record in one step, so that the refusal a second
+    /// delete of one ARN meets is the reader's: the record is gone rather than flagged.
+    pub fn remove_snapshot(
+        &mut self,
+        snapshot_arn: &str,
+    ) -> Result<SnapshotRecord, ResourceNotFoundException> {
+        self.snapshots
+            .remove(snapshot_arn)
+            .ok_or_else(|| not_found(ResourceKind::ClusterSnapshot, snapshot_arn))
+    }
+
     /// The tags persisted on the resource `arn` names, whichever kind of taggable
     /// resource this service owns it is, or `None` when this store holds no resource
     /// under that ARN.

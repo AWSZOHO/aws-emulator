@@ -156,12 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing pending is reported as an EMPTY details list, which is the service's
         // "no pending maintenance action" answer.
         let mut guard = store.lock();
-        let Some(record) = guard.clusters.get_mut(&input.resource_arn) else {
-            return Err(GetPendingMaintenanceActionErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.resource_arn),
-            )
-            .into());
-        };
+        let record = guard
+            .cluster_mut(&input.resource_arn)
+            .map_err(GetPendingMaintenanceActionErrorModeled::ResourceNotFoundException)?;
         // The only write a reporting call makes: it completes the move the clock owed
         // this cluster from the moment the call that started it answered, exactly as the
         // other reads of a cluster do, so which read a client happens to make never

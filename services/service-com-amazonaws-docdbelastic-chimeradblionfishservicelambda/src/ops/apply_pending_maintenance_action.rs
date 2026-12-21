@@ -322,14 +322,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the ARN. A pending maintenance action belongs to a cluster, so an ARN no cluster
         // carries is the cluster not-found refusal.
         let mut guard = store.lock();
-        let Some(record) = guard.clusters.get_mut(&input.resource_arn) else {
-            return Err(
-                ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundException(
-                    state::not_found(state::ResourceKind::Cluster, &input.resource_arn),
-                )
-                .into(),
-            );
-        };
+        let record = guard
+            .cluster_mut(&input.resource_arn)
+            .map_err(ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundException)?;
         // Completes the transition of the cluster being addressed once the change it was
         // carrying is no longer in flight; this call acts on the cluster, so it is the
         // status the cluster is owed that it reports and opts in on.

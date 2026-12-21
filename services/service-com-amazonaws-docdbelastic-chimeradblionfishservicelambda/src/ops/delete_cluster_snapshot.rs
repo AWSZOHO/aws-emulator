@@ -156,12 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut guard = store.lock();
-        let Some(mut record) = guard.snapshots.remove(&input.snapshot_arn) else {
-            return Err(DeleteClusterSnapshotErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::ClusterSnapshot, &input.snapshot_arn),
-            )
-            .into());
-        };
+        // Resolved and taken out of the store in one step, through the store's own reader:
+        // a second delete of the same ARN finds nothing, so it meets that reader's refusal.
+        let mut record = guard
+            .remove_snapshot(&input.snapshot_arn)
+            .map_err(DeleteClusterSnapshotErrorModeled::ResourceNotFoundException)?;
         guard.release_snapshot_name(&record.snapshot_name);
         drop(guard);
 

@@ -194,18 +194,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let mut guard = store.lock();
+        // `clientToken` is this operation's `@idempotencyToken` and the operation is
+        // `@idempotent`: a request carrying a token this service has already applied to this
+        // cluster is the SDK's retry of that call, so it is answered with the cluster that
+        // call produced and applies nothing again (`crate::state::idempotency`). What such a
+        // retry is owed is PROJECTED here, from the stored record and writing nothing, and is
+        // ANSWERED further down — after the member value domains and before the status gate,
+        // because the change the retry repeats is the very change still in flight, so gating
+        // it would answer a retry with a conflict.
+        let replayed = guard.replayed_cluster(
+            Self::NAME,
+            input.client_token.as_deref(),
+            Some(&input.cluster_arn),
+        );
         // The cluster this request modifies is resolved FIRST: a `clusterArn` this service
         // holds no cluster under names nothing to update, so it is answered the not-found
         // of its class before any member value is judged — a member's documented value
         // domain is a judgement about an existing cluster's configuration, not a reading of
-        // the ARN.
-        let mut guard = store.lock();
-        if !guard.clusters.contains_key(&input.cluster_arn) {
-            return Err(UpdateClusterErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
-            )
-            .into());
-        }
+        // the ARN. One lookup takes the record, through the store's own reader, which is the
+        // single site that words that refusal for this resource class.
+        let record = guard
+            .cluster_mut(&input.cluster_arn)
+            .map_err(UpdateClusterErrorModeled::ResourceNotFoundException)?;
 
         // Constraints the docs state but the model does not express, checked on the
         // members this request actually carries and before anything is written.
@@ -247,25 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(UpdateClusterErrorModeled::ValidationException)?;
         }
 
-        // `clientToken` is this operation's `@idempotencyToken` and the operation is
-        // `@idempotent`: a request carrying a token this service has already applied to
-        // this cluster is the SDK's retry of that call, so it is answered with the cluster
-        // that call produced and applies nothing again. Resolved BEFORE the status gate
-        // below, because the change such a retry repeats is the very change still in
-        // flight — gating it would answer a retry with a conflict.
-        if let Some(cluster) = guard.replayed_cluster(
-            Self::NAME,
-            input.client_token.as_deref(),
-            Some(&input.cluster_arn),
-        ) {
+        // The retry recognised above is answered here with the cluster the call it repeats
+        // produced, and applies nothing again.
+        if let Some(cluster) = replayed {
             return Ok(UpdateClusterOutput { cluster });
         }
-        let Some(record) = guard.clusters.get_mut(&input.cluster_arn) else {
-            return Err(UpdateClusterErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
-            )
-            .into());
-        };
         record.settle_unless_in_flight();
         // A cluster takes one modification at a time: while the change a previous call
         // started is still in flight the cluster is not in a modifiable status, so this

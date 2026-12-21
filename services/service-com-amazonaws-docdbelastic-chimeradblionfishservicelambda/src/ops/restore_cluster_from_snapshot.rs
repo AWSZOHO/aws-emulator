@@ -177,15 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no snapshot under names nothing to restore, so it is answered the snapshot
         // not-found refusal before any member value is judged — a member's documented value
         // domain is a judgement about the cluster an existing snapshot would rebuild, not a
-        // reading of the ARN.
-        if !store.lock().snapshots.contains_key(&input.snapshot_arn) {
-            return Err(
-                RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException(
-                    state::not_found(state::ResourceKind::ClusterSnapshot, &input.snapshot_arn),
-                )
-                .into(),
-            );
-        }
+        // reading of the ARN. Resolved through the store's own reader, the single site that
+        // words that refusal, which is also how `inherited_from_snapshot` below takes the
+        // record: the order this keeps and the refusal the request is finally answered
+        // cannot drift apart.
+        store
+            .lock()
+            .snapshot_mut(&input.snapshot_arn)
+            .map_err(RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException)?;
+
 
         // The restored cluster is a NEW cluster, so every value the request may carry
         // for it is held to the same rule `CreateCluster` holds it to, and refused
@@ -393,22 +393,17 @@ struct Inherited {
 /// socket is opened with, and once in the section that INSERTS — so the existence of the
 /// source snapshot is judged where the cluster is written, exactly as the cluster count and
 /// the cluster-name index are. One reader for both, so the two cannot disagree about what a
-/// snapshot contributes or about how a missing one is refused.
+/// snapshot contributes; the refusal itself is worded by the store's own reader
+/// (`state::ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState::snapshot_mut`),
+/// which is where the pre-check at the top of the handler resolves the snapshot too.
 fn inherited_from_snapshot(
     store: &mut crate::state::ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState,
     snapshot_arn: &str,
 ) -> Result<Inherited, RestoreClusterFromSnapshotError> {
-    let Some(snapshot) = store.snapshots.get_mut(snapshot_arn) else {
-        return Err(
-            RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(
-                    crate::state::ResourceKind::ClusterSnapshot,
-                    snapshot_arn,
-                ),
-            )
-            .into(),
-        );
-    };
+    let snapshot = store
+        .snapshot_mut(snapshot_arn)
+        .map_err(RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException)?;
+
     // Completes the transition the clock already made due on the snapshot being read, which
     // was owed at this instant whether or not anybody called.
     snapshot.settle_unless_in_flight();

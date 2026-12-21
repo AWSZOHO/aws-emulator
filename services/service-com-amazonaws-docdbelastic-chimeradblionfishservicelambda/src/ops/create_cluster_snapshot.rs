@@ -165,13 +165,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cluster being snapshotted is resolved FIRST, so a request naming a cluster
         // that does not exist is a 404 rather than a member refusal, a quota or a name
         // conflict: a member's documented value domain is a judgement about the snapshot
-        // an existing cluster would take, not a reading of the ARN.
-        if !guard.clusters.contains_key(&input.cluster_arn) {
-            return Err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
-            )
-            .into());
-        }
+        // an existing cluster would take, not a reading of the ARN. One lookup takes the
+        // record everything the snapshot copies is then read from, through the store's own
+        // reader, which is the single site that words that refusal for this resource class.
+        let cluster = guard
+            .cluster_mut(&input.cluster_arn)
+            .map_err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException)?;
         // Caller-sized values are bounded BEFORE they are stored. `snapshotName` is
         // stored twice — on the record and as the key of the name index — so it is
         // bounded here as well as by its modelled member length.
@@ -182,13 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(CreateClusterSnapshotErrorModeled::ValidationException)?;
         }
 
-        // Everything the snapshot copies is taken here, in one lookup.
-        let Some(cluster) = guard.clusters.get_mut(&input.cluster_arn) else {
-            return Err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
-            )
-            .into());
-        };
         // This call ACTS on the cluster, so it first completes the transition the clock
         // already made due on it — owed at this instant whether or not anybody called —
         // and then judges the cluster by the status it is owed rather than the one the

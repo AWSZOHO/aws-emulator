@@ -151,12 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut guard = store.lock();
-        let Some(record) = guard.clusters.get_mut(&input.cluster_arn) else {
-            return Err(StartClusterErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
-            )
-            .into());
-        };
+        let record = guard
+            .cluster_mut(&input.cluster_arn)
+            .map_err(StartClusterErrorModeled::ResourceNotFoundException)?;
         // The transition whose change is no longer in flight is completed first, so a
         // cluster whose stop is done is judged — and started — by the status it is owed
         // rather than the one it was left in.

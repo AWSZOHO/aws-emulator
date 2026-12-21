@@ -181,13 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The snapshot being copied is resolved FIRST, so a request naming a snapshot that
         // does not exist is a 404 rather than a member refusal, a quota or a name conflict:
         // a member's documented value domain is a judgement about the copy an existing
-        // snapshot would yield, not a reading of the ARN.
-        if !guard.snapshots.contains_key(&input.snapshot_arn) {
-            return Err(CopyClusterSnapshotErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::ClusterSnapshot, &input.snapshot_arn),
-            )
-            .into());
-        }
+        // snapshot would yield, not a reading of the ARN. One lookup takes the record
+        // everything the copy inherits is then read from, through the store's own reader,
+        // which is the single site that words that refusal for this resource class.
+        let source = guard
+            .snapshot_mut(&input.snapshot_arn)
+            .map_err(CopyClusterSnapshotErrorModeled::ResourceNotFoundException)?;
         // Caller-sized values are bounded BEFORE they are stored, and `targetSnapshotName`
         // is held to the whole FORM its documentation states — letters, numbers and
         // hyphens, opening on a letter, with no trailing or doubled hyphen — and not to
@@ -203,13 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(CopyClusterSnapshotErrorModeled::ValidationException)?;
         }
 
-        // Everything the copy inherits is taken here, in one lookup.
-        let Some(source) = guard.snapshots.get_mut(&input.snapshot_arn) else {
-            return Err(CopyClusterSnapshotErrorModeled::ResourceNotFoundException(
-                state::not_found(state::ResourceKind::ClusterSnapshot, &input.snapshot_arn),
-            )
-            .into());
-        };
         // Completes the transition the clock already made due on the snapshot being
         // read, which was owed at this instant whether or not anybody called.
         source.settle_unless_in_flight();
