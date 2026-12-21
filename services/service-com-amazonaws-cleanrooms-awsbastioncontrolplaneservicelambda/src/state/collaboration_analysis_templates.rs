@@ -1315,4 +1315,308 @@ mod tests {
             "expected the refused requests to have changed nothing, got {after:?}"
         );
     }
+
+    /// `POST /collaborations/{collaborationIdentifier}/batch-analysistemplates`.
+    async fn batch_get_collaboration_analysis_templates(
+        emulator: &Emulator,
+        collaboration_id: &str,
+        template_arns: &[String],
+    ) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "POST",
+                &format!("/collaborations/{collaboration_id}/batch-analysistemplates"),
+                Some(json!({ "analysisTemplateArns": template_arns })),
+            )
+            .await
+    }
+
+    /// One row of the batched-read table: the ARNs one request names, and what its answer
+    /// must carry as templates and as error rows — each in the order the request names
+    /// them.
+    struct BatchCase {
+        case: &'static str,
+        requested: Vec<String>,
+        templates: Vec<String>,
+        errors: Vec<String>,
+    }
+
+    /// The `arn` of every row of a batched answer's list, in the order the answer carries
+    /// them.
+    fn arns_of(rows: &Value) -> Vec<String> {
+        rows.as_array()
+            .map(|rows| rows.iter().map(|row| at(row, "/arn").to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    /// RULE: a batched collaboration-scoped read answers EVERY ARN the request names — the
+    /// template projected onto the collaboration shape for each ARN that names a template
+    /// of the collaboration in the path, and an error row carrying that ARN and the same
+    /// not-found sentence the single read is refused with for each ARN that names none —
+    /// so a row that resolves to nothing is reported beside the found templates instead of
+    /// refusing the call.
+    ///
+    /// The rows differ along what the rule generalises over: how many ARNs are asked for
+    /// (one, every held one, and the model's maximum of ten), the order they are asked in,
+    /// the mix of found and missing ARNs, and the ways an ARN can name no template of the
+    /// collaboration (another collaboration's template, an id nothing minted, a held
+    /// template under another membership segment).
+    #[tokio::test]
+    async fn the_batched_collaboration_read_answers_every_requested_arn() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "cat-batch-collab").await;
+        let (other_collaboration, other_membership) =
+            collaboration_and_membership(&emulator, "cat-batch-collab-other").await;
+
+        // Three templates of the collaboration in the path, differing in format, in the
+        // form of their source and in whether they carry a description — so no row of the
+        // answer is the same projection twice.
+        let first = create_template(
+            &emulator,
+            &membership_id,
+            json!({
+                "name": "batch_first",
+                "format": "SQL",
+                "description": "the first of the batch",
+                "source": { "text": "SELECT id FROM sales_source" },
+            }),
+        )
+        .await;
+        let second = create_template(
+            &emulator,
+            &membership_id,
+            json!({
+                "name": "batch_second",
+                "format": "SQL",
+                "source": { "text": "SELECT country, SUM(total) FROM sales_source GROUP BY country" },
+            }),
+        )
+        .await;
+        let third = create_template(
+            &emulator,
+            &membership_id,
+            json!({
+                "name": "batch_third",
+                "format": "SQL",
+                "description": "the third of the batch",
+                "source": { "text": "SELECT id FROM sales_source WHERE total > :floor" },
+                "analysisParameters": [{ "name": "floor", "type": "INTEGER" }],
+            }),
+        )
+        .await;
+        let elsewhere = create_template(
+            &emulator,
+            &other_membership,
+            json!({
+                "name": "batch_elsewhere",
+                "format": "SQL",
+                "source": { "text": "SELECT id FROM other_source" },
+            }),
+        )
+        .await;
+
+        let arn_of = |template: &Value| template["arn"].as_str().unwrap_or_default().to_string();
+        let (held_first, held_second, held_third) =
+            (arn_of(&first), arn_of(&second), arn_of(&third));
+        let elsewhere_arn = arn_of(&elsewhere);
+
+        let account = ::engine::emulator_account_id();
+        // An ARN of the same form every template of this service carries, with an id no
+        // create minted.
+        let unminted = |suffix: &str| {
+            format!(
+                "arn:aws:cleanrooms:us-east-1:{account}:membership/{membership_id}/analysistemplate/00000000-0000-4000-8000-0000000000{suffix}"
+            )
+        };
+        // The first held template's id under ANOTHER membership: a well-formed ARN this
+        // service minted for nothing.
+        let wrong_membership = format!(
+            "arn:aws:cleanrooms:us-east-1:{account}:membership/{other_membership}/analysistemplate/{}",
+            at(&first, "/id")
+        );
+
+        // Ten ARNs, the maximum `analysisTemplateArns` accepts (len 1..10): the three held
+        // templates and seven that name nothing.
+        let mut ten = vec![held_first.clone(), held_second.clone(), held_third.clone()];
+        for suffix in ["01", "02", "03", "04", "05", "06", "07"] {
+            ten.push(unminted(suffix));
+        }
+
+        let all_held = vec![held_first.clone(), held_second.clone(), held_third.clone()];
+        let reversed = vec![held_third.clone(), held_second.clone(), held_first.clone()];
+        let every_miss = vec![
+            unminted("00"),
+            elsewhere_arn.clone(),
+            wrong_membership.clone(),
+        ];
+        let rows = vec![
+            BatchCase {
+                case: "one held ARN",
+                requested: vec![held_second.clone()],
+                templates: vec![held_second.clone()],
+                errors: vec![],
+            },
+            BatchCase {
+                case: "every held ARN",
+                requested: all_held.clone(),
+                templates: all_held.clone(),
+                errors: vec![],
+            },
+            BatchCase {
+                case: "the held ARNs in reverse order",
+                requested: reversed.clone(),
+                templates: reversed,
+                errors: vec![],
+            },
+            BatchCase {
+                case: "a held ARN and an id nothing minted",
+                requested: vec![held_first.clone(), unminted("00")],
+                templates: vec![held_first.clone()],
+                errors: vec![unminted("00")],
+            },
+            BatchCase {
+                case: "a template of another collaboration",
+                requested: vec![elsewhere_arn.clone()],
+                templates: vec![],
+                errors: vec![elsewhere_arn.clone()],
+            },
+            BatchCase {
+                case: "every way an ARN names no template of this collaboration",
+                requested: every_miss.clone(),
+                templates: vec![],
+                errors: every_miss,
+            },
+            BatchCase {
+                case: "the maximum of ten ARNs",
+                requested: ten.clone(),
+                templates: all_held.clone(),
+                errors: ten[3..].to_vec(),
+            },
+        ];
+
+        for BatchCase {
+            case,
+            requested,
+            templates: expected_templates,
+            errors: expected_errors,
+        } in &rows
+        {
+            let (status, answer) =
+                batch_get_collaboration_analysis_templates(&emulator, &collaboration_id, requested)
+                    .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {answer}"
+            );
+            assert_eq!(
+                &arns_of(&answer["collaborationAnalysisTemplates"]),
+                expected_templates,
+                "case {case:?}: expected the templates {expected_templates:?}, got {answer}"
+            );
+            assert_eq!(
+                &arns_of(&answer["errors"]),
+                expected_errors,
+                "case {case:?}: expected error rows for {expected_errors:?}, got {answer}"
+            );
+
+            for (index, missing) in expected_errors.iter().enumerate() {
+                let error = &answer["errors"][index];
+                assert_eq!(
+                    at(error, "/code"),
+                    "RESOURCE_NOT_FOUND",
+                    "case {case:?}: expected the not-found code for {missing}, got {error}"
+                );
+                let expected = format!(
+                    "No analysis template found with ARN {missing} for collaboration {collaboration_id}"
+                );
+                assert_eq!(
+                    at(error, "/message"),
+                    expected,
+                    "case {case:?}: expected {expected:?} for {missing}, got {error}"
+                );
+            }
+
+            // Every reported template is the SAME projection the single read answers for
+            // that ARN, so the batch reports no resource a second way.
+            for (index, found) in expected_templates.iter().enumerate() {
+                let (status, single) =
+                    get_collaboration_analysis_template(&emulator, &collaboration_id, found).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the single read of {found} answered {status} with {single}"
+                );
+                assert_eq!(
+                    answer["collaborationAnalysisTemplates"][index],
+                    single["collaborationAnalysisTemplate"],
+                    "case {case:?}: the batched row for {found} must equal the single read, got {}",
+                    answer["collaborationAnalysisTemplates"][index]
+                );
+            }
+        }
+
+        // One ARN past the maximum the model accepts, and none at all, are refused by the
+        // modelled constraint (`analysisTemplateArns`, len 1..10) rather than answered.
+        let mut eleven = ten.clone();
+        eleven.push(unminted("08"));
+        for (case, requested) in [
+            ("no ARNs at all", Vec::new()),
+            ("one ARN past the maximum of ten", eleven),
+        ] {
+            let (status, refused) =
+                batch_get_collaboration_analysis_templates(&emulator, &collaboration_id, &requested)
+                    .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {refused}"
+            );
+        }
+
+        // A collaboration the caller is not a party to refuses the whole batched call, the
+        // same way every collaboration-scoped read of this service refuses one.
+        let (status, refused) = batch_get_collaboration_analysis_templates(
+            &emulator,
+            "00000000-0000-0000-0000-000000000000",
+            std::slice::from_ref(&held_first),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "a collaboration the caller is not a party to: expected 403, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "AccessDeniedException",
+            "a collaboration the caller is not a party to: expected AccessDeniedException, got {refused}"
+        );
+
+        // The batched reads reported the collaboration's templates and changed nothing:
+        // the other collaboration still holds its own, and this one still holds three.
+        let (status, listed) =
+            list_collaboration_analysis_templates(&emulator, &collaboration_id, "").await;
+        assert_eq!(
+            status, 200,
+            "the listing after the batched reads answered {status} with {listed}"
+        );
+        assert_eq!(
+            listed["collaborationAnalysisTemplateSummaries"]
+                .as_array()
+                .map(Vec::len),
+            Some(3),
+            "expected the batched reads to have changed nothing, got {listed}"
+        );
+        let (status, still_there) =
+            get_collaboration_analysis_template(&emulator, &other_collaboration, &elsewhere_arn)
+                .await;
+        assert_eq!(
+            status, 200,
+            "the other collaboration's template must survive every batched read, got {status} \
+             with {still_there}"
+        );
+    }
 }

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetCollaborationAnalysisTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetCollaborationAnalysisTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetCollaborationAnalysisTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The batched form of the collaboration-scoped analysis-template read: one request names
+//! up to ten template ARNs of ONE collaboration and the answer reports a row for every one
+//! of them — the projected template when the ARN names a template of that collaboration,
+//! and an error row carrying that ARN when it does not. A row that resolves to nothing is
+//! NOT a failed call: the batch answers HTTP 200 with the found templates and the per-row
+//! errors beside them, and only a decision about the collaboration itself (one the caller
+//! is not a party to) refuses the whole call.
+//!
+//! Each row is resolved and projected through exactly the helpers the single read
+//! [`crate::ops::get_collaboration_analysis_template`] uses
+//! ([`crate::state::CleanRoomsState::analysis_template_at_arn_in_collaboration`] and
+//! [`crate::state::CleanRoomsState::collaboration_analysis_template_view`]), so a template
+//! read in a batch cannot differ from the same template read on its own.
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +86,15 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// `BatchGetCollaborationAnalysisTemplateError$code` ("an error code for the error") for a
+/// requested ARN that addresses no analysis template of the collaboration in the path.
+///
+/// A row of a batched read fails for the same reason a single read of the same resource
+/// is refused with `ResourceNotFoundException`, so the code names that class in the
+/// SCREAMING_SNAKE_CASE this service's other per-row error codes are written in
+/// (`crate::state::PROTECTED_QUERY_ERROR_CODE_RESOURCE_NOT_FOUND`).
+const NOT_FOUND_ERROR_CODE: &str = "RESOURCE_NOT_FOUND";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -154,18 +168,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetCollaborationAnalysisTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetCollaborationAnalysisTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetCollaborationAnalysisTemplate"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                BatchGetCollaborationAnalysisTemplateErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let store = state.lock();
+        let caller = st::caller_account_id();
+
+        // The collaboration is resolved exactly as every other operation that takes a
+        // `collaborationIdentifier` resolves it, so this read never reports a template of
+        // a collaboration the caller is not a party to — and the refusal is about the
+        // collaboration, so it refuses the whole call rather than filling the per-row
+        // error list.
+        if store
+            .visible_collaboration(&input.collaboration_identifier, caller)
+            .is_none()
+        {
+            return Err(
+                BatchGetCollaborationAnalysisTemplateErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        // This operation binds the collaboration identifier as a URI
+                        // label, so the resource the decision was taken on is that
+                        // collaboration.
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &st::collaboration_arn(
+                                &st::request_region(ctx.parts()),
+                                &input.collaboration_identifier,
+                            ),
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // One row per requested ARN, in request order: the batch answers every ARN the
+        // request names, either with the template it addresses or with the error row
+        // saying that ARN addresses no template of this collaboration.
+        let mut collaboration_analysis_templates = Vec::new();
+        let mut errors = Vec::new();
+        for template_arn in &input.analysis_template_arns {
+            match store.analysis_template_at_arn_in_collaboration(
+                &input.collaboration_identifier,
+                template_arn,
+            ) {
+                Some(template) => collaboration_analysis_templates
+                    .push(store.collaboration_analysis_template_view(template)),
+                None => errors.push(BatchGetCollaborationAnalysisTemplateError2 {
+                    arn: template_arn.clone(),
+                    code: NOT_FOUND_ERROR_CODE.to_string(),
+                    // The same sentence the single collaboration-scoped read refuses this
+                    // class with, so one lookup failure is worded one way however it was
+                    // asked for.
+                    message: st::analysis_template_not_found_in_collaboration_message(
+                        template_arn,
+                        &input.collaboration_identifier,
+                    ),
+                }),
+            }
+        }
+
+        Ok(BatchGetCollaborationAnalysisTemplateOutput {
+            collaboration_analysis_templates,
+            errors,
+        })
     }
 }
