@@ -135,6 +135,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             client_vpn_authorization_rules: BTreeMap::new(),
             // No endpoint, so no endpoint has an authorization policy either.
             client_vpn_authorization_policies: BTreeMap::new(),
+            // No endpoint, so no endpoint has a client certificate revocation list either.
+            client_vpn_certificate_revocation_lists: BTreeMap::new(),
             client_vpn_route_client_tokens: HashMap::new(),
             client_vpn_authorization_rule_client_tokens: HashMap::new(),
             client_vpn_authorization_policy_client_tokens: HashMap::new(),

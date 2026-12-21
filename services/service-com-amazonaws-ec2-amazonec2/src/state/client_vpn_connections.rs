@@ -371,6 +371,37 @@ impl ComAmazonawsEc2Amazonec2State {
         ))
     }
 
+    /// Begin terminating every ACTIVE client connection on `endpoint_id` and answer the
+    /// connections this call moved, by connection id in the store's own order.
+    ///
+    /// What `ImportClientVpnClientCertificateRevocationList` calls: "Uploading a client
+    /// certificate revocation list resets existing client connections", so the connections the
+    /// endpoint is carrying when a list is uploaded are ended by that upload — a client whose
+    /// certificate the new list revokes must not keep the session it already holds. Each one is
+    /// moved by the ONE writer of a termination ([`Self::terminate_client_vpn_connection`]), so
+    /// a reset and a `TerminateClientVpnConnections` leave a connection in the same state and
+    /// owe it the same move.
+    pub fn reset_client_vpn_connections(
+        &mut self,
+        endpoint_id: &str,
+        at: SystemTime,
+    ) -> Vec<String> {
+        let active: Vec<String> = self
+            .client_vpn_connections
+            .iter()
+            .filter(|(_, record)| {
+                record.view.client_vpn_endpoint_id.as_deref() == Some(endpoint_id)
+                    && client_vpn_connection_status_code(record)
+                        == CLIENT_VPN_CONNECTION_STATUS_ACTIVE
+            })
+            .map(|(connection_id, _)| connection_id.clone())
+            .collect();
+        for connection_id in &active {
+            let _ = self.terminate_client_vpn_connection(connection_id, at);
+        }
+        active
+    }
+
     /// Forget every client connection whose end is further back than
     /// [`CLIENT_VPN_CONNECTION_REPORTING_WINDOW`] at `now`.
     ///

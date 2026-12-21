@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ImportClientVpnClientCertificateRevocationList
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ImportClientVpnClientCertificateRevocationList`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ImportClientVpnClientCertificateRevocationList::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +132,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ImportClientVpnClientCertificateRevocationList` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ImportClientVpnClientCertificateRevocationListErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ImportClientVpnClientCertificateRevocationList"))
+        // `ctx` carries request metadata only; the endpoint is named by id and resolved
+        // against the store the engine on `self` holds.
+        let _ = ctx;
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation" (`$DryRun`). That is a
+        // PERMISSION check and nothing else: every caller of this emulator is permitted, so a
+        // dry run reports that outcome FIRST and neither reads nor writes anything — the
+        // position every Client VPN operation of this crate answers its own at.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // `ClientVpnEndpointId` and `CertificateRevocationList` are modelled `@required` AND
+        // `@clientOptional`, so a request that left one out reaches this handler with it empty
+        // rather than being refused at the boundary. It is answered in the sentence this
+        // service's refusal override gives for a `@required` member the BOUNDARY resolves as
+        // absent, naming the member as the model spells it, so a caller reads one wording
+        // whichever side of dispatch resolved the absence.
+        if input.client_vpn_endpoint_id.is_empty() {
+            return Err(state::missing_required_parameter("ClientVpnEndpointId"));
+        }
+        // "The client certificate revocation list file" (`$CertificateRevocationList`): there
+        // is no upload without one, so a request carrying none is reported as the parameter it
+        // left out rather than storing an empty list over the endpoint's own.
+        if input.certificate_revocation_list.is_empty() {
+            return Err(state::missing_required_parameter(
+                "CertificateRevocationList",
+            ));
+        }
+        // The file is text the caller chose the length of and the store keeps it for as long as
+        // the endpoint has a revocation list, and the model publishes no `@length` for it, so
+        // its size is bounded before anything is resolved
+        // ([`crate::state::MAX_CLIENT_VPN_CERTIFICATE_REVOCATION_LIST_BYTES`]).
+        if input.certificate_revocation_list.len()
+            > state::MAX_CLIENT_VPN_CERTIFICATE_REVOCATION_LIST_BYTES
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "certificateRevocationList accepts at most {max} bytes",
+                max = state::MAX_CLIENT_VPN_CERTIFICATE_REVOCATION_LIST_BYTES,
+            )));
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it — which is what decides
+        // whether the endpoint is still one this upload can be applied to.
+        store.materialize_due_transitions();
+
+        // "Uploads a client certificate revocation list to the specified Client VPN endpoint":
+        // the endpoint is resolved by the ONE lookup every operation taking a
+        // `ClientVpnEndpointId` resolves it through, so an id this account holds no endpoint for
+        // is refused the one way this surface refuses it whatever form the value takes.
+        state::require_known_client_vpn_endpoint(&store, &input.client_vpn_endpoint_id)?;
+
+        // A count ceiling first, then the byte budget the write itself asks about: a record
+        // count on its own admits gigabytes, because the revocation list is a file the caller
+        // chose the length of. An upload that overwrites the list this endpoint already carries
+        // stores no further record, so it does not have to clear the count gate.
+        if store
+            .client_vpn_certificate_revocation_list(&input.client_vpn_endpoint_id)
+            .is_none()
+            && !store.has_client_vpn_certificate_revocation_list_capacity()
+        {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "This emulator holds {max} Client VPN client certificate revocation lists, \
+                 which is as many as it stores",
+                max = state::MAX_STORED_RECORDS_PER_STORE,
+            )));
+        }
+
+        // "Uploading a client certificate revocation list overwrites the existing client
+        // certificate revocation list": the one writer of a list REPLACES the one the endpoint
+        // carries, and leaves it `pending` with the clock owing it `active`.
+        if store
+            .import_client_vpn_certificate_revocation_list(
+                input.client_vpn_endpoint_id.clone(),
+                input.certificate_revocation_list.clone(),
+            )
+            .is_none()
+        {
+            return Err(Scaffolded::request_limit_exceeded(
+                "This emulator cannot store another Client VPN client certificate revocation \
+                 list",
+            ));
+        }
+
+        // "Uploading a client certificate revocation list resets existing client connections":
+        // a client whose certificate the uploaded list revokes must not keep the session it
+        // already holds, so the endpoint's active connections are ended by this upload — by the
+        // one writer of a termination, so they end exactly as `TerminateClientVpnConnections`
+        // ends one.
+        store.reset_client_vpn_connections(
+            &input.client_vpn_endpoint_id,
+            ::std::time::SystemTime::now(),
+        );
+
+        // "Returns true if the request succeeds; otherwise, it returns an error" (`$Return`):
+        // the list is stored by the time this is answered, so the `true` reports a write that
+        // happened.
+        Ok(ImportClientVpnClientCertificateRevocationListOutput {
+            r#return: Some(true),
+        })
     }
 }

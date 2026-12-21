@@ -2161,6 +2161,19 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`ComAmazonawsEc2Amazonec2State::write_client_vpn_authorization_policy`] is the one way
     /// a policy is stored.
     pub client_vpn_authorization_policies: BTreeMap<String, ClientVpnAuthorizationPolicyRecord>,
+    /// The one client certificate revocation list each of those endpoints may have, by
+    /// `ClientVpnEndpointId`, as the [`ClientVpnCertificateRevocationListRecord`] that holds the
+    /// file an import uploaded and the status it has reached.
+    ///
+    /// Keyed by the endpoint alone because "Uploading a client certificate revocation list
+    /// overwrites the existing client certificate revocation list"
+    /// (`ImportClientVpnClientCertificateRevocationList`): that is what makes a second import an
+    /// OVERWRITE of the list the endpoint holds rather than a second list, and what lets
+    /// `ExportClientVpnClientCertificateRevocationList` resolve one by endpoint id alone.
+    /// [`ComAmazonawsEc2Amazonec2State::import_client_vpn_certificate_revocation_list`] is the
+    /// one way a list is stored.
+    pub client_vpn_certificate_revocation_lists:
+        BTreeMap<String, ClientVpnCertificateRevocationListRecord>,
     /// A `CreateClientVpnRoute` `ClientToken` and the route that request added, so a repeat
     /// of the same request answers with that route instead of refusing it as a duplicate —
     /// "Unique, case-sensitive identifier that you provide to ensure the idempotency of the

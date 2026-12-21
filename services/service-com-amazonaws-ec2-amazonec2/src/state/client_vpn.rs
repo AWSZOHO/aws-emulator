@@ -964,6 +964,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // nothing left for it to authorize, and its bytes go back to the budget with it
         // ([`Self::drop_client_vpn_authorization_policy`]).
         self.drop_client_vpn_authorization_policy(endpoint_id);
+        // The endpoint's client certificate revocation list goes the same way and for the same
+        // reason: it is a file ON the endpoint rather than a resource of its own, so there is
+        // nothing left for it to revoke access to, and its bytes go back to the budget with it
+        // ([`Self::drop_client_vpn_certificate_revocation_list`]).
+        self.drop_client_vpn_certificate_revocation_list(endpoint_id);
         Some(status)
     }
 

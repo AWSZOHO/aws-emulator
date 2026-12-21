@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ExportClientVpnClientCertificateRevocationList
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ExportClientVpnClientCertificateRevocationList`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ExportClientVpnClientCertificateRevocationList::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +128,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ExportClientVpnClientCertificateRevocationList` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ExportClientVpnClientCertificateRevocationListErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ExportClientVpnClientCertificateRevocationList"))
+        // `ctx` carries request metadata only; the endpoint is named by id and resolved
+        // against the store the engine on `self` holds.
+        let _ = ctx;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response" (`$DryRun`): a PERMISSION check
+        // and nothing else, answered FIRST, so a dry run reads nothing — the position every
+        // Client VPN operation of this crate answers its own at.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // `ClientVpnEndpointId` is modelled `@required` AND `@clientOptional`, so a request
+        // that left it out reaches this handler with it empty rather than being refused at the
+        // boundary. It is answered in the sentence this service's refusal override gives for a
+        // `@required` member the BOUNDARY resolves as absent, naming the member as the model
+        // spells it, so a caller reads one wording whichever side of dispatch resolved the
+        // absence.
+        if input.client_vpn_endpoint_id.is_empty() {
+            return Err(state::missing_required_parameter("ClientVpnEndpointId"));
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this call is allowed to apply: each was due at its instant
+        // whether or not anybody had called, so a revocation list that has reached `active`
+        // reads here as it would to any later caller. This report writes nothing else.
+        store.materialize_due_transitions();
+
+        // "Downloads the client certificate revocation list for the specified Client VPN
+        // endpoint": the endpoint is resolved by the ONE lookup every operation taking a
+        // `ClientVpnEndpointId` resolves it through, so an id this account holds no endpoint for
+        // is refused the one way this surface refuses it.
+        state::require_known_client_vpn_endpoint(&store, &input.client_vpn_endpoint_id)?;
+
+        // Both members of the result are OPTIONAL and the operation models no error at all
+        // (`smithy_query(query="operation",
+        // operation="ExportClientVpnClientCertificateRevocationList")`), so an endpoint that
+        // carries no revocation list — one nothing has uploaded to, and one whose endpoint was
+        // taken down and stood up again — is reported as the list it does not carry: the call is
+        // served, with neither the file nor a state for a file there is none of.
+        let Some(revocation_list) =
+            store.client_vpn_certificate_revocation_list(&input.client_vpn_endpoint_id)
+        else {
+            return Ok(ExportClientVpnClientCertificateRevocationListOutput {
+                certificate_revocation_list: None,
+                status: None,
+            });
+        };
+
+        // Every member is read out of the STORED list, so this report and the import that
+        // uploaded it cannot drift apart. "A message about the status of the client certificate
+        // revocation list, if applicable" (`ClientCertificateRevocationListStatus$Message`): a
+        // list moving from `pending` to `active` on its own has nothing to report beside the
+        // state it is in, so no message is carried.
+        Ok(ExportClientVpnClientCertificateRevocationListOutput {
+            certificate_revocation_list: Some(revocation_list.certificate_revocation_list.clone()),
+            status: Some(ClientCertificateRevocationListStatus {
+                code: Some(revocation_list.status.clone()),
+                message: None,
+            }),
+        })
     }
 }
