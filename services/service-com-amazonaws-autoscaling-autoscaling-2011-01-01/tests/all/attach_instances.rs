@@ -552,7 +552,7 @@ async fn an_attach_that_cannot_be_made_is_refused_whole() {
             case: "an instance id Amazon EC2 holds nothing for",
             group: name.to_string(),
             ids: vec![unknown.clone()],
-            message: format!("Instance [{unknown}] is invalid."),
+            message: format!("Invalid Instance ID(s): [{unknown}] specified"),
         },
         RefusalRow {
             case: "an instance that is not running",
@@ -591,7 +591,7 @@ async fn an_attach_that_cannot_be_made_is_refused_whole() {
             case: "an attachable instance named beside an unknown one",
             group: name.to_string(),
             ids: vec![spare.clone(), unknown.clone()],
-            message: format!("Instance [{unknown}] is invalid."),
+            message: format!("Invalid Instance ID(s): [{unknown}] specified"),
         },
         RefusalRow {
             case: "an attach that would pass the group's maximum size",

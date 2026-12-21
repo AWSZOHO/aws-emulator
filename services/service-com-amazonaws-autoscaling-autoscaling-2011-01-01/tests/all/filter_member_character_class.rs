@@ -6,14 +6,21 @@
 //! The rule under test: a member is held to the character class the model declares for it
 //! wherever that member SITS — at the top level of the request, as an element of a collection,
 //! or as a member of a structure a collection holds — and a value outside it is refused with
-//! HTTP 400 `ValidationError` and the one validation-error template, naming the position the
-//! validating walk reports (the element's 1-based position and the collection step included)
-//! and printing the class the model declares. The clause states NO value, because no character
+//! HTTP 400 `ValidationError` and the one validation-error template, printing the class the
+//! model declares. The clause states NO value, because no character
 //! outside that class can be carried by the XML document the answer is written in.
+//!
+//! WHERE the clause is stated follows the kind of member the value sat on: a value on a
+//! structure's own scalar member is stated at that member, the position the validating walk
+//! reached the structure at included; a value in one of a LIST's elements is stated once at the
+//! LIST member — no element position, no collection step — with the element shape's whole
+//! declared constraint set nested inside `Member must satisfy constraint: [ … ]`, which is the
+//! clause AWS states for a constraint a list's elements broke at whatever depth that list sits.
 //!
 //! `Filter` is the structure a describe's criteria arrive in
 //! (`smithy_query(query="shape",shape="Filter")`): `Name` targets `XmlString` and `Values` a
-//! list of it, so both carry the character class every string member of this model declares.
+//! list of it, so both carry the character class every string member of this model declares,
+//! one as a scalar member and one as a list of them.
 //!
 //! The tables span what the rule generalises over: which of the three reads that take filters
 //! carried the request, which member of the filter the value sat on, which element of each
@@ -21,8 +28,8 @@
 //! character sat.
 
 use crate::support::{
-    borrowed, new_engine, p, pattern_error, query, router_with, tag_value, xml_unescape,
-    XML_STRING_PATTERN,
+    borrowed, element_pattern_error, new_engine, p, pattern_error, query, router_with, tag_value,
+    xml_unescape, XML_STRING_PATTERN,
 };
 
 /// The error code Amazon EC2 Auto Scaling answers a refusal of a request's arguments with.
@@ -116,7 +123,8 @@ async fn a_filter_name_outside_its_character_class_is_refused() {
     }
 }
 
-/// RULE: the same holds for a filter VALUE, whose own element position the clause names too.
+/// RULE: the same holds for a filter VALUE — which sits in a LIST, so the clause is stated at
+/// that list's member whichever element carried the value and however many of them did.
 #[tokio::test]
 async fn a_filter_value_outside_its_character_class_is_refused() {
     // (case, the character outside the class)
@@ -126,30 +134,53 @@ async fn a_filter_value_outside_its_character_class_is_refused() {
         ("a noncharacter past the second range", '\u{FFFE}'),
     ];
     for (what, character) in outside {
-        // The rows differ in which value of the filter carried the character and which read
-        // the request reached.
-        for value_position in [1usize, 2] {
-            for action in READS_WITH_FILTERS {
-                let case = format!("{what} in value {value_position} of a filter of {action}");
-                let mut params = vec![p("Filters.member.1.Name", LEGAL_FILTER_NAME)];
-                if value_position > 1 {
-                    params.push(p("Filters.member.1.Values.member.1", LEGAL_FILTER_VALUE));
+        // The rows differ in which filter of the list carried it, which of that filter's values
+        // carried the character, how many of them did, and which read the request reached.
+        for filter_position in [1usize, 2] {
+            for (how_many, offending) in [
+                ("the first value", vec![1usize]),
+                ("a later value", vec![2]),
+                ("two values of the one filter", vec![1, 2]),
+            ] {
+                for action in READS_WITH_FILTERS {
+                    let case = format!(
+                        "{what} in {how_many} of filter {filter_position} of {action}"
+                    );
+                    let mut params = Vec::new();
+                    // A filter past the first is stated beside a legal one, so the position the
+                    // clause names is the position the request carried.
+                    if filter_position > 1 {
+                        params.extend(filter_params(1, LEGAL_FILTER_NAME, LEGAL_FILTER_VALUE));
+                    }
+                    params.push(p(
+                        &format!("Filters.member.{filter_position}.Name"),
+                        LEGAL_FILTER_NAME,
+                    ));
+                    for value_position in [1usize, 2] {
+                        let value = if offending.contains(&value_position) {
+                            format!("{LEGAL_FILTER_VALUE}{character}")
+                        } else {
+                            LEGAL_FILTER_VALUE.to_string()
+                        };
+                        params.push(p(
+                            &format!(
+                                "Filters.member.{filter_position}.Values.member.{value_position}"
+                            ),
+                            value,
+                        ));
+                    }
+                    let expected = element_pattern_error(
+                        &format!("filters.{filter_position}.member.values"),
+                        XML_STRING_PATTERN,
+                    );
+                    let (status, code, message) = answered(action, &params).await;
+                    assert_eq!(
+                        (status, code.as_str(), message.as_str()),
+                        (400, VALIDATION_ERROR, expected.as_str()),
+                        "case {case:?}: expected a 400 {VALIDATION_ERROR} stating {expected:?}, got \
+                         {status} {code:?} with {message:?}"
+                    );
                 }
-                params.push(p(
-                    &format!("Filters.member.1.Values.member.{value_position}"),
-                    format!("{LEGAL_FILTER_VALUE}{character}"),
-                ));
-                let expected = pattern_error(
-                    &format!("filters.1.member.values.{value_position}.member"),
-                    XML_STRING_PATTERN,
-                );
-                let (status, code, message) = answered(action, &params).await;
-                assert_eq!(
-                    (status, code.as_str(), message.as_str()),
-                    (400, VALIDATION_ERROR, expected.as_str()),
-                    "case {case:?}: expected a 400 {VALIDATION_ERROR} stating {expected:?}, got \
-                     {status} {code:?} with {message:?}"
-                );
             }
         }
     }

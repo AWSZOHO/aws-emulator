@@ -23,7 +23,9 @@
 //!
 //! The granularity an enable asks for is checked the same way, against the granularities
 //! the same catalog publishes ([`super::METRIC_GRANULARITIES`]): "the only valid value is
-//! 1Minute" (`EnableMetricsCollectionQuery$Granularity`).
+//! 1Minute" (`EnableMetricsCollectionQuery$Granularity`) — after the LENGTH this service holds
+//! that member to ([`MAX_GRANULARITY_LENGTH`]), since a value no `Granularity` could carry is
+//! refused by the clause about that bound rather than by the enumeration of the valid ones.
 //!
 //! # What the collection holds
 //!
@@ -51,16 +53,21 @@ pub type EnabledMetrics = BTreeMap<String, String>;
 /// Why a metrics-collection change could not be recorded, for the operation to answer the
 /// error class the situation belongs to.
 ///
-/// Neither variant carries anything from the request: this service answers a request that
+/// A value-set refusal carries nothing from the request: this service answers a request that
 /// names a value outside an enumerated member's own set by reporting that set
 /// ([`valid_metric_collection_types_message`], [`valid_metrics_granularity_message`]), the
-/// same form it refuses an unserved policy type with.
+/// same form it refuses an unserved policy type with. A value past a member's own LENGTH is a
+/// different class — the constraint clause states the value it counted
+/// ([`MetricsRefusal::GranularityTooLong`]) — and is decided first.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MetricsRefusal {
     /// The request names at least one metric outside this service's own catalog.
     UnknownMetrics,
     /// The request asks for a granularity the service does not aggregate at.
     UnknownGranularity,
+    /// The `Granularity` the request carries is longer than the bound this service holds that
+    /// member to ([`MAX_GRANULARITY_LENGTH`]); carries the value, which that clause quotes.
+    GranularityTooLong(String),
 }
 
 impl MetricsRefusal {
@@ -71,6 +78,9 @@ impl MetricsRefusal {
         match self {
             Self::UnknownMetrics => valid_metric_collection_types_message(),
             Self::UnknownGranularity => valid_metrics_granularity_message(),
+            Self::GranularityTooLong(granularity) => {
+                granularity_too_long_message(granularity)
+            }
         }
     }
 }
@@ -136,8 +146,15 @@ impl StoredGroup {
 
 /// The values a request carries for a group's metrics collection, checked against the rules
 /// that are about the REQUEST rather than about the group it names: the granularity against
-/// the ones this service aggregates at, where the request states one, and every metric name
-/// against the catalog it publishes ([`named_metrics`]).
+/// the bound this service holds that member to and then against the ones it aggregates at,
+/// where the request states one, and every metric name against the catalog it publishes
+/// ([`named_metrics`]).
+///
+/// The ORDER of the two granularity rules is part of the contract: a member's own LENGTH is a
+/// constraint on the request, so a value past it is refused with the constraint clause naming
+/// that bound, and the enumeration of the values the service aggregates at is only reached by
+/// a value the member could have carried at all. A caller fixing the fault it is told about
+/// otherwise trims nothing and re-sends the same over-long value.
 ///
 /// Separate from the writers below because a request's own values are checked BEFORE the
 /// group it names is resolved, so an unusable value is refused with that value's own
@@ -148,12 +165,35 @@ pub fn validate_metrics_collection_members(
     granularity: Option<&str>,
 ) -> Result<(), MetricsRefusal> {
     if let Some(granularity) = granularity {
+        if granularity.chars().count() > MAX_GRANULARITY_LENGTH {
+            return Err(MetricsRefusal::GranularityTooLong(granularity.to_string()));
+        }
         if !super::is_valid_metric_granularity(granularity) {
             return Err(MetricsRefusal::UnknownGranularity);
         }
     }
     named_metrics(requested)?;
     Ok(())
+}
+
+/// How long a `Granularity` this service will read at all: the bound Amazon EC2 Auto Scaling
+/// holds that member to, which is TIGHTER than the `XmlStringMaxLen255` the model declares for
+/// it, so the boundary validator admits a value this bound refuses.
+///
+/// Counted in CHARACTERS, which is what a `@length` counts.
+pub const MAX_GRANULARITY_LENGTH: usize = 63;
+
+/// The sentence a request whose `Granularity` is longer than [`MAX_GRANULARITY_LENGTH`] is
+/// refused with: the standard clause this service states for a value outside the bounds it has
+/// to satisfy ([`super::constraint_violation_message`]), quoting the value the request carried,
+/// naming the member as the wire names it, and stating the bound it missed.
+#[must_use]
+pub fn granularity_too_long_message(granularity: &str) -> String {
+    super::constraint_violation_message(
+        granularity,
+        "granularity",
+        &format!("Member must have length less than or equal to {MAX_GRANULARITY_LENGTH}"),
+    )
 }
 
 /// The metrics a request names: the ones it listed, or the whole catalog when it listed

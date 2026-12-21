@@ -112,12 +112,14 @@ impl AttachRefusal {
     #[must_use]
     pub fn message(&self, group_name: &str) -> String {
         match self {
-            // THIS service's own sentence for an id it could resolve to no instance of the
-            // account: an attach names the instance it cannot take, bracketed, and states
-            // that the id is not one this operation can act on. Amazon EC2 resolved the id,
-            // but the refusal is Auto Scaling's, so its own wording is what a caller reads.
+            // THIS service's own fixed text for an id it could resolve to no instance of the
+            // account: the refusal names the id(s) it cannot take, bracketed, and states that
+            // the request specified an invalid instance id. Amazon EC2 resolved the id, but the
+            // refusal is Auto Scaling's, so its own wording is what a caller reads — and tooling
+            // matches on that wording to tell a malformed or unresolvable id from an instance
+            // that is merely in the wrong state.
             Self::UnknownInstance(instance_id) => {
-                format!("Instance [{instance_id}] is invalid.")
+                format!("Invalid Instance ID(s): [{instance_id}] specified")
             }
             Self::NotRunning { instance_id, state } => format!(
                 "Instance {instance_id} is in {state} state, not in {} state, and cannot be \

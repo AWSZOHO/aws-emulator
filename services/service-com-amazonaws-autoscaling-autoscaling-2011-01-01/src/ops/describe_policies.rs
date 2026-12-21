@@ -174,6 +174,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let wanted_names = input.policy_names.unwrap_or_default();
         let wanted_types = input.policy_types.unwrap_or_default();
+        // "One or more policy types. The valid values are SimpleScaling, StepScaling,
+        // TargetTrackingScaling, and PredictiveScaling"
+        // (`smithy_query(query="doc",shape="DescribePoliciesType",member="PolicyTypes")`): a
+        // read selects BY a policy type, so a type this service does not serve selects nothing
+        // it could have stored and the read is refused naming that value, before any policy is
+        // looked at. Unlike a policy NAME, which "is ignored with no error", the type is not a
+        // name a store answers to but the kind of policy the filter is about.
+        if let Some(unserved) = crate::state::scaling_policies::unserved_policy_type(&wanted_types)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::scaling_policies::invalid_policy_type_filter_message(unserved),
+            ));
+        }
         // The scaling policies of a group another service manages are reported only by a read
         // that asked for the managed resources, which is what a read stating nothing asks for
         // ([`crate::state::managed_resources`]).

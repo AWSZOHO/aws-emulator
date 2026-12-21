@@ -748,6 +748,27 @@ pub fn pattern_error(member: &str, expression: &str) -> String {
     )
 }
 
+/// The whole message one validation error about a LIST MEMBER whose ELEMENTS broke the
+/// `@pattern` their shape declares states: the LIST member's own path — no element position and
+/// no collection step — the element shape's declared set nested inside `Member must satisfy
+/// constraint: [ … ]`, and no value at all.
+///
+/// For a list whose element shape declares the expression and nothing else; a set holding more
+/// requirements is spelled by the suite that owns it
+/// (`tests/all/validation_clause_rendering.rs`). THE ONE COPY for this crate's tests, for the
+/// reason [`pattern_error`] is.
+pub fn element_pattern_error(list_member: &str, expression: &str) -> String {
+    let printed = expression
+        .strip_prefix('^')
+        .and_then(|body| body.strip_suffix('$'))
+        .unwrap_or(expression);
+    format!(
+        "1 validation error detected: Value at '{list_member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [Member must satisfy regular expression pattern: \
+         {printed}]"
+    )
+}
+
 /// The whole message the service refuses a request whose maximum group size is below its
 /// minimum with: fixed text apart from the two bounds, and the MAXIMUM is named first.
 ///

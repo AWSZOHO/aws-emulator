@@ -302,7 +302,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::elbv2_targets::labels_an_attached_target_group(group, resource_label)
             });
 
-        if !policies::POLICY_TYPES.contains(&policy_type.as_str()) {
+        if !policies::is_served_policy_type(&policy_type) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 policies::valid_policy_types_message(),
             ));

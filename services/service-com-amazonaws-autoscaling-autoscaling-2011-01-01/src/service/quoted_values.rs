@@ -52,7 +52,8 @@
 //! carrying any other character could only quote it as the replacement character — text the
 //! caller never submitted, in the one place the server reports the offending input back. Such
 //! a clause names the member and the requirement alone ([`withholds_unquotable_value`], asked
-//! by the layer that states the clause), which is what the recorded refusals of a value
+//! by the layer that states the clause, which asks the same of the COLLECTION a grouped clause
+//! would quote), which is what the recorded refusals of a value
 //! outside the character class those members declare show.
 
 use service_common::validation::SubmittedEcho;
@@ -75,14 +76,18 @@ pub(crate) fn quoted(violation: Violation, echo: SubmittedEcho) -> Violation {
 }
 
 /// Whether the clause `violation` states quotes NO value: whether the value half it would
-/// otherwise carry holds a character the answer's own document cannot ([`quotable`]).
+/// otherwise carry holds a character the answer's own document cannot
+/// ([`quotable_in_the_answer`]).
 ///
 /// Asked about the violation rather than about its member path, because the same member
 /// quotes the value it submitted for one clause and states none for another: a group name one
 /// character past its maximum is quoted in full, and the same member carrying a control
 /// character is not.
 pub(crate) fn withholds_unquotable_value(violation: &Violation) -> bool {
-    violation.value.as_deref().is_some_and(|half| !quotable(half))
+    violation
+        .value
+        .as_deref()
+        .is_some_and(|half| !quotable_in_the_answer(half))
 }
 
 /// Whether every character of `value` is one the XML 1.0 `Char` production admits, and so one
@@ -94,7 +99,13 @@ pub(crate) fn withholds_unquotable_value(violation: &Violation) -> bool {
 ///
 /// A surrogate code point cannot occur in a Rust `char`, so the gap between the two BMP
 /// ranges is unreachable here and is not stated.
-fn quotable(value: &str) -> bool {
+///
+/// `pub(crate)` because a clause's value half is not always a violation's own: a clause stated
+/// at a COLLECTION member quotes the collection the request carried, which no violation carries
+/// ([`crate::service::constraint_clauses`]), and that half is withheld by the same reading — a
+/// list holding such a character could only be quoted with the replacement character in place
+/// of it.
+pub(crate) fn quotable_in_the_answer(value: &str) -> bool {
     value.chars().all(|character| {
         matches!(character,
             '\u{9}' | '\u{A}' | '\u{D}'

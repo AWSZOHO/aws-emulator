@@ -609,6 +609,37 @@ pub fn valid_policy_types_message() -> String {
     format!("Valid policy types are: [{}].", POLICY_TYPES.join(", "))
 }
 
+/// Whether `policy_type` is one of the policy types this service serves ([`POLICY_TYPES`]).
+///
+/// THE ONE membership test, so a put that stores a policy of a type and a read that selects by
+/// one cannot admit different sets.
+#[must_use]
+pub fn is_served_policy_type(policy_type: &str) -> bool {
+    POLICY_TYPES.contains(&policy_type)
+}
+
+/// The first policy type in `policy_types` this service does not serve, in the order the
+/// request named them, and `None` for a list naming only served types (an empty list included).
+#[must_use]
+pub fn unserved_policy_type(policy_types: &[String]) -> Option<&str> {
+    policy_types
+        .iter()
+        .map(String::as_str)
+        .find(|policy_type| !is_served_policy_type(policy_type))
+}
+
+/// The sentence a READ that selects by policy type is refused with when it names a type this
+/// service does not serve.
+///
+/// A different class from the put's ([`valid_policy_types_message`]): the read is refused about
+/// the value it was asked to select BY, so the sentence names that value — fixed text followed
+/// by the policy type the request carried, verbatim — rather than reporting the set a member may
+/// carry.
+#[must_use]
+pub fn invalid_policy_type_filter_message(policy_type: &str) -> String {
+    format!("Invalid policy type while describing policies: {policy_type}")
+}
+
 /// The same sentence for `MetricAggregationType`.
 #[must_use]
 pub fn valid_metric_aggregation_types_message() -> String {

@@ -2818,6 +2818,42 @@ pub fn aws_validation_refusal_over_elements_stating_quoting_withholding(
     )
 }
 
+/// [`aws_validation_refusal_over_elements_stating_quoting_withholding`], with the element
+/// sets still read off `input_schemas` and the clauses that state NO VALUE decided from the
+/// VIOLATION — the entry point for a service whose grouped clauses are MOSTLY the ones those
+/// schemas answer for.
+///
+/// Each choice is the one an entry point above takes alone, composed over the one
+/// [`grouped_refusal`] body: `element_set` states the nested requirement of a grouped clause
+/// whose collection sits INSIDE a structure the handed-over shapes name under their own member
+/// name — so it cannot be looked up by the member path the clause is stated at — and every
+/// collection it answers `None` for keeps the set read off `input_schemas`
+/// ([`aws_validation_refusal_over_elements_stating`]); `quoted_collection` states the
+/// collection a grouped clause quotes ([`aws_validation_refusal_over_elements_quoting`]); and
+/// `withholds_value` drops the value half of every OTHER clause, decided from the violation as
+/// it will be STATED ([`aws_validation_refusal_over_elements_quoting_withholding_violations`]).
+/// A grouped clause is never asked the last question, so the rules compose rather than overlap,
+/// and everything none of them covers — the grouping, the envelope, the member paths, the
+/// `@pattern` rendering and every other requirement — is that same body's and the framework's.
+pub fn aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    withholds_value: impl Fn(&Violation) -> bool,
+    element_set: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &withholds_value,
+        &element_set,
+        &|_| None,
+    )
+}
+
 /// [`aws_validation_refusal_over_elements_stating_quoting_withholding`], with a constraint
 /// broken by one of a MAP's VALUES stated at the MAP MEMBER as well — the one entry point
 /// taking all four choices this module offers.

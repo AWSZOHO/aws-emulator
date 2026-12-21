@@ -23,6 +23,11 @@
 //! none of those inputs is part of it. Its counterpart, the metric-name refusal, is
 //! asserted here only to be a DIFFERENT sentence; `metric_collection_catalog.rs` owns the
 //! catalog itself and what a refused request leaves behind.
+//!
+//! THE SECOND RULE UNDER TEST: that sentence is only reached by a value the member could have
+//! carried at all — the `Granularity` member's own LENGTH is checked first, and a value past it
+//! is refused with the standard validation-error clause naming that bound and quoting the value
+//! the request carried. Its table spans how long the value is relative to that bound.
 
 use crate::support::{
     borrowed, new_engine, p, query, router_with, seed_subnets, tag_value, tag_values,
@@ -180,6 +185,120 @@ async fn an_unsupported_granularity_is_refused_with_the_published_set_in_one_fix
         message, expected,
         "a metric outside the catalog is refused with its own sentence, got the \
          granularity sentence {message:?}"
+    );
+}
+
+/// The LENGTH this service holds `Granularity` to, tighter than the `XmlStringMaxLen255` the
+/// model declares for that member, so the boundary validator admits a value this bound refuses.
+/// Written out here rather than imported: a row that re-used the implementation's constant
+/// would assert nothing.
+const MAX_GRANULARITY_LENGTH: usize = 63;
+
+/// The whole message a `Granularity` longer than [`MAX_GRANULARITY_LENGTH`] is refused with:
+/// the standard validation-error template, quoting the value the request carried, naming the
+/// member as the wire names it, and stating the bound it missed.
+fn length_error(granularity: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{granularity}' at 'granularity' failed to satisfy \
+         constraint: Member must have length less than or equal to {MAX_GRANULARITY_LENGTH}"
+    )
+}
+
+/// RULE: the `Granularity` member's own LENGTH is checked BEFORE the set of granularities the
+/// service aggregates at, so a value past that bound is refused with the constraint clause
+/// naming the bound — quoting the value the request carried — while a value WITHIN the bound
+/// that names no published granularity is refused with the value-set sentence.
+///
+/// The rows differ along what the rule generalises over: how long the value is, relative to the
+/// bound (at it, one short of it, one past it, far past it, and up to the maximum the model
+/// itself declares) and whether it begins with a granularity the service publishes — which is
+/// what shows the ordering, since a value that only LOOKS like the published one is still too
+/// long to be read as it.
+#[tokio::test]
+async fn an_over_long_granularity_is_refused_by_its_length_before_its_value() {
+    let engine = new_engine();
+    let router = router_with(engine.clone());
+    let subnets = seed_subnets(&engine, 1);
+    let group = "granularity-length";
+    create_group(&router, group, &subnets[0].id).await;
+
+    let granularities = published_granularities(&router).await;
+    let published = granularities.first().expect("one published granularity");
+    let value_set = format!(
+        "Valid metrics granularity type is: [{}].",
+        granularities.join(", ")
+    );
+
+    // One value of each length, built from the published granularity and padded, so a row
+    // differs from the served request in nothing but how long it is.
+    let padded = |length: usize| -> String {
+        let mut value = published.clone();
+        while value.chars().count() < length {
+            value.push('m');
+        }
+        value.chars().take(length).collect()
+    };
+    // (case, the value the request carries, the whole message it must be refused with)
+    let rows: [(&str, String, String); 5] = [
+        (
+            "one character short of the bound",
+            padded(MAX_GRANULARITY_LENGTH - 1),
+            value_set.clone(),
+        ),
+        (
+            "exactly at the bound",
+            padded(MAX_GRANULARITY_LENGTH),
+            value_set.clone(),
+        ),
+        (
+            "one character past the bound",
+            padded(MAX_GRANULARITY_LENGTH + 1),
+            length_error(&padded(MAX_GRANULARITY_LENGTH + 1)),
+        ),
+        (
+            "well past the bound",
+            padded(128),
+            length_error(&padded(128)),
+        ),
+        (
+            "up to the maximum the model itself declares",
+            padded(255),
+            length_error(&padded(255)),
+        ),
+    ];
+
+    for (case, granularity, expected) in rows {
+        let named = ["GroupMinSize".to_string()];
+        let (status, body) = enable(&router, group, &named, &granularity).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {body}"
+        );
+        let code = tag_value(&body, "Code");
+        assert_eq!(
+            code, "ValidationError",
+            "case {case:?}: expected the ValidationError code, got {code:?}: {body}"
+        );
+        let message = xml_unescape(&tag_value(&body, "Message"));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+    }
+
+    // Every refusal above wrote nothing, and the published granularity — the same value every
+    // row was built from — is still served, so no row passed because this group refuses every
+    // enable.
+    let collected = collected_granularities(&router, group).await;
+    assert!(
+        collected.is_empty(),
+        "a refused enable collects no metric, got {collected:?}"
+    );
+    let named = ["GroupMinSize".to_string()];
+    let (status, body) = enable(&router, group, &named, published).await;
+    assert_eq!(
+        status, 200,
+        "the published granularity must be served, got {status}: {body}"
     );
 }
 

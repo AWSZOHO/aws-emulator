@@ -418,7 +418,7 @@ async fn an_id_the_account_holds_nothing_for_states_auto_scalings_own_text() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with {body:?}"
         );
-        let expected = format!("Instance [{}] is invalid.", row.reported);
+        let expected = format!("Invalid Instance ID(s): [{}] specified", row.reported);
         let (code, message) = refusal(&body);
         assert_eq!(
             code, VALIDATION_ERROR,
