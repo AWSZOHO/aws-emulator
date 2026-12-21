@@ -31,8 +31,8 @@ use crate::ops::types::{
     AccessBudget, AccessBudgetDetails, AccessBudgetsPrivacyTemplateParametersOutput,
     CollaborationPrivacyBudgetSummary, DIFFERENTIAL_PRIVACY_AGGREGATION_TYPE_VALUES,
     DifferentialPrivacyPrivacyBudget, DifferentialPrivacyPrivacyBudgetAggregation,
-    DifferentialPrivacyTemplateParametersOutput, PrivacyBudget, PrivacyBudgetTemplate,
-    PrivacyBudgetTemplateParametersOutput,
+    DifferentialPrivacyTemplateParametersOutput, PrivacyBudget, PrivacyBudgetSummary,
+    PrivacyBudgetTemplate, PrivacyBudgetTemplateParametersOutput,
 };
 
 /// The `AccessBudgetType` a budget parameter carries (model shape `AccessBudgetType`:
@@ -115,14 +115,42 @@ impl CleanRoomsState {
         self.privacy_budgets.get(template_id)
     }
 
-    /// The modelled `CollaborationPrivacyBudgetSummary` of every budget of
-    /// `privacy_budget_type` that `collaboration_id` holds, in the order the templates that
-    /// opened them were created.
+    /// Every OPEN privacy budget of `privacy_budget_type` that `collaboration_id` holds,
+    /// each paired with the template that configures it, in the order those templates were
+    /// created.
     ///
     /// `budgeted_resource_arn` is the `accessBudgetResourceArn` filter — "the ARN of the
     /// Configured Table Association used to filter privacy budgets" — so a request carrying
     /// one reports only the budgets of that resource, and a differential-privacy budget,
     /// which budgets no single resource, is none of them.
+    ///
+    /// This is the one selection both privacy budget listings read: a collaboration's
+    /// budgets are exactly the budgets its templates opened, whether they are reached
+    /// through the collaboration or through a membership in it.
+    fn open_privacy_budgets_of<'a>(
+        &'a self,
+        collaboration_id: &'a str,
+        privacy_budget_type: &'a str,
+        budgeted_resource_arn: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a PrivacyBudgetRecord, &'a PrivacyBudgetTemplate)> + 'a {
+        self.privacy_budget_template_order
+            .iter()
+            .filter_map(|template_id| self.privacy_budget_templates.get(template_id))
+            .filter(move |template| {
+                template.collaboration_id == collaboration_id
+                    && template.privacy_budget_type == privacy_budget_type
+            })
+            .filter(move |template| match budgeted_resource_arn {
+                None => true,
+                Some(wanted) => budgeted_resource_of(&template.parameters) == Some(wanted),
+            })
+            .filter_map(|template| Some((self.privacy_budget_of(&template.id)?, template)))
+    }
+
+    /// The modelled `CollaborationPrivacyBudgetSummary` of every budget of
+    /// `privacy_budget_type` that `collaboration_id` holds, in the order the templates that
+    /// opened them were created. See [`CleanRoomsState::open_privacy_budgets_of`] for the
+    /// selection and for `budgeted_resource_arn`.
     pub fn collaboration_privacy_budget_summaries(
         &self,
         collaboration_id: &str,
@@ -130,21 +158,28 @@ impl CleanRoomsState {
         budgeted_resource_arn: Option<&str>,
         now: DateTime,
     ) -> Vec<CollaborationPrivacyBudgetSummary> {
-        self.privacy_budget_template_order
-            .iter()
-            .filter_map(|template_id| self.privacy_budget_templates.get(template_id))
-            .filter(|template| {
-                template.collaboration_id == collaboration_id
-                    && template.privacy_budget_type == privacy_budget_type
-            })
-            .filter(|template| match budgeted_resource_arn {
-                None => true,
-                Some(wanted) => budgeted_resource_of(&template.parameters) == Some(wanted),
-            })
-            .filter_map(|template| {
-                let budget = self.privacy_budget_of(&template.id)?;
-                Some(collaboration_privacy_budget_summary(budget, template, now))
-            })
+        self.open_privacy_budgets_of(collaboration_id, privacy_budget_type, budgeted_resource_arn)
+            .map(|(budget, template)| collaboration_privacy_budget_summary(budget, template, now))
+            .collect()
+    }
+
+    /// The modelled `PrivacyBudgetSummary` of every budget of `privacy_budget_type` that
+    /// `collaboration_id` holds, in the order the templates that opened them were created.
+    ///
+    /// The same budgets the collaboration-scoped listing reports — the privacy budget a
+    /// membership reads is "retrieved from the collaboration that this membership belongs
+    /// to" (`ListPrivacyBudgetsInput$membershipIdentifier`) — narrowed to the shape that
+    /// also names the membership that holds each budget's template. See
+    /// [`CleanRoomsState::open_privacy_budgets_of`] for `budgeted_resource_arn`.
+    pub fn privacy_budget_summaries(
+        &self,
+        collaboration_id: &str,
+        privacy_budget_type: &str,
+        budgeted_resource_arn: Option<&str>,
+        now: DateTime,
+    ) -> Vec<PrivacyBudgetSummary> {
+        self.open_privacy_budgets_of(collaboration_id, privacy_budget_type, budgeted_resource_arn)
+            .map(|(budget, template)| privacy_budget_summary(budget, template, now))
             .collect()
     }
 }
@@ -163,6 +198,30 @@ pub fn collaboration_privacy_budget_summary(
         collaboration_id: template.collaboration_id.clone(),
         collaboration_arn: template.collaboration_arn.clone(),
         creator_account_id: budget.creator_account_id.clone(),
+        r#type: template.privacy_budget_type.clone(),
+        create_time: budget.create_time,
+        update_time: budget.update_time,
+        budget: privacy_budget_of_template(template, budget.create_time, now),
+    }
+}
+
+/// The modelled `PrivacyBudgetSummary` of one open budget: the stored record, the template
+/// that configures it — which is also the membership the summary reports, since a template
+/// is created through one membership of the collaboration — and what that configuration is
+/// worth at `now`.
+pub fn privacy_budget_summary(
+    budget: &PrivacyBudgetRecord,
+    template: &PrivacyBudgetTemplate,
+    now: DateTime,
+) -> PrivacyBudgetSummary {
+    PrivacyBudgetSummary {
+        id: budget.id.clone(),
+        privacy_budget_template_id: template.id.clone(),
+        privacy_budget_template_arn: template.arn.clone(),
+        membership_id: template.membership_id.clone(),
+        membership_arn: template.membership_arn.clone(),
+        collaboration_id: template.collaboration_id.clone(),
+        collaboration_arn: template.collaboration_arn.clone(),
         r#type: template.privacy_budget_type.clone(),
         create_time: budget.create_time,
         update_time: budget.update_time,
