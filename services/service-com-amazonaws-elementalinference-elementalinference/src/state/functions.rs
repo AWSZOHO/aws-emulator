@@ -521,3 +521,177 @@ impl ComAmazonawsElementalinferenceElementalinferenceState {
         })
     }
 }
+
+#[cfg(test)]
+mod media_path_scan_tests {
+    use super::*;
+
+    /// The longest request expression the model admits (`JsonataExpression`, `len ..5120`),
+    /// which the scan below is held to as an upper bound on its input.
+    const MAX_EXPRESSION_LEN: usize = 5120;
+
+    /// One row of the derivation table: an expression, and the `ContextType` list the
+    /// service derives from the media paths it READS.
+    struct Row {
+        case: &'static str,
+        expression: &'static str,
+        derived: &'static [&'static str],
+    }
+
+    /// Expressions differing along WHERE a documented media path is written — read as a
+    /// path, carried inside a quoted string literal, or spelled as part of a longer name
+    /// — along how many paths they read, along which delimiter quotes the literal and
+    /// along whether that literal is ever closed.
+    ///
+    /// The paths and the context types they map to are
+    /// [`MEDIA_CONTEXT_PATHS`]; `media.clip` is a row the issue's own examples do not
+    /// cite.
+    const ROWS: &[Row] = &[
+        Row {
+            case: "a bare path read off the media root",
+            expression: "{\"f\": media.frames}",
+            derived: &["FRAMES"],
+        },
+        Row {
+            case: "a path carried inside a double-quoted string literal",
+            expression: "{\"scene\": media.contextual.scene.summary, \"label\": \"media.frames\"}",
+            derived: &["CONTEXTUAL_METADATA"],
+        },
+        Row {
+            case: "a path carried inside a single-quoted string literal",
+            expression: "{\"note\": 'media.transcript'}",
+            derived: &[],
+        },
+        Row {
+            case: "a literal spelling every documented path",
+            expression: "\"media.frames media.transcript media.contextual media.clip\"",
+            derived: &[],
+        },
+        Row {
+            case: "a literal carrying an escaped delimiter, then a path read after it",
+            expression: "{\"q\": \"a \\\" media.clip\", \"t\": media.transcript}",
+            derived: &["SUBTITLES"],
+        },
+        Row {
+            case: "an unterminated literal that swallows the rest of the expression",
+            expression: "{\"label\": \"media.frames",
+            derived: &[],
+        },
+        Row {
+            case: "a path read before an unterminated literal",
+            expression: "{\"t\": media.transcript, \"l\": \"media.clip",
+            derived: &["SUBTITLES"],
+        },
+        Row {
+            case: "space around the separator, which the language ignores",
+            expression: "{\"s\": media . contextual}",
+            derived: &["CONTEXTUAL_METADATA"],
+        },
+        Row {
+            case: "names that merely contain a documented path",
+            expression: "{\"a\": mymedia.frames, \"b\": media.framesPerSecond}",
+            derived: &[],
+        },
+        Row {
+            case: "every documented path read at once",
+            expression: "{\"a\": media.clip, \"b\": media.contextual, \"c\": media.transcript, \
+                         \"d\": media.frames}",
+            derived: &["FRAMES", "SUBTITLES", "CONTEXTUAL_METADATA", "CLIP_METADATA"],
+        },
+        Row {
+            case: "an expression that reads no media at all",
+            expression: "{\"label\": \"constant\"}",
+            derived: &[],
+        },
+    ];
+
+    #[test]
+    fn the_derivation_reads_only_the_paths_the_expression_reads() {
+        for Row {
+            case,
+            expression,
+            derived,
+        } in ROWS
+        {
+            let actual = derived_context_types(expression);
+            assert_eq!(
+                actual, *derived,
+                "case {case:?}: expected the derived context {derived:?} for {expression:?}, got \
+                 {actual:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_path_refuses_nothing_while_a_read_one_still_does() {
+        let passthrough = FunctionTarget::Passthrough(
+            crate::ops::types::PassthroughFunctionTarget::default(),
+        );
+        for Row {
+            case,
+            expression,
+            derived,
+        } in ROWS
+        {
+            let context_types = derived_context_types(expression);
+            let refused = passthrough_frames_message(&passthrough, &context_types).is_some();
+            assert_eq!(
+                refused,
+                derived.contains(&"FRAMES"),
+                "case {case:?}: a passthrough target is refused exactly when the expression \
+                 reads media.frames, got refused={refused} for the derived context \
+                 {context_types:?}"
+            );
+            let conflicting = conflicting_media_context_message(&context_types).is_some();
+            let exclusive = derived
+                .iter()
+                .filter(|context_type| EXCLUSIVE_CONTEXT_TYPES.contains(*context_type))
+                .count();
+            assert_eq!(
+                conflicting,
+                exclusive > 1,
+                "case {case:?}: the mutually exclusive contexts are refused exactly when the \
+                 expression reads more than one of them, got conflicting={conflicting} for the \
+                 derived context {context_types:?}"
+            );
+        }
+    }
+
+    /// An expression as long as the model admits, malformed and truncated, is still
+    /// scanned to a bounded answer: the paths its quoted text carries are data, and the
+    /// same bytes read as paths are references.
+    #[test]
+    fn the_scan_is_bounded_on_the_longest_malformed_expression() {
+        let step = "media.frames ";
+        let filling: String = step.repeat(MAX_EXPRESSION_LEN / step.len());
+        let cases: [(&str, String, Vec<String>); 3] = [
+            (
+                "the longest expression that is one unterminated literal",
+                format!("\"{filling}"),
+                Vec::new(),
+            ),
+            (
+                "the longest expression that is one closed literal",
+                format!("\"{filling}\""),
+                Vec::new(),
+            ),
+            (
+                "the same bytes read as paths rather than quoted",
+                filling.clone(),
+                vec!["FRAMES".to_string()],
+            ),
+        ];
+        for (case, expression, expected) in cases {
+            assert!(
+                expression.len() <= MAX_EXPRESSION_LEN + 2,
+                "case {case:?}: the case stays at the modelled length, got {}",
+                expression.len()
+            );
+            let actual = derived_context_types(&expression);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the derived context {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}

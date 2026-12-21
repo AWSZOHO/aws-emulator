@@ -42,7 +42,8 @@ struct ContextCase {
 
 /// Expressions differing along which documented media paths they reference, how many,
 /// and how they are written — a bare path, a path inside a function call, a path with
-/// space around its separator, and names that merely CONTAIN a documented path.
+/// space around its separator, a path the expression only CARRIES as quoted text, and
+/// names that merely CONTAIN a documented path.
 ///
 /// The paths and the context types they map to come from
 /// `smithy_query(query="doc",shape="ContextType")`; `media.contextual` is a row the
