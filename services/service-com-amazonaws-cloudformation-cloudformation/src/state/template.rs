@@ -482,7 +482,12 @@ fn compact_on_line_opener(compact_on_line: &mut usize) -> bool {
 pub const PARTITION: &str = "aws";
 
 /// What `{"Ref": "AWS::URLSuffix"}` resolves to in the `aws` partition.
-const URL_SUFFIX: &str = "amazonaws.com";
+///
+/// `pub`: the endpoint hosts a type publishes as its return values are named in that suffix, and
+/// the provider that reports a created resource's own published address
+/// (`crate::state::provisioner`) composes the same host — so both read the suffix from here
+/// rather than spelling it twice.
+pub const URL_SUFFIX: &str = "amazonaws.com";
 
 /// How many hexadecimal characters an AWS Transfer Family resource identifier carries
 /// after its one-letter prefix.

@@ -3938,6 +3938,12 @@ pub(in crate::state) use application_services::ECS_SIGNING_NAME;
 /// spelling is read in ONE place and the two halves cannot drift apart.
 pub(in crate::state) use data_and_storage::{declared_website_configuration, WEBSITE_CONFIGURATION};
 
+/// The four ADDRESSES an `AWS::S3::Bucket` publishes as its return values, read beside the arm
+/// that creates the bucket and reports them: the naming rules that resolve an `Fn::GetAtt` of one
+/// before the bucket exists ([`super::template::return_values`]) read the same rule, so a stack
+/// cannot publish two different addresses for one bucket.
+pub(in crate::state) use data_and_storage::s3_bucket_address_attributes;
+
 /// The TRANSFER ACCELERATION state and the SERVER ACCESS LOGGING an `AWS::S3::Bucket` declares,
 /// read by that same UPDATE half and by the schema catalogue that judges which members those
 /// containers have at all ([`super::provisioning::model_validation`]): the create and a changed
