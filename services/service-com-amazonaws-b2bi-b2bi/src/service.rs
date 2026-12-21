@@ -45,6 +45,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod enum_value_sets;
 pub mod wire;
 
 use smithy_server_runtime::{
@@ -61,13 +62,16 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// Render one violation the way b2bi states it.
 ///
-/// Two classes are stated differently from the way the framework states them, and every
+/// Three classes are stated differently from the way the framework states them, and every
 /// other class keeps the framework's own sentence (`Violation::message`, value and all):
 /// a class this service has no recorded wording for is better left as the framework
 /// states it than reworded on a guess.
 ///
 /// * a violated numeric `@range` bound names the member path and the bound it failed, and
 ///   NOTHING of the value that was rejected;
+/// * a value outside an enumerated type's value set names the member path and the type's
+///   whole value set, and NOTHING of the value that was rejected either — stated in the
+///   order this service lists that type's values in ([`enum_value_sets`]);
 /// * a violated `@pattern` states the regular expression WITHOUT the `^`/`$` anchors the
 ///   model writes around the service's own expression, which is the tree's shared
 ///   rendering (`::service_common::validation::unanchored`).
@@ -97,6 +101,15 @@ fn clause(violation: &Violation) -> String {
         ViolationKind::MaxValue(max) => (
             "Value".to_string(),
             format!("Member must have value less than or equal to {max}"),
+        ),
+        // A value outside an enumerated type's set is stated with no value either, over
+        // that type's whole value set in the order this service lists it. The requirement's
+        // own words stay the framework's: only the ORDER of the set is this service's.
+        ViolationKind::EnumValue(declared) => (
+            "Value".to_string(),
+            ::service_common::validation_message::requirement(ViolationKind::EnumValue(
+                enum_value_sets::stated_value_set(declared),
+            )),
         ),
         // A pattern keeps the framework's subject — which already withholds a
         // `@sensitive` member's value — and restates only the expression.
@@ -129,11 +142,15 @@ fn subject(violation: &Violation) -> String {
 }
 
 /// Whether `violation` is one of the classes this service rewords: a violated numeric
-/// `@range` bound, or a violated `@pattern`.
+/// `@range` bound, a value outside an enumerated type's value set, or a violated
+/// `@pattern`.
 fn is_reworded(violation: &Violation) -> bool {
     matches!(
         violation.kind,
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) | ViolationKind::Pattern(_)
+        ViolationKind::MinValue(_)
+            | ViolationKind::MaxValue(_)
+            | ViolationKind::EnumValue(_)
+            | ViolationKind::Pattern(_)
     )
 }
 
@@ -227,9 +244,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // b2bi states a violated numeric `@range` bound WITHOUT the value that violated
-        // it (the message names the member path and the bound only), and a violated
-        // `@pattern` with the expression unanchored. The code stays the modelled
+        // b2bi states a violated numeric `@range` bound and a value outside an enumerated
+        // type's value set WITHOUT the value that violated it (the message names the member
+        // path and the requirement only), and a violated `@pattern` with the expression
+        // unanchored. The code stays the modelled
         // `ValidationException` (HTTP 400) — what the framework would have answered — so
         // only the wording changes, and only for those classes: every other refusal,
         // authentication included, keeps the framework's wording because

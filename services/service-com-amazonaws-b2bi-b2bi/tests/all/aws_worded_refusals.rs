@@ -35,7 +35,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_b2bi_b2bi::scaffolded::NOT_FOUND_STATUS;
 
 use crate::onboarding_loop::{
-    b2bi_router, call, error_code, given_capability, given_profile, given_transformer, text,
+    b2bi_router, call, capability_configuration, error_code, given_capability, given_profile,
+    given_transformer, text,
 };
 
 /// The envelope AWS states a refused input in: one clause per violation, counted.
@@ -802,6 +803,314 @@ async fn an_unparsable_json_document_is_refused_with_the_parsers_own_diagnostic(
         assert!(
             !message.contains("fileContent") && !message.contains("source"),
             "case {case:?}: the parser's diagnostic names no input member, got {message:?}"
+        );
+    }
+}
+
+/// One row of the enum table: what a failing assertion calls it, the operation, the
+/// request, the member path the clause names, and the admissible values of the type that
+/// member targets, as the model declares them.
+type EnumRow = (
+    String,
+    &'static str,
+    Value,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// The clause a value outside an enumerated type is stated with: no rejected value, the
+/// member path, and the type's whole value set in the order this service lists it.
+fn expected_enum_clause(member: &str, declared: &[&str]) -> String {
+    one_violation(&format!(
+        "Value at '{member}' failed to satisfy constraint: Member must satisfy enum value \
+         set: [{}]",
+        ::service_common::validation_message::hashed_enum_order(declared).join(", ")
+    ))
+}
+
+/// The sentence AWS is recorded answering a transformer status outside the type with —
+/// value-free subject, the member path, and both admissible values.
+const RECORDED_STATUS_CLAUSE: &str = "1 validation error detected: Value at 'status' failed \
+                                      to satisfy constraint: Member must satisfy enum value \
+                                      set: [active, inactive]";
+
+/// The clause [`expected_enum_clause`] derives IS the sentence the recording shows, so the
+/// table below is anchored on a listing AWS stated rather than only on the derivation the
+/// service runs.
+#[test]
+fn the_derived_clause_is_the_sentence_aws_states() {
+    let derived = expected_enum_clause(
+        "status",
+        service_com_amazonaws_b2bi_b2bi::ops::types::TRANSFORMER_STATUS_VALUES,
+    );
+    assert_eq!(
+        derived, RECORDED_STATUS_CLAUSE,
+        "case \"TransformerStatus\": expected {RECORDED_STATUS_CLAUSE:?}, got {derived:?}"
+    );
+}
+
+/// The values the `Member must satisfy enum value set: [ … ]` clause of `message` lists, in
+/// the order it lists them.
+fn listed_value_set(message: &str) -> Vec<String> {
+    let (_, listed) = message
+        .split_once("enum value set: [")
+        .unwrap_or_else(|| panic!("the message states no enum value set: {message:?}"));
+    let (listed, _) = listed
+        .split_once(']')
+        .unwrap_or_else(|| panic!("the stated value set is not closed: {message:?}"));
+    listed.split(", ").map(str::to_string).collect()
+}
+
+/// RULE: a value outside the value set of the enumerated type a member targets is refused
+/// with `ValidationException` (HTTP 400) whose clause names the member path and that type's
+/// WHOLE value set and states NOTHING of the rejected value — the subject is the bare word
+/// `Value` — with the set listed in the order the table of the admissible values is walked
+/// (ascending bucket of each value's own string hash), not in the order the model declares
+/// them.
+///
+/// The rows differ along what the rule generalises over: how many values the type admits
+/// (one, two, three and six), where the member sits (top level, inside a structure, and
+/// inside a union's member), which operation carries it, and the shape of the rejected
+/// value (a value of a sibling enum, a differently cased spelling of an admissible value,
+/// and a value no enum of this model holds).
+#[tokio::test]
+async fn a_value_outside_an_enum_is_refused_without_naming_the_rejected_value() {
+    use service_com_amazonaws_b2bi_b2bi::ops::types::{
+        CAPABILITY_TYPE_VALUES, FILE_FORMAT_VALUES, FROM_FORMAT_VALUES, LOGGING_VALUES,
+        MAPPING_TYPE_VALUES, TRANSFORMER_STATUS_VALUES, X12_VERSION_VALUES,
+    };
+
+    let router = b2bi_router();
+    let transformer_id = given_transformer(&router, "enum-value-set").await;
+
+    // The admissible values of each type below are the generated wire catalogs of this
+    // service's own model (`smithy_query(query="shape",shape="TransformerStatus,Logging,
+    // FileFormat,FromFormat,CapabilityType,MappingType,X12Version")`), so a row states no
+    // value set of its own.
+    let rows: Vec<EnumRow> = vec![
+        (
+            "a transformer status outside the two the type admits".to_string(),
+            "UpdateTransformer",
+            json!({ "transformerId": transformer_id.clone(), "status": "paused" }),
+            "status",
+            TRANSFORMER_STATUS_VALUES,
+        ),
+        (
+            "a profile's logging setting, spelled as neither value".to_string(),
+            "CreateProfile",
+            json!({
+                "name": "enum-value-set",
+                "phone": "555-555-0100",
+                "businessName": "Enum Corp",
+                "logging": "VERBOSE"
+            }),
+            "logging",
+            LOGGING_VALUES,
+        ),
+        (
+            "a file format outside the three the type admits".to_string(),
+            "TestMapping",
+            json!({
+                "inputFileContent": "{\"total\":1}",
+                "mappingTemplate": "$",
+                "fileFormat": "CSV"
+            }),
+            "fileFormat",
+            FILE_FORMAT_VALUES,
+        ),
+        (
+            "an input format inside a structure, where the type admits one value"
+                .to_string(),
+            "CreateTransformer",
+            json!({
+                "name": "enum-value-set",
+                "inputConversion": {
+                    "fromFormat": "EDIFACT",
+                    "formatOptions": {
+                        "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                    }
+                }
+            }),
+            "inputConversion.fromFormat",
+            FROM_FORMAT_VALUES,
+        ),
+        (
+            "a capability type cased differently from the one value the type admits"
+                .to_string(),
+            "CreateCapability",
+            json!({
+                "name": "enum-value-set",
+                "type": "EDI",
+                "configuration": capability_configuration(
+                    &transformer_id,
+                    "X12_850",
+                    "VERSION_4010",
+                )
+            }),
+            "type",
+            CAPABILITY_TYPE_VALUES,
+        ),
+        (
+            "a mapping language cased differently from an admissible value".to_string(),
+            "CreateStarterMappingTemplate",
+            json!({
+                "mappingType": "jsonata",
+                "templateDetails": {
+                    "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                }
+            }),
+            "mappingType",
+            MAPPING_TYPE_VALUES,
+        ),
+        (
+            "an X12 version inside a union's member, where the type admits six".to_string(),
+            "CreateStarterMappingTemplate",
+            json!({
+                "mappingType": "JSONATA",
+                "templateDetails": {
+                    "x12": { "transactionSet": "X12_850", "version": "VERSION_9999" }
+                }
+            }),
+            "templateDetails.x12.version",
+            X12_VERSION_VALUES,
+        ),
+    ];
+
+    for (case, operation, request, member, declared) in rows {
+        let rejected = request
+            .pointer(&format!("/{}", member.replace('.', "/")))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body}"
+        );
+        let expected = expected_enum_clause(member, declared);
+        let message = message_of(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(&format!("'{rejected}'")),
+            "case {case:?}: the clause states nothing of the rejected value, got {message:?}"
+        );
+        // The set is listed in ascending bucket, which is the order itself rather than a
+        // list written out here.
+        let buckets: Vec<u32> = listed_value_set(&message)
+            .iter()
+            .map(|value| ::service_common::validation_message::enum_value_bucket(value.as_str()))
+            .collect();
+        assert!(
+            buckets.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {case:?}: expected the value set in ascending bucket, got {message:?} at \
+             buckets {buckets:?}"
+        );
+    }
+}
+
+/// The values AWS is recorded listing first for `X12TransactionSet`, the largest enumerated
+/// type of this model (337 values): the head of the set the recorded refusal of
+/// `templateDetails.x12.transactionSet` states, which the declaration order
+/// (`X12_100, X12_101, …`) does not produce.
+const RECORDED_TRANSACTION_SET_HEAD: &[&str] = &[
+    "X12_837_X298",
+    "X12_824_X186",
+    "X12_190",
+    "X12_837_X222",
+    "X12_290",
+    "X12_191",
+    "X12_180",
+    "X12_999_X231",
+];
+
+/// RULE (the same one, over the model's LARGEST enumerated type): the clause states the
+/// whole value set of the type the member targets — every value it admits and no other — in
+/// the stated order, with no rejected value.
+///
+/// A type of 337 values is the case where the ORDER is visible: the recorded head above is
+/// neither the model's declaration order nor any sort of it, and the whole listing is
+/// checked against the admissible set rather than against a list written out here.
+#[tokio::test]
+async fn the_largest_enum_is_stated_whole_in_the_order_aws_lists_it() {
+    use service_com_amazonaws_b2bi_b2bi::ops::types::X12_TRANSACTION_SET_VALUES;
+
+    let router = b2bi_router();
+    // The rejected values differ along what the rule generalises over: a value shaped like
+    // a transaction set but outside the set, one of this model's OTHER enums, and a value
+    // that is a prefix of admissible ones.
+    for rejected in ["X12_998_X999", "VERSION_4010", "X12_"] {
+        let case = format!("transactionSet {rejected:?}");
+        let (status, body) = call(
+            &router,
+            "CreateStarterMappingTemplate",
+            json!({
+                "mappingType": "JSONATA",
+                "templateDetails": {
+                    "x12": { "transactionSet": rejected, "version": "VERSION_4010" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body}"
+        );
+        let message = message_of(&body);
+        let opening = "1 validation error detected: Value at \
+                       'templateDetails.x12.transactionSet' failed to satisfy constraint: \
+                       Member must satisfy enum value set: [";
+        assert!(
+            message.starts_with(opening),
+            "case {case:?}: expected the clause to open {opening:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(&format!("'{rejected}'")),
+            "case {case:?}: the clause states nothing of the rejected value, got {message:?}"
+        );
+
+        let listed = listed_value_set(&message);
+        assert_eq!(
+            &listed[..RECORDED_TRANSACTION_SET_HEAD.len()],
+            RECORDED_TRANSACTION_SET_HEAD,
+            "case {case:?}: expected the set to open {RECORDED_TRANSACTION_SET_HEAD:?}, got \
+             {:?}",
+            &listed[..RECORDED_TRANSACTION_SET_HEAD.len().min(listed.len())]
+        );
+        // Every admissible value and no other, whatever the order.
+        let mut held = listed.clone();
+        held.sort();
+        let mut admissible: Vec<String> = X12_TRANSACTION_SET_VALUES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+        admissible.sort();
+        assert_eq!(
+            held, admissible,
+            "case {case:?}: the clause must state every admissible value and no other, got \
+             {} of {} values",
+            listed.len(),
+            X12_TRANSACTION_SET_VALUES.len()
+        );
+        let buckets: Vec<u32> = listed
+            .iter()
+            .map(|value| ::service_common::validation_message::enum_value_bucket(value.as_str()))
+            .collect();
+        assert!(
+            buckets.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {case:?}: expected the value set in ascending bucket, got {message:?}"
         );
     }
 }
