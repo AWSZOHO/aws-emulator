@@ -50,9 +50,10 @@
 //! the address records are sent to (`Pipeline$IngestEndpointUrls`, "the ingestion endpoints
 //! for the pipeline, which you can send data to"), and what is spoken there is the pipeline's
 //! own Data Prepper `http` source — which this model does not describe, so a POST to that
-//! address named no modelled operation of this service. What a pipeline publishes is the HOST
-//! of its ingestion endpoint, which this emulator answers it at
-//! ([`crate::state::ingest_endpoint_host`]), and [`ingest_plane`] is what claims and serves it.
+//! address named no modelled operation of this service. What a pipeline publishes is the
+//! `host:port` of the socket this emulator opened for it
+//! ([`crate::state::ingest_socket`]), and [`ingest_plane`] is what claims and serves what
+//! arrives there.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,

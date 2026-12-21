@@ -87,6 +87,13 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # and that question is EC2's answer about the account's network, so every subnet a case names is
 # one EC2 itself minted through its own wire. DEV-ONLY.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# `tests/all/ingest_data_plane.rs` dials the address a pipeline PUBLISHES the way a client does:
+# it opens a TCP connection to the published port, runs the client side of the TLS handshake
+# against the certificate this emulator serves, and writes HTTP/1.1 on it. `tokio`'s net and IO
+# are what carry those bytes. TEST-ONLY.
+tokio = { workspace = true, features = ["net", "io-util"] }
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 
 [lints]
 workspace = true

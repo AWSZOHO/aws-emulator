@@ -5,19 +5,21 @@
 //!
 //! A pipeline publishes the endpoint its records go to — `Pipeline$IngestEndpointUrls`, "the
 //! ingestion endpoints for the pipeline, which you can send data to" — and a client READS that
-//! endpoint and POSTs to it. What it publishes is that endpoint's HOST, the pipeline-named host
-//! this emulator answers it at ([`crate::state::ingest_endpoint_host`]), and the path a client
-//! POSTs to at the root of it is the pipeline's own Data Prepper source path. Neither that path
-//! nor that host names any modelled operation of this service: the front door could resolve no
+//! endpoint and POSTs to it. What it publishes is the `host:port` of the SOCKET this emulator
+//! opened for that pipeline ([`crate::state::ingest_socket`]), and the path a client POSTs to at
+//! the root of it is the pipeline's own Data Prepper source path. Neither that path nor that
+//! address names any modelled operation of this service: the front door could resolve no
 //! operation for such a request and answered a routing failure, for the one endpoint this
 //! service told the caller to send data to. So this plane claims it ([`claims_parts`], read by
 //! `Service::can_handle`) and serves it ([`IngestPlane`], returned by
-//! `Service::override_operation`).
+//! `Service::override_operation`) — including the request a pipeline's own socket hands to the
+//! front door, which is how the credential it carries is verified before any record is accepted.
 //!
-//! Both addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through the
-//! one [`resolve`] — the published host with the source path at its root, and the path-style
-//! address on the emulator's own endpoint that is served for reachability
-//! ([`crate::state::published_endpoint`]) — so the two cannot disagree about which pipeline a
+//! All three addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through
+//! the one [`resolve`] — the published socket address with the source path at its root, the
+//! pipeline-named host this emulator also answers that endpoint at, and the path-style address
+//! on the emulator's own endpoint that is served for reachability
+//! ([`crate::state::published_endpoint`]) — so they cannot disagree about which pipeline a
 //! request reached or which path within its endpoint it asked for.
 //!
 //! What it serves is what the pipeline's own CONFIGURATION says
@@ -45,8 +47,9 @@ use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMES
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::{
-    addressed_pipeline, addresses_endpoint, delivered, ingest_address_shaped, ingest_routes,
-    route_at, service_state, IngestRoute, PipelineSink, S3Sink, StoredPipeline, STATUS_ACTIVE,
+    addressed_pipeline, addresses_endpoint, addresses_published_socket, delivered,
+    ingest_address_shaped, ingest_routes, route_at, service_state, IngestRoute, PipelineSink,
+    S3Sink, StoredPipeline, STATUS_ACTIVE,
 };
 
 /// The method an `http` source takes records by, which is the only method a source path
@@ -199,23 +202,33 @@ fn resolve<Eng: Send + Sync + 'static>(
     {
         return None;
     }
-    // HOST-STYLE, which is the addressing a pipeline PUBLISHES: the host is the one some
+    // The ADDRESS a pipeline PUBLISHES, which is the socket of its own this emulator opened
+    // for it, and the pipeline-named HOST it also answers at: the authority is one some
     // pipeline of this store is served at, and the whole path is the source path within its
     // endpoint.
     let authority = addressed.host?;
-    if !ingest_address_shaped(authority) {
-        return None;
-    }
     let state = service_state(engine)?;
     let store = state.lock();
     let pipeline = store
         .pipelines
         .values()
-        .find(|pipeline| served_at_host(pipeline, authority))?;
+        .find(|pipeline| served_at(pipeline, authority))?;
     Some(Resolved {
         pipeline_name: pipeline.pipeline_name.clone(),
         source_path: addressed.path.to_string(),
     })
+}
+
+/// Whether `pipeline`'s ingestion endpoint is served at the address `authority` names: the
+/// socket it published, which is addressed by that address exactly
+/// ([`addresses_published_socket`]), or the pipeline-named host this emulator also answers it
+/// at, whatever port a request carrying it reached this emulator on.
+fn served_at(pipeline: &StoredPipeline, authority: &str) -> bool {
+    pipeline
+        .ingest_endpoint_urls
+        .iter()
+        .any(|published| addresses_published_socket(published, authority))
+        || (ingest_address_shaped(authority) && served_at_host(pipeline, authority))
 }
 
 /// Whether `pipeline`'s ingestion endpoint is served at the host `authority` addresses.

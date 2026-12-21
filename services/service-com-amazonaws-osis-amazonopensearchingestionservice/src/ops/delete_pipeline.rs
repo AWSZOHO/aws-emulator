@@ -188,6 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service answers at it is dropped with the pipeline: nothing inside this emulator is
         // routed to a pipeline that is gone.
         store.announced_endpoints.remove(&pipeline_name);
+        // And the socket it was served on closes with the record: dropping the handle closes
+        // the port and severs what is in flight on it, so nothing is accepted at the address a
+        // deleted pipeline published.
+        store.ingest_sockets.remove(&pipeline_name);
         store.remove_pipeline_endpoints_of(&pipeline_arn);
         Ok(DeletePipelineOutput {})
     }

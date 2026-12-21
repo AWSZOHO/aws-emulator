@@ -288,39 +288,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
-        let mut store = state.lock();
-
-        // Pipeline names are unique across the pipelines owned by an account within a
-        // Region (the `PipelineName` member's own doc), so a second create of a name that
-        // is already taken is a conflict, not a second pipeline.
-        if store.pipelines.contains_key(&input.pipeline_name) {
-            return Err(CreatePipelineErrorModeled::ResourceAlreadyExistsException(
-                ResourceAlreadyExistsException {
-                    // The only variable part is the name the request asked for, quoted,
-                    // so a caller can parse it back out of the message whatever it
-                    // contains.
-                    message: Some(format!(
-                        "Pipeline with given name \"{}\" already exists",
-                        input.pipeline_name
-                    )),
-                },
-            )
-            .into());
+        // Whether this create can be served at all, asked of the store it would write to. It is
+        // asked BEFORE the socket below is opened, so a create this refuses binds no port, and
+        // again after it, because the port is bound with the store unlocked and another create
+        // may have taken the name meanwhile.
+        if let Some(refusal) = refused(&state.lock(), &input.pipeline_name) {
+            return Err(refusal);
         }
-
-        // The real service caps pipelines per account per Region and models
-        // LimitExceededException for exceeding it; the emulator's own ceiling is what
-        // keeps a create loop from growing this process without bound.
-        if store.pipelines.len() >= crate::state::MAX_PIPELINES {
-            return Err(CreatePipelineErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "You have reached the maximum number of pipelines ({})",
-                        crate::state::MAX_PIPELINES
-                    )),
-                },
-            )
-            .into());
+        // The SOCKET this pipeline's ingestion endpoint is served on, opened with the store
+        // unlocked because opening it awaits: `Pipeline$IngestEndpointUrls` is the address a
+        // client dials, so the port has to be open before this very response publishes it
+        // (`crate::state::ingest_socket`).
+        let socket = crate::state::open_ingest_socket(
+            &*self.engine,
+            ctx.callback().clone(),
+            crate::state::emulator_authority(ctx.parts(), ctx.endpoint().as_str()).as_deref(),
+        )
+        .await;
+        let mut store = state.lock();
+        // A create refused here stores the handle nowhere, and the port it opened closes with it
+        // as this returns.
+        if let Some(refusal) = refused(&store, &input.pipeline_name) {
+            return Err(refusal);
         }
 
         let pipeline_name = input.pipeline_name.clone();
@@ -331,15 +320,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded against the tag ceiling above, so the merged set cannot exceed it.
         let mut tags = Vec::new();
         crate::state::merge_tags(&mut tags, input.tags.unwrap_or_default());
-        // The ingestion endpoint a client POSTs records to: the pipeline-named HOST this
-        // emulator answers that endpoint at, on the port it answers it on, resolved once here,
-        // so every reporter of this pipeline answers the one endpoint the ingest plane serves.
+        // The ingestion endpoint a client POSTs records to: the address of the socket opened
+        // for this pipeline above, resolved once here, so every reporter of this pipeline
+        // answers the one endpoint the ingest plane serves.
         let endpoint = crate::state::ingest_endpoint(
             ctx.parts(),
             ctx.endpoint().as_str(),
             &region,
             &pipeline_name,
             &arn,
+            socket.as_ref().map(crate::state::IngestSocket::authority),
         );
         let record = crate::state::StoredPipeline {
             ingest_endpoint_urls: endpoint.published.clone(),
@@ -369,6 +359,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_policy: None,
         };
         store.pipelines.insert(pipeline_name.clone(), record);
+        // The socket that address is served on is held beside the pipeline's own record, so
+        // the port is open for exactly as long as the pipeline is: the delete drops it.
+        if let Some(socket) = socket {
+            store.ingest_sockets.insert(pipeline_name.clone(), socket);
+        }
         // The endpoint this pipeline just published is recorded as one THIS service answers
         // at, so a client INSIDE this emulator that reads the member and sends its records
         // there reaches this pipeline's ingest plane. The record is held under the pipeline's
@@ -402,4 +397,45 @@ fn store_unavailable() -> CreatePipelineError {
         message: Some("the OpenSearch Ingestion pipeline store is unavailable".to_string()),
     })
     .into()
+}
+
+/// What this create is refused with where the store cannot take the pipeline it asks for, and
+/// `None` where it can: the two answers are read off the stored records, so the create asks the
+/// same question before and after the port its endpoint is served on is opened.
+fn refused(
+    store: &crate::state::ComAmazonawsOsisAmazonopensearchingestionserviceState,
+    pipeline_name: &str,
+) -> Option<CreatePipelineError> {
+    // Pipeline names are unique across the pipelines owned by an account within a Region (the
+    // `PipelineName` member's own doc), so a second create of a name that is already taken is a
+    // conflict, not a second pipeline.
+    if store.pipelines.contains_key(pipeline_name) {
+        return Some(
+            CreatePipelineErrorModeled::ResourceAlreadyExistsException(
+                ResourceAlreadyExistsException {
+                    // The only variable part is the name the request asked for, quoted, so a
+                    // caller can parse it back out of the message whatever it contains.
+                    message: Some(format!(
+                        "Pipeline with given name \"{pipeline_name}\" already exists"
+                    )),
+                },
+            )
+            .into(),
+        );
+    }
+    // The real service caps pipelines per account per Region and models LimitExceededException
+    // for exceeding it; the emulator's own ceiling is what keeps a create loop from growing this
+    // process without bound.
+    if store.pipelines.len() >= crate::state::MAX_PIPELINES {
+        return Some(
+            CreatePipelineErrorModeled::LimitExceededException(LimitExceededException {
+                message: Some(format!(
+                    "You have reached the maximum number of pipelines ({})",
+                    crate::state::MAX_PIPELINES
+                )),
+            })
+            .into(),
+        );
+    }
+    None
 }

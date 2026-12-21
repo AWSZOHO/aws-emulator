@@ -17,6 +17,7 @@ mod configuration_structure;
 mod ec2_subnets;
 mod ingest_delivery;
 mod ingest_endpoint;
+pub mod ingest_socket;
 mod pipeline_configuration;
 mod pipeline_endpoints;
 
@@ -41,10 +42,11 @@ pub use ingest_delivery::{
     delivered, object_bytes, object_key, DeliveredObject, UndeliveredRecords,
 };
 pub use ingest_endpoint::{
-    addressed_pipeline, addresses_endpoint, announced_endpoint, dialable_endpoint,
-    emulator_authority, ingest_address_shaped, ingest_endpoint, ingest_endpoint_host,
-    published_endpoint, IngestEndpoint, DATA_PLANE_SEGMENT,
+    addressed_pipeline, addresses_endpoint, addresses_published_socket, announced_endpoint,
+    dialable_endpoint, emulator_authority, ingest_address_shaped, ingest_endpoint,
+    ingest_endpoint_host, published_endpoint, IngestEndpoint, DATA_PLANE_SEGMENT,
 };
+pub use ingest_socket::{open_ingest_socket, IngestSocket};
 pub use pipeline_configuration::{
     ingest_routes, normalized_path, route_at, IngestRoute, PipelineSink, S3Sink, SinkCodec,
     DEFAULT_HTTP_SOURCE_PATH, HTTP_SOURCE, S3_SINK,
@@ -837,6 +839,11 @@ pub struct ComAmazonawsOsisAmazonopensearchingestionserviceState {
     /// value reaches this service by it, and dropping the record — which the delete does —
     /// withdraws the address.
     pub announced_endpoints: BTreeMap<String, ::service_common::published_data_planes::AnnouncedPlane>,
+    /// The SOCKET each pipeline's ingestion endpoint is served on ([`ingest_socket`]), keyed by
+    /// the pipeline's name so it lives exactly as long as the pipeline does: the address a
+    /// pipeline publishes is that socket's, and dropping the handle — which the delete does —
+    /// closes the port, so a pipeline that is gone answers at its published address no longer.
+    pub ingest_sockets: BTreeMap<String, IngestSocket>,
 }
 
 /// The store a fresh engine hands this service: no pipelines yet, and the blueprint
@@ -848,6 +855,7 @@ impl Default for ComAmazonawsOsisAmazonopensearchingestionserviceState {
             blueprints: builtin_blueprints(),
             pipeline_endpoints: BTreeMap::new(),
             announced_endpoints: BTreeMap::new(),
+            ingest_sockets: BTreeMap::new(),
         }
     }
 }

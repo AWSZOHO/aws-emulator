@@ -21164,6 +21164,7 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "rustls",
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -21173,6 +21174,7 @@ dependencies = [
  "sha2 0.10.9",
  "smithy-model-embed",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "yaml-rust2",
 ]
