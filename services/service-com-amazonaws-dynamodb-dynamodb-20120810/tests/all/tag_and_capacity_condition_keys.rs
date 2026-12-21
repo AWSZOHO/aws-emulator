@@ -785,3 +785,206 @@ async fn the_capacity_report_key_carries_what_the_request_asked_for() {
     ];
     drive(&router, "ddb-capacity-report", cases).await;
 }
+
+/// Every operation of this service whose authorization resolves NO resource of its own, with
+/// the IAM action it performs: a listing of the account's table resources, a report of the
+/// account's quotas, and the listing of an action that supports no resource-level permission.
+///
+/// The names and their actions are this service's own operation names
+/// (`smithy_query(query="list_operations")`); each acts on the account's table namespace
+/// rather than on one table, so no resource's tags are part of its request.
+const NO_RESOURCE_OPERATIONS: &[(&str, &str)] = &[
+    ("ListTables", "dynamodb:ListTables"),
+    ("DescribeLimits", "dynamodb:DescribeLimits"),
+    ("ListBackups", "dynamodb:ListBackups"),
+    ("ListContributorInsights", "dynamodb:ListContributorInsights"),
+];
+
+/// One clause written over a resource-tag key, and whether a request that resolves no resource
+/// SATISFIES it — which is what decides whether the `Deny` carrying it applies to such a call.
+struct TagClause {
+    case: &'static str,
+    /// The `Condition` element of the deny, or `None` for a deny carrying none.
+    condition: Option<Value>,
+    /// Whether the clause holds for a request carrying no value for the key, so the deny
+    /// applies and the call is refused by an EXPLICIT deny.
+    applies: bool,
+}
+
+/// RULE: a call that resolves NO resource carries no value for any key of the resource-tag
+/// family and ANSWERS that it carries none, so a clause over one of those keys is decided from
+/// that absence — IAM's own reading of a key with no value: a plain comparison does not hold
+/// (so a `Deny` carrying it refuses nothing), while a negated comparison, an `IfExists`
+/// spelling, `ForAllValues:` over the empty set and a `Null` clause asking for absence all hold
+/// (so a `Deny` carrying one of those still refuses).
+///
+/// The rows span the operator families that reading distinguishes, and each is taken against
+/// every operation of the class.
+#[tokio::test]
+async fn a_call_that_resolves_no_resource_carries_no_resource_tag() {
+    let router = emulator();
+    let key = "aws:ResourceTag/locked";
+    let clauses = [
+        TagClause {
+            case: "an equality comparison, which no absent value satisfies",
+            condition: Some(json!({"StringEquals": {key: "on"}})),
+            applies: false,
+        },
+        TagClause {
+            case: "a pattern comparison, likewise",
+            condition: Some(json!({"StringLike": {key: "o*"}})),
+            applies: false,
+        },
+        TagClause {
+            case: "a set qualifier asking for ANY value, which the empty set fails",
+            condition: Some(json!({"ForAnyValue:StringEquals": {key: "on"}})),
+            applies: false,
+        },
+        TagClause {
+            case: "a presence test asking whether the key is present",
+            condition: Some(json!({"Null": {key: "false"}})),
+            applies: false,
+        },
+        TagClause {
+            case: "a negated comparison, which an absent value satisfies",
+            condition: Some(json!({"StringNotEquals": {key: "on"}})),
+            applies: true,
+        },
+        TagClause {
+            case: "the IfExists spelling, which skips the comparison",
+            condition: Some(json!({"StringEqualsIfExists": {key: "on"}})),
+            applies: true,
+        },
+        TagClause {
+            case: "a set qualifier asking for ALL values, which the empty set satisfies",
+            condition: Some(json!({"ForAllValues:StringEquals": {key: "on"}})),
+            applies: true,
+        },
+        TagClause {
+            case: "a presence test asking whether the key is absent",
+            condition: Some(json!({"Null": {key: "true"}})),
+            applies: true,
+        },
+        TagClause {
+            case: "a deny carrying no condition at all",
+            condition: None,
+            applies: true,
+        },
+    ];
+
+    for (index, clause) in clauses.iter().enumerate() {
+        let mut deny = json!({"Effect": "Deny", "Action": "dynamodb:*", "Resource": "*"});
+        if let Some(condition) = &clause.condition {
+            deny["Condition"] = condition.clone();
+        }
+        let statements = json!([
+            {"Effect": "Allow", "Action": "dynamodb:*", "Resource": "*"},
+            deny,
+        ]);
+        let role = format!("ddb-no-resource-tag-{index}");
+        let session = role_session(&router, clause.case, &role, &statements).await;
+        for (operation, action) in NO_RESOURCE_OPERATIONS {
+            let (status, body) = ddb(&router, &session, operation, &json!({})).await;
+            if !clause.applies {
+                assert_eq!(
+                    status, 200,
+                    "case {} / {operation}: the clause is not satisfied by a request carrying no \
+                     value for {key}, so the deny does not apply and the call is served, got \
+                     {status} with {body}",
+                    clause.case
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, ACCESS_DENIED),
+                "case {} / {operation}: expected the deny of {action} to apply, got {status} with \
+                 {body}",
+                clause.case
+            );
+            let expected = format!(
+                "User: arn:aws:sts::{ACCOUNT}:assumed-role/{role}/{SESSION} is not authorized to \
+                 perform: {action} on resource: {} with an explicit deny in an identity-based \
+                 policy",
+                table_arn("*")
+            );
+            let reported = body
+                .get("message")
+                .or_else(|| body.get("Message"))
+                .and_then(Value::as_str)
+                .unwrap_or("<no message>");
+            assert_eq!(
+                reported, expected,
+                "case {} / {operation}: expected the refusal {expected:?}, got {reported:?}",
+                clause.case
+            );
+        }
+    }
+}
+
+/// RULE: the same document decides a call that DOES resolve a resource from that resource's own
+/// tags, so one tag-conditioned `Deny` refuses the calls on the tagged table and leaves both the
+/// calls on an untagged one and the account-level listings served — which is what makes the
+/// absence above a property of the REQUEST rather than of the key.
+#[tokio::test]
+async fn a_tag_conditioned_deny_refuses_the_tagged_table_and_not_the_listing() {
+    let router = emulator();
+    tagged_active_table(&router, "locked-table", &[("locked", "on")]).await;
+    tagged_active_table(&router, "open-table", &[("locked", "off")]).await;
+    let statements = json!([
+        {"Effect": "Allow", "Action": "dynamodb:*", "Resource": "*"},
+        {
+            "Effect": "Deny",
+            "Action": "dynamodb:*",
+            "Resource": "*",
+            "Condition": {"StringEquals": {"aws:ResourceTag/locked": "on"}},
+        },
+    ]);
+    let case = "a tag-conditioned deny beside a wildcard allow";
+    let session = role_session(&router, case, "ddb-tag-deny-split", &statements).await;
+
+    let probes = [
+        ("a read of the table carrying the tag value", "GetItem",
+         json!({"TableName": "locked-table", "Key": {"pk": {"S": "a"}}}), true),
+        ("a control-plane read of that table", "DescribeTable",
+         json!({"TableName": "locked-table"}), true),
+        ("a read of the table tagged otherwise", "GetItem",
+         json!({"TableName": "open-table", "Key": {"pk": {"S": "a"}}}), false),
+        ("the listing of the account's tables", "ListTables", json!({}), false),
+        ("the report of the account's quotas", "DescribeLimits", json!({}), false),
+    ];
+    for (probe, operation, body, denied) in probes {
+        let (status, answered) = ddb(&router, &session, operation, &body).await;
+        if denied {
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, ACCESS_DENIED),
+                "case {case:?} / {probe}: expected {operation} to be refused, got {status} with \
+                 {answered}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?} / {probe}: expected {operation} to be served, got {status} with \
+                 {answered}"
+            );
+        }
+    }
+
+    // Both tables are listed, which is what the caller came for: the listing is served and
+    // reports the account's tables rather than an empty page.
+    let listed = ddb(&router, &session, "ListTables", &json!({})).await.1;
+    let names: Vec<String> = listed["TableNames"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect();
+    for table in ["locked-table", "open-table"] {
+        assert!(
+            names.contains(&table.to_string()),
+            "case {case:?}: the served listing must report {table:?}, got {names:?}"
+        );
+    }
+}

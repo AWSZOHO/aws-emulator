@@ -93,6 +93,33 @@ pub(super) fn unbounded_access() -> PolicyFault {
     )
 }
 
+/// How a document whose `Principal` names a SERVICE is refused: AWS's FIXED sentence for
+/// that defect, under the document clause. The whole sentence is fixed — it reports that the
+/// document names a principal type this resource's policies do not take and interpolates
+/// nothing of the request.
+pub(super) fn invalid_service_principal() -> PolicyFault {
+    invalid_policy_document("Policy contains invalid service principal")
+}
+
+/// The principal TYPE a resource-based policy of this service does not take: a DynamoDB
+/// resource policy names the account, an IAM user or role, or a session of one, and an AWS
+/// SERVICE principal is not among them — a statement naming one describes a grant the
+/// service would never decide, so the document is refused rather than stored
+/// ([`invalid_service_principal`]). The type key is compared without regard to case, the way
+/// the rest of this grammar compares a policy element's name.
+const SERVICE_PRINCIPAL_TYPE: &str = "Service";
+
+/// Whether a `Principal` element names a principal under
+/// [`SERVICE_PRINCIPAL_TYPE`]: the element is a map from principal type to one or more
+/// values, and only that form can name a service at all — a bare string names an account or
+/// an identity by ARN, or the wildcard.
+fn names_a_service_principal(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.keys()
+            .any(|kind| kind.eq_ignore_ascii_case(SERVICE_PRINCIPAL_TYPE))
+    })
+}
+
 /// The elements of the policy language a resource-based policy of THIS service may not
 /// carry, so a document stating one is refused rather than attached.
 ///
@@ -898,6 +925,16 @@ impl PolicyStatement {
         };
         // "Resource-based policies ... require a Principal" (the IAM user guide's
         // policy grammar), so a statement without one is not a resource policy.
+        //
+        // WHICH principals one may name is this service's own rule: a table's policy names
+        // the account, an IAM user or role, or a session of one, so a statement naming an
+        // AWS SERVICE principal is refused before the document is stored
+        // ([`names_a_service_principal`]). Only the positive spelling is read, because the
+        // complement is no element of this resource's policy language at all and was turned
+        // down above.
+        if object.get("Principal").is_some_and(names_a_service_principal) {
+            return Err(invalid_service_principal());
+        }
         let principal = Selector::parse(object, "Principal", "NotPrincipal", principal_values)?
             .ok_or_else(|| {
                 PolicyFault::Invalid(
@@ -1051,9 +1088,10 @@ pub(super) fn string_values(value: &serde_json::Value) -> Option<Vec<String>> {
 
 /// A `Principal` element: `"*"`, or a map from principal kind to one or more values.
 ///
-/// A kind other than `AWS` — `Service`, `Federated`, `CanonicalUser` — names no IAM
+/// A kind other than `AWS` — `Federated`, `CanonicalUser` — names no IAM
 /// identity, so its values are kept WITH their kind and can match no caller rather
-/// than being silently dropped.
+/// than being silently dropped. A `Service` kind never reaches here: a document naming one is
+/// refused before it is read as statements ([`names_a_service_principal`]).
 pub(super) fn principal_values(value: &serde_json::Value) -> Option<Vec<String>> {
     match value {
         serde_json::Value::String(_) | serde_json::Value::Array(_) => string_values(value),
@@ -1091,7 +1129,7 @@ pub fn caller_principal() -> String {
 /// id of its account, because a statement about the account is about each of its
 /// principals. A value matches when it names any of them, with IAM's wildcards.
 ///
-/// A principal of a kind that names no IAM identity — a `Service`, a `Federated` or a
+/// A principal of a kind that names no IAM identity — a `Federated` or a
 /// `CanonicalUser` — is kept WITH its kind by [`principal_values`], so it matches no
 /// spelling here rather than being read as one.
 pub(super) fn principal_names(value: &str, principals: &[String]) -> bool {

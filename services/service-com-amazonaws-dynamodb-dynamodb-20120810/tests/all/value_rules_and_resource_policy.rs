@@ -540,10 +540,12 @@ async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
             denied: false,
         },
         PolicyCase {
-            case: "a service principal",
+            // A principal type that names no IAM identity, and one a table's policy takes:
+            // a federated principal is admitted and matches no caller.
+            case: "a federated principal",
             statement: json!({
                 "Effect": "Deny",
-                "Principal": {"Service": "lambda.amazonaws.com"},
+                "Principal": {"Federated": "accounts.google.com"},
                 "Action": "dynamodb:GetItem",
                 "Resource": arn,
             }),

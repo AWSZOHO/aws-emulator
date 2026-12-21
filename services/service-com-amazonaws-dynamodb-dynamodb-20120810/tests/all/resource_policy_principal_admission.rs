@@ -10,7 +10,7 @@
 //! policy (such as a resource-based policy) because groups relate to permissions, not
 //! authentication", the same guide's *IAM identities*), is refused `ValidationException` and
 //! nothing is stored; every other principal value — the wildcard, an account by its id or its
-//! root, an identity the account holds, an assumed-role session, a service, federated or
+//! root, an identity the account holds, an assumed-role session, a federated or
 //! canonical-user principal, and an entity of ANOTHER account — is admitted and reported back
 //! as it was attached.**
 //!
@@ -175,10 +175,9 @@ fn rows() -> Vec<Row> {
             refused: None,
         },
         Row {
-            case: "a service and a federated principal, under their own types",
+            case: "a federated principal, under its own type",
             document: |_| {
                 allow(json!({
-                    "Service": "dynamodb.amazonaws.com",
                     "Federated": "accounts.google.com",
                 }))
             },

@@ -859,9 +859,9 @@ pub enum PolicyValueDefect {
     /// unreadable as a policy ([`SYNTAX_ERRORS_IN_POLICY`]) — the same reading a `Version`
     /// outside the published ones gets ([`Self::UnsupportedVersion`]).
     UnreadableEffect,
-    /// A statement's resource element names a value that is neither an ARN
-    /// ([`ARN_PREFIX`]) nor [`ANY_RESOURCE`], so it names no resource. The value is carried
-    /// as submitted, because IAM's sentence for this clause names it.
+    /// A statement's resource element names a value that is neither written in the ARN form
+    /// ([`names_a_resource`]) nor [`ANY_RESOURCE`], so it names no resource. The value is
+    /// carried as submitted, because IAM's sentence for this clause names it.
     NonResourceValue(String),
     /// A statement names an action, or holds its grant under a condition key, that is not
     /// prefaced by a vendor ([`prefaced_by_vendor`]) — a bare operation name, which names
@@ -896,10 +896,10 @@ impl PolicyValueDefect {
 /// versions that exist ([`POLICY_VERSIONS`]), the two effects a statement may state
 /// ([`POLICY_EFFECTS`]), actions and condition keys prefaced by the vendor whose action or
 /// key each is ([`prefaced_by_vendor`]) and — for an identity-based policy, whose statements
-/// name the resources their actions apply to — resources named by ARN or by the wildcard
-/// ([`ANY_RESOURCE`]). A document that declares a value outside one of those describes no
-/// permission IAM could enforce, so the operation taking it is refused rather than storing
-/// it.
+/// name the resources their actions apply to — resources written in the ARN FORM or by the
+/// wildcard ([`names_a_resource`]). A document that declares a value outside one of those
+/// describes no permission IAM could enforce, so the operation taking it is refused rather
+/// than storing it.
 ///
 /// This reads the values; which elements a document must CARRY is the grammar above
 /// ([`resource_policy_defect`] for a resource-based policy, and the owning service's own
@@ -961,8 +961,25 @@ fn identity_statement_value_defect(statement: &::serde_json::Value) -> Option<Po
     // owns, so which spellings name a resource is stated once.
     resource_values(statement)
         .into_iter()
-        .find(|value| !value.starts_with(ARN_PREFIX) && value != ANY_RESOURCE)
+        .find(|value| !names_a_resource(value))
         .map(PolicyValueDefect::NonResourceValue)
+}
+
+/// Whether an identity-based policy's resource element value NAMES a resource: the wildcard
+/// the policy language admits there ([`ANY_RESOURCE`]), or a value written in the ARN FORM.
+///
+/// The form is what the language reads — a value carrying the colon-separated fields an ARN is
+/// written with ([`super::arn::has_arn_fields`], the tree's one reading of that question) —
+/// and not what the leading field says: a six-field value whose prefix is not `arn` is
+/// accepted and stored verbatim, and the grant it describes then matches no request, which
+/// is why a policy VALIDATOR reports the missing prefix as a finding rather than the write
+/// refusing it. A value with fewer fields names no resource at all ([`ARN_PREFIX`] is kept
+/// as the spelling that settles it, so no value this reading already accepted is refused
+/// now).
+fn names_a_resource(value: &str) -> bool {
+    value == ANY_RESOURCE
+        || value.starts_with(ARN_PREFIX)
+        || super::arn::has_arn_fields(value)
 }
 
 /// The indentation one nesting level of a canonically rendered policy document is written
@@ -2302,7 +2319,7 @@ mod tests {
         // breaks, which published value it declares instead, the form the resource element
         // takes (a string or a list), which spelling of that element names the value, and
         // where in a two-statement document the offending value sits.
-        let rows: [(&str, String, Option<PolicyValueDefect>); 19] = [
+        let rows: [(&str, String, Option<PolicyValueDefect>); 26] = [
             (
                 "every value the language defines",
                 identity("{\"Effect\":\"Allow\",\"Action\":\"svc:DoThing\",\"Resource\":\"arn:aws:svc:::thing\"}"),
@@ -2400,6 +2417,49 @@ mod tests {
             (
                 "a text that is no policy at all",
                 "not json".to_string(),
+                None,
+            ),
+            // The ARN FORM is what the language reads, not the text of the leading field: a
+            // six-field value is a resource name whatever its prefix says, and the grant it
+            // describes then matches no request.
+            (
+                "a six-field value whose leading field is not arn",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":\"arnx:aws:svc:us-east-1:123456789012:thing/one\"}"),
+                None,
+            ),
+            (
+                "a six-field value whose leading field is empty",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":\":aws:svc:us-east-1:123456789012:thing/one\"}"),
+                None,
+            ),
+            (
+                "a six-field value whose resource field carries colons of its own",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":\"ARN:aws:svc:us-east-1:123456789012:thing:part:one\"}"),
+                None,
+            ),
+            (
+                "a six-field value under NotResource",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"NotResource\":\"arnx:aws:svc::123456789012:thing\"}"),
+                None,
+            ),
+            (
+                "a value one field short of the ARN form",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":\"arnx:aws:svc:us-east-1:123456789012\"}"),
+                Some(PolicyValueDefect::NonResourceValue(
+                    "arnx:aws:svc:us-east-1:123456789012".to_string(),
+                )),
+            ),
+            (
+                "the six-field value listed after one that is no resource name",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":[\"thing\",\"arnx:aws:svc:::thing\"]}"),
+                Some(PolicyValueDefect::NonResourceValue("thing".to_string())),
+            ),
+            (
+                // The `arn:` prefix settles the reading on its own, which is deliberate: it is
+                // the spelling this clause has always read as a resource name, so a value
+                // carrying it stays accepted however few fields follow.
+                "a short value carrying the arn prefix",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"svc:A\",\"Resource\":\"arn:aws:svc\"}"),
                 None,
             ),
         ];

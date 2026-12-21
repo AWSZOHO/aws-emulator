@@ -216,7 +216,7 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "an account root and a service principal beside a deleted user",
+            case: "an account root and a federated principal beside a deleted user",
             users: &["rbp-mixed-user"],
             roles: &[],
             document: |held| {
@@ -224,7 +224,7 @@ fn rows() -> Vec<Row> {
                     held,
                     json!({
                         "AWS": [held.account_root(), held.user("rbp-mixed-user").arn],
-                        "Service": "dynamodb.amazonaws.com",
+                        "Federated": "accounts.google.com",
                     }),
                 )
             },
@@ -237,7 +237,7 @@ fn rows() -> Vec<Row> {
                             held.account_root(),
                             held.user("rbp-mixed-user").unique_id,
                         ],
-                        "Service": "dynamodb.amazonaws.com",
+                        "Federated": "accounts.google.com",
                     }),
                 )
             },

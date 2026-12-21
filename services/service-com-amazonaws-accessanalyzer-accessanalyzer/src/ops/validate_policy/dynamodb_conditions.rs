@@ -227,10 +227,16 @@ const RETURN_VALUES_VALUES: &[&str] = &[
 /// matches no request.
 const RETURN_CONSUMED_CAPACITY_VALUES: &[&str] = &["TOTAL", "NONE"];
 
-/// What the scan check tells the author: ONE fixed sentence pair — the action does not
-/// carry the key the condition beside it tests, so the condition does not bound what the
-/// grant reads, and the action that does carry it is the one to write instead.
-const SCAN_ADVICE: &str = "The dynamodb:Scan action does not support the dynamodb:LeadingKeys condition key, so this statement allows access to every item in the table. Use dynamodb:Query with dynamodb:LeadingKeys to limit access to the items in a partition.";
+/// What the scan check tells the author: ONE fixed sentence pair — the action reads every
+/// item of the table, so the restriction beside it is bypassed, and removing the action is
+/// the fix. The only variable parts are the names it quotes: the ACTION whose request
+/// carries no value for the key, and the key the condition tests.
+fn scan_advice(action: &str, key: &str) -> String {
+    format!(
+        "The {action} operation returns all items in the table, bypassing the {key} \
+         restriction. Consider removing {action}."
+    )
+}
 
 /// The condition keys whose values these checks read against the set the service defines.
 const ENUMERATED_KEYS: &[EnumeratedKey] = &[
@@ -737,16 +743,19 @@ impl Linter<'_> {
             if !self.keep_going() {
                 return;
             }
-            if !named_actions(action)
-                .iter()
-                .any(|named| !named.leading_keys)
-            {
+            // The action the finding is about is the one whose request carries no leading
+            // keys, which is the action it names — an entry that names it by a wildcard
+            // still reports the action that reads every partition rather than the pattern.
+            let Some(unbounded) = named_actions(action)
+                .into_iter()
+                .find(|named| !named.leading_keys)
+            else {
                 continue;
-            }
+            };
             self.flag(
                 FINDING_TYPE_WARNING,
                 DYNAMODB_SCAN_BYPASSES_LEADING_KEYS,
-                SCAN_ADVICE.to_string(),
+                scan_advice(unbounded.action, LEADING_KEYS_KEY),
                 vec![
                     test.location.clone(),
                     doc.location(action.path.clone(), action.range),

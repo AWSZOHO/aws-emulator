@@ -2847,12 +2847,29 @@ async fn the_dynamodb_capacity_and_scan_findings_name_what_they_read() {
     let reply = validate(&emulator, &document, IDENTITY).await;
     let case = "a Query and Scan grant under a leading-keys condition";
     let reported = details_of(&reply, SCAN_BYPASSES_LEADING_KEYS, case);
-    for named in ["dynamodb:Scan", "dynamodb:LeadingKeys"] {
-        assert!(
-            reported.contains(named),
-            "case {case:?}: expected the finding to name {named:?}, got {reported:?}"
-        );
-    }
+    // The sentence is fixed for the finding class; the only variable parts are the names it
+    // quotes — the action whose request carries no leading keys, and the key the condition
+    // tests. Both are asserted here as the whole sentence rather than by containment, so the
+    // wording cannot drift.
+    let expected = "The dynamodb:Scan operation returns all items in the table, bypassing the \
+                    dynamodb:LeadingKeys restriction. Consider removing dynamodb:Scan.";
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+    );
+
+    // A statement naming the scan through a WILDCARD earns the same sentence: the finding
+    // names the action that reads every partition, not the pattern the document wrote.
+    let wildcard = format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"dynamodb:*","Resource":"{DYNAMODB_TABLE}","Condition":{{"ForAllValues:StringEquals":{{"dynamodb:LeadingKeys":["tenant-1"]}}}}}}]}}"#
+    );
+    let reply = validate(&emulator, &wildcard, IDENTITY).await;
+    let case = "a grant of every DynamoDB action under a leading-keys condition";
+    let reported = details_of(&reply, SCAN_BYPASSES_LEADING_KEYS, case);
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+    );
 }
 
 /// The sentence each type-mismatch finding carries, and where it points.

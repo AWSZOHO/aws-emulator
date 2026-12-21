@@ -50,7 +50,9 @@
 //! in ([`account_resource`]) instead. No table is addressed, so no resource-based policy is
 //! in force and the same rule is decided on the identity-based documents and the credential's
 //! scope alone ([`account_denial`]): IAM's implicit deny still refuses a principal that
-//! nothing grants the action to.
+//! nothing grants the action to. Such a call attaches to no resource, so it carries no value
+//! for any key of the resource-tag family and says so, which is what decides a statement
+//! conditioned on one of those keys against it ([`no_resource_denial`]).
 //!
 //! A call this service makes to ANOTHER service's resource FOR the caller — the object write
 //! a table export performs, the object read a table import performs — is made with the
@@ -1405,9 +1407,10 @@ const ACCOUNT_TABLES_WILDCARD: &str = "*";
 ///
 /// `action` is the IAM action the operation performs (`dynamodb:ListTables`) and `resource`
 /// what it acts on ([`account_resource`]). The decision itself is
-/// [`identity_only_denial`]'s, which is the case this is one of.
+/// [`no_resource_denial`]'s: such a call attaches to no resource of its own, so it answers
+/// for the tags of none.
 pub fn account_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
-    identity_only_denial(caller, action, resource)
+    no_resource_denial(caller, action, resource, resource)
 }
 
 /// The `AccessDeniedException` message a call of an action that supports NO resource-level
@@ -1417,20 +1420,48 @@ pub fn account_denial(caller: &Caller, action: &str, resource: &str) -> Option<S
 /// no resource type, so the request IAM decides acts on the all-resources wildcard
 /// ([`ALL_RESOURCES`]) and only a statement whose `Resource` covers `*` grants it — a grant
 /// scoped to one table's ARN, or to the account's table namespace, does not, however the call
-/// narrows what it reports. Every other part of the decision is [`identity_only_denial`]'s:
-/// no resource-based policy is in force, and the caller's own documents and the scope its
-/// credential was minted with decide it.
+/// narrows what it reports. Every other part of the decision is [`no_resource_denial`]'s: no
+/// resource-based policy is in force, the call attaches to no resource whose tags it could
+/// answer for, and the caller's own documents and the scope its credential was minted with
+/// decide it.
 ///
 /// `resource` is what the refusal NAMES — what the call addressed ([`account_resource`]) —
 /// which is what tells the caller what it asked for; the decision above is what the grant has
 /// to cover.
 pub fn any_resource_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
+    no_resource_denial(caller, action, ALL_RESOURCES, resource)
+}
+
+/// The decision for a call that resolves NO RESOURCE of its own: the account's whole table
+/// namespace ([`account_denial`]) or the all-resources wildcard ([`any_resource_denial`]).
+///
+/// `granted` is what a grant has to cover and `named` what the refusal names, which differ
+/// only for an action that supports no resource-level permission. Every other part of the
+/// decision is [`identity_only_denial`]'s: no resource-based policy is in force, so the
+/// caller's own documents and the scope its credential was minted with decide it.
+///
+/// What such a call answers for BESIDE the caller's own keys is the tags of the resource it
+/// acts on — of which there are none. `aws:ResourceTag/<key>` "compares the tag key-value
+/// pair that you specify in the policy with the key-value pair attached to the resource", so
+/// a request that attaches to no resource carries no value for any key of that family, and
+/// the family is published with nothing under it ([`RESOURCE_TAG_CONDITION_KEY_FAMILY`]):
+/// the request itself answers that the key has no value, so a clause over one of its keys is
+/// DECIDED — a comparison against a value does not hold and the statement does not apply,
+/// whichever effect it states — rather than left undecided, which would keep a `Deny` the
+/// request can never satisfy.
+fn no_resource_denial(
+    caller: &Caller,
+    action: &str,
+    granted: &str,
+    named: &str,
+) -> Option<String> {
     let context = principal_context(caller);
-    let published = published_request_keys(caller);
-    let granting = iam::Request::new(action, ALL_RESOURCES, &caller.principals)
+    let mut published = published_request_keys(caller);
+    published.push(RESOURCE_TAG_CONDITION_KEY_FAMILY);
+    let granting = iam::Request::new(action, granted, &caller.principals)
         .with_context(&context)
         .with_published_keys(&published);
-    identity_denial(caller, action, resource, &granting, || false)
+    identity_denial(caller, action, named, &granting, || false)
 }
 
 /// The `AccessDeniedException` message a request earns when the policies in force on the
