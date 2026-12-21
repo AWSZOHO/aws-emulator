@@ -908,6 +908,11 @@ pub(super) enum Provisioner {
     /// and the identity name together, which is this type's composite physical id and what
     /// the arms read the three parts off.
     EmrStudioSessionMapping,
+    /// `AWS::EMRServerless::Application`: the application Amazon EMR Serverless'
+    /// `CreateApplication` creates, whose `applicationId` that service MINTS — "Ref returns the
+    /// application ID" — which `UpdateApplication` changes and `DeleteApplication` removes by
+    /// ([`emr_serverless_applications`]).
+    EmrServerlessApplication,
     IamRole,
     /// `AWS::IAM::InstanceProfile`: the container that lets an Amazon EC2 instance assume
     /// the role it holds. `CreateInstanceProfile` creates it and
@@ -3355,6 +3360,13 @@ mod reported_configuration;
 /// types' own NAMES live here, beside the arms that provision them, and the naming rules and
 /// the return-value catalogue key their entries for them by those names.
 pub(in crate::state) mod emr_resources;
+/// The Amazon EMR Serverless arms: the application an `AWS::EMRServerless::Application`
+/// declares, created through that service's own `CreateApplication` so the id the stack
+/// publishes is the one EMR Serverless minted. Visible to the rest of this service's state
+/// because the type's own NAME, the attributes it publishes and the form of the identifier that
+/// service mints live here, beside the arms that provision it.
+pub(in crate::state) mod emr_serverless_applications;
+use emr_serverless_applications::*;
 use codebuild_fleets::*;
 use codeartifact_package_groups::*;
 /// The catalogue entries of the Amazon Bedrock AgentCore family, beside that family's own

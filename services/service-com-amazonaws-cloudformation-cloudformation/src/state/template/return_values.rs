@@ -53,6 +53,12 @@ pub(super) use crate::state::provisioner::lake_formation_permissions::{
     LAKEFORMATION_PERMISSIONS, LAKEFORMATION_PRINCIPAL_PERMISSIONS,
 };
 
+// The Amazon EMR Serverless APPLICATION: its own NAME, the attributes it publishes, the ARN path
+// it is addressed under and the form of the identifier that service mints live beside the arms
+// that provision it ([`crate::state::provisioner::emr_serverless_applications`]), so this
+// catalogue and the provisioner cannot name the same attribute differently.
+pub(in crate::state) use crate::state::provisioner::emr_serverless_applications;
+
 // The three Amazon Redshift Serverless types: their own NAMES and the attributes each
 // publishes live beside the arms that provision them
 // ([`crate::state::provisioner::redshift_serverless`]), so this catalogue and the provisioner
@@ -934,6 +940,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // That ARN is what the type's `Ref` returns and the `identifier` every later call on
         // the group takes, so the identity in force is the one it answered.
         || resource_type == AIOPS_INVESTIGATION_GROUP
+        // An Amazon EMR Serverless APPLICATION is one more: `CreateApplication` takes the name the
+        // application is called by, the release it runs and its engine type and no identifier at
+        // all, answering the `applicationId` that service minted — a value whose own pattern
+        // (`^[0-9a-z]+$`) no name CloudFormation computes need even be inside. That id is what the
+        // type's `Ref` returns and the `applicationId` every later call on the application takes,
+        // so the identity in force is the one it answered.
+        || resource_type == emr_serverless_applications::EMRSERVERLESS_APPLICATION
         // The Agent Registry REGISTRY and the RECORD inside one are two more: `CreateRegistry`
         // takes the registry's name and its configuration and no identifier at all, answering the
         // `registryArn` that service minted — whose resource path carries the 12-to-16 character

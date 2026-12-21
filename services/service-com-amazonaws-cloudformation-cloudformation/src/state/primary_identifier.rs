@@ -297,6 +297,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // investigation-group API takes; its own `Name` is only what the group is called, and
         // no ARN a template states could be it.
         AIOPS_INVESTIGATION_GROUP => "Arn",
+        // An Amazon EMR Serverless application, identified by the `applicationId` that service
+        // minted for it ("Ref returns the application ID") — the `applicationId` every call of
+        // that service on an application takes; its own `Name` is only what the application is
+        // called, and that member's pattern admits characters the id's does not.
+        crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION_ID_ATTRIBUTE
+        }
         // An Agent Registry registry and the record inside one, each identified by the ARN that
         // control plane minted for it ("Ref returns the registry ARN" / "the record ARN") — one
         // of the two forms every `RegistryIdentifier` and `RecordIdentifier` of that service

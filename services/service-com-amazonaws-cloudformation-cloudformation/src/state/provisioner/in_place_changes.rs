@@ -1100,6 +1100,16 @@ impl Provisioner {
             // when an environment is made — which replace the resource instead — so a changed
             // declaration is applied to that environment rather than replacing it.
             Self::MwaaEnvironment => update_mwaa_environment(ctx, region, resource, declared).await,
+            // `UpdateApplication` ("updates a specified application") is the one call that
+            // changes an application Amazon EMR Serverless already holds, and every property of
+            // `AWS::EMRServerless::Application` but its name, its engine type and its tags is a
+            // member of it — so a changed declaration of one is applied to the application the
+            // stack created, which keeps the `applicationId` that service minted.
+            Self::EmrServerlessApplication => {
+                update_emr_serverless_application(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // The single sign-on flag is the one property of either Directory Service
             // directory type a call of that service changes in place (`EnableSso` /
             // `DisableSso`); every other property is create-only, so a changed declaration of
@@ -1995,6 +2005,13 @@ impl Provisioner {
             // set an environment is to end up carrying is reconciled.
             Self::MwaaEnvironment => {
                 retag_mwaa_environment(ctx, region, resource, declared, propagated).await
+            }
+            // An application's tags are Amazon EMR Serverless' own `TagResource` and
+            // `UntagResource`: `CreateApplication`'s `tags` map applies to the application that
+            // call creates, and `UpdateApplication` carries no tags at all, so this is where the
+            // set an application is to end up carrying is reconciled.
+            Self::EmrServerlessApplication => {
+                retag_emr_serverless_application(ctx, region, resource, declared, propagated).await
             }
             // A domain's tag set is carried by `UpdateDomain`'s own `Tags` member, which
             // REPLACES the map the domain holds: `CreateDomain`'s applies to the domain that

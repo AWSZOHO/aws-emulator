@@ -607,6 +607,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // signing name is that service's (the cluster, the security configuration, the Studio and a
     // Studio's session mapping).
     ("elasticmapreduce", "Emr", SdkDiagnostic::Attempts),
+    // Amazon EMR Serverless' SDK names it `EmrServerless` — that model's own `sdkId`
+    // (`EMR Serverless`, `smithy_query(query="service_info")` on that service's model) written as
+    // one word with only each part's initial capitalised, exactly as Amazon EMR's above is — and
+    // words the ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an
+    // `AWS::EMRServerless::Application` whose declared `ReleaseLabel` names no release that
+    // service offers carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__emr-serverless.deploy-cfn-emrserverless-application-invalid-release-\
+    // label-rejected`, whose reason reads `Resource handler returned message: "Invalid request
+    // provided: <the service's sentence> (Service: EmrServerless, Status Code: 400, Request ID: …)
+    // (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The one type
+    // this emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::emr_serverless_applications`]).
+    (
+        crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_SIGNING_NAME,
+        "EmrServerless",
+        SdkDiagnostic::Attempts,
+    ),
     ("es", "OpenSearch", SdkDiagnostic::Attempts),
     // Amazon EventBridge's SDK names it `EventBridge` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is neither its

@@ -88,6 +88,12 @@ impl Provisioner {
             Self::EmrStudioSessionMapping => {
                 create_emr_studio_session_mapping(ctx, region, resource).await
             }
+            // `AWS::EMRServerless::Application` publishes `Tags`, and `CreateApplication` takes
+            // a tag MAP of its own, so an application a stack creates carries the tags
+            // CloudFormation gives it beside the ones the declaration asks for.
+            Self::EmrServerlessApplication => {
+                create_emr_serverless_application(ctx, region, resource, propagated).await
+            }
             Self::EcrPublicRepository => {
                 create_public_repository(ctx, region, resource, propagated).await
             }

@@ -148,6 +148,11 @@ impl Provisioner {
             Self::EmrStudioSessionMapping => {
                 delete_emr_studio_session_mapping(ctx, region, resource).await
             }
+            // The application is addressed by the id EMR Serverless minted for it, which is this
+            // resource's physical id and the one handle that delete takes.
+            Self::EmrServerlessApplication => {
+                delete_emr_serverless_application(ctx, region, physical_resource_id).await
+            }
             // The role's policies have to go first, and only the resource's own record
             // says which ones there are. Boxed, as the heavy arms of this match are: each of
             // these teardowns reaches IAM through that service's own SDK client, and this

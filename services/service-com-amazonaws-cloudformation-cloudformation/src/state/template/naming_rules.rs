@@ -739,6 +739,13 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // the hyphen are all admitted, and it starts with a letter because a stack name does
         // — but may be longer than.
         MWAA_ENVIRONMENT => rules(80, Characters::AsGenerated),
+        // Amazon EMR Serverless `CreateApplication.name`: `ApplicationName`,
+        // `@length(min: 1, max: 64)` with pattern `^[A-Za-z0-9._/#-]+$` (that service's own
+        // Smithy model), which a generated name is already inside — letters, digits and the
+        // hyphen are all admitted — but may be longer than the bound.
+        crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            rules(64, Characters::AsGenerated)
+        }
         // Amazon Kinesis Video Streams `CreateStream.StreamName` (`StreamName`) and
         // `CreateSignalingChannel.ChannelName` (`ChannelName`): each `@length(min: 1, max: 256)`
         // with pattern `^[a-zA-Z0-9_.-]+$` (that service's own Smithy model), which admits every

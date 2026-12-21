@@ -173,6 +173,11 @@ impl Provisioner {
             Self::EmrStudioSessionMapping => {
                 describe_emr_studio_session_mapping(ctx, region, resource).await
             }
+            // Amazon EMR Serverless' own read of the application, by the id that service minted
+            // for it.
+            Self::EmrServerlessApplication => {
+                describe_emr_serverless_application(ctx, region, physical_resource_id).await
+            }
             Self::IamRole => describe_role(ctx, region, physical_resource_id).await,
             Self::IamInstanceProfile => {
                 describe_instance_profile(ctx, region, physical_resource_id).await

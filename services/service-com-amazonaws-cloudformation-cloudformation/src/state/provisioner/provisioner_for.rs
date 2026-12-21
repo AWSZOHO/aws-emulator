@@ -70,6 +70,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         emr_resources::EMR_SECURITY_CONFIGURATION => Some(Provisioner::EmrSecurityConfiguration),
         emr_resources::EMR_STUDIO => Some(Provisioner::EmrStudio),
         emr_resources::EMR_STUDIO_SESSION_MAPPING => Some(Provisioner::EmrStudioSessionMapping),
+        emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            Some(Provisioner::EmrServerlessApplication)
+        }
         IAM_ROLE => Some(Provisioner::IamRole),
         IAM_INSTANCE_PROFILE => Some(Provisioner::IamInstanceProfile),
         IAM_USER => Some(Provisioner::IamUser),

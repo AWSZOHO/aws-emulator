@@ -2914,6 +2914,11 @@ pub(crate) fn return_values(
         IVSCHAT_ROOM | IVSCHAT_LOGGING_CONFIGURATION => {
             ivschat_resources::ivschat_return_values(resource_type, region, name, attributes)
         }
+        // Amazon EMR Serverless: the application an `AWS::EMRServerless::Application` declares,
+        // whose row lives beside this file ([`super::emr_serverless`]) rather than inline here.
+        emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            super::emr_serverless::application_return_values(region, name, attributes)
+        }
         // Amazon Managed Service for Prometheus: the workspace, the anomaly detector inside one
         // and the rule groups namespace inside one, whose rows live beside each other
         // ([`aps_resources`]) rather than inline here. (An `AWS::APS::ResourcePolicy` has no row

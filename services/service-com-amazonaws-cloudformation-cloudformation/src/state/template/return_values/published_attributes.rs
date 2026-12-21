@@ -541,6 +541,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // its clock reach the resource off that service's own report of the group rather than
         // from here, exactly as a spending limit's `CreatedAt` does.
         AIOPS_INVESTIGATION_GROUP => &["Arn"],
+        // The Amazon EMR Serverless application, publishing the two values that service decides
+        // for it: the `applicationId` it minted — which is also what `Ref` returns — and the ARN
+        // it built around that id.
+        emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            emr_serverless_applications::EMRSERVERLESS_APPLICATION_ATTRIBUTES
+        }
         // The Agent Registry registry and the record inside one, each publishing the values that
         // control plane reports for it: the ARN it minted, the id inside that ARN — and, for a
         // record, the ARN of the registry holding it — beside the status it reports the resource

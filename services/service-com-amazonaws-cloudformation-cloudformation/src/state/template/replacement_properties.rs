@@ -1298,6 +1298,14 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `UpdateEnvironment`, so a declaration restating either asks for a different
         // environment.
         MWAA_ENVIRONMENT => &["EndpointManagement", "KmsKey"],
+        // An Amazon EMR Serverless application keeps the ENGINE it runs: `type` is a member of
+        // `CreateApplication` and of no call that reconfigures an application —
+        // `UpdateApplication` takes every other member of the create — so a declaration restating
+        // it asks for a different application. (Its `Name` is in that position too, which
+        // [`name_is_create_only`] already holds every type to.)
+        crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
+            crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION_REPLACEMENT_PROPERTIES
+        }
         // A Kinesis Video stream's encryption key is fixed when that service makes the stream:
         // `KmsKeyId` is a member of `CreateStream` and of no call that reconfigures a stream, so
         // a declaration restating it asks for a different stream. A signaling channel's own TYPE

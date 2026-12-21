@@ -99,6 +99,8 @@ mod datazone;
 /// the run cache, the workflow and one version of such a workflow — carried in a file of their own
 /// for the same reason.
 mod omics_resources;
+/// The Amazon EMR Serverless APPLICATION row, carried in a file of its own for the same reason.
+mod emr_serverless;
 /// The three Security Hub V2 rows — the subscription, the aggregator and the automation rule
 /// — carried in a file of their own for the same reason.
 mod securityhub_v2_rows;

@@ -108,6 +108,19 @@ impl Provisioner {
             // message alone ([`super::provisioning::sdk_diagnostics`]) — which is what makes
             // this per type rather than per service.
             | Self::XrayResourcePolicy
+            // The `AWS::EMRServerless::Application` provider is written against that plugin too,
+            // so an invalid-request refusal of Amazon EMR Serverless' reaches the reason as
+            // `Invalid request provided: <the service's message>` — as the recorded
+            // `ResourceStatusReason` of an application whose declared `ReleaseLabel` names no
+            // release that service offers for the declared engine carries it (in the behavioral
+            // corpus `simparity-behavioral-aws-v1`, check `cloudformation__emr-serverless.deploy-\
+            // cfn-emrserverless-application-invalid-release-label-rejected`, whose reason reads
+            // `Resource handler returned message: "Invalid request provided: <the service's
+            // sentence> (Service: EmrServerless, Status Code: 400, Request ID: …) (SDK Attempt
+            // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every refusal of
+            // this type that falls in that class is worded this way, whichever call made it, and a
+            // refusal of any other class is reported as it came.
+            | Self::EmrServerlessApplication
         );
         if plugin_worded && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST {
             return format!("{INVALID_REQUEST_PROVIDED}{message}");
