@@ -703,6 +703,28 @@ pub(crate) fn parameter_published_from(engine: &str, name: &str) -> Option<&'sta
         .map(|(_, _, line)| *line)
 }
 
+/// Whether the release LINE the family version `version` names comes BEFORE the engine release
+/// `release`.
+///
+/// A family names a release LINE rather than one release (the `mysql8.0` family is every 8.0.x
+/// release), so a release of the engine is compared against it on the components the family's
+/// own version carries and no more: a parameter introduced at 8.0.2 is one the `8.0` line
+/// carries, and one introduced at 8.4 is not.
+///
+/// `pub(crate)` because every published column of this service that names a RELEASE is read
+/// against a family the same way — an introduction, a removal, the line a published list starts
+/// at ([`crate::state::family_carries_parameter`]) and the release a parameter's published
+/// record moved at (`crate::state::published_spec_for_family`) — so the one comparison lives
+/// here rather than once per column.
+pub(crate) fn family_line_precedes_release(version: &str, release: &str) -> bool {
+    let line: String = release
+        .split('.')
+        .take(version.split('.').count())
+        .collect::<Vec<&str>>()
+        .join(".");
+    ::service_common::rds_cluster_parameters::engine_version_precedes(version, &line)
+}
+
 /// The parameters whose reported value the MANAGED SERVICE supplies rather than the engine's
 /// own build, each beside the catalog it is an entry of; see [`parameter_value_source`].
 ///

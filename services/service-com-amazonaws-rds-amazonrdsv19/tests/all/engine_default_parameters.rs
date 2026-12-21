@@ -76,8 +76,7 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
-    "aurora_max_alter_table_log_entries",
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [    "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
     "back_log",
@@ -97,6 +96,17 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
     "neptune_ml_endpoint",
     "neptune_result_cache",
 ];
+
+/// The entries ONE release line of an engine publishes no value for, as `(family, name)`,
+/// although every other line of that engine publishes one: PostgreSQL's connection logging,
+/// which the engine redefined at its 18 line from a switch into a selection of the aspects of
+/// connection establishment to log, whose own default is the EMPTY selection — so from that
+/// line the published record states no value, while the earlier lines publish the switch's own.
+///
+/// Source: recorded behaviour of that family's published defaults. `pub(crate)` beside
+/// [`NO_PUBLISHED_VALUE`], which is the same fact for an entry of every family.
+pub(crate) const NO_PUBLISHED_VALUE_IN_FAMILY: [(&str, &str); 1] =
+    [("postgres18", "log_connections")];
 
 /// The published parameters the list carries no SENTENCE for, and which therefore report an
 /// EMPTY `Description` rather than a sentence of this emulator's own: the MySQL-compatible
@@ -400,9 +410,11 @@ async fn every_published_family_reports_its_engines_defaults() {
             // value invented for a row that has none.
             assert_eq!(
                 parameter.value.is_none(),
-                NO_PUBLISHED_VALUE.contains(&name.as_str()),
+                NO_PUBLISHED_VALUE.contains(&name.as_str())
+                    || NO_PUBLISHED_VALUE_IN_FAMILY.contains(&(family.as_str(), name.as_str())),
                 "case {case:?}: {name} must report the value the engine runs with unless it is \
-                 one of {NO_PUBLISHED_VALUE:?}, which report none, got {:?}",
+                 one of {NO_PUBLISHED_VALUE:?}, or of {NO_PUBLISHED_VALUE_IN_FAMILY:?} in this \
+                 family, which report none, got {:?}",
                 parameter.value
             );
             assert!(

@@ -713,8 +713,15 @@ pub fn validate_db_parameter_setting(
     validate_setting_value(family, published_db_parameters(family), name, value)
 }
 
-/// The value half of a parameter setting at either level: [`validate_known_setting`], with the
-/// values that are FORMULAS rather than numbers accepted as the formulas they are.
+/// The value half of a parameter setting at either level: the published record the family
+/// carries for the parameter ([`published_spec_for_family`], so a record the engine moved
+/// between versions is this family's), with the values that are FORMULAS rather than numbers
+/// accepted as the formulas they are.
+///
+/// The record is resolved for the family for the same reason every report of it is: one catalog
+/// serves every family of an engine, so the domain a value is held to is the one the family's
+/// own release publishes — and the `AllowedValues` a describe reports for the parameter and the
+/// values a modify admits for it can never disagree.
 ///
 /// Amazon RDS's "DB parameter formulas" let the value of a numeric parameter be an expression
 /// over the DB instance class's hardware — the form this front door's own catalogs publish
@@ -724,7 +731,7 @@ pub fn validate_db_parameter_setting(
 /// every formula, including the one the catalog publishes as that parameter's own default. The
 /// published range still bounds every value that IS a number, and a parameter the engine
 /// protects takes no value at all — formula or number — so that half of
-/// [`validate_known_setting`] is asked first.
+/// [`validate_setting_against`] is asked first.
 ///
 /// A formula is admitted for a parameter whose published `DataType` is numeric, because that
 /// is what an expression over the hardware comes to; for every other parameter — a boolean,
@@ -732,7 +739,7 @@ pub fn validate_db_parameter_setting(
 ///
 /// A value WRITTEN as a formula but not of that grammar — a misspelled variable, an operator the
 /// grammar does not carry, an expression that does not parse — is no value the parameter permits
-/// and is REFUSED ([`value_does_not_match_pattern_message`]) rather than stored: the braces say
+/// and is REFUSED ([`VALUE_DOES_NOT_MATCH_PATTERN_MESSAGE`]) rather than stored: the braces say
 /// the caller meant a formula, and the only formulas a parameter takes are the ones the service
 /// can evaluate for the class the engine runs on, so admitting one would store a value the
 /// engine could never run and report it back as the parameter's configuration. It is the
@@ -741,11 +748,15 @@ pub fn validate_db_parameter_setting(
 /// the range or allowed-values one.
 ///
 /// A parameter whose published `DataType` is [`DATA_TYPE_LIST`] carries a LIST of published
-/// values rather than one of them ([`validate_list_setting`]), so its value is read that way
-/// too. The record a value is held to is the FAMILY's ([`published_spec_for_family`]), because
-/// a parameter whose published record moved with the engine version is a different parameter in
-/// each release line, and what a group of that family REPORTS for it is that same record: a
-/// value is admitted exactly where the record the describe publishes says it is.
+/// values rather than one of them, which [`validate_setting_against`] reads as that: each
+/// element is held to the published set on its own
+/// (`service_common::rds_cluster_parameters::ClusterParameterSpec::unadmitted_part`), so the
+/// one value rule of this front door serves both forms and the predicate that answers whether a
+/// parameter admits a value cannot disagree with the refusal. The record a value is held to is
+/// the FAMILY's ([`published_spec_for_family`]), because a parameter whose published record
+/// moved with the engine version is a different parameter in each release line, and what a group
+/// of that family REPORTS for it is that same record: a value is admitted exactly where the
+/// record the describe publishes says it is.
 fn validate_setting_value(
     family: &str,
     catalog: Option<&'static [ClusterParameterSpec]>,
@@ -757,9 +768,6 @@ fn validate_setting_value(
         if !spec.is_modifiable {
             return Err(parameter_cannot_be_modified_message(name));
         }
-        if spec.data_type == DATA_TYPE_LIST {
-            return validate_list_setting(spec, name, value);
-        }
         if matches!(spec.data_type, "integer" | "float") {
             if crate::state::parameter_formula::is_formula(value) {
                 return Ok(());
@@ -769,52 +777,7 @@ fn validate_setting_value(
             }
         }
     }
-    validate_known_setting(catalog, name, value)
-}
-
-/// The `Parameter$DataType` of a parameter whose value is a LIST of the values it publishes
-/// rather than one of them — the type Amazon RDS publishes for an engine setting that takes a
-/// comma-separated list of keywords.
-pub const DATA_TYPE_LIST: &str = "list";
-
-/// Refuse a value a parameter whose published `DataType` is [`DATA_TYPE_LIST`] cannot carry.
-///
-/// Such a parameter's value is a comma-separated list of the keywords its `AllowedValues`
-/// publishes, so a subset of them in any order is a value it admits — holding the whole text to
-/// that set, the way a one-of-N enumeration is held (`ClusterParameterSpec::admits`), would
-/// refuse every list of more than one.
-///
-/// Each ELEMENT is therefore held to the published set on its own, and an element outside it is
-/// refused in the allowed-values wording ([`invalid_parameter_value_message`]) over that element
-/// rather than over the whole list: it is that element the caller has to change, and the rest of
-/// the list is a value the parameter publishes.
-///
-/// A keyword is matched without regard to case, as every other published value of a parameter is
-/// (`ClusterParameterSpec::admits`), and the EMPTY value is admitted: it names no keyword, which
-/// is how such a setting is turned off.
-fn validate_list_setting(
-    spec: &ClusterParameterSpec,
-    name: &str,
-    value: &str,
-) -> Result<(), String> {
-    if value.is_empty() {
-        return Ok(());
-    }
-    for element in value.split(',').map(str::trim) {
-        let published = spec
-            .allowed_values
-            .split(',')
-            .map(str::trim)
-            .any(|allowed| allowed.eq_ignore_ascii_case(element));
-        if !published {
-            return Err(invalid_parameter_value_message(
-                element,
-                name,
-                spec.allowed_values,
-            ));
-        }
-    }
-    Ok(())
+    validate_setting_against(spec.as_ref(), name, value)
 }
 
 /// How Amazon RDS refuses a parameter value that does not match the pattern the parameter
@@ -1269,7 +1232,11 @@ pub fn group_default_cluster_parameter_to_wire(
 /// except for a parameter whose published record MOVED with the engine version, which reads
 /// as that family's own version carries it.
 ///
-/// `rds.force_ssl` is such a parameter, and both halves of its record moved at the SAME
+/// Two parameters move a column today, each resolved by the function named beside it, and a
+/// family's record states what the parameter MEANS in that family's own release line — so a
+/// report can never publish a value the domain published beside it refuses.
+///
+/// `rds.force_ssl` moves two: both halves of its record moved at the SAME
 /// release: from PostgreSQL 15 Amazon RDS turns it on by default ("the default is 1 for RDS
 /// for PostgreSQL 15 and higher") and the engine applies a change to it without a restart
 /// ("beginning with RDS for PostgreSQL 15, rds.force_ssl is a dynamic parameter"). So both
@@ -1286,10 +1253,16 @@ pub fn group_default_cluster_parameter_to_wire(
 /// own rule rather than this one). A family whose version cannot be read, and every other
 /// engine that carries a parameter of this name, report the catalog record unchanged.
 ///
-/// PostgreSQL's `log_connections` is the other, and what moved is its TYPE: from PostgreSQL 18
-/// the setting names the aspects of connection establishment to log rather than switching all
-/// of them on and off, so from that release the family publishes it as a list of those aspects
-/// ([`postgres_log_connections_record`]).
+/// PostgreSQL's `log_connections` is the other, and what moved is its TYPE and the value the
+/// engine runs it at: from PostgreSQL 18 the setting names the aspects of connection
+/// establishment to log rather than switching all of them on and off, so from that release the
+/// family publishes it as a list of those aspects ([`postgres_log_connections_record`]).
+///
+/// This one resolution is what every report of a parameter reads
+/// ([`engine_default_parameter_to_wire`], both groups' `parameter_to_wire`) AND what a value
+/// written to a group is held to ([`validate_setting_value`]), so a group can never store a
+/// value the record it publishes for that parameter forbids, and a report can never publish a
+/// value the domain beside it refuses.
 pub fn published_spec_for_family(family: &str, spec: &ClusterParameterSpec) -> ClusterParameterSpec {
     let resolved = *spec;
     match spec.name {
@@ -1336,7 +1309,14 @@ fn postgres_force_ssl_record(
 /// `AllowedValues` ([`POSTGRES_LOG_CONNECTIONS_ASPECTS`]), [`DATA_TYPE_LIST`] as its `DataType`
 /// and the engine's own description of the setting. Those are the columns every report of the
 /// parameter carries and the domain a value set on a group of such a family is held to
-/// ([`validate_list_setting`]), so the two cannot disagree.
+/// ([`validate_setting_value`]), so the two cannot disagree.
+///
+/// The VALUE the release runs it at moves with the definition, and that value is the EMPTY
+/// selection: from the release that made the setting name the aspects to log, logging none of
+/// them is what it does until a caller names one, so the published record states no value —
+/// reported as no `ParameterValue` member at all ([`engine_default_parameter_to_wire`]). Keeping
+/// the switch's own value here would publish a default this record's own `AllowedValues` refuse,
+/// which a caller reading the record could not write back.
 ///
 /// An earlier release line, a family whose version cannot be read, and every other engine that
 /// carries a parameter of this name, report the catalog record unchanged.
@@ -1354,7 +1334,7 @@ fn postgres_log_connections_record(
     else {
         return resolved;
     };
-    if ::service_common::rds_cluster_parameters::engine_version_precedes(
+    if crate::ops::describe_engine_default_parameters::family_line_precedes_release(
         version,
         POSTGRES_LOG_CONNECTIONS_IS_A_LIST_FROM,
     ) {
@@ -1363,6 +1343,7 @@ fn postgres_log_connections_record(
     resolved.data_type = DATA_TYPE_LIST;
     resolved.allowed_values = POSTGRES_LOG_CONNECTIONS_ASPECTS;
     resolved.description = POSTGRES_LOG_CONNECTIONS_DESCRIPTION;
+    resolved.default_value = POSTGRES_LOG_CONNECTIONS_DEFAULT;
     resolved
 }
 
@@ -1384,6 +1365,11 @@ const POSTGRES_LOG_CONNECTIONS_ASPECTS: &str =
 /// of the setting, which is what the parameter's published record reports.
 const POSTGRES_LOG_CONNECTIONS_DESCRIPTION: &str =
     "Logs specified aspects of connection establishment and setup";
+
+/// The value `log_connections` runs at from that release: NONE of the aspects, which is the
+/// empty selection and which the published record states as no value at all (the empty column
+/// every catalog of this front door writes "the published list carries no value" as).
+const POSTGRES_LOG_CONNECTIONS_DEFAULT: &str = "";
 
 /// The parameter RDS for PostgreSQL carries the TLS requirement of, which both the
 /// published catalog above and the engine's login gate are about.
@@ -1451,25 +1437,18 @@ pub fn family_carries_parameter(family: &str, spec: &ClusterParameterSpec) -> bo
     else {
         return true;
     };
-    // The release line the family names, as the number of components its own version
-    // carries: an engine release is compared against the family on those components alone.
-    let line = |release: &str| -> String {
-        release
-            .split('.')
-            .take(version.split('.').count())
-            .collect::<Vec<&str>>()
-            .join(".")
-    };
-    let precedes = ::service_common::rds_cluster_parameters::engine_version_precedes;
-    if !spec.minimum_engine_version.is_empty()
-        && precedes(version, &line(spec.minimum_engine_version))
-    {
+    // A release of the ENGINE is compared against the family on the components the family's
+    // own version carries, which is the one comparison every published release column of this
+    // service is read by
+    // (`crate::ops::describe_engine_default_parameters::family_line_precedes_release`).
+    let precedes = crate::ops::describe_engine_default_parameters::family_line_precedes_release;
+    if !spec.minimum_engine_version.is_empty() && precedes(version, spec.minimum_engine_version) {
         return false;
     }
-    if published_from.is_some_and(|from| precedes(version, &line(from))) {
+    if published_from.is_some_and(|from| precedes(version, from)) {
         return false;
     }
-    !removed.is_some_and(|removed| !precedes(version, &line(removed)))
+    !removed.is_some_and(|removed| !precedes(version, removed))
 }
 
 /// The entries of `catalog` the engine release `family` names carries, in the catalog's own

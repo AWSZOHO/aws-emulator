@@ -45,6 +45,13 @@ pub const APPLY_METHOD_PENDING_REBOOT: &str = "pending-reboot";
 /// such ([`invalid_boolean_value_message`]).
 pub const DATA_TYPE_BOOLEAN: &str = "boolean";
 
+/// `Parameter$DataType` of a parameter whose value is a SELECTION of the words its
+/// `AllowedValues` publishes rather than one of them: the value is the chosen words,
+/// comma-separated, so each of them is held to the published set on its own
+/// ([`ClusterParameterSpec::unadmitted_part`]) and a refusal names the word that fell outside
+/// it rather than the whole list ([`validate_known_setting`]).
+pub const DATA_TYPE_LIST: &str = "list";
+
 /// `Parameter$ApplyType` for a parameter that takes effect only after the instances in the
 /// cluster are rebooted.
 pub const APPLY_TYPE_STATIC: &str = "static";
@@ -163,10 +170,39 @@ impl ClusterParameterSpec {
             && matches!(self.data_type, "integer" | "float")
     }
 
-    /// Whether this parameter admits `value`, reading [`Self::allowed_values`] the way
-    /// [`Self::data_type`] says: a comma-separated enumeration is matched WITHOUT REGARD TO
-    /// CASE ([`value_matches_published`]), and a `<low>-<high>` range ([`Self::range`]) is
-    /// parsed as the numeric type and bounds-checked inclusively.
+    /// Whether this parameter admits `value`: whether no part of it falls outside the
+    /// published domain ([`Self::unadmitted_part`]).
+    pub fn admits(&self, value: &str) -> bool {
+        self.unadmitted_part(value).is_none()
+    }
+
+    /// The part of `value` this parameter does NOT admit, or `None` when the whole of it is
+    /// admitted.
+    ///
+    /// For a parameter whose value is ONE value of the published domain that part is the
+    /// value itself. For a parameter published as a [`DATA_TYPE_LIST`] the value is a
+    /// comma-separated SELECTION of the published words, so each word is held to the domain on
+    /// its own and the part at fault is the first word outside it — which is what a refusal
+    /// names ([`validate_known_setting`]), since the request's other words are legal. A
+    /// selection of no words at all is the empty value, which selects nothing and is admitted.
+    pub fn unadmitted_part<'a>(&self, value: &'a str) -> Option<&'a str> {
+        if self.data_type == DATA_TYPE_LIST {
+            if value.is_empty() {
+                return None;
+            }
+            return value
+                .split(',')
+                .map(str::trim)
+                .find(|word| !self.admits_one(word));
+        }
+        (!self.admits_one(value)).then_some(value)
+    }
+
+    /// Whether this parameter admits `value` as ONE value of its published domain, reading
+    /// [`Self::allowed_values`] the way [`Self::data_type`] says: a comma-separated
+    /// enumeration is matched WITHOUT REGARD TO CASE ([`value_matches_published`]), and a
+    /// `<low>-<high>` range ([`Self::range`]) is parsed as the numeric type and bounds-checked
+    /// inclusively.
     ///
     /// An integer bound is read as a WIDE integer, because an engine's published domain can
     /// reach past the largest signed 64-bit value: a cache size in bytes on a 64-bit build is
@@ -177,7 +213,7 @@ impl ClusterParameterSpec {
     /// column is how a catalog writes "the engine publishes none" — a parameter whose value is
     /// a free-form string, an ARN among them, is bounded by nothing the API publishes — and
     /// the member is reported as absent rather than empty for the same reason.
-    pub fn admits(&self, value: &str) -> bool {
+    fn admits_one(&self, value: &str) -> bool {
         if self.allowed_values.is_empty() {
             return true;
         }
@@ -543,27 +579,47 @@ pub fn validate_setting_in_catalog(
 /// Those two name the same three things — the rejected value, the parameter and its
 /// published `AllowedValues` — and all three wordings come from the request and from that
 /// parameter's own catalog entry.
+///
+/// What is REJECTED is the part of the value that fell outside the domain
+/// ([`ClusterParameterSpec::unadmitted_part`]), which for a parameter published as a
+/// [`DATA_TYPE_LIST`] is the one word of the submitted selection the domain does not carry:
+/// the rest of the selection is legal, so naming the whole list would misreport which word
+/// the caller has to fix.
 pub fn validate_known_setting(
     catalog: Option<&'static [ClusterParameterSpec]>,
     name: &str,
     value: &str,
 ) -> Result<(), String> {
-    let Some(spec) = spec_in_catalog(catalog, name) else {
+    validate_setting_against(spec_in_catalog(catalog, name), name, value)
+}
+
+/// [`validate_known_setting`] against the published record itself rather than the catalog it
+/// is an entry of, for a caller that has already resolved which record applies: one catalog
+/// serves every family of an engine, and a record the engine REDEFINED at a release is the one
+/// the family's own release carries, so the record a describe reports for a parameter is the
+/// record a value of it is held to. `None` is a parameter the family publishes no record for,
+/// which bounds nothing.
+pub fn validate_setting_against(
+    spec: Option<&ClusterParameterSpec>,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    let Some(spec) = spec else {
         return Ok(());
     };
     if !spec.is_modifiable {
         return Err(parameter_cannot_be_modified_message(name));
     }
-    if !spec.admits(value) {
+    if let Some(outside) = spec.unadmitted_part(value) {
         return Err(if spec.data_type == DATA_TYPE_BOOLEAN {
-            invalid_boolean_value_message(value)
+            invalid_boolean_value_message(outside)
         } else if spec.publishes_a_range() {
             format!(
-                "Value: {value} is outside of range: {} for parameter: {name}",
+                "Value: {outside} is outside of range: {} for parameter: {name}",
                 spec.allowed_values
             )
         } else {
-            invalid_parameter_value_message(value, name, spec.allowed_values)
+            invalid_parameter_value_message(outside, name, spec.allowed_values)
         });
     }
     Ok(())
