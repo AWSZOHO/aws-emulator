@@ -105,12 +105,62 @@ pub fn action_for(operation: &str) -> String {
 /// judged against is spelled under the same namespace as the action.
 pub const ACTION_PREFIX: &str = "logs";
 
+/// The actions of this service that take NO RESOURCE-LEVEL PERMISSION: ones AWS publishes
+/// with no resource type at all, so a statement has to cover every resource
+/// ([`ANY_RESOURCE`]) for a principal to hold them and a grant scoped to one log group
+/// reaches none of them.
+///
+/// Two things follow for such a call, both of them consequences of there being no resource to
+/// scope a grant by: it is decided against [`ANY_RESOURCE`] rather than against an ARN built
+/// out of a request that names no resource, and a refusal states this service's own
+/// account-level sentence ([`no_resource_level_permission_refusal`]) rather than IAM's
+/// per-resource one, since there is no resource to name in it.
+///
+/// SOURCE, for adding an entry: an action published with no resource type — the query
+/// EXECUTION reads of CloudWatch Logs Insights, which are addressed by the `queryId` a start
+/// handed out rather than by a log group, and which the service's own permissions guidance
+/// states have to be granted on every resource. An action published WITH a resource type (the
+/// log-group reads and writes, the stream reads and writes, the start of a query, a tagging
+/// call) is not one of them and keeps IAM's per-resource refusal. Sorted, which
+/// [`takes_no_resource_level_permission`] relies on for `binary_search`.
+pub const NO_RESOURCE_LEVEL_PERMISSION: &[&str] = &["GetQueryResults", "StopQuery"];
+
+/// Whether `operation` takes no resource-level permission (see
+/// [`NO_RESOURCE_LEVEL_PERMISSION`]).
+#[must_use]
+pub fn takes_no_resource_level_permission(operation: &str) -> bool {
+    NO_RESOURCE_LEVEL_PERMISSION
+        .binary_search(&operation)
+        .is_ok()
+}
+
+/// The sentence CloudWatch Logs refuses an action that takes no resource-level permission
+/// with: the account the calling identity belongs to, the operation's own name, and the
+/// resources the decision was about — which, for an action with no resource type, are none, so
+/// the list the sentence closes on is empty.
+///
+/// It is an account-level sentence because the decision is an account-level one: nothing of
+/// the request narrows it, so there is no principal ARN-and-resource pair to state and no rule
+/// of IAM's to blame, which is why it is worded here rather than through the shared
+/// per-resource family ([`iam::not_authorized_by_identity_policy`] and the clauses beside it).
+/// Both values come from the request — the account of the principal that signed and the
+/// operation it addressed — so nothing is looked up to state it.
+#[must_use]
+pub fn no_resource_level_permission_refusal(account_id: &str, operation: &str) -> String {
+    format!(
+        "User with accountId: {account_id} is not authorized to perform {operation} on \
+         resources ."
+    )
+}
+
 /// `Some(message)` when IAM does not allow `logs:<operation>` on `resource` for the calling
 /// principal — the sentence the refusal carries — and `None` when it does.
 ///
 /// `resource` is the ARN the request addresses, computed before anything is looked up so the
 /// decision does not depend on whether that resource exists. [`ANY_RESOURCE`] stands for a
-/// call that names no single resource.
+/// call that names no single resource, and is also what an action that takes no
+/// resource-level permission is decided against ([`NO_RESOURCE_LEVEL_PERMISSION`]), whose
+/// refusal is worded as the account-level sentence beside it.
 ///
 /// IAM's order: an explicit `Deny` in a document that CAN be read refuses the request
 /// whatever else the principal carries; otherwise a grant is needed, which a caller this
@@ -225,6 +275,15 @@ fn decided(caller: &Caller, operation: &str, resource: &str) -> Option<String> {
     if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
         return None;
     }
+    // An action with no resource type is refused in this service's own account-level wording:
+    // the decision was about no resource, so the refusal names none — and names no rule of
+    // IAM's either, there being no statement about a resource to have withheld the grant.
+    if takes_no_resource_level_permission(operation) {
+        return Some(no_resource_level_permission_refusal(
+            caller.account_id(),
+            operation,
+        ));
+    }
     let reason = if said == Decision::Denied {
         iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
     } else if scoped == Decision::Denied {
@@ -277,6 +336,17 @@ impl Caller {
     /// IAM policies, or a principal carrying a grant this emulator cannot read.
     fn identity_is_unbounded(&self) -> bool {
         self.account_credential || self.unreadable_attachment
+    }
+
+    /// The account this caller belongs to, as its OWN principal ARN carries it — what an
+    /// account-level refusal of this service names. A principal spelled by something that
+    /// carries no account at all (a credential that speaks for nobody) leaves the account
+    /// this emulator serves, which is the account such a request was signed for.
+    fn account_id(&self) -> &str {
+        match super::arn_account_id(&self.arn) {
+            Some(account) => account,
+            None => ::engine::emulator_account_id(),
+        }
     }
 
     /// Read what the IAM identity `identity_arn` names may do, through the IAM service's OWN
@@ -505,6 +575,83 @@ mod tests {
             Decision::Allowed,
             "case \"an action the deny does not name\": expected Allowed, got {allowed:?}"
         );
+    }
+
+    /// RULE: an action published with NO resource type is decided against every resource, so
+    /// only a statement covering every resource grants it — a statement scoped to a log group,
+    /// in any form such a grant is written in, states nothing about it — while an action
+    /// published WITH a resource type is still granted by a statement scoped to the group it
+    /// addresses.
+    ///
+    /// The rows span both classes and the forms a log-group grant is written in; the whole
+    /// sentence such a refusal carries is asserted over the wire in
+    /// `tests/all/no_resource_level_permission_authorization.rs`, where it is stated
+    /// independently of this crate.
+    #[test]
+    fn an_action_with_no_resource_type_is_granted_only_on_every_resource() {
+        let mut sorted = NO_RESOURCE_LEVEL_PERMISSION.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            NO_RESOURCE_LEVEL_PERMISSION.to_vec(),
+            "the list is searched with binary_search, so it must stay sorted"
+        );
+        let group = super::super::log_group_arn("us-west-2", "/insights/queried", false);
+        // (case, the resource the grant is scoped to, whether it grants an action with no
+        // resource type)
+        let grants: &[(&str, String, bool)] = &[
+            ("a grant on the log group's own ARN", group.clone(), false),
+            (
+                "a grant on the names under the log group",
+                format!("{group}:*"),
+                false,
+            ),
+            (
+                "a grant on every log group of the account",
+                super::super::log_group_arn("us-west-2", ANY_RESOURCE, false),
+                false,
+            ),
+            ("a grant on every resource", ANY_RESOURCE.to_string(), true),
+        ];
+        for operation in NO_RESOURCE_LEVEL_PERMISSION {
+            assert!(
+                takes_no_resource_level_permission(operation),
+                "case {operation:?}: expected the action to take no resource-level permission"
+            );
+            let action = action_for(operation);
+            for (case, resource, expected) in grants {
+                let document = format!(
+                    r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
+                    "Action":"{action}","Resource":"{resource}"}}]}}"#
+                );
+                let said = decision(&document, &action, ANY_RESOURCE);
+                let actual = iam::is_allowed(said, Decision::NotStated);
+                assert_eq!(
+                    actual, *expected,
+                    "case {case:?} on {operation}: expected allowed == {expected}, got {actual} \
+                     ({said:?})"
+                );
+            }
+        }
+        // An action published WITH a resource type is decided against the group it addresses,
+        // which a grant scoped to that group allows — the bound of the rule above.
+        for operation in ["StartQuery", "FilterLogEvents", "PutRetentionPolicy"] {
+            assert!(
+                !takes_no_resource_level_permission(operation),
+                "case {operation:?}: expected the action to be decided against its resource"
+            );
+            let action = action_for(operation);
+            let document = format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
+                "Action":"{action}","Resource":"{group}"}}]}}"#
+            );
+            let said = decision(&document, &action, &group);
+            assert_eq!(
+                said,
+                Decision::Allowed,
+                "case {operation:?}: expected a group-scoped grant to allow it, got {said:?}"
+            );
+        }
     }
 
     /// The sentence a refusal carries is not asserted here: it is the shared module's

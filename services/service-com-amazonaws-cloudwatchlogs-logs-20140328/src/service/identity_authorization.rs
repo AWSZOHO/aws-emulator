@@ -85,6 +85,13 @@
 //!   and is judged against this service's log-group ARN carrying IAM's own wildcard
 //!   ([`ADDRESSED_BY_NO_MEMBER`]).
 //!
+//! Ahead of all of them: an action AWS publishes with NO RESOURCE TYPE takes no
+//! resource-level permission at all, so no member of its request names a resource a grant
+//! could be scoped by and none is built — it is judged against every resource, which only a
+//! statement covering every resource allows, and its refusal is this service's own
+//! account-level sentence
+//! ([`crate::state::identity_authorization::NO_RESOURCE_LEVEL_PERMISSION`]).
+//!
 //! Every part comes from the request and from the credential scope it was signed under, so
 //! nothing is looked up to decide a call and a refused caller learns nothing about what the
 //! account holds.
@@ -186,6 +193,13 @@ pub fn addressed_by_no_member(operation: &str) -> bool {
 /// is judged exactly as a request that named no log group.
 fn addressed_resource(ctx: &OperationContext<'_>, operation: &str, req: &RtRequest) -> String {
     let region = crate::state::request_region(ctx.parts());
+    // An action published with NO resource type authorizes against no resource at all, so
+    // there is nothing in the request to read one off and nothing to build one from: it is
+    // decided against every resource, which only a statement covering every resource allows
+    // (see [`crate::state::identity_authorization::NO_RESOURCE_LEVEL_PERMISSION`]).
+    if crate::state::identity_authorization::takes_no_resource_level_permission(operation) {
+        return crate::state::identity_authorization::ANY_RESOURCE.to_string();
+    }
     if addressed_by_no_member(operation) {
         return log_group_resource_wildcard(&region);
     }
