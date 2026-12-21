@@ -135,24 +135,31 @@ async fn an_answered_revision_batch_reports_the_no_error_message() {
             )
             .await;
         assert_no_batch_error(&body, case);
-        // The answer still carries one entry per revision asked about, so the
+        // The answer still carries one entry per LOCATION asked about, so the
         // no-error text is not standing in for a batch that answered nothing.
+        let mut asked_about: Vec<&Value> = Vec::new();
+        for revision in revisions {
+            if !asked_about.contains(&revision) {
+                asked_about.push(revision);
+            }
+        }
         let answered = body["revisions"].as_array().map(Vec::len).unwrap_or_default();
         assert_eq!(
             answered,
-            revisions.len(),
+            asked_about.len(),
             "case {case:?}: expected {} revision entries, got {answered} in {body:?}",
-            revisions.len()
+            asked_about.len()
         );
     }
 }
 
 /// RULE: the other batch reader of the same member,
-/// `BatchGetDeploymentInstances`, reports it the same way.
+/// `BatchGetDeploymentInstances`, reports it the same way — the no-error text
+/// whenever every id it named was retrieved, and the ids it could not retrieve
+/// otherwise.
 ///
 /// Rows differ along the SHAPE of the batch over one deployment's instances:
-/// every instance, a subset, reordered, repeated, and mixed with an id the
-/// deployment holds nothing under.
+/// every instance, a subset, reordered, and repeated.
 #[tokio::test]
 async fn an_answered_instance_batch_reports_the_no_error_message() {
     let emulator = Emulator::new();
@@ -169,10 +176,6 @@ async fn an_answered_instance_batch_reports_the_no_error_message() {
         ("one of them", &["host-two"]),
         ("reordered", &["host-two", "host-one"]),
         ("the same instance twice", &["host-one", "host-one"]),
-        (
-            "mixed with an instance the deployment holds nothing under",
-            &["host-one", "host-three"],
-        ),
     ];
 
     for (case, instance_ids) in cases {
@@ -188,6 +191,30 @@ async fn an_answered_instance_batch_reports_the_no_error_message() {
             "case {case:?}: expected instancesSummary to be reported as a list, got {body:?}"
         );
     }
+
+    // A batch the deployment holds nothing under one of the ids of reports that
+    // partial failure in the same member: the heading naming the deployment and
+    // the ids that were dropped. What exactly it enumerates is pinned by
+    // `tests/all/batch_get_deployment_instances.rs`.
+    let case = "mixed with an instance the deployment holds nothing under";
+    let body = emulator
+        .ok(
+            "BatchGetDeploymentInstances",
+            json!({
+                "deploymentId": deployment_id,
+                "instanceIds": ["host-one", "host-three"],
+            }),
+        )
+        .await;
+    let expected = format!(
+        "The following instances cannot be retrieved for the deployment {deployment_id}\n\
+         [host-three]"
+    );
+    assert_eq!(
+        body["errorMessage"].as_str(),
+        Some(expected.as_str()),
+        "case {case:?}: expected errorMessage {expected:?}, got {body:?}"
+    );
 }
 
 /// One deployment group to write and read: the case name, the application's

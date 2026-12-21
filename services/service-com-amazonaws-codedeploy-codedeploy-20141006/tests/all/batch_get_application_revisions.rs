@@ -117,9 +117,9 @@ fn revision_forms() -> Vec<(&'static str, Value)> {
 }
 
 /// RULE: every entry of the batch is exactly what `GetApplicationRevision`
-/// answers for that one revision — whatever the batch's size, the order it asks
-/// in, whether it repeats a revision, and which form of `RevisionLocation` each
-/// one carries.
+/// answers for that one revision, and a batch asks about the SET of locations it
+/// names — whatever the batch's size, the order it asks in, whether it repeats a
+/// revision, and which form of `RevisionLocation` each one carries.
 #[tokio::test]
 async fn every_batch_entry_equals_the_single_read_of_that_revision() {
     let emulator = Emulator::new();
@@ -146,6 +146,14 @@ async fn every_batch_entry_equals_the_single_read_of_that_revision() {
             .iter()
             .map(|index| forms[*index].1.clone())
             .collect();
+        // The locations the batch asks about: the ones it names, each once and in
+        // the order it first named them.
+        let mut distinct: Vec<usize> = Vec::new();
+        for index in positions {
+            if !distinct.contains(index) {
+                distinct.push(*index);
+            }
+        }
         let body = emulator
             .ok(
                 "BatchGetApplicationRevisions",
@@ -160,11 +168,11 @@ async fn every_batch_entry_equals_the_single_read_of_that_revision() {
         let answered = revisions(&body, &case);
         assert_eq!(
             answered.len(),
-            asked.len(),
-            "case {case}: expected one entry per requested revision, got {answered:?}"
+            distinct.len(),
+            "case {case}: expected one entry per requested location, got {answered:?}"
         );
 
-        for (position, index) in positions.iter().enumerate() {
+        for (position, index) in distinct.iter().enumerate() {
             let (form, revision) = &forms[*index];
             let entry = &answered[position];
             let single = emulator
@@ -262,7 +270,7 @@ async fn an_unregistered_revision_is_omitted_and_reported_in_the_error_message()
                     unknown.clone(),
                     also_known.clone(),
                 ],
-                vec![also_known.clone(), also_known.clone()],
+                vec![also_known.clone()],
             ),
         ];
 
@@ -294,11 +302,18 @@ async fn an_unregistered_revision_is_omitted_and_reported_in_the_error_message()
                 );
             }
             // The partial-failure text: the counts the call retrieved and the
-            // request asked about, built from this row rather than copied.
+            // request asked about — the LOCATIONS it named, each once — built
+            // from this row rather than copied.
+            let mut asked_about: Vec<&Value> = Vec::new();
+            for revision in requested {
+                if !asked_about.contains(&revision) {
+                    asked_about.push(revision);
+                }
+            }
             let expected_message = format!(
                 "Only {} out of {} application revision(s) can be retrieved.",
                 expected.len(),
-                requested.len()
+                asked_about.len()
             );
             assert_eq!(
                 body["errorMessage"].as_str(),

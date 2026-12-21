@@ -80,8 +80,12 @@ pub enum RestartRefusal {
     /// `InvalidUpdateOutdatedInstancesOnlyValueException` (HTTP 400): the request
     /// asked a restart deployment to skip the targets already running the revision.
     UpdateOutdatedInstancesOnly(&'static str),
-    /// `InvalidInputException` (HTTP 400): the deployment group's compute platform,
-    /// or the style it deploys by, is not one a restart deployment runs on.
+    /// `InvalidComputePlatformException` (HTTP 400): the compute platform of the
+    /// application the deployment group belongs to is not the one restart
+    /// deployments run on.
+    ComputePlatform(String),
+    /// `InvalidInputException` (HTTP 400): the platform runs restart deployments
+    /// but the style the deployment group deploys by is not the one they run as.
     Unsupported(String),
 }
 
@@ -108,20 +112,22 @@ pub const RESTART_TAKES_NO_UPDATE_OUTDATED_INSTANCES_ONLY: &str =
     "UpdateOutdatedInstancesOnly should not be specified for a restart deployment, the \
      application is restarted on every instance of the deployment group";
 
-/// `InvalidInputException` (HTTP 400): the sentence a restart deployment of a
-/// deployment that is not an EC2/On-premises in-place one is refused with.
+/// `InvalidComputePlatformException` (HTTP 400): the sentence a restart deployment
+/// of an application on a compute platform that does not run them is refused with.
 ///
-/// The CLAUSE is the member's own documentation ("`RESTART` is supported only for
-/// EC2/On-premises in-place deployments", and "the call is rejected for Amazon ECS
-/// and Lambda deployments"); its WORDING is not recorded, so the sentence states the
-/// rule in the register AWS states this operation's other `deploymentMode` refusal in
-/// ("RESTARTED is not a valid deploymentMode. Valid values are STANDARD and
-/// RESTART."), naming the deployment it cannot be asked of. The variable part is the
-/// compute platform of the application the deployment group belongs to.
+/// Recorded behaviour, wording the member's own documentation ("`RESTART` is
+/// supported only for EC2/On-premises in-place deployments", and "the call is
+/// rejected for Amazon ECS and Lambda deployments"). The fixed text names the
+/// platform restart deployments DO run on; the variable part is the compute
+/// platform of the application the deployment group belongs to, which the sentence
+/// states in the upper case AWS names a platform in here rather than in the
+/// mixed case `ComputePlatform` spells its members in
+/// (`smithy_query(query="shape",shape="ComputePlatform")`: Server | Lambda | ECS).
 fn restart_unsupported(compute_platform: &str) -> String {
     format!(
-        "RESTART is not a valid deploymentMode for the {compute_platform} compute platform. \
-         RESTART is supported only for EC2/On-premises in-place deployments."
+        "Restart deployments are supported only for the EC2/On-Premises compute platform, but \
+         this application uses {}",
+        compute_platform.trim().to_ascii_uppercase()
     )
 }
 
@@ -164,7 +170,7 @@ pub fn restart_refusal(
         return None;
     }
     if compute_platform != COMPUTE_PLATFORM_SERVER {
-        return Some(RestartRefusal::Unsupported(restart_unsupported(
+        return Some(RestartRefusal::ComputePlatform(restart_unsupported(
             compute_platform,
         )));
     }
@@ -282,17 +288,17 @@ mod tests {
             ),
             (
                 ("a restart of a Lambda deployment", Some("RESTART"), "Lambda", Some("BLUE_GREEN"), false, false),
-                Some(RestartRefusal::Unsupported(
-                    "RESTART is not a valid deploymentMode for the Lambda compute platform. \
-                     RESTART is supported only for EC2/On-premises in-place deployments."
+                Some(RestartRefusal::ComputePlatform(
+                    "Restart deployments are supported only for the EC2/On-Premises compute \
+                     platform, but this application uses LAMBDA"
                         .to_string(),
                 )),
             ),
             (
                 ("a restart of an ECS deployment", Some("RESTART"), "ECS", Some("BLUE_GREEN"), true, false),
-                Some(RestartRefusal::Unsupported(
-                    "RESTART is not a valid deploymentMode for the ECS compute platform. RESTART \
-                     is supported only for EC2/On-premises in-place deployments."
+                Some(RestartRefusal::ComputePlatform(
+                    "Restart deployments are supported only for the EC2/On-Premises compute \
+                     platform, but this application uses ECS"
                         .to_string(),
                 )),
             ),

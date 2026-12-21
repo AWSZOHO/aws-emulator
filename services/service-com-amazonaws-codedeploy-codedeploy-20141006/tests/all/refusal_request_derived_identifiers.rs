@@ -92,13 +92,16 @@ enum Identifier<'a> {
     AsSent,
 }
 
-/// One row: the deployment to read against, the id to ask for, and what the
-/// refusal must name that target by.
+/// One row: the deployment to read against, the id to ask for, what the refusal
+/// must name that target by, and whether the BATCH reader refuses it too — that
+/// reader answers the targets the deployment holds and only refuses an id naming a
+/// host, so it is the single-target reader that answers every row.
 struct Case<'a> {
     case: &'a str,
     deployment: &'a str,
     target_id: &'a str,
     expected: Identifier<'a>,
+    also_batched: bool,
 }
 
 /// The ARN the on-premises registry minted for `instance`, as
@@ -159,6 +162,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "ec2",
                 resource: "instance/i-0123456789abcdef0",
             },
+            also_batched: true,
         },
         Case {
             case: "an Amazon EC2 instance id in the shorter published form",
@@ -168,6 +172,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "ec2",
                 resource: "instance/i-12ab34cd",
             },
+            also_batched: true,
         },
         Case {
             // The prefix this service RESERVES for instance ids is reserved
@@ -180,18 +185,25 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "ec2",
                 resource: "instance/I-0ABCDEF1234567890",
             },
+            also_batched: true,
         },
         Case {
             case: "a registered on-premises instance this deployment does not target",
             deployment: &server,
             target_id: "host-spare",
             expected: Identifier::Registered,
+            also_batched: true,
         },
         Case {
+            // A host nothing registered does not exist for CodeDeploy at all,
+            // which the BATCH reader tells apart with its own
+            // `InstanceDoesNotExistException`; the single-target reader answers
+            // the id for what it names, quoting it as it was sent.
             case: "an on-premises host name no registration exists for",
             deployment: &server,
             target_id: "host-never-registered",
             expected: Identifier::AsSent,
+            also_batched: false,
         },
         Case {
             case: "an Amazon ECS cluster/service pair this deployment does not target",
@@ -201,6 +213,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "ecs",
                 resource: "service/prod/api",
             },
+            also_batched: false,
         },
         Case {
             case: "an Amazon ECS pair carrying the punctuation a resource name admits",
@@ -210,6 +223,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "ecs",
                 resource: "service/staging-1/web_api",
             },
+            also_batched: false,
         },
         Case {
             // A Lambda deployment's one target is named inside the revision,
@@ -222,6 +236,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "lambda",
                 resource: "function:orderProcessor",
             },
+            also_batched: false,
         },
         Case {
             // The id form a Lambda target is reported under also QUALIFIES the
@@ -234,6 +249,7 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 service: "lambda",
                 resource: "function:orderProcessor:live",
             },
+            also_batched: false,
         },
     ];
 
@@ -257,17 +273,17 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
             );
             // Both readers of a single target model this refusal, and both
             // answer it from the one builder, so neither can word it
-            // differently.
-            let requests = [
-                (
-                    "GetDeploymentTarget",
-                    json!({"deploymentId": row.deployment, "targetId": row.target_id}),
-                ),
-                (
+            // differently — where both refuse the row at all.
+            let mut requests = vec![(
+                "GetDeploymentTarget",
+                json!({"deploymentId": row.deployment, "targetId": row.target_id}),
+            )];
+            if row.also_batched {
+                requests.push((
                     "BatchGetDeploymentTargets",
                     json!({"deploymentId": row.deployment, "targetIds": [row.target_id]}),
-                ),
-            ];
+                ));
+            }
             for (operation, request) in requests {
                 let got = refused(
                     &emulator,

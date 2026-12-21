@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetApplicationRevisions
-//! Answers one `RevisionInfo` per revision the request names that the
+//! Answers one `RevisionInfo` per revision LOCATION the request names that the
 //! application's revision registry holds — the same record
 //! `GetApplicationRevision` answers for one revision at a time — and reports a
 //! revision the registry does not hold as a partial failure in `errorMessage`.
+//! A revision is identified by its location, so a batch naming one location
+//! several times asks about it once
+//! ([`crate::state::distinct_in_order`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -125,9 +128,10 @@ impl From<BatchGetApplicationRevisionsErrorModeled> for BatchGetApplicationRevis
 /// fixed sentence with the number of revisions the call could retrieve and the
 /// number the request asked about.
 ///
-/// `requested` is the LENGTH of the request's own list, so a caller that named
-/// one revision twice asked about two; `retrieved` is how many of those
-/// positions the registry answered.
+/// `requested` is how many DISTINCT locations the request named, which is what a
+/// batch asks about ([`crate::state::distinct_in_order`]), so a caller that named
+/// one revision twice asked about one; `retrieved` is how many of those the registry
+/// answered.
 fn unretrieved_revisions_message(retrieved: usize, requested: usize) -> String {
     format!("Only {retrieved} out of {requested} application revision(s) can be retrieved.")
 }
@@ -176,20 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input.application_name;
         let requested = input.revisions;
 
-        // The batch precondition comes FIRST: a batch past the request-size
-        // quota is refused whatever it carries, and nothing about the store is
-        // read for it. That quota is the one `BatchLimitExceededException` states
-        // for every batch reader of this service (`crate::state::MAX_BATCH_SIZE`).
-        if requested.len() > crate::state::MAX_BATCH_SIZE {
-            return Err(
-                BatchGetApplicationRevisionsErrorModeled::BatchLimitExceededException(
-                    BatchLimitExceededException {
-                        message: Some(crate::state::batch_limit_exceeded_message()),
-                    },
-                )
-                .into(),
-            );
-        }
         // A batch has to name at least one revision: an empty list identifies
         // nothing to look up, which is the same refusal as an absent `revisions`
         // — and the sentence states the minimum the LIST has to carry, as the
@@ -216,6 +206,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::revision_location::key)
             .collect::<Result<Vec<String>, crate::state::revision_location::Refusal>>()
             .map_err(refused_revision)?;
+        // What the batch ASKS ABOUT: the locations it names, each once. A revision
+        // is identified by its LOCATION, so a batch naming one location twice — the
+        // same spelling, or two spellings of the one artifact, which resolve to one
+        // key — asks about it once
+        // ([`crate::state::distinct_in_order`]).
+        let locations = crate::state::distinct_in_order(&keys);
+
+        // The batch precondition is a property of that set rather than of the
+        // list's length: a request naming one location over and over asks about
+        // one revision however long its list is, so the quota
+        // `BatchLimitExceededException` states for every batch reader of this
+        // service (`crate::state::MAX_BATCH_SIZE`) is applied to the locations
+        // and nothing about the store is read for a batch past it.
+        if locations.len() > crate::state::MAX_BATCH_SIZE {
+            return Err(
+                BatchGetApplicationRevisionsErrorModeled::BatchLimitExceededException(
+                    BatchLimitExceededException {
+                        message: Some(crate::state::batch_limit_exceeded_message()),
+                    },
+                )
+                .into(),
+            );
+        }
 
         let found = crate::state::with_state(&*self.engine, |state| {
             let Some(application) = state.applications.get(&name) else {
@@ -231,18 +244,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every entry's projection, so a batch of 25 revisions costs what a
             // single read does.
             let targets = crate::state::target_revision_keys(state, application);
-            // One entry per requested revision the registry HOLDS, in the order
-            // the request named them, so a caller can line the answer up with
-            // its input — a repeated registered revision is answered at each
-            // position it appears at. A revision the registry does not hold is
-            // absent from the answer: this operation models no "revision does
-            // not exist" error, so an unregistered revision neither refuses the
-            // batch nor is reported as a revision of the application; it is
-            // reported in-band below, as the partial failure it is.
-            Ok(keys
+            // One entry per LOCATION the request named that the registry HOLDS,
+            // in the order the request first named it, so a caller can line the
+            // answer up with the set of locations it asked about. A revision the
+            // registry does not hold is absent from the answer: this operation
+            // models no "revision does not exist" error, so an unregistered
+            // revision neither refuses the batch nor is reported as a revision of
+            // the application; it is reported in-band below, as the partial
+            // failure it is.
+            Ok(locations
                 .iter()
                 .filter_map(|key| {
-                    application.revisions.get(key).map(|stored| RevisionInfo {
+                    application.revisions.get(*key).map(|stored| RevisionInfo {
                         // The revision as the application HOLDS it:
                         // `GetApplicationRevision` answers the registered
                         // record, not the request's spelling of it.
@@ -269,10 +282,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // batch every revision of which resolved reports no error — the
             // member is still ANSWERED, as the empty string, so a caller reads
             // one member instead of distinguishing absent from no-error.
-            error_message: Some(if revisions.len() == requested.len() {
+            error_message: Some(if revisions.len() == locations.len() {
                 String::new()
             } else {
-                unretrieved_revisions_message(revisions.len(), requested.len())
+                unretrieved_revisions_message(revisions.len(), locations.len())
             }),
             revisions: Some(revisions),
         })

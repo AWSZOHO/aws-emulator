@@ -914,3 +914,110 @@ async fn a_restart_deployment_runs_the_revision_the_group_last_deployed() {
          {info:?}"
     );
 }
+
+/// RULE 2, at the clause about the deployment the mode cannot be asked of AT ALL: a
+/// restart deployment runs on the EC2/On-Premises compute platform only, so a
+/// request naming `deploymentMode` RESTART against an application on any other
+/// platform is refused with `InvalidComputePlatformException` naming that platform —
+/// and that verdict comes BEFORE the one about the revision, since a restart
+/// deployment legitimately carries none.
+///
+/// Rows differ along the compute platform the application runs on (the platforms a
+/// deployment group needs nothing of another service for, out of
+/// `smithy_query(query="shape",shape="ComputePlatform")`: Server | Lambda | ECS; the
+/// ECS platform is covered by the same table in
+/// `codedeploy::state::restart_mode`'s own tests) and along whether the request
+/// carried a revision at all.
+#[tokio::test]
+async fn a_restart_is_refused_for_the_compute_platform_before_the_revision() {
+    // (case, compute platform, whether the request carries a revision, the error
+    // code expected, and the platform the sentence names — `None` where the call is
+    // refused for something other than its platform)
+    let rows: &[(&str, &str, bool, &str, Option<&str>)] = &[
+        (
+            "a restart of a Lambda application, carrying nothing else",
+            "Lambda",
+            false,
+            "InvalidComputePlatformException",
+            Some("LAMBDA"),
+        ),
+        (
+            // The platform clause is answered first, so the revision a restart may
+            // not carry is not what this call is told about.
+            "a restart of a Lambda application, carrying a revision",
+            "Lambda",
+            true,
+            "InvalidComputePlatformException",
+            Some("LAMBDA"),
+        ),
+        (
+            // The platform restart deployments DO run on: this call is refused for
+            // the revision it has no source for, not for its platform.
+            "a restart of an EC2/On-Premises application with nothing to restart",
+            "Server",
+            false,
+            "RevisionRequiredException",
+            None,
+        ),
+    ];
+
+    for (index, (case, platform, carries_revision, expected_code, named_platform)) in
+        rows.iter().enumerate()
+    {
+        let emulator = Emulator::new();
+        let application = format!("restart-platform-{index}");
+        given_application(&emulator, &application, platform).await;
+        let group = format!("{application}-dg");
+        emulator
+            .ok(
+                "CreateDeploymentGroup",
+                json!({
+                    "applicationName": application,
+                    "deploymentGroupName": group,
+                    "serviceRoleArn": SERVICE_ROLE,
+                }),
+            )
+            .await;
+
+        let mut deployment = json!({
+            "applicationName": application,
+            "deploymentGroupName": group,
+            "deploymentMode": "RESTART",
+        });
+        if *carries_revision {
+            deployment["revision"] = s3_revision("restart-bucket", "orders.zip");
+        }
+        let (status, body) = emulator.call("CreateDeployment", deployment).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, *expected_code),
+            "case {case:?}: expected a 400 {expected_code}, got {status} with {body:?}"
+        );
+        if let Some(platform_named) = named_platform {
+            let expected = format!(
+                "Restart deployments are supported only for the EC2/On-Premises compute \
+                 platform, but this application uses {platform_named}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {body:?}"
+            );
+        }
+        // Nothing was created: the group holds no deployment at all.
+        let listed = emulator
+            .ok(
+                "ListDeployments",
+                json!({"applicationName": application, "deploymentGroupName": group}),
+            )
+            .await["deployments"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default();
+        assert_eq!(
+            listed, 0,
+            "case {case:?}: expected the refused call to create no deployment, got {listed} of \
+             them"
+        );
+    }
+}

@@ -162,22 +162,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let installed_hooks = crate::state::with_state(&*self.engine, |state| {
             let removed = state.applications.remove(&name);
             state.application_order.retain(|stored| stored != &name);
-            // Every managed launch hook the groups this application owned had
-            // installed: the groups are gone with the application, so the hooks they
-            // kept on their Auto Scaling groups go with them too
-            // ([`crate::state::managed_launch_hook`]).
+            // Every managed hook the groups this application owned had installed:
+            // the groups are gone with the application, so the hooks they kept on
+            // their Auto Scaling groups go with them too
+            // ([`crate::state::managed_hooks`]).
             removed
                 .into_iter()
                 .flat_map(|application| application.deployment_groups.into_values())
-                .flat_map(|group| group.auto_scaling_launch_hooks.into_iter())
-                .collect::<::std::collections::BTreeMap<String, String>>()
+                .flat_map(|group| {
+                    let mut hooks =
+                        crate::state::managed_hooks::hook_pairs(&group.auto_scaling_launch_hooks);
+                    hooks.extend(crate::state::managed_hooks::hook_pairs(
+                        &group.auto_scaling_termination_hooks,
+                    ));
+                    hooks
+                })
+                .collect::<Vec<(String, String)>>()
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
         // Removed with this store unlocked: each hook lives on the Auto Scaling group
         // it was installed on, in the store that service writes.
-        crate::state::managed_launch_hook::remove_launch_hooks(&*self.engine, &installed_hooks);
+        crate::state::managed_hooks::remove_hooks(&*self.engine, &installed_hooks);
 
         Ok(DeleteApplicationOutput::default())
     }

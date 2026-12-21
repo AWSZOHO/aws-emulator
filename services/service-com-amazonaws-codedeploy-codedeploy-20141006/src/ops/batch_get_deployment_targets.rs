@@ -278,8 +278,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `targetIds` is @required but carries no modelled length, so an empty
         // list — and an empty id inside a non-empty list — both reach the
         // handler, and both are "you did not give me this target id", which is
-        // what `DeploymentTargetIdRequiredException` is for.
-        if target_ids.is_empty() || target_ids.iter().any(|id| id.trim().is_empty()) {
+        // what `DeploymentTargetIdRequiredException` is for. The two are worded
+        // apart: an empty LIST is refused for the minimum the list has to carry,
+        // an empty id inside one for the id itself.
+        if target_ids.is_empty() {
+            return Err(
+                BatchGetDeploymentTargetsErrorModeled::DeploymentTargetIdRequiredException(
+                    DeploymentTargetIdRequiredException {
+                        message: Some(crate::state::AT_LEAST_ONE_TARGET_ID_MISSING.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        if target_ids.iter().any(|id| id.trim().is_empty()) {
             return Err(
                 BatchGetDeploymentTargetsErrorModeled::DeploymentTargetIdRequiredException(
                     DeploymentTargetIdRequiredException {
@@ -307,12 +319,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // One entry per TARGET the request's ids select, in the order the ids
             // name them: the answer is "an array of one or more targets associated
             // with a deployment", so a target two of those ids name — the same id
-            // twice, or two ids that name the one target — is one target and is
-            // answered once, under the id the deployment resolved it under, which
-            // is what tells one target from another here. Unlike the other batch
-            // readers of this service, this one MODELS a does-not-exist error for
-            // its ids, so an id the deployment does not hold is refused rather than
-            // left out of the answer.
+            // twice — is one target and is answered once, under the id the
+            // deployment resolved it under, which is what tells one target from
+            // another here.
+            //
+            // An id that names no target of this deployment is LEFT OUT of the
+            // answer rather than refusing it: the batch answers the targets the
+            // deployment holds, so a caller reading a batch of ids it is not sure
+            // about learns which of them are targets. The exception is a target id
+            // that names a HOST — an EC2/on-premises instance — because the
+            // operation models the instance-level refusals for exactly that: such
+            // an id is resolved as a host, and a host the account holds no record
+            // of is refused as a host that does not exist
+            // ([`crate::state::host_target_refusal`]).
             //
             // MEMBERSHIP is resolved before the deployment's own progress, the
             // same order the single-target reader takes: the targets a
@@ -340,18 +359,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 let Some(target) = crate::state::find_deployment_target(deployment, target_id)
                 else {
-                    return Err(
-                        BatchGetDeploymentTargetsErrorModeled::DeploymentTargetDoesNotExistException(
-                            DeploymentTargetDoesNotExistException {
-                                message: Some(crate::state::deployment_target_not_found(
-                                    state,
-                                    deployment,
-                                    &region,
-                                    target_id,
-                                )),
-                            },
-                        ),
-                    );
+                    match crate::state::host_target_refusal(state, deployment, target_id) {
+                        Some(crate::state::HostTargetRefusal::NoSuchHost(message)) => {
+                            return Err(
+                                BatchGetDeploymentTargetsErrorModeled::InstanceDoesNotExistException(
+                                    InstanceDoesNotExistException {
+                                        message: Some(message),
+                                    },
+                                ),
+                            );
+                        }
+                        Some(crate::state::HostTargetRefusal::NotInThisDeployment) => {
+                            return Err(
+                                BatchGetDeploymentTargetsErrorModeled::DeploymentTargetDoesNotExistException(
+                                    DeploymentTargetDoesNotExistException {
+                                        message: Some(crate::state::deployment_target_not_found(
+                                            state,
+                                            deployment,
+                                            &region,
+                                            target_id,
+                                        )),
+                                    },
+                                ),
+                            );
+                        }
+                        None => continue,
+                    }
                 };
                 if !resolved
                     .iter()

@@ -254,12 +254,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // wrong.
             let filters = target_filters(requested_filters.as_ref())?;
             // Selecting targets by the environment they belong to only means
-            // anything for a deployment that HAS two environments: that is what
-            // `InvalidDeploymentInstanceTypeException` refuses for an in-place
-            // deployment (see `state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`),
-            // rather than the empty page that would suggest the deployment has
-            // no target of that environment.
-            if filters.iter().any(TargetFilter::selects_on_label) && !deployment.is_blue_green() {
+            // anything for a deployment that HAS two environments OF HOSTS: the
+            // filter is `ServerInstanceLabel`
+            // (`smithy_query(query="shape",shape="TargetFilterName")`) over
+            // `TargetLabel`'s Blue and Green, so a deployment whose targets are not
+            // hosts at all has no such property to select on, and an in-place
+            // deployment of hosts has one environment rather than two. Both are
+            // what `InvalidDeploymentInstanceTypeException` refuses (see
+            // `state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`), rather than the empty
+            // page that would suggest the deployment has no target of that
+            // environment.
+            if filters.iter().any(TargetFilter::selects_on_label)
+                && !(deployment.is_blue_green()
+                    && crate::state::deployment_targets_are_hosts(&deployment.compute_platform))
+            {
                 return Err(
                     ListDeploymentTargetsErrorModeled::InvalidDeploymentInstanceTypeException(
                         InvalidDeploymentInstanceTypeException {

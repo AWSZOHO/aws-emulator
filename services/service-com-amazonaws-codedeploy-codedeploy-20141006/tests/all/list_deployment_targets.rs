@@ -868,6 +868,103 @@ async fn a_request_that_cannot_be_answered_is_refused_with_its_modelled_error() 
     }
 }
 
+/// RULE: the environment a target belongs to is a property of a HOST — the filter
+/// is `ServerInstanceLabel` over `TargetLabel`'s Blue and Green — so a deployment
+/// whose targets are not hosts has no such property to select on, and a filter on it
+/// is refused with the same modelled `InvalidDeploymentInstanceTypeException` an
+/// in-place deployment of hosts earns, rather than answered with an empty page.
+///
+/// Rows differ along the compute platform the deployment runs on — the two whose
+/// targets are not hosts (`smithy_query(query="shape",shape="ComputePlatform")`:
+/// Server | Lambda | ECS), both of which this emulator deploys by the blue/green
+/// style, so the refusal cannot be coming from the style alone — and along what the
+/// filter lists.
+#[tokio::test]
+async fn an_environment_filter_on_a_deployment_without_hosts_is_refused() {
+    let emulator = Emulator::new();
+    // (case, the application, its compute platform, the members its group needs
+    // beyond the ones that platform always carries)
+    let platforms: &[(&str, &str, &str, Value)] = &[
+        (
+            "a Lambda deployment",
+            "label-lambda-app",
+            "Lambda",
+            json!({"deploymentStyle": {
+                "deploymentType": "BLUE_GREEN",
+                "deploymentOption": "WITH_TRAFFIC_CONTROL",
+            }}),
+        ),
+        (
+            "an Amazon ECS deployment",
+            "label-ecs-app",
+            "ECS",
+            json!({"ecsServices": [{"clusterName": "prod", "serviceName": "web"}]}),
+        ),
+    ];
+
+    for (case, application, platform, extras) in platforms {
+        group_with(&emulator, application, platform, extras).await;
+        let deployment_id = deploy(&emulator, application).await;
+        // Started, which is when this operation has targets to report at all — a
+        // canary-paced deployment is still shifting traffic at that point, and what
+        // the filter is refused for does not depend on its progress.
+        crate::codedeploy_lifecycle::poll_deployment_until(
+            &emulator,
+            &deployment_id,
+            case,
+            crate::codedeploy_lifecycle::GROUP_FREE_DEADLINE,
+            |info| info["startTime"].as_f64().is_some(),
+        )
+        .await;
+
+        // The deployment IS a blue/green one — that is the style both platforms
+        // deploy by — so what refuses the filter is the kind of target, not the
+        // style.
+        let style = emulator
+            .ok("GetDeployment", json!({"deploymentId": deployment_id}))
+            .await["deploymentInfo"]["deploymentStyle"]["deploymentType"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            style, "BLUE_GREEN",
+            "case {case:?}: expected the deployment to be a blue/green one, got {style:?}"
+        );
+
+        for filter in [json!(["Blue"]), json!(["Green"]), json!([])] {
+            let (status, body) = emulator
+                .call(
+                    "ListDeploymentTargets",
+                    json!({
+                        "deploymentId": deployment_id,
+                        "targetFilters": {"ServerInstanceLabel": filter},
+                    }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidDeploymentInstanceTypeException"),
+                "case {case:?} filtering on {filter:?}: expected a 400 \
+                 InvalidDeploymentInstanceTypeException, got {status} {body:?}"
+            );
+        }
+        // A filter on a property its targets DO have is answered as before.
+        let (status, body) = emulator
+            .call(
+                "ListDeploymentTargets",
+                json!({
+                    "deploymentId": deployment_id,
+                    "targetFilters": {"TargetStatus": ["Succeeded"]},
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a status filter to be answered, got {status} {body:?}"
+        );
+    }
+}
+
 /// RULE: every value the model's own enums carry for a filter's property is
 /// ACCEPTED — the refusals above are about values outside them, not about
 /// filtering itself.

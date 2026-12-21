@@ -321,37 +321,27 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             batched["deploymentTargets"][0], target,
             "case {case:?}: expected the batch reader to answer the same target, got {batched:?}"
         );
-        // Every id naming the FUNCTION this deployment deployed names its one
-        // target, in the bare and in the alias-qualified form, and an id naming
-        // another function names no target of it.
+        // Only the id the deployment RESOLVED names its target: the bare function
+        // name and another alias of the same function name no target of this
+        // deployment, nor does another function.
         for named in [
             row.function.to_string(),
             format!("{}:{}", row.function, "standby"),
+            format!("{}-other", row.function),
         ] {
-            let (status, answered) = read_target(&emulator, &deployment, &named).await;
+            let (status, body) = emulator
+                .call(
+                    "GetDeploymentTarget",
+                    json!({"deploymentId": deployment, "targetId": named.clone()}),
+                )
+                .await;
             assert_eq!(
-                (status, answered["lambdaTarget"]["targetId"].as_str()),
-                (200, Some(target_id.as_str())),
-                "case {case:?}: expected {named:?} to name the deployment's one target, got \
-                 {status} {answered:?}"
+                (status, error_code(&body).as_str()),
+                (400, "DeploymentTargetDoesNotExistException"),
+                "case {case:?}: expected {named:?} to name no target of this deployment, got \
+                 {status} {body:?}"
             );
         }
-        let (status, body) = emulator
-            .call(
-                "GetDeploymentTarget",
-                json!({
-                    "deploymentId": deployment,
-                    "targetId": format!("{}-other", row.function),
-                }),
-            )
-            .await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "DeploymentTargetDoesNotExistException"),
-            "case {case:?}: expected another function to name no target of this deployment, got \
-             {status} {body:?}"
-        );
-
         // Stopping the deployment ends it where it stood; the target it deployed
         // to stays readable, under the same id and with the same identity, now
         // reporting the outcome the interrupted shift left it with.

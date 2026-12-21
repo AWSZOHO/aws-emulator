@@ -127,9 +127,10 @@ pub mod auto_scaling_groups;
 /// Auto Scaling.
 pub mod auto_scaling_hook_permissions;
 
-/// The managed LAUNCH HOOK CodeDeploy keeps on each of those Auto Scaling groups:
-/// the one place that hook is named, installed and removed.
-pub mod managed_launch_hook;
+/// The managed HOOKS CodeDeploy keeps on each of those Auto Scaling groups — the
+/// launch hook every wired group installs and the termination hook a group may ask
+/// for: the one place those hooks are named, installed and removed.
+pub mod managed_hooks;
 
 /// The Amazon EC2 Auto Scaling processes a deployment group asks CodeDeploy to
 /// suspend while it deploys: the one place a process name is judged, and the one
@@ -649,11 +650,13 @@ pub fn invalid_instance_label(value: &str) -> String {
 /// An "instance type" here is the ENVIRONMENT an instance belongs to — the
 /// `TargetLabel` of Blue or Green, as `InvalidInstanceTypeException` spells out
 /// ("Valid values include 'Blue' for an original environment and 'Green' for a
-/// replacement environment") — and only a blue/green deployment has two
-/// environments to tell apart. So a request that selects targets by instance
-/// type against an in-place deployment is refused with this rather than answered
-/// with the empty page that would suggest the deployment simply has no such
-/// target.
+/// replacement environment") — and only a blue/green deployment OF INSTANCES has
+/// two such environments to tell apart. So a request that selects targets by
+/// instance type against an in-place deployment, or against a deployment whose
+/// targets are not instances at all ([`deployment_targets_are_hosts`]), is refused
+/// with this rather than answered with the empty page that would suggest the
+/// deployment simply has no such target. One sentence for the whole class, as the
+/// shape states it.
 pub const INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT: &str =
     "An instance type was specified for an in-place deployment. Instance types are supported \
      for blue/green deployments only";
@@ -926,6 +929,15 @@ pub const INSTANCE_ID_MISSING: &str = "Instance ID is missing";
 /// [`APPLICATION_NAME_MISSING`].
 pub const DEPLOYMENT_TARGET_ID_MISSING: &str = "Deployment target ID is missing";
 
+/// `DeploymentTargetIdRequiredException` (HTTP 400): the sentence a batch read
+/// whose `targetIds` list is EMPTY is refused with.
+///
+/// Recorded behaviour, and entirely fixed text: the refusal is about the list
+/// rather than about one id, so it states the minimum the list has to carry and
+/// nothing of the request stands in it. The sibling refusal for a blank id INSIDE
+/// a list is [`DEPLOYMENT_TARGET_ID_MISSING`], which is about that id.
+pub const AT_LEAST_ONE_TARGET_ID_MISSING: &str = "At least one Target Id is required";
+
 /// `RoleRequiredException` (HTTP 400): the sentence for a `serviceRoleArn` the
 /// request never sent, naming the member as CodeDeploy spells it in that
 /// sentence. A member the request DID send is read as an ARN instead
@@ -1009,13 +1021,21 @@ pub fn too_many_tags_message(projected: usize) -> String {
 pub const TAG_KEY_MALFORMED: &str = "A tag key cannot be an empty string";
 
 /// `InstanceNotRegisteredException` (HTTP 400) as the single-instance READER
-/// answers it: the host the request asked about, after the delimiter.
+/// answers it, and `InstanceDoesNotExistException` (HTTP 400) as the batch reader
+/// of a deployment's targets answers a target id naming a host the account holds no
+/// record of: the host the request asked about, after the delimiter, bounded by
+/// [`echoed`].
 ///
 /// The shape is "The specified on-premises instance is not registered", which a
 /// name that never held a registration and one whose registration has ended are
-/// both in, so both are answered with this one sentence.
+/// both in, so both are answered with this one sentence — and so is a target id of
+/// the same host, which is the same statement about the same record
+/// ([`host_target_refusal`]).
 pub fn host_does_not_exist(instance_name: &str) -> String {
-    format!("The requested host does not exist. Host: {instance_name}")
+    format!(
+        "The requested host does not exist. Host: {}",
+        echoed(instance_name)
+    )
 }
 
 /// `InstanceNotRegisteredException` (HTTP 400) as the TAGGING operations answer
@@ -1316,6 +1336,27 @@ pub fn batch_limit_exceeded_message() -> String {
     format!("BatchGet size limit is {MAX_BATCH_SIZE}")
 }
 
+/// The records `asked` names, each once and in the order the request first named
+/// it: what a batch read ASKS ABOUT.
+///
+/// A record is identified by its name, its id or its location, so a batch naming
+/// one of them several times asks about that record once. The reading matters
+/// beyond the answer's shape: the request-size quota above is a bound on the records
+/// a call asks about, so a request repeating one entry a hundred times is a batch of
+/// one. Shared by the batch readers that key on such an identity, so none of them
+/// can count differently. The resolution of a request's `autoScalingGroups` keeps a
+/// variant of its own ([`auto_scaling_groups`]): it trims each name and stops at its
+/// own bound, which this does not.
+#[must_use]
+pub fn distinct_in_order(asked: &[String]) -> Vec<&str> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    asked
+        .iter()
+        .map(String::as_str)
+        .filter(|entry| seen.insert(*entry))
+        .collect()
+}
+
 /// How many alarms the alarm configuration OF A DEPLOYMENT GROUP may carry.
 ///
 /// The model states it on `AlarmConfiguration$alarms`
@@ -1562,6 +1603,23 @@ fn invalid_alarm_configuration(detail: &str) -> String {
 /// in the tag set list exceeded the maximum allowed limit of 3"
 /// (`smithy_query(query="shape",shape="TagSetListLimitExceededException")`).
 pub const MAX_TAG_SET_GROUPS: usize = 3;
+
+/// `TagSetListLimitExceededException` (HTTP 400): the sentence a tag set holding
+/// more than [`MAX_TAG_SET_GROUPS`] lists is refused with.
+///
+/// Recorded behaviour, and entirely fixed text: it states the bound and what to do
+/// about it, and the count the request submitted does NOT stand in it — so neither
+/// the group, the application nor any value of the request does either. The bound it
+/// spells is [`MAX_TAG_SET_GROUPS`], which the assertion below holds it to, since
+/// AWS states it as part of the sentence rather than as a value to interpolate.
+/// Shared by every operation that takes an `ec2TagSet` or an `onPremisesTagSet`, so
+/// the two writers of a deployment group cannot word one bound differently.
+pub const TAG_SET_LIST_LIMIT_EXCEEDED: &str =
+    "The number of lists included in the tag set exceeded the maximum allowed limit of 3. Remove \
+     the excess lists from the request, and then try again.";
+
+/// The sentence above spells the bound, so the two cannot drift apart.
+const _: () = assert!(MAX_TAG_SET_GROUPS == 3);
 
 /// How many tag filters ONE selector list of a deployment group may hold —
 /// `ec2TagFilters`, `onPremisesInstanceTagFilters`, or one group of either tag
@@ -1821,10 +1879,16 @@ pub struct DeploymentGroup {
     /// groups, keyed by the Auto Scaling group's name: the name a read of this
     /// group reports under `AutoScalingGroup$hook`, and the hook the call that
     /// unwires the group removes from that group
-    /// ([`managed_launch_hook`]). A group the account did not hold when the
+    /// ([`managed_hooks`]). A group the account did not hold when the
     /// deployment group was wired carries no entry, because there was no group to
     /// install a hook on.
     pub auto_scaling_launch_hooks: BTreeMap<String, String>,
+    /// The managed TERMINATION hook, the same way: the name a read of this group
+    /// reports under `AutoScalingGroup$terminationHook`, held only for a group
+    /// whose `terminationHookEnabled` asked for one — a group that asked for none
+    /// carries no entry, because CodeDeploy installed no such hook on it
+    /// ([`managed_hooks`]).
+    pub auto_scaling_termination_hooks: BTreeMap<String, String>,
     pub trigger_configurations: Vec<TriggerConfig>,
     pub alarm_configuration: Option<AlarmConfiguration>,
     pub auto_rollback_configuration: Option<AutoRollbackConfiguration>,
@@ -4374,7 +4438,7 @@ pub fn deployment_group_info(
                     name: Some(name.clone()),
                     // The launch hook CodeDeploy installed on that Auto Scaling
                     // group, reported for the group it was installed on and absent
-                    // for one that carries none ([`managed_launch_hook`]). The
+                    // for one that carries none ([`managed_hooks`]). The
                     // hooks are keyed by the name the OWNER holds the group under,
                     // which is the stated name without the surrounding space a
                     // request may have sent
@@ -4385,7 +4449,13 @@ pub fn deployment_group_info(
                         .auto_scaling_launch_hooks
                         .get(name.trim())
                         .cloned(),
-                    ..Default::default()
+                    // And the termination hook, read the same way: present only for
+                    // a group whose `terminationHookEnabled` asked CodeDeploy to
+                    // install one.
+                    termination_hook: group
+                        .auto_scaling_termination_hooks
+                        .get(name.trim())
+                        .cloned(),
                 })
                 .collect(),
         ),

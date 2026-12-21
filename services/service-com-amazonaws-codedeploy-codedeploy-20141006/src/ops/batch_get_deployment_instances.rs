@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetDeploymentInstances
-//! Answers one `InstanceSummary` per instance of the deployment the request
-//! names, in the order it named them, from the deployment's own record.
+//! Answers one `InstanceSummary` per INSTANCE of the deployment the request
+//! names, in the order it named them, from the deployment's own record. An
+//! instance is identified by its id, so a batch naming one id several times asks
+//! about it once ([`crate::state::distinct_in_order`]), and the ids a batch could
+//! not retrieve are reported in its `errorMessage` ([`unretrieved_instances_message`]).
 //!
 //! This is the instance-shaped BATCH reader of the very records
 //! `BatchGetDeploymentTargets` answers (the model: "This method works, but is
@@ -209,10 +212,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The batch bound is a property of the REQUEST as a whole, so it is
         // answered before any id in it is examined: a caller that sent too many
         // ids learns that, rather than learning that one of them is malformed.
-        // The quota is the one `BatchLimitExceededException` states for every
-        // batch reader of this service (`crate::state::MAX_BATCH_SIZE`), so this
-        // reader accepts the batch sizes its siblings accept.
-        if instance_ids.len() > crate::state::MAX_BATCH_SIZE {
+        // What it counts is the INSTANCES the batch asks about — an id named twice
+        // asks about one instance ([`crate::state::distinct_in_order`]) — exactly as
+        // the sibling reader of a list of revisions counts the locations it names
+        // (`crate::ops::batch_get_application_revisions`). The quota is the one
+        // `BatchLimitExceededException` states for every batch reader of this
+        // service (`crate::state::MAX_BATCH_SIZE`), so this reader accepts the
+        // batch sizes its siblings accept.
+        let instances = crate::state::distinct_in_order(&instance_ids);
+        if instances.len() > crate::state::MAX_BATCH_SIZE {
             return Err(
                 BatchGetDeploymentInstancesErrorModeled::BatchLimitExceededException(
                     BatchLimitExceededException {
@@ -298,34 +306,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            // One entry per id the deployment holds an instance under, in the
-            // order the request named them — so a repeated id is answered at
-            // each position it appears at. A well-formed id the deployment
-            // resolved no instance under is simply absent from the answer: this
-            // operation models no does-not-exist error for its ids, so an
-            // unknown one cannot be reported as one and does not refuse the
-            // batch, exactly as the other batch readers of this service do.
-            Ok(instance_ids
-                .iter()
-                .filter_map(|instance_id| {
-                    crate::state::find_deployment_target(deployment, instance_id)
-                })
-                .map(|target| crate::state::instance_summary(deployment, target))
-                .collect::<Vec<_>>())
+            // One entry per INSTANCE the deployment holds under the ids named, in
+            // the order the request first named it. A well-formed id the
+            // deployment resolved no instance under is simply absent from the
+            // answer: this operation models no does-not-exist error for its ids, so
+            // an unknown one cannot be reported as one and does not refuse the
+            // batch, exactly as the other batch readers of this service do. It is
+            // reported in-band instead, by the ids this walk could NOT retrieve.
+            let mut summaries = Vec::with_capacity(instances.len());
+            let mut unretrieved: Vec<String> = Vec::new();
+            for instance_id in &instances {
+                match crate::state::find_deployment_target(deployment, instance_id) {
+                    Some(target) => {
+                        summaries.push(crate::state::instance_summary(deployment, target));
+                    }
+                    None => unretrieved.push((*instance_id).to_string()),
+                }
+            }
+            Ok((summaries, unretrieved))
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
+        let (instances_summary, unretrieved) = outcome?;
         Ok(BatchGetDeploymentInstancesOutput {
             // `errorMessage` reports "errors that might have occurred during the
-            // API call": this batch either reports the instances the deployment
-            // holds or is refused outright with the modelled error for why, so
-            // there is no partial failure left to describe here. The member is
-            // still ANSWERED — as the empty string, the no-error text — exactly
-            // as the other batch readers of this service answer it.
-            error_message: Some(String::new()),
-            instances_summary: Some(outcome?),
+            // API call": a batch is answered HTTP 200 even when some of the ids it
+            // named are no instance of the deployment, so this member is the ONLY
+            // signal of such a partial failure and names exactly the ids the call
+            // could not retrieve ([`unretrieved_instances_message`]). A batch
+            // every id of which resolved reports no error — the member is still
+            // ANSWERED, as the empty string, so a caller reads one member instead
+            // of distinguishing absent from no-error.
+            error_message: Some(if unretrieved.is_empty() {
+                String::new()
+            } else {
+                unretrieved_instances_message(&deployment_id, &unretrieved)
+            }),
+            instances_summary: Some(instances_summary),
         })
     }
+}
+
+/// The batch-level text that reports the instance ids a batch could not retrieve,
+/// as AWS words this error class: two lines, a heading naming the deployment they
+/// could not be retrieved for and, on the next line, the ids themselves as a
+/// bracketed, comma-separated list.
+///
+/// `unretrieved` holds each id the deployment resolved no instance under, once and
+/// in the order the request named it, so the list a caller reads is exactly the
+/// part of its request that was dropped.
+fn unretrieved_instances_message(deployment_id: &str, unretrieved: &[String]) -> String {
+    format!(
+        "The following instances cannot be retrieved for the deployment {deployment_id}\n[{}]",
+        unretrieved.join(", ")
+    )
 }

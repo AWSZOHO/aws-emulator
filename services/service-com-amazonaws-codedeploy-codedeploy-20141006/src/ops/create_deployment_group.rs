@@ -487,17 +487,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.service_role_arn.trim(),
                 input.auto_scaling_groups.as_deref().unwrap_or_default(),
             );
-        // The Auto Scaling groups the managed hook would be installed on, resolved
-        // against the same owner: the hook lives on the group, so only a group the
+        // The Auto Scaling groups the managed hooks would be installed on, resolved
+        // against the same owner: a hook lives on the group, so only a group the
         // account holds takes one. Read here, with this service's store unlocked,
         // and installed once the write below has landed
-        // ([`crate::state::managed_launch_hook`]).
-        let hookable_groups = crate::state::managed_launch_hook::hookable_groups(
+        // ([`crate::state::managed_hooks`]).
+        let hookable_groups = crate::state::managed_hooks::hookable_groups(
             &*self.engine,
             input.auto_scaling_groups.as_deref().unwrap_or_default(),
         );
-        // The role that hook publishes its notifications under and the Region the
-        // queue it notifies lives in, kept beside the write that stores them.
+        // The role those hooks publish their notifications under and the Region the
+        // queue they notify lives in, kept beside the write that stores them.
         let hook_role_arn = input.service_role_arn.trim().to_string();
         let hook_region = region.clone();
         // A group's `ecsServices` name resources of ANOTHER service, so each pair
@@ -629,6 +629,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::blue_green_configuration_gate::blue_green_configuration_refusal(
                     &application.compute_platform,
                     input.blue_green_deployment_configuration.as_ref(),
+                    input.auto_scaling_groups.as_deref().unwrap_or_default(),
                 )
             {
                 return Err(
@@ -848,16 +849,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let deployment_group_id =
                 crate::state::mint_uuid_from(&mut state.next_id, "deployment-group");
-            // The managed launch hook each of those Auto Scaling groups gets, minted
+            // The managed hooks each of those Auto Scaling groups gets, minted
             // here — with every refusal already answered — and installed on them
-            // once this write has landed
-            // ([`crate::state::managed_launch_hook`]).
-            let auto_scaling_launch_hooks =
-                crate::state::managed_launch_hook::minted_launch_hooks(
+            // once this write has landed ([`crate::state::managed_hooks`]).
+            // The termination hook is minted only for a group that asked for one,
+            // which is what `terminationHookEnabled` asks.
+            let termination_hook_enabled = input.termination_hook_enabled.unwrap_or(false);
+            let auto_scaling_launch_hooks = crate::state::managed_hooks::minted_hooks(
+                &mut state.next_id,
+                crate::state::managed_hooks::ManagedHook::Launch,
+                &deployment_group_name,
+                &hookable_groups,
+            );
+            let auto_scaling_termination_hooks = if termination_hook_enabled {
+                crate::state::managed_hooks::minted_hooks(
                     &mut state.next_id,
+                    crate::state::managed_hooks::ManagedHook::Termination,
                     &deployment_group_name,
                     &hookable_groups,
-                );
+                )
+            } else {
+                ::std::collections::BTreeMap::new()
+            };
             let compute_platform = application.compute_platform.clone();
             // A request that named no configuration runs under the one its
             // platform and its style default to, stored so every read of the
@@ -883,6 +896,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_default(),
                 auto_scaling_groups: input.auto_scaling_groups.unwrap_or_default(),
                 auto_scaling_launch_hooks: auto_scaling_launch_hooks.clone(),
+                auto_scaling_termination_hooks: auto_scaling_termination_hooks.clone(),
                 trigger_configurations: input.trigger_configurations.unwrap_or_default(),
                 alarm_configuration: input.alarm_configuration,
                 auto_rollback_configuration,
@@ -901,7 +915,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ecs_services: input.ecs_services.unwrap_or_default(),
                 ec2_deployment_options: input.ec2_deployment_options,
                 deployment_queue: input.deployment_queue,
-                termination_hook_enabled: input.termination_hook_enabled.unwrap_or(false),
+                termination_hook_enabled,
                 tags: input.tags.unwrap_or_default(),
                 create_time_ms: crate::state::now_ms(),
                 region,
@@ -919,22 +933,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .deployment_group_order
                 .push(deployment_group_name);
             state.queue_trigger_notifications(verifications);
-            Ok((deployment_group_id, auto_scaling_launch_hooks))
+            Ok((
+                deployment_group_id,
+                auto_scaling_launch_hooks,
+                auto_scaling_termination_hooks,
+            ))
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        let (deployment_group_id, installed_hooks) = outcome?;
-        // Installed with this store unlocked: the hook is a resource of Amazon EC2
+        let (deployment_group_id, launch_hooks, termination_hooks) = outcome?;
+        // Installed with this store unlocked: a hook is a resource of Amazon EC2
         // Auto Scaling, written through that service's own store, so
-        // `DescribeLifecycleHooks` reports the very hook this call installed
-        // ([`crate::state::managed_launch_hook`]).
-        crate::state::managed_launch_hook::install_launch_hooks(
+        // `DescribeLifecycleHooks` reports the very hooks this call installed
+        // ([`crate::state::managed_hooks`]).
+        crate::state::managed_hooks::install_hooks(
             &*self.engine,
+            crate::state::managed_hooks::ManagedHook::Launch,
             &hook_region,
             &hook_role_arn,
-            &installed_hooks,
+            &launch_hooks,
+        );
+        crate::state::managed_hooks::install_hooks(
+            &*self.engine,
+            crate::state::managed_hooks::ManagedHook::Termination,
+            &hook_region,
+            &hook_role_arn,
+            &termination_hooks,
         );
         // Published with the store unlocked: a publish reaches another service's
         // own handler, which takes that service's lock.
@@ -970,11 +996,7 @@ fn check_selector_counts<Filter>(
         return Err(
             CreateDeploymentGroupErrorModeled::TagSetListLimitExceededException(
                 TagSetListLimitExceededException {
-                    message: Some(format!(
-                        "The number of tag groups included in the tag set list exceeded the \
-                         maximum allowed limit of {}",
-                        crate::state::MAX_TAG_SET_GROUPS
-                    )),
+                    message: Some(crate::state::TAG_SET_LIST_LIMIT_EXCEEDED.to_string()),
                 },
             ),
         );

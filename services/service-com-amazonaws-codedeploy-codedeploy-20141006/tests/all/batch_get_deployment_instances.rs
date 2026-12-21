@@ -64,7 +64,8 @@ async fn batch(emulator: &Emulator, deployment_id: &str, instance_ids: &[String]
         .await
 }
 
-/// The `instancesSummary` of a successful batch answer.
+/// The `instancesSummary` of a successful batch answer, which must report in its
+/// `errorMessage` exactly the ids the batch could not retrieve.
 async fn summaries(emulator: &Emulator, deployment_id: &str, instance_ids: &[&str]) -> Vec<Value> {
     let owned: Vec<String> = instance_ids.iter().map(|id| (*id).to_string()).collect();
     let (status, body) = batch(emulator, deployment_id, &owned).await;
@@ -72,15 +73,35 @@ async fn summaries(emulator: &Emulator, deployment_id: &str, instance_ids: &[&st
         status, 200,
         "case {instance_ids:?}: expected the batch to be answered, got {status} {body:?}"
     );
-    assert_eq!(
-        body["errorMessage"], "",
-        "case {instance_ids:?}: expected a batch that was answered to carry the no-error \
-         errorMessage, got {body:?}"
-    );
-    body["instancesSummary"]
+    let answered = body["instancesSummary"]
         .as_array()
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The ids the call could not retrieve: the ones it named that no entry of the
+    // answer carries, each once and in the order they were named.
+    let retrieved = answered_ids(&answered);
+    let mut unretrieved: Vec<&str> = Vec::new();
+    for instance_id in instance_ids {
+        if !retrieved.iter().any(|got| got == instance_id)
+            && !unretrieved.contains(instance_id)
+        {
+            unretrieved.push(instance_id);
+        }
+    }
+    let expected_message = if unretrieved.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The following instances cannot be retrieved for the deployment {deployment_id}\n[{}]",
+            unretrieved.join(", ")
+        )
+    };
+    assert_eq!(
+        body["errorMessage"].as_str(),
+        Some(expected_message.as_str()),
+        "case {instance_ids:?}: expected errorMessage {expected_message:?}, got {body:?}"
+    );
+    answered
 }
 
 /// The `instanceId` of each entry of a batch answer, in answer order.
@@ -181,7 +202,7 @@ async fn the_batch_answers_each_requested_instance_as_the_single_reader_does() {
                 Asked {
                     case: "one instance named twice",
                     requested: &["host-a", "host-a"],
-                    expected: &["host-a", "host-a"],
+                    expected: &["host-a"],
                 },
                 Asked {
                     case: "a registered instance the group's selector left out",

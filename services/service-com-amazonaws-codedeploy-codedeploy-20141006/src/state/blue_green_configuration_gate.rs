@@ -48,6 +48,21 @@
 //! whatever its style, and an Amazon ECS group's replacement task set is exactly
 //! what the options describe.
 //!
+//! # The precondition the configuration carries about the GROUP: its Auto Scaling group
+//!
+//! `greenFleetProvisioningOption` says how the replacement environment's instances
+//! come about: DISCOVER_EXISTING "uses instances that already exist or will be
+//! created manually", while COPY_AUTO_SCALING_GROUP "uses settings from a specified
+//! Auto Scaling group to define and create instances in a new Auto Scaling group"
+//! (`smithy_query(query="shape",shape="GreenFleetProvisioningAction")`). The
+//! settings are copied FROM a group, so the deployment group has to name exactly one
+//! Auto Scaling group for them to be copied from — none leaves nothing to copy and
+//! several leave no one group to copy — and a configuration asking for the copy
+//! while the group names anything else is refused with
+//! [`COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP`], ahead of what the configuration says
+//! about rerouting, because a replacement environment that cannot be provisioned at
+//! all is not one whose readiness means anything.
+//!
 //! # The precondition the configuration carries about ITSELF: its ready option
 //!
 //! A configuration that IS carried has to say when the replacement environment
@@ -113,19 +128,41 @@ pub const DEPLOYMENT_READY_OPTION_REQUIRED: &str =
 pub const STOP_DEPLOYMENT_NEEDS_A_WAIT: &str =
     "Deployment ready action cannot be set to STOP_DEPLOYMENT when timeout is set to 0 minutes.";
 
+/// `InvalidBlueGreenDeploymentConfigurationException` (HTTP 400): the sentence a
+/// configuration that has the replacement environment COPIED from an Auto Scaling
+/// group, while the deployment group names no such group, is refused with.
+///
+/// Recorded behaviour, and entirely fixed text: it names the provisioning option
+/// and how many Auto Scaling groups it needs, so no name, id or value of the request
+/// stands in it.
+pub const COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP: &str =
+    "Exactly one AutoScaling group must be specified when selecting the \
+     COPY_AUTO_SCALING_GROUP green fleet provisioning option.";
+
 /// The `DeploymentReadyAction` value that STOPS a deployment whose rerouting was
 /// not started manually in time
 /// (`smithy_query(query="shape",shape="DeploymentReadyAction")`:
 /// CONTINUE_DEPLOYMENT | STOP_DEPLOYMENT).
 const STOP_DEPLOYMENT: &str = "STOP_DEPLOYMENT";
 
+/// The `GreenFleetProvisioningAction` value that provisions the replacement
+/// environment by COPYING the deployment group's Auto Scaling group
+/// (`smithy_query(query="shape",shape="GreenFleetProvisioningAction")`:
+/// DISCOVER_EXISTING | COPY_AUTO_SCALING_GROUP).
+const COPY_AUTO_SCALING_GROUP: &str = "COPY_AUTO_SCALING_GROUP";
+
+/// How many Auto Scaling groups the copying provisioning option needs: the group it
+/// copies, and no second one to choose between.
+const GROUPS_COPY_PROVISIONING_NEEDS: usize = 1;
+
 /// The refusal a deployment group that carries this configuration earns, or `None`
 /// when its compute platform has a fleet the configuration's options describe and
 /// the configuration says, in a way that can happen, when that fleet starts taking
 /// traffic.
 ///
-/// `compute_platform` is the platform of the application the group belongs to and
-/// `blue_green_deployment_configuration` the configuration the group would CARRY.
+/// `compute_platform` is the platform of the application the group belongs to,
+/// `blue_green_deployment_configuration` the configuration the group would CARRY and
+/// `auto_scaling_groups` the Auto Scaling groups it would deploy to.
 /// Neither verdict consults the group's deployment style: the platform scope is the
 /// platform's, so a Lambda group is refused under every style and an instance
 /// platform keeps the struct under every style, and a configuration stating no
@@ -137,10 +174,25 @@ const STOP_DEPLOYMENT: &str = "STOP_DEPLOYMENT";
 pub fn blue_green_configuration_refusal(
     compute_platform: &str,
     blue_green_deployment_configuration: Option<&BlueGreenDeploymentConfiguration>,
+    auto_scaling_groups: &[String],
 ) -> Option<&'static str> {
     let configuration = blue_green_deployment_configuration?;
     if compute_platform == COMPUTE_PLATFORM_LAMBDA {
         return Some(LAMBDA_BLUE_GREEN_CONFIGURATION_UNSUPPORTED);
+    }
+    // The replacement environment is COPIED from an Auto Scaling group, so the
+    // group it is copied from has to be there to copy: judged ahead of what the
+    // configuration says about rerouting, because a configuration naming nothing
+    // to provision from describes no replacement environment at all.
+    if configuration
+        .green_fleet_provisioning_option
+        .as_ref()
+        .and_then(|option| option.action.as_deref())
+        .map(str::trim)
+        == Some(COPY_AUTO_SCALING_GROUP)
+        && named_groups(auto_scaling_groups) != GROUPS_COPY_PROVISIONING_NEEDS
+    {
+        return Some(COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP);
     }
     let Some(ready) = configuration.deployment_ready_option.as_ref() else {
         return Some(DEPLOYMENT_READY_OPTION_REQUIRED);
@@ -153,11 +205,26 @@ pub fn blue_green_configuration_refusal(
     None
 }
 
+/// How many Auto Scaling groups `named` actually names: each distinct name the
+/// request stated, with the surrounding space a request may have sent trimmed off
+/// and a blank entry naming nothing.
+fn named_groups(named: &[String]) -> usize {
+    let mut distinct: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for name in named {
+        let name = name.trim();
+        if !name.is_empty() {
+            distinct.insert(name);
+        }
+    }
+    distinct.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        blue_green_configuration_refusal, DEPLOYMENT_READY_OPTION_REQUIRED,
-        LAMBDA_BLUE_GREEN_CONFIGURATION_UNSUPPORTED, STOP_DEPLOYMENT_NEEDS_A_WAIT,
+        blue_green_configuration_refusal, COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP,
+        DEPLOYMENT_READY_OPTION_REQUIRED, LAMBDA_BLUE_GREEN_CONFIGURATION_UNSUPPORTED,
+        STOP_DEPLOYMENT_NEEDS_A_WAIT,
     };
     use crate::ops::types::{
         BlueGreenDeploymentConfiguration, BlueInstanceTerminationOption, DeploymentReadyOption,
@@ -351,8 +418,118 @@ mod tests {
         ];
 
         for (case, compute_platform, configuration, expected) in rows {
+            // Every row of this table names no Auto Scaling group: what the
+            // provisioning option needs from that list is its own table below.
             let answered =
-                blue_green_configuration_refusal(compute_platform, configuration.as_ref());
+                blue_green_configuration_refusal(compute_platform, configuration.as_ref(), &[]);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// A configuration that provisions the replacement environment with `action`,
+    /// stating a ready option that can happen so only the provisioning option is
+    /// under test.
+    fn provisioned_by(action: &str) -> BlueGreenDeploymentConfiguration {
+        BlueGreenDeploymentConfiguration {
+            deployment_ready_option: Some(ready_option()),
+            green_fleet_provisioning_option: Some(GreenFleetProvisioningOption {
+                action: Some(action.to_string()),
+            }),
+            ..empty()
+        }
+    }
+
+    /// `named` as the stored list of Auto Scaling group names.
+    fn groups(named: &[&str]) -> Vec<String> {
+        named.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    /// One row of the provisioning table: the case, the provisioning action the
+    /// configuration asks for, the group's Auto Scaling groups, and the sentence it
+    /// is refused with.
+    type ProvisioningRow = (
+        &'static str,
+        Option<&'static str>,
+        Vec<String>,
+        Option<&'static str>,
+    );
+
+    /// RULE: a replacement environment COPIED from an Auto Scaling group needs
+    /// exactly one group to copy from, so a configuration asking for that
+    /// provisioning option beside anything else — no group, or more than one — is
+    /// refused, while every other provisioning option is indifferent to the list.
+    ///
+    /// Rows differ along the provisioning option
+    /// (`smithy_query(query="shape",shape="GreenFleetProvisioningAction")`:
+    /// DISCOVER_EXISTING | COPY_AUTO_SCALING_GROUP, and none stated) and along what
+    /// the group's `autoScalingGroups` names: none, one, one stated twice, a blank
+    /// entry, and two.
+    #[test]
+    fn a_copied_replacement_environment_needs_exactly_one_auto_scaling_group() {
+        // (case, the provisioning action, the group's Auto Scaling groups, the
+        // sentence it is refused with)
+        let rows: Vec<ProvisioningRow> = vec![
+            (
+                "a copy with no Auto Scaling group",
+                Some("COPY_AUTO_SCALING_GROUP"),
+                groups(&[]),
+                Some(COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP),
+            ),
+            (
+                "a copy with a blank entry for its only group",
+                Some("COPY_AUTO_SCALING_GROUP"),
+                groups(&["   "]),
+                Some(COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP),
+            ),
+            (
+                "a copy with two Auto Scaling groups",
+                Some("COPY_AUTO_SCALING_GROUP"),
+                groups(&["asg-web", "asg-api"]),
+                Some(COPY_AUTO_SCALING_GROUP_NEEDS_ONE_GROUP),
+            ),
+            (
+                "a copy with one Auto Scaling group",
+                Some("COPY_AUTO_SCALING_GROUP"),
+                groups(&["asg-web"]),
+                None,
+            ),
+            (
+                // One group stated twice is one group to copy from.
+                "a copy naming one group twice, padded",
+                Some("COPY_AUTO_SCALING_GROUP"),
+                groups(&["asg-web", " asg-web "]),
+                None,
+            ),
+            (
+                "discovering existing instances with no group",
+                Some("DISCOVER_EXISTING"),
+                groups(&[]),
+                None,
+            ),
+            (
+                "discovering existing instances with two groups",
+                Some("DISCOVER_EXISTING"),
+                groups(&["asg-web", "asg-api"]),
+                None,
+            ),
+            (
+                "a configuration stating no provisioning option, with no group",
+                None,
+                groups(&[]),
+                None,
+            ),
+        ];
+
+        for (case, action, named, expected) in rows {
+            let configuration = match action {
+                Some(action) => provisioned_by(action),
+                None => complete(),
+            };
+            let answered =
+                blue_green_configuration_refusal("Server", Some(&configuration), &named);
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"

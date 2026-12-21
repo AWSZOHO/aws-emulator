@@ -29,7 +29,9 @@
 
 use serde_json::{json, Value};
 
-use crate::codedeploy_lifecycle::{error_code, s3_revision, seeded_group, Emulator};
+use crate::codedeploy_lifecycle::{
+    error_code, s3_revision, seeded_group, terminal_deployment, Emulator,
+};
 use crate::list_deployment_targets::{deploy, group_with};
 
 /// Call `operation`, require HTTP 400, and answer `(the error code, the
@@ -235,6 +237,11 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
     let lambda = deploy(&emulator, "lambda-form-app").await;
     group_with(&emulator, "server-form-app", "Server", &json!({})).await;
     let server = deploy(&emulator, "server-form-app").await;
+    // Both deployments are read once the clock has nothing left to owe them, so a
+    // batch over them is answered for the ids it names rather than for a
+    // deployment that has not started.
+    terminal_deployment(&emulator, &lambda, "lambda target forms").await;
+    terminal_deployment(&emulator, &server, "server target forms").await;
 
     // The ARN a refusal names a Lambda target by: the function the id names,
     // alias-qualified when the id is, in the emulator's account and the region
@@ -334,37 +341,69 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
     ];
 
     for (case, deployment, target_id, expected_code) in cases {
-        // Both readers of a single target model both refusals, so neither may
-        // answer the other's.
-        let requests: [(&str, Value); 2] = [
-            (
-                "GetDeploymentTarget",
-                json!({"deploymentId": deployment, "targetId": target_id}),
-            ),
-            (
-                "BatchGetDeploymentTargets",
-                json!({"deploymentId": deployment, "targetIds": [target_id]}),
-            ),
-        ];
-        for (operation, request) in requests {
-            let (code, message) = refused(&emulator, case, operation, request).await;
+        // The single-target reader answers for what the id NAMES, so every row is
+        // a refusal for it.
+        let (code, message) = refused(
+            &emulator,
+            case,
+            "GetDeploymentTarget",
+            json!({"deploymentId": deployment, "targetId": target_id}),
+        )
+        .await;
+        assert_eq!(
+            code, *expected_code,
+            "case {case:?} on GetDeploymentTarget: expected {expected_code}, got {code} with \
+             {message:?}"
+        );
+        // A lookup miss identifies the target by its ARN and names the deployment
+        // it is not part of; a format refusal quotes the id.
+        if *expected_code == "DeploymentTargetDoesNotExistException" && *deployment == lambda {
+            let expected = format!(
+                "The target {} is not part of deployment {deployment}",
+                lambda_arn(target_id)
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?} on GetDeploymentTarget: expected {expected:?}, got {message:?}"
+            );
+        }
+
+        // The batch reader answers the targets the deployment holds under the ids
+        // it was given: a value outside the platform's FORM names no target
+        // anywhere, so it is refused as malformed there too, while an id that is
+        // simply no target of this deployment is left out of the answer — except
+        // where it names a HOST, which that reader resolves for itself.
+        let batch = json!({"deploymentId": deployment, "targetIds": [target_id]});
+        if *expected_code == "InvalidDeploymentTargetIdException" {
+            let (code, message) =
+                refused(&emulator, case, "BatchGetDeploymentTargets", batch).await;
             assert_eq!(
                 code, *expected_code,
-                "case {case:?} on {operation}: expected {expected_code}, got {code} with \
-                 {message:?}"
+                "case {case:?} on BatchGetDeploymentTargets: expected {expected_code}, got {code} \
+                 with {message:?}"
             );
-            // A lookup miss identifies the target by its ARN and names the
-            // deployment it is not part of; a format refusal quotes the id.
-            if *expected_code == "DeploymentTargetDoesNotExistException" && *deployment == lambda {
-                let expected = format!(
-                    "The target {} is not part of deployment {deployment}",
-                    lambda_arn(target_id)
-                );
-                assert_eq!(
-                    message, expected,
-                    "case {case:?} on {operation}: expected {expected:?}, got {message:?}"
-                );
-            }
+        } else if *deployment == server {
+            // `host-z` is a host nothing registered, which is what the batch
+            // reader's `InstanceDoesNotExistException` says.
+            let (code, message) =
+                refused(&emulator, case, "BatchGetDeploymentTargets", batch).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (
+                    "InstanceDoesNotExistException",
+                    format!("The requested host does not exist. Host: {target_id}").as_str()
+                ),
+                "case {case:?} on BatchGetDeploymentTargets: expected the host not to exist, got \
+                 {code} with {message:?}"
+            );
+        } else {
+            let answered = emulator.ok("BatchGetDeploymentTargets", batch).await;
+            assert_eq!(
+                answered["deploymentTargets"],
+                json!([]),
+                "case {case:?} on BatchGetDeploymentTargets: expected no target to be answered, \
+                 got {answered:?}"
+            );
         }
     }
 }

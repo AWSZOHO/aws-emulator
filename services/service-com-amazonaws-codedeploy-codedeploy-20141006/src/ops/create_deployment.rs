@@ -536,6 +536,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             message: Some(message.to_string()),
                         },
                     ),
+                    crate::state::restart_mode::RestartRefusal::ComputePlatform(message) => {
+                        CreateDeploymentErrorModeled::InvalidComputePlatformException(
+                            InvalidComputePlatformException {
+                                message: Some(message),
+                            },
+                        )
+                    }
                     crate::state::restart_mode::RestartRefusal::Unsupported(message) => {
                         CreateDeploymentErrorModeled::InvalidInputException(InvalidInputException {
                             message: Some(message),

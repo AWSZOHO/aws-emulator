@@ -513,10 +513,12 @@ async fn an_unanswerable_request_is_refused_with_the_modelled_error() {
             "DeploymentTargetListSizeExceededException",
         ),
         (
-            "a well-formed id this deployment has no target under, batched",
+            // The ids of an EC2/on-premises deployment name HOSTS, so an id naming
+            // a host nothing registered is refused for the host itself.
+            "a well-formed id naming a host nothing registered, batched",
             "BatchGetDeploymentTargets",
             json!({"deploymentId": deployment_id, "targetIds": ["host-a", "host-z"]}),
-            "DeploymentTargetDoesNotExistException",
+            "InstanceDoesNotExistException",
         ),
         (
             "a well-formed id this deployment has no target under, fetched",
@@ -668,7 +670,9 @@ async fn a_target_id_outside_its_platforms_form_is_refused_as_malformed() {
 /// can specify is 25") whatever the deployment's compute platform, and every id
 /// inside that bound is resolved against the deployment's own targets — so a
 /// Lambda or an Amazon ECS deployment, whose own target list holds one item, is
-/// read with as many ids as any other.
+/// read with as many ids as any other. An id naming none of those targets is left
+/// out of the answer rather than refusing it, except where it names a HOST, which
+/// this reader resolves for itself.
 #[tokio::test]
 async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
     // Rows differ along the compute platform, how many ids are named, and whether
@@ -679,8 +683,9 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
         platform: &'a str,
         extras: Value,
         fleet: &'a [&'a str],
-        /// The ids to batch, and the error code expected — `None` for an answer.
-        attempts: &'a [(&'a [&'a str], Option<&'a str>)],
+        /// The ids to batch, the error code expected — `None` for an answer — and
+        /// how many targets an answered call carries.
+        attempts: &'a [(&'a [&'a str], Option<&'a str>, usize)],
     }
     // 26 ids: one past the maximum the operation publishes, which is a property of
     // the REQUEST and so is answered before any id in it is examined.
@@ -696,19 +701,19 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
             ]}),
             fleet: &[],
             attempts: &[
-                (&["prod:web"], None),
-                (&["prod:api"], None),
-                (&["prod:web", "prod:api"], None),
-                // The same target twice is two ids the deployment holds a target
-                // under, so the call is answered.
-                (&["prod:web", "prod:web"], None),
-                (
-                    &["prod:web", "prod:nothing"],
-                    Some("DeploymentTargetDoesNotExistException"),
-                ),
+                (&["prod:web"], None, 1),
+                (&["prod:api"], None, 1),
+                (&["prod:web", "prod:api"], None, 2),
+                // The same target twice is two ids the deployment holds ONE target
+                // under, so it is answered once.
+                (&["prod:web", "prod:web"], None, 1),
+                // A well-formed pair the deployment did not resolve names no
+                // target of it, so the answer carries the one that it did.
+                (&["prod:web", "prod:nothing"], None, 1),
                 (
                     &past_the_bound,
                     Some("DeploymentTargetListSizeExceededException"),
+                    0,
                 ),
             ],
         },
@@ -721,12 +726,10 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
             attempts: &[
                 // The function's name lives in the revision's AppSpec, which
                 // CodeDeploy's state holds no content of, so no id reaches
-                // this deployment's one target.
-                (&["handler"], Some("DeploymentTargetDoesNotExistException")),
-                (
-                    &["handler", "other"],
-                    Some("DeploymentTargetDoesNotExistException"),
-                ),
+                // this deployment's one target — and the batch answers the
+                // targets it does hold, which here is none of them.
+                (&["handler"], None, 0),
+                (&["handler", "other"], None, 0),
             ],
         },
         Case {
@@ -736,10 +739,14 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
             extras: deployable(),
             fleet: &["host-a", "host-b"],
             attempts: &[
-                (&["host-a", "host-b"], None),
+                (&["host-a", "host-b"], None, 2),
+                // The ids of this platform name HOSTS, so one naming a host
+                // nothing registered is refused for the host rather than dropped.
+                (&["host-a", "host-z"], Some("InstanceDoesNotExistException"), 0),
                 (
                     &past_the_bound,
                     Some("DeploymentTargetListSizeExceededException"),
+                    0,
                 ),
             ],
         },
@@ -754,7 +761,7 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
         let deployment_id = deploy(&emulator, case.application).await;
         terminal_deployment(&emulator, &deployment_id, case.case).await;
 
-        for (target_ids, expected) in case.attempts {
+        for (target_ids, expected, answered) in case.attempts {
             let (status, body) = emulator
                 .call(
                     "BatchGetDeploymentTargets",
@@ -762,13 +769,26 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
                 )
                 .await;
             match expected {
-                None => assert_eq!(
-                    status,
-                    200,
-                    "case {:?} naming {target_ids:?}: expected the targets to be answered, got \
-                     {status} {body:?}",
-                    case.case
-                ),
+                None => {
+                    assert_eq!(
+                        status,
+                        200,
+                        "case {:?} naming {target_ids:?}: expected the targets to be answered, \
+                         got {status} {body:?}",
+                        case.case
+                    );
+                    let targets = body["deploymentTargets"]
+                        .as_array()
+                        .map(Vec::len)
+                        .unwrap_or_default();
+                    assert_eq!(
+                        targets,
+                        *answered,
+                        "case {:?} naming {target_ids:?}: expected {answered} target(s), got \
+                         {body:?}",
+                        case.case
+                    );
+                }
                 Some(expected) => assert_eq!(
                     (status, error_code(&body).as_str()),
                     (400, *expected),

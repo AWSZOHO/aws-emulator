@@ -53,12 +53,12 @@ fn missing_permission(role_arn: &str, action: &str) -> String {
 }
 
 /// One policy document with every statement `statements` names, in that order.
-fn policy_of(statements: &[Value]) -> String {
+pub(crate) fn policy_of(statements: &[Value]) -> String {
     json!({"Version": "2012-10-17", "Statement": statements}).to_string()
 }
 
 /// A statement of `effect` over `actions` and `resources`.
-fn statement(effect: &str, actions: &[&str], resources: &[&str]) -> Value {
+pub(crate) fn statement(effect: &str, actions: &[&str], resources: &[&str]) -> Value {
     json!({"Effect": effect, "Action": actions, "Resource": resources})
 }
 
@@ -83,7 +83,7 @@ async fn put_role_policy(emulator: &Emulator, name: &str, document: &str) {
 
 /// Create a role that trusts CodeDeploy carrying `document` as an inline policy,
 /// answering the ARN IAM persisted for it.
-async fn given_role_with_policy(emulator: &Emulator, name: &str, document: &str) -> String {
+pub(crate) async fn given_role_with_policy(emulator: &Emulator, name: &str, document: &str) -> String {
     let role = given_role(emulator, name, &trust_policy(SERVICE_PRINCIPAL)).await;
     put_role_policy(emulator, name, document).await;
     role
@@ -109,7 +109,7 @@ async fn auto_scaling_group_arn(emulator: &Emulator, name: &str) -> String {
 
 /// The lifecycle hooks the Auto Scaling group `name` holds, as that service's own
 /// `DescribeLifecycleHooks` answers them.
-async fn hooks_of(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn hooks_of(emulator: &Emulator, name: &str) -> String {
     let (status, body) = emulator
         .auto_scaling_query("DescribeLifecycleHooks", &[("AutoScalingGroupName", name)])
         .await;
@@ -121,12 +121,12 @@ async fn hooks_of(emulator: &Emulator, name: &str) -> String {
 }
 
 /// How many hooks that answer carries.
-fn hook_count(hooks: &str) -> usize {
+pub(crate) fn hook_count(hooks: &str) -> usize {
     hooks.matches("<LifecycleHookName>").count()
 }
 
 /// The `autoScalingGroups` member a read of the deployment group `group` reports.
-async fn reported_auto_scaling_groups(
+pub(crate) async fn reported_auto_scaling_groups(
     emulator: &Emulator,
     application: &str,
     group: &str,
@@ -143,7 +143,7 @@ async fn reported_auto_scaling_groups(
 }
 
 /// Create the application every case below creates its groups under.
-async fn given_application(emulator: &Emulator, name: &str) {
+pub(crate) async fn given_application(emulator: &Emulator, name: &str) {
     emulator
         .ok(
             "CreateApplication",

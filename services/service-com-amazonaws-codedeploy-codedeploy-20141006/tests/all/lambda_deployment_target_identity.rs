@@ -302,37 +302,56 @@ async fn a_lambda_target_is_identified_by_its_function_and_the_alias_traffic_mov
             "case {case:?}: expected the batch reader to answer the same target, got {batched:?}"
         );
 
-        // Every id that names the FUNCTION this deployment deployed resolves its
-        // one target: "for deployments that use the Lambda compute platform, the
-        // target IDs are the names of Lambda functions"
-        // (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
-        // so the alias qualifier states which alias the deployment shifts rather
-        // than selecting between targets — and the target is reported under the id
-        // the deployment itself resolved whichever form was asked for.
+        // Only the id the deployment RESOLVED names its target: a Lambda
+        // deployment's target is the function AND the alias its traffic moves on,
+        // so the bare function name and another alias of it name no target of this
+        // deployment — the single reader refuses both, and the batch reader, which
+        // answers the targets the deployment holds, carries neither.
         for named in [
             row.function.to_string(),
             format!("{}:{}", row.function, "standby"),
+            format!("{}-other", row.function),
         ] {
-            let (status, answered) = read_target(&emulator, &deployment, &named).await;
+            let (status, body) = emulator
+                .call(
+                    "GetDeploymentTarget",
+                    json!({"deploymentId": deployment, "targetId": named.clone()}),
+                )
+                .await;
             assert_eq!(
-                (status, &answered),
-                (200, &target),
-                "case {case:?}: expected {named:?} to name the deployment's one target, got \
-                 {status} {answered:?}"
+                (status, error_code(&body).as_str()),
+                (400, "DeploymentTargetDoesNotExistException"),
+                "case {case:?}: expected {named:?} to name no target of this deployment, got \
+                 {status} {body:?}"
+            );
+            let batched = emulator
+                .ok(
+                    "BatchGetDeploymentTargets",
+                    json!({"deploymentId": deployment, "targetIds": [named.clone()]}),
+                )
+                .await;
+            assert_eq!(
+                batched["deploymentTargets"],
+                json!([]),
+                "case {case:?}: expected a batch naming only {named:?} to answer no target, got \
+                 {batched:?}"
             );
         }
-        // An id naming ANOTHER function names no target of this deployment.
-        let other_function = format!("{}-other", row.function);
-        let (status, body) = emulator
-            .call(
-                "GetDeploymentTarget",
-                json!({"deploymentId": deployment, "targetId": other_function}),
+        // And a batch naming the deployment's own target beside an id that is no
+        // target answers ONLY the one it holds.
+        let mixed = emulator
+            .ok(
+                "BatchGetDeploymentTargets",
+                json!({
+                    "deploymentId": deployment,
+                    "targetIds": [expected_id.clone(), format!("{}:standby", row.function)],
+                }),
             )
             .await;
         assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "DeploymentTargetDoesNotExistException"),
-            "case {case:?}: expected another function to name no target, got {status} {body:?}"
+            mixed["deploymentTargets"],
+            json!([target]),
+            "case {case:?}: expected only the known target, got {mixed:?}"
         );
     }
 }

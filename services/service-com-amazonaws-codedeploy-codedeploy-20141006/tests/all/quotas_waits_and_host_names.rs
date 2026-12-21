@@ -221,10 +221,20 @@ async fn every_batch_reader_enforces_the_shared_request_size_quota() {
         },
         Reader {
             operation: "BatchGetApplicationRevisions",
+            // A revision is identified by its LOCATION, and this reader's bound is
+            // over the locations a batch names rather than over its list — a
+            // location named twice is asked about once — so this row sends
+            // DISTINCT locations. Only the first is registered; the rest are
+            // reported in the batch's own `errorMessage` rather than refusing it,
+            // so nothing but the SIZE can refuse this row either.
             request: Box::new(|size| {
+                let mut revisions = vec![revision.clone()];
+                revisions.extend(
+                    (1..size).map(|index| s3_revision("artifacts", &format!("batched-{index}.zip"))),
+                );
                 json!({
                     "applicationName": application,
-                    "revisions": vec![revision.clone(); size],
+                    "revisions": revisions,
                 })
             }),
         },
@@ -679,10 +689,12 @@ async fn continuing_a_termination_wait_completes_the_deployment() {
 
 /// RULE: whether a `targetId` names a target of a deployment is decided from the
 /// snapshot that deployment's group resolved when it was created, so an id that
-/// names none of them is refused with `DeploymentTargetDoesNotExistException`
-/// however far the deployment has got — the single-target reader and the batch
-/// reader alike — while a target the deployment HAS is reported once the clock
-/// has started it.
+/// names none of them is answered as no target of it however far the deployment
+/// has got — the single-target reader refuses it with
+/// `DeploymentTargetDoesNotExistException`, and so does the batch reader for a
+/// HOST the account holds, while a host nothing holds at all is refused as a host
+/// that does not exist (`InstanceDoesNotExistException`) — and a target the
+/// deployment HAS is reported once the clock has started it.
 #[tokio::test]
 async fn a_target_id_outside_the_deployment_is_refused_whatever_its_progress() {
     let emulator = Emulator::new();
@@ -699,9 +711,16 @@ async fn a_target_id_outside_the_deployment_is_refused_whatever_its_progress() {
     let deployment = deploy(&emulator, "membership", &group).await;
 
     // Rows differ along the FORM of a well-formed target id that names no target
-    // of this deployment: an EC2 instance id, a registered host the group does
-    // not select, and a name nothing registered.
-    let outside: &[&str] = &["i-0123456789abcdef0", "outside-host", "ghost-host"];
+    // of this deployment, and along whether the account holds a host of that name
+    // at all: an EC2 instance id (a host of the service that owns instances), a
+    // registered host the group does not select, and a name nothing registered.
+    // The third is a host that does not exist, which only the batch reader — the
+    // one that models the instance-level refusals — tells apart.
+    let outside: &[(&str, &str)] = &[
+        ("i-0123456789abcdef0", "DeploymentTargetDoesNotExistException"),
+        ("outside-host", "DeploymentTargetDoesNotExistException"),
+        ("ghost-host", "InstanceDoesNotExistException"),
+    ];
 
     // Asked straight after the deployment was created — before the clock starts
     // it — and again once it has started: the answer is the same both times.
@@ -712,19 +731,25 @@ async fn a_target_id_outside_the_deployment_is_refused_whatever_its_progress() {
             })
             .await;
         }
-        for target_id in outside {
+        for (target_id, batched_code) in outside {
             for operation in ["GetDeploymentTarget", "BatchGetDeploymentTargets"] {
-                let request = if operation == "GetDeploymentTarget" {
-                    json!({"deploymentId": deployment, "targetId": target_id})
+                let (request, expected) = if operation == "GetDeploymentTarget" {
+                    (
+                        json!({"deploymentId": deployment, "targetId": target_id}),
+                        "DeploymentTargetDoesNotExistException",
+                    )
                 } else {
-                    json!({"deploymentId": deployment, "targetIds": [target_id]})
+                    (
+                        json!({"deploymentId": deployment, "targetIds": [target_id]}),
+                        *batched_code,
+                    )
                 };
                 let (status, body) = emulator.call(operation, request).await;
                 assert_eq!(
                     (status, error_code(&body).as_str()),
-                    (400, "DeploymentTargetDoesNotExistException"),
-                    "case {operation} {target_id:?} {stage}: expected the target not to exist, \
-                     got {status} {body:?}"
+                    (400, expected),
+                    "case {operation} {target_id:?} {stage}: expected a 400 {expected}, got \
+                     {status} {body:?}"
                 );
             }
         }

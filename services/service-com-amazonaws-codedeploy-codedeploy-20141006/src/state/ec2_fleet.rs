@@ -307,6 +307,7 @@ mod tests {
             on_premises_instance_tag_filters: Vec::new(),
             auto_scaling_groups: Vec::new(),
             auto_scaling_launch_hooks: ::std::collections::BTreeMap::new(),
+            auto_scaling_termination_hooks: ::std::collections::BTreeMap::new(),
             trigger_configurations: Vec::new(),
             alarm_configuration: None,
             auto_rollback_configuration: None,

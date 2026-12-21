@@ -108,6 +108,14 @@ fn changeable_members(patch: &Value) -> Vec<String> {
             // member of it.
             "applicationName" | "currentDeploymentGroupName" => {}
             "newDeploymentGroupName" => names.push("deploymentGroupName".to_string()),
+            // The managed hooks CodeDeploy keeps on the group's Auto Scaling
+            // groups are DERIVED from this member — a group that stops asking for
+            // a termination hook stops carrying one — and they are reported inside
+            // `autoScalingGroups`, so that member moves with it.
+            "terminationHookEnabled" => {
+                names.push("terminationHookEnabled".to_string());
+                names.push("autoScalingGroups".to_string());
+            }
             "ec2TagFilters" | "ec2TagSet" => {
                 names.push("ec2TagFilters".to_string());
                 names.push("ec2TagSet".to_string());

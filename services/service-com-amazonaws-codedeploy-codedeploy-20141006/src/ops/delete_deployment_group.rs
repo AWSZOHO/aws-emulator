@@ -175,12 +175,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // happened, and is not part of the group's definition.
         let installed_hooks = crate::state::with_state(&*self.engine, |state| {
             let Some(application) = state.applications.get_mut(&application_name) else {
-                return ::std::collections::BTreeMap::new();
+                return Vec::new();
             };
             let removed = application
                 .deployment_groups
                 .remove(&deployment_group_name)
-                .map(|group| group.auto_scaling_launch_hooks)
+                .map(|group| {
+                    let mut hooks =
+                        crate::state::managed_hooks::hook_pairs(&group.auto_scaling_launch_hooks);
+                    hooks.extend(crate::state::managed_hooks::hook_pairs(
+                        &group.auto_scaling_termination_hooks,
+                    ));
+                    hooks
+                })
                 .unwrap_or_default();
             application
                 .deployment_group_order
@@ -190,11 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
-        // The group deployed to those Auto Scaling groups through a lifecycle hook
+        // The group deployed to those Auto Scaling groups through lifecycle hooks
         // CodeDeploy installed on each of them, so a group that stops existing stops
         // holding them: the hooks are removed from the service that OWNS them, with
-        // this store unlocked ([`crate::state::managed_launch_hook`]).
-        crate::state::managed_launch_hook::remove_launch_hooks(&*self.engine, &installed_hooks);
+        // this store unlocked ([`crate::state::managed_hooks`]).
+        crate::state::managed_hooks::remove_hooks(&*self.engine, &installed_hooks);
 
         Ok(DeleteDeploymentGroupOutput {
             // `hooksNotCleanedUp` reports the Auto Scaling groups whose CodeDeploy

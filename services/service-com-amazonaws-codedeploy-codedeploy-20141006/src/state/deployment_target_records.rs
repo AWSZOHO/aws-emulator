@@ -85,18 +85,14 @@ pub(super) fn is_resource_name(value: &str) -> bool {
 /// resolved but cannot NAME ([`DeploymentTargetSnapshot::target_id`]) is reached
 /// by no id.
 ///
-/// A LAMBDA target is matched on the FUNCTION the deployment deploys: "for
-/// deployments that use the Lambda compute platform, the target IDs are the names
-/// of Lambda functions"
-/// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
-/// so the function name is what names the target, while the alias qualifier such an
-/// id may also carry states the alias the deployment shifts traffic on (see
-/// [`check_deployment_target_id`]) and is not part of the match. A deployment of a
-/// function therefore answers for every id naming that function — recorded
-/// behaviour, an alias-qualified id of another alias of the deployed function being
-/// answered rather than refused — and reports its one target under the id the
-/// deployment itself resolved ([`deployment_target_view`]), so what the batch
-/// reader, the single reader and the listing report for one target is one record.
+/// The match is on the id the deployment RESOLVED the target under, which is the
+/// id every reader of it reports ([`deployment_target_view`]) and the id the
+/// listing hands out ([`crate::ops::list_deployment_targets`]) — so the ids a
+/// client is given are exactly the ids a read accepts, and nothing else names a
+/// target. That matters most where the id names more than the resource: a Lambda
+/// deployment's target is the function AND the alias its traffic moves on, so
+/// another alias of the same function is another target and names none of this
+/// deployment's.
 pub fn find_deployment_target<'a>(
     deployment: &'a Deployment,
     target_id: &str,
@@ -104,29 +100,75 @@ pub fn find_deployment_target<'a>(
     deployment
         .targets
         .iter()
-        .find(|target| target_is_named_by(target, target_id))
+        .find(|target| target.target_id.as_deref() == Some(target_id))
 }
 
-/// Whether `target_id` names `target`: the id the target was resolved under, and —
-/// for a Lambda target — any id naming the same function; see
-/// [`find_deployment_target`].
-fn target_is_named_by(target: &DeploymentTargetSnapshot, target_id: &str) -> bool {
-    let Some(resolved) = target.target_id.as_deref() else {
-        return false;
-    };
-    if resolved == target_id {
-        return true;
+/// Why a target id that names no target of a deployment is REFUSED rather than
+/// left out of a batch answer, where it names a host.
+///
+/// See [`host_target_refusal`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostTargetRefusal {
+    /// `InstanceDoesNotExistException` (HTTP 400): the account holds no host of
+    /// that name at all, carrying the sentence it is refused with.
+    NoSuchHost(String),
+    /// `DeploymentTargetDoesNotExistException` (HTTP 400): the host exists, it is
+    /// simply not one this deployment targets. The sentence is
+    /// [`deployment_target_not_found`]'s, which every reader of a target words a
+    /// lookup miss with.
+    NotInThisDeployment,
+}
+
+/// Why `target_id` — which names no target of `deployment` — is refused, or `None`
+/// where a reader may simply leave it out of its answer.
+///
+/// A deployment's targets are the resources it deploys to, and WHAT those resources
+/// are is its compute platform's: the EC2/on-premises platform deploys to HOSTS,
+/// which CodeDeploy resolves for themselves — hence the `InstanceDoesNotExistException`
+/// ("The specified instance does not exist in the deployment group") the target
+/// readers model beside the target-level one — while the other platforms deploy to
+/// one resource named inside the deployment itself, so an id that is not that
+/// resource names nothing to refuse for and is only not among the answers.
+///
+/// A host the account HOLDS is one this service registered as an on-premises
+/// instance ([`on_premises_instance_arn`], the registry that owns those records) or
+/// one named by an Amazon EC2 instance id — the form this service reserves for them
+/// ([`check_on_premises_instance_name`]) — which names a resource of the service
+/// that owns instances rather than anything this registry could hold. Any other name
+/// is a host nothing holds, and is refused with the sentence every refusal about an
+/// unheld host carries ([`host_does_not_exist`]).
+#[must_use]
+pub fn host_target_refusal(
+    state: &ComAmazonawsCodedeployCodedeploy20141006State,
+    deployment: &Deployment,
+    target_id: &str,
+) -> Option<HostTargetRefusal> {
+    if !deployment_targets_are_hosts(&deployment.compute_platform) {
+        return None;
     }
-    target.target_type == DEPLOYMENT_TARGET_TYPE_LAMBDA
-        && lambda_function_of(resolved) == lambda_function_of(target_id)
+    let is_ec2_instance_id = matches!(
+        check_on_premises_instance_name(target_id),
+        Err(NameRefusal::Reserved)
+    );
+    if is_ec2_instance_id || state.on_premises_instances.contains_key(target_id) {
+        return Some(HostTargetRefusal::NotInThisDeployment);
+    }
+    Some(HostTargetRefusal::NoSuchHost(host_does_not_exist(target_id)))
 }
 
-/// The FUNCTION half of a Lambda deployment target id: the whole id for a bare
-/// function name, and the part ahead of the qualifier for an alias-qualified one.
-fn lambda_function_of(target_id: &str) -> &str {
-    target_id
-        .split_once(':')
-        .map_or(target_id, |(function, _)| function)
+/// Whether a deployment on `compute_platform` deploys to HOSTS.
+///
+/// `ComputePlatform` (`smithy_query(query="shape",shape="ComputePlatform")`: Server
+/// | Lambda | ECS) is the catalogue: the Server platform's targets are "Amazon EC2
+/// or on-premises instances IDs"
+/// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
+/// while a Lambda deployment's is a function and an Amazon ECS deployment's a
+/// cluster/service pair. Stated POSITIVELY, so a platform outside the enum — whose
+/// hosts this emulator could resolve no more than its targets — is answered the same
+/// way the two non-host platforms are.
+#[must_use]
+pub fn deployment_targets_are_hosts(compute_platform: &str) -> bool {
+    compute_platform == agent_deployment::COMPUTE_PLATFORM_SERVER
 }
 
 /// The target of `deployment` a reader of ONE target can answer under
