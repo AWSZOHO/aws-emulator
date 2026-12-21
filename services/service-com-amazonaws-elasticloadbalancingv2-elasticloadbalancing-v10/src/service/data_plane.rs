@@ -115,8 +115,10 @@
 //! [`TARGET_CONNECTION_TIMEOUT_STATUS`] when the connection is DISCARDED on the way there and so
 //! goes unanswered (the firewall governing the target admits it from nowhere). A group
 //! whose targets the checks have all found unhealthy, or have not judged yet, HAS a target to
-//! send the request to: the load balancer fails open and sends it to one of them
-//! ([`sent_the_request`]), so the 503 above is the answer of a group that holds none at all.
+//! send the request to: the load balancer fails open and sends it to one of them — as it does
+//! for any group holding fewer healthy targets than its own
+//! `target_group_health.unhealthy_state_routing.*` collection requires ([`sent_the_request`]).
+//! So the 503 above is the answer of a group that holds no target at all.
 //!
 //! An `authenticate-oidc` or `authenticate-cognito` action IS performed, ahead of the
 //! action it guards: no request reaching this emulator carries a session an Application
@@ -2590,8 +2592,9 @@ fn forward(
 /// nothing is checking it, so nothing marks it unhealthy either. Every other reported state is
 /// one the load balancer prefers a target in one of these two to — a registration whose health
 /// no check has decided and one the checks found failing are sent the group's requests only
-/// where it holds no target in either of these states ([`fails_open_to`]), and one draining or
-/// of a group no load balancer forwards to is sent none at all.
+/// where it holds fewer targets in either of these states than its own collection requires
+/// ([`sent_the_request`]), and one draining or of a group no load balancer forwards to is sent
+/// none at all.
 fn receives_requests(
     group: &TargetGroupRecord,
     target: &RegisteredTarget,
@@ -2603,6 +2606,58 @@ fn receives_requests(
     )
 }
 
+/// The attribute stating HOW MANY of a target group's registrations have to be healthy before
+/// the load balancer will route to those alone: "[t]he minimum number of targets that must be
+/// healthy. If the number of healthy targets is below this value, send traffic to all targets,
+/// including unhealthy targets ... The default is 1" (the target group's own attribute
+/// collection, [`crate::state::attribute_catalogs`]).
+const UNHEALTHY_STATE_ROUTING_COUNT: &str =
+    "target_group_health.unhealthy_state_routing.minimum_healthy_targets.count";
+
+/// The same requirement as a SHARE of the registrations the group holds: "[t]he minimum
+/// percentage of targets that must be healthy. If the percentage of healthy targets is below
+/// this value, send traffic to all targets, including unhealthy targets. The possible values
+/// are `off` or an integer from 1 to 100. The default is `off`."
+const UNHEALTHY_STATE_ROUTING_PERCENTAGE: &str =
+    "target_group_health.unhealthy_state_routing.minimum_healthy_targets.percentage";
+
+/// The value either member carries for a requirement that is not in force at all.
+const ATTRIBUTE_OFF: &str = "off";
+
+/// How many healthy registrations a group whose collection names no such requirement is
+/// routed under: one, which is the value the attribute itself defaults to — a load balancer
+/// routes to its healthy targets alone as long as it has one.
+const MINIMUM_HEALTHY_TARGETS_DEFAULT: usize = 1;
+
+/// Whether `group`, holding `registered` registrations of which `healthy` may receive
+/// requests, has healthy targets ENOUGH to be sent its requests on their own.
+///
+/// Both of the group's own `target_group_health.unhealthy_state_routing.*` members state that
+/// requirement — a COUNT of healthy registrations and a SHARE of the ones the group holds — and
+/// each is met or the load balancer sends traffic to all targets, the unhealthy ones included.
+/// They are read through the group's own collection (`TargetGroupRecord::effective_attribute`),
+/// so what this plane performs is what a read of the group reports: the value a caller wrote,
+/// else the value the attribute defaults to. A group of a shape neither member applies to
+/// states no requirement, and so does a share written `off`.
+fn healthy_targets_enough_to_route_alone(
+    group: &TargetGroupRecord,
+    healthy: usize,
+    registered: usize,
+) -> bool {
+    let minimum = group
+        .effective_attribute(UNHEALTHY_STATE_ROUTING_COUNT)
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(MINIMUM_HEALTHY_TARGETS_DEFAULT);
+    let share = group
+        .effective_attribute(UNHEALTHY_STATE_ROUTING_PERCENTAGE)
+        .filter(|value| !value.trim().eq_ignore_ascii_case(ATTRIBUTE_OFF))
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    healthy >= minimum
+        && share.is_none_or(|share| {
+            healthy.saturating_mul(100) >= share.saturating_mul(registered)
+        })
+}
+
 /// WHICH registrations of `group` one request a `forward` performs may be sent to, in the
 /// group's own order — empty for a group that has no target to send it to at all.
 ///
@@ -2612,14 +2667,17 @@ fn receives_requests(
 /// the group's own `load_balancing.algorithm.type` and stickiness to say
 /// ([`super::target_selection`]).
 ///
-/// Failing that, the group's targets the checks have found FAILING or have judged NOT YET are
-/// sent its requests anyway: a load balancer whose target group holds no target it may send a
-/// request to routes requests across the ones it holds rather than answering nothing, so a
-/// group whose checks all fail at once, and one whose registrations are still waiting for the
-/// run of checks that decides their health, keep serving instead of blackholing their traffic —
-/// the fail-open the target-group health-check documentation states, and the reason a client
-/// can tell "registered" from "nothing registered", which is the condition the load balancer's
-/// own [`NO_HEALTHY_TARGET_STATUS`] names ([`fails_open_to`]).
+/// Those alone, though, only while the group holds as many of them as its own collection
+/// requires ([`healthy_targets_enough_to_route_alone`]). Below that the group's targets the
+/// checks have found FAILING or have judged NOT YET are sent its requests BESIDE them: a load
+/// balancer whose target group holds too few targets it may send a request to routes requests
+/// across the ones it holds rather than answering nothing, so a group whose checks all fail at
+/// once, and one whose registrations are still waiting for the run of checks that decides their
+/// health, keep serving instead of blackholing their traffic — the fail-open the target-group
+/// health documentation states, of which a group with no healthy target at all is the case its
+/// default requirement of one names. It is also the reason a client can tell "registered" from
+/// "nothing registered", which is the condition the load balancer's own
+/// [`NO_HEALTHY_TARGET_STATUS`] names ([`fails_open_to`]).
 ///
 /// Every other state is one no request is sent to, healthy targets or not: a registration
 /// draining is leaving the group, and one of a group nothing forwards to is not being checked
@@ -2631,13 +2689,19 @@ fn sent_the_request(group: &TargetGroupRecord, now: SystemTime) -> Vec<crate::st
         .filter(|(_, target)| receives_requests(group, target, now))
         .map(|(key, _)| key.clone())
         .collect();
-    if !eligible.is_empty() {
+    if !eligible.is_empty()
+        && healthy_targets_enough_to_route_alone(group, eligible.len(), group.targets.len())
+    {
         return eligible;
     }
+    // One pass over the group's own order, so a target that may receive requests keeps its
+    // place among the ones the load balancer is failing open to and none is named twice.
     group
         .targets
         .iter()
-        .filter(|(_, target)| fails_open_to(group, target, now))
+        .filter(|(_, target)| {
+            receives_requests(group, target, now) || fails_open_to(group, target, now)
+        })
         .map(|(key, _)| key.clone())
         .collect()
 }
@@ -2645,7 +2709,8 @@ fn sent_the_request(group: &TargetGroupRecord, now: SystemTime) -> Vec<crate::st
 /// Whether this registration is one the load balancer FAILS OPEN to: the checks reached the
 /// `unhealthy` verdict for it, or have reached no verdict about it at all
 /// ([`UNDETERMINED_TARGET_STATE`]) — and such a target is still sent requests where its group
-/// holds no target the load balancer may send them to.
+/// holds fewer targets the load balancer may send them to than its own collection requires
+/// ([`sent_the_request`]).
 ///
 /// Both are targets the group HOLDS, which is what the load balancer's own
 /// [`NO_HEALTHY_TARGET_STATUS`] is NOT the answer for: it names a group with no registered
@@ -2711,11 +2776,294 @@ fn rendered(served: &Served) -> RtResponse {
 
 #[cfg(test)]
 mod tests {
-    //! The pure rules of this module that a wire test cannot vary cheaply: the wildcard
-    //! language a condition's values are written in, and how an addressing is split. What
-    //! this plane SERVES is pinned end to end in `tests/all/alb_data_plane.rs`.
+    //! The pure rules of this module that a wire test cannot vary cheaply: which registrations
+    //! of a target group a `forward` may be sent to, the wildcard language a condition's values
+    //! are written in, and how an addressing is split. What this plane SERVES is pinned end to
+    //! end in `tests/all/alb_data_plane.rs`, and the fail-open its routing performs in
+    //! `tests/all/alb_fail_open_and_response_code_mismatch.rs`.
 
     use super::*;
+
+    /// What one registration of the table below is in when the request arrives, which is what
+    /// decides whether the load balancer may send it that request.
+    #[derive(Debug, Clone, Copy)]
+    enum Condition {
+        /// A check found it passing: the `healthy` a load balancer routes to.
+        Healthy,
+        /// Its checks reached the `unhealthy` verdict — the condition this plane fails open to.
+        Unhealthy,
+        /// No check has decided yet: the `initial` the load balancer is still checking, which
+        /// it fails open to as well.
+        Undetermined,
+        /// It is leaving the group, which is a registration no new request is sent to.
+        Draining,
+    }
+
+    /// The instant the rows are read at, and the one checking on them began at: a fixed point,
+    /// so nothing here depends on when the test runs.
+    fn at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+    }
+
+    /// One registration named `id`, in `condition` as of [`at`].
+    fn registration(id: &str, condition: Condition) -> RegisteredTarget {
+        let now = at();
+        let mut probe = crate::state::target_health::TargetProbe::default();
+        let observed = |failed: bool| {
+            if failed {
+                crate::state::target_health::Observed::Failed(
+                    crate::state::target_health::CheckFailure::ResponseCode(404),
+                )
+            } else {
+                crate::state::target_health::Observed::Passed
+            }
+        };
+        match condition {
+            // One check of the run either verdict takes, counted at the group's own thresholds
+            // below: the verdict is in once as many consecutive checks agree.
+            Condition::Healthy => probe.counted(observed(false), 1, 1),
+            Condition::Unhealthy => probe.counted(observed(true), 1, 1),
+            Condition::Undetermined | Condition::Draining => {}
+        }
+        RegisteredTarget {
+            id: id.to_string(),
+            port: Some(80),
+            availability_zone: None,
+            registered_at: now,
+            // Behind the instant the rows are read at, so a registration is past the span its
+            // move out of `initial` is owed and its reported state is what its checks found.
+            healthy_at: now - std::time::Duration::from_secs(60),
+            draining_until: match condition {
+                Condition::Draining => Some(now + std::time::Duration::from_secs(60)),
+                _ => None,
+            },
+            checks_due_at: now,
+            probe,
+            registered_for: None,
+            serves_ports: None,
+            guarded_by: Vec::new().into(),
+        }
+    }
+
+    /// An HTTP target group a load balancer forwards to, holding `held` and carrying
+    /// `attributes` — the collection a caller wrote, the rest of it left at the values the
+    /// catalog defaults them to.
+    fn routed_group(held: &[(&str, Condition)], attributes: &[(&str, &str)]) -> TargetGroupRecord {
+        let mut group = TargetGroupRecord {
+            protocol: Some("HTTP".to_string()),
+            target_type: "ip".to_string(),
+            port: Some(80),
+            load_balancer_arns: vec!["an-attached-load-balancer".to_string()],
+            health_check: crate::state::HealthCheckConfig {
+                enabled: true,
+                protocol: Some("HTTP".to_string()),
+                path: Some("/".to_string()),
+                interval_seconds: 5,
+                timeout_seconds: 2,
+                // One check decides either verdict, so a row's condition is the one its single
+                // counted check reached.
+                healthy_threshold: 1,
+                unhealthy_threshold: 1,
+                ..crate::state::HealthCheckConfig::default()
+            },
+            ..TargetGroupRecord::default()
+        };
+        for (key, value) in attributes {
+            group
+                .attributes
+                .insert((*key).to_string(), (*value).to_string());
+        }
+        for (id, condition) in held {
+            group
+                .targets
+                .insert(((*id).to_string(), Some(80)), registration(id, *condition));
+        }
+        group
+    }
+
+    /// One row: the case, the collection the group carries, the registrations it holds, and the
+    /// ids the request may be sent to.
+    struct RoutedRow {
+        case: &'static str,
+        attributes: &'static [(&'static str, &'static str)],
+        held: &'static [(&'static str, Condition)],
+        sent_to: &'static [&'static str],
+    }
+
+    /// RULE: a `forward` is sent to the registrations the group HOLDS — the ones whose reported
+    /// health admits traffic while the group holds as many of them as its own
+    /// `target_group_health.unhealthy_state_routing.*` collection requires, and every target it
+    /// holds but the ones leaving it below that, the unhealthy and the not-yet-judged included.
+    /// Only a group with no such target at all is answered by the load balancer itself.
+    ///
+    /// The rows span what the rule generalises over: how many of the group's registrations are
+    /// healthy (all, some, none, and none held at all), crossed with the requirement its
+    /// collection states (none written, the count written at its default and above it, the
+    /// share written `off`, met, and unmet) — and, beside them, the registration no request is
+    /// ever sent to.
+    #[test]
+    fn a_forward_is_sent_to_the_targets_the_group_holds() {
+        const COUNT: &str = UNHEALTHY_STATE_ROUTING_COUNT;
+        const SHARE: &str = UNHEALTHY_STATE_ROUTING_PERCENTAGE;
+        let rows: &[RoutedRow] = &[
+            RoutedRow {
+                case: "nothing registered at all",
+                attributes: &[],
+                held: &[],
+                sent_to: &[],
+            },
+            RoutedRow {
+                case: "one healthy registration, no requirement written",
+                attributes: &[],
+                held: &[("10.0.0.1", Condition::Healthy)],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "a healthy registration beside an unhealthy one, no requirement written",
+                attributes: &[],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "every registration unhealthy, no requirement written",
+                attributes: &[],
+                held: &[
+                    ("10.0.0.1", Condition::Unhealthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+            RoutedRow {
+                case: "the only registration still being checked",
+                attributes: &[],
+                held: &[("10.0.0.1", Condition::Undetermined)],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "only a draining registration",
+                attributes: &[],
+                held: &[("10.0.0.1", Condition::Draining)],
+                sent_to: &[],
+            },
+            RoutedRow {
+                case: "a healthy registration beside a draining one",
+                attributes: &[],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Draining),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "the count written at the value it defaults to, one healthy of two",
+                attributes: &[(COUNT, "1")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "a count of two with one healthy of two",
+                attributes: &[(COUNT, "2")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+            RoutedRow {
+                case: "a count of two with one healthy and one still being checked",
+                attributes: &[(COUNT, "2")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Undetermined),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+            RoutedRow {
+                case: "a count of two with both healthy",
+                attributes: &[(COUNT, "2")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Healthy),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+            RoutedRow {
+                case: "a count of two whose unmet requirement still spares a draining target",
+                attributes: &[(COUNT, "2")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Draining),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "the share written off, one healthy of two",
+                attributes: &[(SHARE, ATTRIBUTE_OFF)],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "a share of half with half of the registrations healthy",
+                attributes: &[(SHARE, "50")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1"],
+            },
+            RoutedRow {
+                case: "a share of three quarters with half of the registrations healthy",
+                attributes: &[(SHARE, "75")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Unhealthy),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+            RoutedRow {
+                case: "the whole share with every registration healthy",
+                attributes: &[(SHARE, "100")],
+                held: &[
+                    ("10.0.0.1", Condition::Healthy),
+                    ("10.0.0.2", Condition::Healthy),
+                ],
+                sent_to: &["10.0.0.1", "10.0.0.2"],
+            },
+        ];
+        for row in rows {
+            let group = routed_group(row.held, row.attributes);
+            let sent: Vec<String> = sent_the_request(&group, at())
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let expected: Vec<String> = row.sent_to.iter().map(|id| (*id).to_string()).collect();
+            assert_eq!(
+                sent, expected,
+                "case {:?}: expected the request sent to {expected:?}, got {sent:?}",
+                row.case
+            );
+            // And the reading is a READ: asking again answers the same, so nothing about which
+            // target a request reaches was consumed by asking.
+            let again: Vec<String> = sent_the_request(&group, at())
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(
+                again, expected,
+                "case {:?}: expected the same answer when asked again, got {again:?}",
+                row.case
+            );
+        }
+    }
 
     /// RULE: a request target is read as the path its dot segments resolve to, and every other
     /// segment travels exactly as the client wrote it.
