@@ -6,11 +6,17 @@
 //! Families of ONE hardware generation that publish different EBS hardware: the flexible
 //! (`flex`) families — compute optimized, general purpose and memory optimized, whose ladder
 //! stops at the `16xlarge` and whose volumes are attached to EBS hardware of their own with a
-//! limit of their own — and the block storage optimized (`b`) family,
+//! limit of their own — and the block storage optimized (`b`) hardware, which carries a compute
+//! optimized and a general purpose family,
 //! whose figures are an order of magnitude above it at the same size and whose limit grows with
 //! the size. Neither follows from the size multiplier in the name: at the `8xlarge` the two
 //! differ by a factor of five, and the `flex` sizes burst to a ceiling the other family's
 //! baseline passes four sizes below its own.
+//!
+//! The two families on that block storage optimized hardware are one host carved two ways, so
+//! they publish ONE column at each width: what the family letter changes is the memory a size
+//! holds, which follows from its name, and nothing of the hardware the column carries. Their
+//! rows therefore read the same figures, size by size.
 //!
 //! What a `flex` size is GUARANTEED is half what its full-share sibling of the same width holds:
 //! the network bandwidth one of its cards sustains, the ENA queues an interface of that card is
@@ -32,7 +38,8 @@
 use super::*;
 
 /// The published hardware facts of the eighth generation Intel families' instance types, one
-/// row per type: the three flexible families, and the block storage optimized one.
+/// row per type: the three flexible families, and the two on the block storage optimized
+/// hardware.
 pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // C8i-flex — compute optimized, flexible: the sizes of this family carry the Intel
     // ladder's EBS figures of HALF their width — the `8xlarge`'s 5,000 Mbps and 20,000 IOPS
@@ -551,13 +558,13 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // transport needs.
     //
     // Its NETWORK is the family's own published column, and that column is the `b` host's: this
-    // family carries [`C8IB_HOST_NETWORK_GBPS`] over the 384 vCPUs of a whole host, so each
+    // family carries [`XEON6_BLOCK_STORAGE_HOST_NETWORK_GBPS`] over the 384 vCPUs of a whole host, so each
     // size holds the share its vCPUs come to — 200 Gigabit at the `48xlarge` — while the four
     // sizes below the first dedicated share sustain theirs and burst to the published ceiling of
-    // their own row, which climbs with the size up to the [`C8IB_BURST_GBPS`] the `8xlarge`
+    // their own row, which climbs with the size up to the [`XEON6_BLOCK_STORAGE_BURST_GBPS`] the `8xlarge`
     // holds dedicated. The size that holds the whole host carries its 400 Gigabit on one network
     // card per processor socket, each with an Elastic Fabric Adapter of its own and each
-    // carrying [`C8IB_PER_CARD_GBPS`], and spreads its volumes over one EBS card per socket; the
+    // carrying [`XEON6_BLOCK_STORAGE_PER_CARD_GBPS`], and spreads its volumes over one EBS card per socket; the
     // `48xlarge` below it is offered one adapter on its single card. The INTERFACE limits and the
     // ENA queue figures are this host's: four interfaces of 20 and then 30 private addresses at
     // the bottom of the ladder, eight of 50 through the `8xlarge`, then 12 and 16 as the size
@@ -633,7 +640,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ebs(12_500, 60_000, 25_000, 120_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 33.33 Gigabit")
-        .network_bandwidth(16.666, C8IB_BURST_GBPS)
+        .network_bandwidth(16.666, XEON6_BLOCK_STORAGE_BURST_GBPS)
         .ipv4_per_interface(50)
         .ena_queue_limits(64, 16)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
@@ -651,7 +658,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     PublishedInstanceTypeFacts::of("c8ib.8xlarge")
         .ebs(25_000, 120_000, 25_000, 120_000)
         .dedicated_ebs_attachments(32)
-        .network_bandwidth(C8IB_BURST_GBPS, C8IB_BURST_GBPS)
+        .network_bandwidth(XEON6_BLOCK_STORAGE_BURST_GBPS, XEON6_BLOCK_STORAGE_BURST_GBPS)
         .ipv4_per_interface(50)
         .ena_queues(XEON6_WIDE_ENA_QUEUES)
         .ena_queue_limits(128, 32)
@@ -740,7 +747,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .cores_from(6)
         .ebs(150_000, 720_000, 150_000, 720_000)
         .dedicated_ebs_attachments(128)
-        .network_bandwidth(C8IB_PER_CARD_GBPS, C8IB_PER_CARD_GBPS)
+        .network_bandwidth(XEON6_BLOCK_STORAGE_PER_CARD_GBPS, XEON6_BLOCK_STORAGE_PER_CARD_GBPS)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
@@ -765,10 +772,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .cores_from(12)
         .ebs(300_000, 1_440_000, 300_000, 1_440_000)
         .dedicated_ebs_attachments(128)
-        .ebs_cards(C8IB_WHOLE_HOST_CARDS)
-        .network(C8IB_WHOLE_HOST_PERFORMANCE)
-        .network_bandwidth(C8IB_PER_CARD_GBPS, C8IB_PER_CARD_GBPS)
-        .network_card(C8IB_WHOLE_HOST_CARD_PERFORMANCE)
+        .ebs_cards(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARDS)
+        .network(XEON6_BLOCK_STORAGE_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(XEON6_BLOCK_STORAGE_PER_CARD_GBPS, XEON6_BLOCK_STORAGE_PER_CARD_GBPS)
+        .network_card(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARD_PERFORMANCE)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
@@ -783,36 +790,275 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
-        .efa(C8IB_WHOLE_HOST_CARDS),
+        .efa(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARDS),
+    // M8ib — general purpose, block storage optimized: the general purpose share of the SAME
+    // hardware as the compute optimized family above, carved out of it with the memory its `m`
+    // names rather than the memory of a compute size. Being one host, the two publish one column
+    // at each width, so every figure of a row here is the one its compute optimized sibling of
+    // that width carries: EBS hardware of the type's own at 3,125 Mbps and 15,000 IOPS per
+    // `xlarge` of size — dedicated from the `8xlarge` up, and a baseline the sizes below it burst
+    // above up to that size's 25,000 Mbps and 120,000 IOPS — with volumes attached to that
+    // hardware rather than out of the pool shared with the interfaces, so the limit is the type's
+    // own and of the `dedicated` kind, growing from 32 volumes to 48, 64, 88 and 128 with the
+    // size; the share of this host's [`XEON6_BLOCK_STORAGE_HOST_NETWORK_GBPS`] its vCPUs come to,
+    // which the four sizes below the first dedicated share sustain while bursting to the ceiling
+    // their own row publishes; the interface limits and ENA queue counts of that host's adapter;
+    // the Intel Xeon 6 at its sustained frequency; the 350 s of this hardware generation's
+    // connection tracking; no interface attachment from a secondary network and so no private
+    // address at all on one; no copying of a session's packets under its guest and no local PTP
+    // hardware clock, while an instance IS migrated on a user-initiated reboot; ENA Express from
+    // the `8xlarge` up, the sizes under it carrying less dedicated bandwidth than its transport
+    // needs; an Elastic Fabric Adapter on the two widest sizes — one on each network card of the
+    // size that holds the whole host, which also spreads its volumes over one EBS card per
+    // processor socket; and, from the `24xlarge` up, cores enabled in groups, whose published
+    // counts are the multiples of the group from twice it up.
+    //
+    // The figures come from the family's own instance-type specification page (the network column
+    // and the ENA queue counts of its adapter), the "Amazon EBS optimized instance types" table,
+    // "Instance volume limits", the "IP addresses per network interface per instance type" table
+    // and the "CPU cores and threads per CPU core per instance type" one.
+    PublishedInstanceTypeFacts::of("m8ib.large")
+        .ebs(1_563, 7_500, 25_000, 120_000)
+        .dedicated_ebs_attachments(32)
+        // The ceiling this size reaches above the share it sustains, which its CARD reports as
+        // the figure it carries and names to the hundredth of a Gigabit, beside the two decimals
+        // the INSTANCE's own published column is written to.
+        .network("Up to 16.66 Gigabit")
+        .network_bandwidth(2.083, 16.667)
+        .network_card("Up to 16.67 Gigabit")
+        .interfaces(4)
+        .ipv4_per_interface(20)
+        .ena_queue_limits(8, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.xlarge")
+        .ebs(3_125, 15_000, 25_000, 120_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 20 Gigabit")
+        .network_bandwidth(4.166, 20.0)
+        .ipv4_per_interface(30)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.2xlarge")
+        .ebs(6_250, 30_000, 25_000, 120_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 26.66 Gigabit")
+        .network_bandwidth(8.333, 26.667)
+        .network_card("Up to 26.67 Gigabit")
+        .ipv4_per_interface(30)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.4xlarge")
+        .ebs(12_500, 60_000, 25_000, 120_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 33.33 Gigabit")
+        .network_bandwidth(16.666, XEON6_BLOCK_STORAGE_BURST_GBPS)
+        .ipv4_per_interface(50)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        // The last size below the family's dedicated network share, which is where the
+        // published list of the types offered ENA Express starts.
+        .ena_srd(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    // The first size whose share of the host's network is dedicated rather than a ceiling it
+    // bursts to, which is the ceiling the size below it names.
+    PublishedInstanceTypeFacts::of("m8ib.8xlarge")
+        .ebs(25_000, 120_000, 25_000, 120_000)
+        .dedicated_ebs_attachments(32)
+        .network_bandwidth(
+            XEON6_BLOCK_STORAGE_BURST_GBPS,
+            XEON6_BLOCK_STORAGE_BURST_GBPS,
+        )
+        .ipv4_per_interface(50)
+        .ena_queues(XEON6_WIDE_ENA_QUEUES)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.12xlarge")
+        .ebs(37_500, 180_000, 37_500, 180_000)
+        .dedicated_ebs_attachments(32)
+        .network_bandwidth(50.0, 50.0)
+        .interfaces(12)
+        .ipv4_per_interface(50)
+        .ena_queues(XEON6_WIDE_ENA_QUEUES)
+        .ena_queue_limits(192, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.16xlarge")
+        .ebs(50_000, 240_000, 50_000, 240_000)
+        .dedicated_ebs_attachments(48)
+        // A share that carries a repeating fraction of a Gigabit: the instance's own column
+        // publishes the two decimals below it while its card's column is written to the nearest
+        // hundredth of the figure the card carries.
+        .network("66.66 Gigabit")
+        .network_bandwidth(66.666, 66.666)
+        .network_card("66.67 Gigabit")
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(XEON6_WIDE_ENA_QUEUES)
+        .ena_queue_limits(256, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.24xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
+        .ebs(75_000, 360_000, 75_000, 360_000)
+        .dedicated_ebs_attachments(64)
+        .network_bandwidth(100.0, 100.0)
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(XEON6_WIDE_ENA_QUEUES)
+        .ena_queue_limits(256, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.32xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
+        .ebs(100_000, 480_000, 100_000, 480_000)
+        // The step of the published limit ladder between the 64 the size below carries and the
+        // 128 the two widest sizes do.
+        .dedicated_ebs_attachments(88)
+        .network_bandwidth(133.333, 133.333)
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(512, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ib.48xlarge")
+        // The widest size that SHARES the host publishes its cores in THREES, from twice that
+        // group up, where the sizes below it publish them in twos.
+        .cores_in_steps_of(3)
+        .cores_from(6)
+        .ebs(150_000, 720_000, 150_000, 720_000)
+        .dedicated_ebs_attachments(128)
+        .network_bandwidth(
+            XEON6_BLOCK_STORAGE_PER_CARD_GBPS,
+            XEON6_BLOCK_STORAGE_PER_CARD_GBPS,
+        )
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(768, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .efa(1),
+    // The whole host: its 400 Gigabit is carried on one network card per processor socket, so
+    // the instance's own column names the 400 while each CARD names the 200 it carries, each
+    // card holds the queues of the adapter it IS rather than the host's whole count, each
+    // card is offered an Elastic Fabric Adapter of its own, the volumes are spread over one EBS
+    // card per socket, and its cores sit on both sockets and are published in sixes.
+    PublishedInstanceTypeFacts::of("m8ib.96xlarge")
+        .cores_in_steps_of(6)
+        .cores_from(12)
+        .ebs(300_000, 1_440_000, 300_000, 1_440_000)
+        .dedicated_ebs_attachments(128)
+        .ebs_cards(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARDS)
+        .network(XEON6_BLOCK_STORAGE_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(
+            XEON6_BLOCK_STORAGE_PER_CARD_GBPS,
+            XEON6_BLOCK_STORAGE_PER_CARD_GBPS,
+        )
+        .network_card(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARD_PERFORMANCE)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .efa(XEON6_BLOCK_STORAGE_WHOLE_HOST_CARDS),
 ];
 
 /// The network bandwidth, in Gbps, of a WHOLE host of the eighth generation Intel block storage
-/// optimized family: the figure the "Network performance" column of its widest size publishes,
+/// optimized hardware: the figure the "Network performance" column of its widest size publishes,
 /// which every narrower size holds the share of that its vCPUs come to.
-const C8IB_HOST_NETWORK_GBPS: f64 = 400.0;
+const XEON6_BLOCK_STORAGE_HOST_NETWORK_GBPS: f64 = 400.0;
 
 /// The bandwidth, in Gbps, one of that host's two network cards carries: the half of
-/// [`C8IB_HOST_NETWORK_GBPS`] its own processor socket is given, which is also the whole share
+/// [`XEON6_BLOCK_STORAGE_HOST_NETWORK_GBPS`] its own processor socket is given, which is also the whole share
 /// the size holding HALF the host is given on its single card.
-const C8IB_PER_CARD_GBPS: f64 = C8IB_HOST_NETWORK_GBPS / 2.0;
+const XEON6_BLOCK_STORAGE_PER_CARD_GBPS: f64 = XEON6_BLOCK_STORAGE_HOST_NETWORK_GBPS / 2.0;
 
 /// The network bandwidth, in Gbps, the sizes below the family's first dedicated share can REACH
 /// at the top of their own ladder of published ceilings: the share that first dedicated size
 /// holds, which is the ceiling the widest of them names.
-const C8IB_BURST_GBPS: f64 = 33.333;
+const XEON6_BLOCK_STORAGE_BURST_GBPS: f64 = 33.333;
 
 /// The "Network performance" column of the size that holds the whole host: the 400 Gigabit of
 /// that host, carried on its two network cards together.
-const C8IB_WHOLE_HOST_PERFORMANCE: &str = "400 Gigabit";
+const XEON6_BLOCK_STORAGE_WHOLE_HOST_PERFORMANCE: &str = "400 Gigabit";
 
 /// And the column published for ONE of those cards, which carries the half of that figure its
 /// own processor socket is given.
-const C8IB_WHOLE_HOST_CARD_PERFORMANCE: &str = "200 Gigabit";
+const XEON6_BLOCK_STORAGE_WHOLE_HOST_CARD_PERFORMANCE: &str = "200 Gigabit";
 
 /// The cards the size that holds the whole host carries: one per processor socket, for its
-/// network ([`C8IB_WHOLE_HOST_CARD_PERFORMANCE`]), for the Elastic Fabric Adapters it is offered
+/// network ([`XEON6_BLOCK_STORAGE_WHOLE_HOST_CARD_PERFORMANCE`]), for the Elastic Fabric Adapters it is offered
 /// and for the EBS hardware its volumes are attached to alike.
-const C8IB_WHOLE_HOST_CARDS: i32 = 2;
+const XEON6_BLOCK_STORAGE_WHOLE_HOST_CARDS: i32 = 2;
 
 /// The ENA queues each interface of a `flex` size of this hardware generation is given by
 /// default once its full-share sibling of the same width passes the per-vCPU ceiling of eight:

@@ -3596,7 +3596,7 @@ pub(super) fn supported_boot_modes(architecture: &str, nitro: bool) -> Vec<Strin
 /// the size that has the whole host's cards carries more than one — so the entries name full
 /// instance types, not families: the bare metal size of a host whose widest virtualized size
 /// carries two cards IS that whole host, so it carries the same two.
-pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 33] = [
+pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 35] = [
     ("c6in.32xlarge", 2),
     ("c6in.metal", 2),
     ("c8gb.48xlarge", 2),
@@ -3615,7 +3615,9 @@ pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 33] = [
     ("m6idn.32xlarge", 2),
     ("m6in.32xlarge", 2),
     ("m6in.metal", 2),
+    ("m8gb.48xlarge", 2),
     ("m8gn.48xlarge", 2),
+    ("m8ib.96xlarge", 2),
     ("p4d.24xlarge", 4),
     ("p4de.24xlarge", 4),
     ("p5.48xlarge", 32),
