@@ -12,11 +12,12 @@ use serde_json::{json, Value};
 
 use crate::wire::{ok, REGISTRY_ID};
 
-/// The encryption types the model enumerates, from
-/// `smithy_query(query="shape", shape="EncryptionType")` — the target of
-/// `EncryptionConfigurationForRepositoryCreationTemplate$encryptionType`, which the model
-/// marks required. The whole catalog, so a value the implementation drops is visible.
-const ENCRYPTION_TYPES: [&str; 3] = ["AES256", "KMS", "KMS_DSSE"];
+/// The encryption types a repository creation template may name, of the three
+/// `EncryptionType` enumerates (`smithy_query(query="shape", shape="EncryptionType")` — the
+/// target of `EncryptionConfigurationForRepositoryCreationTemplate$encryptionType`, which
+/// the model marks required). A template takes only the two its own member is documented
+/// for; `KMS_DSSE` is refused, which `crate::control_plane_refusal_wording` asserts.
+const ENCRYPTION_TYPES: [&str; 2] = ["AES256", "KMS"];
 
 /// The encryption type ECR resolves to when a request names no configuration: server-side
 /// encryption with Amazon S3-managed keys, the same posture `CreateRepository` defaults a
@@ -55,15 +56,13 @@ fn resolution_cases() -> Vec<ResolutionCase> {
             json!({"encryptionType": encryption_type}),
         ));
     }
-    // The KMS types are the ones a caller's key belongs to; `AES256` encrypts with an
+    // The KMS type is the one a caller's key belongs to; `AES256` encrypts with an
     // Amazon S3-managed key and is refused a key (asserted in the create suite).
-    for encryption_type in ["KMS", "KMS_DSSE"] {
-        cases.push((
-            encryption_type,
-            Some(json!({"encryptionType": encryption_type, "kmsKey": KMS_KEY_ARN})),
-            json!({"encryptionType": encryption_type, "kmsKey": KMS_KEY_ARN}),
-        ));
-    }
+    cases.push((
+        "KMS",
+        Some(json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN})),
+        json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN}),
+    ));
     cases
 }
 
@@ -268,7 +267,7 @@ async fn a_listing_reports_the_member_for_every_template() {
         ("gamma", None),
         (
             "delta",
-            Some(json!({"encryptionType": "KMS_DSSE", "kmsKey": KMS_KEY_ARN})),
+            Some(json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN})),
         ),
     ];
 

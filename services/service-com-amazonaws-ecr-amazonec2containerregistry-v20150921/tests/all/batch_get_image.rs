@@ -519,7 +519,9 @@ async fn accepted_media_types_do_not_change_which_image_resolves() {
 /// is only in how an unresolvable entry is reported. `DescribeImages` refuses the whole
 /// call, and its message names the entry the REQUEST sent — both members spelled out, one
 /// the request did not carry as `null` — so the rows differ along which members the entry
-/// carries and along whether the tag resolved at all.
+/// carries and along whether the tag resolved at all. An entry whose two members name two
+/// DIFFERENT stored images is not an absent image at all and is refused as the parameter it
+/// is, which the block after the table asserts.
 #[tokio::test]
 async fn describe_images_refuses_the_same_identifiers_and_names_them() {
     let router = seeded("shared-resolution").await;
@@ -538,10 +540,10 @@ async fn describe_images_refuses_the_same_identifiers_and_names_them() {
             format!("imageId {{imageDigest:'{absent_digest}', imageTag:'{UNSET_MEMBER}'}}"),
         ),
         (
-            // Both members resolve, to DIFFERENT stored images.
-            "a stored digest with a tag on another image",
-            json!({"imageDigest": docker_digest.clone(), "imageTag": "oci"}),
-            format!("imageId {{imageDigest:'{docker_digest}', imageTag:'oci'}}"),
+            // Half of it resolves: the digest is stored, nothing carries the tag.
+            "a stored digest with a tag nothing carries",
+            json!({"imageDigest": docker_digest.clone(), "imageTag": "ghost"}),
+            format!("imageId {{imageDigest:'{docker_digest}', imageTag:'ghost'}}"),
         ),
     ];
 
@@ -568,6 +570,34 @@ async fn describe_images_refuses_the_same_identifiers_and_names_them() {
             "case {case:?}: expected the repository and registry named, got {message:?}"
         );
     }
+
+    // Both members resolve, to DIFFERENT stored images: nothing is absent, so the entry
+    // itself is what the service will not accept — the same condition a batch reports per
+    // entry as `ImageTagDoesNotMatchDigest`.
+    let answer = call(
+        &router,
+        "DescribeImages",
+        &json!({
+            "repositoryName": "shared-resolution",
+            "imageIds": [{"imageDigest": docker_digest.clone(), "imageTag": "oci"}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.error_code(),
+        "InvalidParameterException",
+        "case {:?}: expected InvalidParameterException, got {:?}",
+        "a stored digest with a tag on another image",
+        answer.body
+    );
+    assert_eq!(
+        answer.body["message"].as_str().unwrap_or_default(),
+        "Invalid parameter failed to satisfy constraint: 'Given tag does not map to the \
+         given digest'",
+        "case {:?}: expected the mismatch constraint, got {:?}",
+        "a stored digest with a tag on another image",
+        answer.body
+    );
 
     // A digest that is not a content digest addresses nothing, so the same resolver
     // reports it as a bad parameter rather than as an absent image.

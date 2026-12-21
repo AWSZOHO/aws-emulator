@@ -386,10 +386,11 @@ async fn a_second_create_for_one_prefix_is_refused() {
     }
 }
 
-/// A `kmsKey` belongs to the KMS encryption types: `AES256` encrypts with Amazon
+/// A `kmsKey` belongs to the KMS encryption type: `AES256` encrypts with Amazon
 /// S3-managed keys, so a key beside it cannot be honoured and the create is refused with
 /// `InvalidParameterException` — nothing persisted. The rows differ in the encryption
-/// type, from `EncryptionType`'s own value list (`AES256`, `KMS`, `KMS_DSSE`).
+/// type a template may name (`AES256`, `KMS`; `KMS_DSSE` is refused outright, which
+/// `crate::control_plane_refusal_wording` asserts) and in whether a key accompanies it.
 #[tokio::test]
 async fn a_kms_key_is_refused_for_the_s3_managed_encryption_type() {
     let cases: Vec<(&str, Value, Option<&str>)> = vec![
@@ -411,11 +412,6 @@ async fn a_kms_key_is_refused_for_the_s3_managed_encryption_type() {
         (
             "KMS with no key, which is the account's default ECR key",
             json!({"encryptionType": "KMS"}),
-            None,
-        ),
-        (
-            "KMS_DSSE with a key",
-            json!({"encryptionType": "KMS_DSSE", "kmsKey": KMS_KEY_ARN}),
             None,
         ),
     ];

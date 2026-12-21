@@ -23,14 +23,15 @@ pub struct LayerFilesystem {
     /// the image's filesystem at all — an archive carrying none of the two above included.
     ///
     /// It is what tells the two unsupported outcomes apart: a run that read the filesystem
-    /// and found nothing to enumerate packages from is a different answer from one whose
-    /// image is not a filesystem basic scanning can read ([`basic_scan_outcome`]).
+    /// and identified no operating system in it is a different answer from one whose image
+    /// is not a filesystem basic scanning can read ([`basic_scan_outcome`]).
     pub read_as_archive: bool,
 }
 
 impl LayerFilesystem {
-    /// Whether this layer carries both of the things a basic scan needs, so that one
-    /// layer alone makes an image scannable.
+    /// Whether this layer carries both of the things a basic scan reads, so that reading
+    /// another layer of the same image can add nothing — what the walk over an image's
+    /// layers stops at ([`scanned_filesystem`]), not what decides the run's outcome.
     pub(super) fn is_complete(&self) -> bool {
         self.operating_system.is_some() && self.package_manager.is_some()
     }
@@ -77,8 +78,9 @@ pub(super) const OS_RELEASE_PATHS: &[(&str, Option<&str>)] = &[
 /// SUSE) keeps a database directory — at the traditional location, and at the one newer
 /// distributions moved it to — so an entry ending in `/` matches everything under it.
 ///
-/// A basic scan reports on the packages such a database lists, so an image whose
-/// filesystem carries none is one it cannot report on.
+/// A basic scan reports on the packages such a database lists, so what a filesystem carries
+/// here is the installed set a run enumerates; a filesystem carrying none lists no
+/// installed package.
 pub(super) const PACKAGE_DATABASE_PATHS: &[(&str, &str)] = &[
     ("lib/apk/db/installed", "apk"),
     ("var/lib/dpkg/status", "dpkg"),
@@ -417,21 +419,23 @@ pub fn basic_scan_findings(
 ///
 /// A scan is an examination of the image it was started on, so its outcome follows from
 /// that image's CONTENT: a run reaches `COMPLETE`, the status whose findings are a
-/// statement about the image, exactly where the scan identified in the image's filesystem
-/// both the operating system and the package manager whose installed packages it reports
-/// on ([`scanned_filesystem`]); an image missing either is one basic scanning does not
-/// support, and the run ends `FAILED` with the description of WHY it could not be examined
-/// — [`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`] where the scan read the image's filesystem
-/// and found nothing there to enumerate packages from, and
-/// [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] where the image's layers are no filesystem it can
-/// read at all. None of the three outcomes is the default: each follows from what the layers
-/// carry.
+/// statement about the image, exactly where the scan identified the OPERATING SYSTEM of the
+/// image's filesystem ([`scanned_filesystem`]) — that is what basic scanning reports
+/// operating-system package vulnerabilities against, and the installed-package database
+/// only decides WHICH packages such a run enumerates, so a filesystem carrying none lists
+/// no package rather than ending the run. An image whose filesystem names no operating
+/// system is one basic scanning does not support, and the run ends `FAILED` with the
+/// description of WHY it could not be examined —
+/// [`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`] where the scan read the image's filesystem
+/// and found no operating system in it, and [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] where
+/// the image's layers are no filesystem it can read at all. None of the three outcomes is
+/// the default: each follows from what the layers carry.
 pub fn basic_scan_outcome(
     image: &ImageRecord,
     layers: &BTreeMap<String, LayerBlob>,
 ) -> ImageScanStatus {
     let identified = scanned_filesystem(image, layers);
-    if identified.is_complete() {
+    if identified.operating_system.is_some() {
         return ImageScanStatus {
             status: Some(SCAN_STATUS_COMPLETE.to_string()),
             description: Some(SCAN_COMPLETE_DESCRIPTION.to_string()),
@@ -542,3 +546,42 @@ pub(super) fn cached_image_filesystem_layer() -> Vec<u8> {
 pub fn is_scannable_image_manifest(manifest: &str) -> bool {
     !manifest_layer_descriptors(manifest).is_empty()
 }
+
+/// The media type of the ARTIFACT a scan was started on: the type the registry holds for
+/// the stored manifest, read from the push that stored it or from the document itself, and
+/// the type its config descriptor names where the document declares none of its own.
+///
+/// `None` only for a stored document that declares no media type anywhere — ECR requires
+/// one of a push ("If you specify an image manifest that does not contain the mediaType
+/// field, you must specify the imageManifestMediaType parameter", `PutImage`), so an image
+/// with none names no artifact type at all.
+pub fn scanned_artifact_media_type(image: &ImageRecord) -> Option<String> {
+    image
+        .manifest_media_type
+        .clone()
+        .or_else(|| manifest_media_type(&image.manifest))
+        .or_else(|| image.artifact_media_type.clone())
+}
+
+/// What `StartImageScan` refuses an artifact basic scanning does not scan with: the
+/// documented sentence, naming the media type of the artifact that was addressed.
+///
+/// The media type is the only variable part — it is read off the STORED manifest
+/// ([`scanned_artifact_media_type`]), so a caller learns which artifact type was refused —
+/// and the rest is fixed text. An artifact whose stored document names no media type at all
+/// is refused in the words the error class itself carries
+/// ([`UNSUPPORTED_IMAGE_TYPE_MESSAGE`]): there is no type to name.
+pub fn unsupported_artifact_message(media_type: Option<&str>) -> String {
+    match media_type {
+        Some(media_type) => format!(
+            "An artifact with media type '{media_type}' cannot be scanned. For more \
+             information, see the Amazon ECR documentation."
+        ),
+        None => UNSUPPORTED_IMAGE_TYPE_MESSAGE.to_string(),
+    }
+}
+
+/// The sentence `UnsupportedImageTypeException` carries for an artifact whose stored
+/// document names no media type to state: the error class's own wording, which says the
+/// same thing without naming a type.
+pub const UNSUPPORTED_IMAGE_TYPE_MESSAGE: &str = "The image is of a type that cannot be scanned.";

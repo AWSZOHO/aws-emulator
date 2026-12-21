@@ -354,8 +354,7 @@ fn cross_member_failures() -> Vec<(&'static str, String, &'static str)> {
                     "action": { "type": "expire" },
                 },
             ])),
-            "Must specify the highest rulePriority for the rule with tagStatus=ANY; \
-             rulePriority 1 is evaluated before rulePriority 2.",
+            "Rule for tagStatus=ANY must have the lowest priority per storage class.",
         ),
     ]
 }

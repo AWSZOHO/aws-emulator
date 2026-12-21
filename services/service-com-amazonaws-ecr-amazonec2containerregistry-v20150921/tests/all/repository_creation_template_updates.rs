@@ -242,7 +242,7 @@ fn update_cases() -> Vec<(&'static str, Value)> {
                 "repositoryPolicy": "{\"Version\":\"2012-10-17\"}",
                 "lifecyclePolicy": "{\"rules\":[]}",
                 "resourceTags": [{"Key": "env", "Value": "stage"}],
-                "encryptionConfiguration": {"encryptionType": "KMS_DSSE"},
+                "encryptionConfiguration": {"encryptionType": "KMS"},
             }),
         ),
     ];

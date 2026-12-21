@@ -612,12 +612,14 @@ async fn a_scan_call_the_registry_cannot_resolve_is_refused() {
             "ImageNotFoundException",
         ),
         (
+            // Both halves name a stored image, but not the same one: nothing is absent, so
+            // the entry itself is the parameter the service will not accept.
             "a digest and a tag that name different images",
             json!({
                 "repositoryName": repository,
                 "imageId": {"imageDigest": scanned, "imageTag": "unscanned"},
             }),
-            "ImageNotFoundException",
+            "InvalidParameterException",
         ),
         (
             // An identifier carrying neither member addresses no image, so it resolves to

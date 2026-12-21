@@ -264,6 +264,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And a template takes only the two postures its own member is documented for: the
+        // doubly-encrypted KMS type a repository's own configuration accepts is not one a
+        // template may hand the repositories it creates, so a template naming it is refused
+        // and nothing is stored (`crate::state::dsse_encryption_not_supported_clause`).
+        if encryption.encryption_type == crate::state::DSSE_ENCRYPTION_TYPE {
+            return Err(invalid_parameter(
+                crate::state::dsse_encryption_not_supported_clause(),
+            )
+            .into());
+        }
+
         // The tags a created repository is to be given are repository tags, so the tags
         // themselves go through the same shared checks every ECR tagging path does — no
         // key in the reserved namespace, no over-long key or value. This operation models

@@ -40,12 +40,6 @@ const TARGET_PREFIX: &str = "AmazonEC2ContainerRegistry_V20150921";
 /// every policy this suite sends has to reach it.
 const MIN_POLICY_LENGTH: usize = 100;
 
-/// Long enough past [`state::LIFECYCLE_PREVIEW_DELAY`] that the completion the clock owes
-/// is certainly due. Derived from the span itself, never a bare number.
-const PAST_THE_DELAY: Duration = state::LIFECYCLE_PREVIEW_DELAY.saturating_add(
-    Duration::from_millis(150),
-);
-
 /// The repository every preview case in [`a_preview_reports_the_images_the_policy_acts_on`]
 /// is taken of.
 const PREVIEWED: &str = "lifecycle-preview";
@@ -265,8 +259,6 @@ async fn completed_preview(
         at(&started, "/repositoryName")
     );
 
-    tokio::time::sleep(PAST_THE_DELAY).await;
-
     let preview = ok(
         router,
         case,
@@ -277,7 +269,8 @@ async fn completed_preview(
     assert_eq!(
         at(&preview, "/status"),
         json!(state::PREVIEW_STATUS_COMPLETE),
-        "case {case:?}: past the owed completion the preview is COMPLETE, got {:?}",
+        "case {case:?}: the completion is owed from the start instant, so this read reports \
+         it, got {:?}",
         at(&preview, "/status")
     );
     preview
@@ -575,11 +568,13 @@ async fn a_preview_reports_the_images_the_policy_acts_on() {
     }
 }
 
-/// A preview runs for a span the clock owes: while it is running a second start is
-/// refused, the read reports `IN_PROGRESS` with no results, and once the completion falls
-/// due the results are there and a new preview may be started.
+/// A preview is EVALUATED by the call that starts it: the start answers with the
+/// `IN_PROGRESS` status ECR admits a run in, the completion the clock owes it from that
+/// same instant is written down by the next call that looks at the preview — so a client
+/// that starts a preview and reads it back straight away finds the results — and a later
+/// start is accepted and replaces the preview with a run of its own.
 #[tokio::test]
-async fn a_second_preview_is_refused_until_the_clock_completes_the_first() {
+async fn a_preview_is_complete_by_the_next_call_that_reads_it() {
     let router = emulator();
     given_repository_with_images(&router, "concurrent").await;
     let text = policy_text(json!([rule(
@@ -603,61 +598,14 @@ async fn a_second_preview_is_refused_until_the_clock_completes_the_first() {
     assert_eq!(
         at(&started, "/status"),
         json!("IN_PROGRESS"),
-        "case {:?}: the preview starts running, got {:?}",
+        "case {:?}: the start admits the preview as running, got {:?}",
         "the first start",
         at(&started, "/status")
     );
 
-    // The span is never zero: a caller acting straight after the start still meets the
-    // transient state and the error it answers with.
-    let running = ok(
-        &router,
-        "reading a running preview",
-        "GetLifecyclePolicyPreview",
-        &json!({"repositoryName": "concurrent"}),
-    )
-    .await;
-    assert_eq!(
-        at(&running, "/status"),
-        json!("IN_PROGRESS"),
-        "case {:?}: a preview that has not completed is still IN_PROGRESS, got {:?}",
-        "reading a running preview",
-        at(&running, "/status")
-    );
-    assert_eq!(
-        at(&running, "/previewResults"),
-        Value::Null,
-        "case {:?}: a running preview has no results yet, got {:?}",
-        "reading a running preview",
-        at(&running, "/previewResults")
-    );
-    assert_eq!(
-        at(&running, "/summary"),
-        Value::Null,
-        "case {:?}: a running preview has nothing to summarise yet, got {:?}",
-        "reading a running preview",
-        at(&running, "/summary")
-    );
-
-    let refused = call(&router, "StartLifecyclePolicyPreview", &request).await;
-    assert_eq!(
-        refused.status, 400,
-        "case {:?}: expected HTTP 400 while a preview is running, got {} with {:?}",
-        "a second start while one runs", refused.status, refused.body
-    );
-    assert_eq!(
-        refused.error_code(),
-        "LifecyclePolicyPreviewInProgressException",
-        "case {:?}: expected LifecyclePolicyPreviewInProgressException, got {:?}",
-        "a second start while one runs",
-        refused.body
-    );
-
-    tokio::time::sleep(PAST_THE_DELAY).await;
-
     let completed = ok(
         &router,
-        "reading the completed preview",
+        "reading the preview back",
         "GetLifecyclePolicyPreview",
         &json!({"repositoryName": "concurrent"}),
     )
@@ -665,22 +613,24 @@ async fn a_second_preview_is_refused_until_the_clock_completes_the_first() {
     assert_eq!(
         at(&completed, "/status"),
         json!("COMPLETE"),
-        "case {:?}: the completion is owed by the clock, got {:?}",
-        "reading the completed preview",
+        "case {:?}: the completion is owed from the start instant, so the next call reports \
+         it, got {:?}",
+        "reading the preview back",
         at(&completed, "/status")
     );
     assert_eq!(
         preview_rows(&completed).len(),
         1,
         "case {:?}: the untagged image beyond the newest one is acted on, got {:?}",
-        "reading the completed preview",
+        "reading the preview back",
         at(&completed, "/previewResults")
     );
 
-    // And with nothing running, a start is accepted again and replaces the preview.
+    // And a start made afterwards is accepted and replaces the preview: the repository
+    // carries the run the latest start admitted, which the next read completes in turn.
     let restarted = ok(
         &router,
-        "a start once the first completed",
+        "a start once the first was read",
         "StartLifecyclePolicyPreview",
         &request,
     )
@@ -688,8 +638,8 @@ async fn a_second_preview_is_refused_until_the_clock_completes_the_first() {
     assert_eq!(
         at(&restarted, "/status"),
         json!("IN_PROGRESS"),
-        "case {:?}: the new preview is running, got {:?}",
-        "a start once the first completed",
+        "case {:?}: the new preview is admitted as running, got {:?}",
+        "a start once the first was read",
         at(&restarted, "/status")
     );
     let replaced = ok(
@@ -701,10 +651,17 @@ async fn a_second_preview_is_refused_until_the_clock_completes_the_first() {
     .await;
     assert_eq!(
         at(&replaced, "/status"),
-        json!("IN_PROGRESS"),
-        "case {:?}: the repository carries the newly started preview, got {:?}",
+        json!("COMPLETE"),
+        "case {:?}: the newly started preview is complete by this read too, got {:?}",
         "the replaced preview",
         at(&replaced, "/status")
+    );
+    assert_eq!(
+        preview_rows(&replaced).len(),
+        1,
+        "case {:?}: the replacing run evaluated the same policy, got {:?}",
+        "the replaced preview",
+        at(&replaced, "/previewResults")
     );
 }
 

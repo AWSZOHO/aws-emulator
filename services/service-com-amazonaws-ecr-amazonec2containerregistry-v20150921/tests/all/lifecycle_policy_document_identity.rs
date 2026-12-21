@@ -10,11 +10,13 @@
 //! The rule under test: `lifecyclePolicyText` is an opaque document
 //! (`ecr#LifecyclePolicyText`, a string of 100..30720 characters, per
 //! `smithy_query(query="operation", operation="PutLifecyclePolicy")`), and every operation
-//! that reports one reports it MINIFIED — the document it was given with the whitespace
-//! between its JSON tokens removed, and nothing else about it changed: the members keep
-//! the order they arrived in, every escape and every number keeps its spelling, and the
-//! whitespace inside a string is part of the string. The same bytes come back from the put
-//! that stored it, the read, the preview start, the preview read and the delete. Two of
+//! that reports the document the registry STORES reports it MINIFIED — the document it was
+//! given with the whitespace between its JSON tokens removed, and nothing else about it
+//! changed: the members keep the order they arrived in, every escape and every number keeps
+//! its spelling, and the whitespace inside a string is part of the string. The same bytes
+//! come back from the put that stored it, the read, a preview start that names no document
+//! of its own, the preview read and the delete. A document a preview start NAMES is stored
+//! nowhere, so it is reported as the request sent it — the last test here. Two of
 //! those operations also model `lastEvaluatedAt` (`GetLifecyclePolicy`,
 //! `DeleteLifecyclePolicy`): they report the instant the policy was last RUN, which is the
 //! never-run instant until an evaluation has run it, and which no read moves.
@@ -360,11 +362,15 @@ async fn every_operation_that_reports_a_lifecycle_policy_reports_the_minified_do
 }
 
 #[tokio::test]
-async fn a_document_a_preview_start_names_itself_is_reported_minified_too() {
+async fn a_document_a_preview_start_names_itself_is_reported_as_it_was_sent() {
     let router = emulator();
 
-    // A document the start call names is not stored anywhere, so how it is reported is
-    // the whole observable behaviour — and it is reported exactly as a stored one is.
+    // RULE: a document the start call NAMES is stored nowhere — the preview is a dry run of
+    // it — so there is no stored rendering of it to report, and the bytes come back exactly
+    // as the request sent them: a candidate document is echoed, not re-spelled. (The
+    // repository's own policy is reported in the rendering the put stored it in, which is
+    // what the table above asserts.) The preview read reports the same bytes the start
+    // reported, because it reports the run the start admitted.
     for (index, document) in documents().into_iter().enumerate() {
         let name = format!("named-document-{index}");
         repository(&router, &name).await;
@@ -378,9 +384,8 @@ async fn a_document_a_preview_start_names_itself_is_reported_minified_too() {
         .await;
         assert_eq!(
             started["lifecyclePolicyText"].as_str(),
-            Some(document.reported.as_str()),
-            "case {:?}: the preview start must report the minified document it was given, \
-             got {:?}",
+            Some(document.sent.as_str()),
+            "case {:?}: the preview start must report the document it was given, got {:?}",
             document.case,
             started["lifecyclePolicyText"]
         );
@@ -394,7 +399,7 @@ async fn a_document_a_preview_start_names_itself_is_reported_minified_too() {
         .await;
         assert_eq!(
             preview["lifecyclePolicyText"].as_str(),
-            Some(document.reported.as_str()),
+            Some(document.sent.as_str()),
             "case {:?}: the preview read must report the previewed document, got {:?}",
             document.case,
             preview["lifecyclePolicyText"]

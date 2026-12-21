@@ -19,7 +19,8 @@
 //!    the model-driven walk's wording over the expression ECR publishes for that class,
 //!    and a member inside a NESTED structure keeps the walk's path too; that half of the
 //!    rule is pinned in `parameter_constraint_clauses.rs`.)
-//! 4. a refusal caused by a per-resource state names the resource that refused.
+//! 4. a refusal caused by a per-resource state names the resource that refused — an image
+//!    already scanned inside the once-per-image interval.
 //!
 //! Each suite is a TABLE whose rows differ along what its rule generalises over — the
 //! record kind and the operation, the bytes an upload already holds, which constraint and
@@ -30,7 +31,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, layer_digest, ok, refused, REGISTRY_ID};
+use crate::wire::{call, emulator, given_layer, layer_digest, ok, refused, REGISTRY_ID};
 
 /// An upload id of `UploadId`'s modelled shape
 /// (`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`) that
@@ -86,16 +87,6 @@ fn exclusion_already_exists(principal_arn: &str) -> String {
     format!(
         "The pull time update exclusion for principal arn '{principal_arn}' already \
          exists in registry with id '{REGISTRY_ID}'"
-    )
-}
-
-/// `LifecyclePolicyPreviewInProgressException`: the repository whose preview is running,
-/// the registry, and what the caller has to wait for.
-fn preview_in_progress(repository: &str) -> String {
-    format!(
-        "Lifecycle policy preview is already in progress in the repository with name \
-         '{repository}' in the registry with id '{REGISTRY_ID}', please wait until it \
-         completes to start a new one"
     )
 }
 
@@ -170,29 +161,6 @@ async fn given_upload_holding(
         .await;
     }
     (upload_id, bytes)
-}
-
-/// A lifecycle policy document that reaches `LifecyclePolicyText`'s modelled minimum
-/// length of 100 characters and that this registry's policy reader accepts.
-fn policy_text() -> String {
-    let mut text = json!({
-        "rules": [{
-            "rulePriority": 1,
-            "selection": {
-                "tagStatus": "untagged",
-                "countType": "imageCountMoreThan",
-                "countNumber": 1,
-            },
-            "action": {"type": "expire"},
-        }],
-    })
-    .to_string();
-    // `@length(min: 100, max: 30720)`: trailing space is insignificant to the document
-    // and is the cheapest way to reach the bound.
-    while text.len() < 100 {
-        text.push(' ');
-    }
-    text
 }
 
 // ---------------------------------------------------------------------------
@@ -624,69 +592,103 @@ async fn a_parameter_ecr_validates_itself_is_stated_as_aws_states_it() {
 // Cause 4: a refusal caused by a per-resource state
 // ---------------------------------------------------------------------------
 
-/// A second lifecycle policy preview started while one is still running is refused with a
-/// message naming the repository whose preview is running and the registry holding it, so
-/// a caller previewing many repositories at once can tell which one refused.
+/// A second basic scan of an image that was already scanned inside the once-per-image
+/// interval is refused with a message naming the image the scan was asked for, the
+/// repository holding it and the registry, so a caller scanning many images at once can
+/// tell which one refused.
 ///
-/// The rows differ along what the rule generalises over: which repository is previewed,
-/// including a namespaced name — the refusal is about the repository the request named,
-/// and a preview running in one repository does not refuse a start in another.
+/// The rows differ along what the rule generalises over: which repository holds the image,
+/// including a namespaced name, and how the request addresses it (by tag, by digest) — the
+/// refusal is about the image the request named, and an image already scanned in one
+/// repository does not refuse a scan in another.
 #[tokio::test]
-async fn a_preview_already_running_names_the_repository_it_runs_in() {
+async fn a_scan_already_started_names_the_image_it_ran_on() {
     let router = emulator();
-    let repositories = ["previewed-one", "previewed-two", "team-a/previewed"];
-    let request = |name: &str| json!({"repositoryName": name, "lifecyclePolicyText": policy_text()});
+    // (the repository, the tag pushed, whether the scan addresses the image by its tag)
+    let rows = [
+        ("scanned-once", "latest", true),
+        ("team-a/namespaced-scan", "v1", true),
+        ("scanned-by-digest", "v2", false),
+    ];
 
-    for name in repositories {
+    for (repository, tag, by_tag) in rows {
         ok(
             &router,
-            name,
+            repository,
             "CreateRepository",
-            &json!({"repositoryName": name}),
+            &json!({"repositoryName": repository}),
         )
         .await;
-        // Start and refuse within the one row: the completion is owed on the clock, so
-        // nothing of this suite may depend on a span measured across rows. A start in
-        // this repository while the previous rows' previews may still be running is also
-        // what shows the refusal is per repository.
-        let started = ok(&router, name, "StartLifecyclePolicyPreview", &request(name)).await;
-        assert_eq!(
-            started["status"].as_str(),
-            Some("IN_PROGRESS"),
-            "case {name:?}: the preview has to be running for the second start to be refused, \
-             got {started:?}"
-        );
-        let reading = ok(
+        // A manifest cannot be pushed before its blobs are in the repository, and the
+        // layer it declares is what makes the image one a basic scan is started on rather
+        // than one refused as unscannable.
+        let layer = given_layer(&router, repository, repository, repository.as_bytes()).await;
+        let document = json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": layer,
+                "size": repository.len(),
+            }],
+        })
+        .to_string();
+        let pushed = ok(
             &router,
-            name,
-            "GetLifecyclePolicyPreview",
-            &json!({"repositoryName": name}),
+            repository,
+            "PutImage",
+            &json!({
+                "repositoryName": repository,
+                "imageManifest": document,
+                "imageTag": tag,
+            }),
         )
         .await;
-        assert_eq!(
-            reading["status"].as_str(),
-            Some("IN_PROGRESS"),
-            "case {name:?}: the preview is reported as running, got {reading:?}"
+        let digest = pushed["image"]["imageId"]["imageDigest"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let image_id = if by_tag {
+            json!({"imageTag": tag})
+        } else {
+            json!({"imageDigest": digest.clone()})
+        };
+        let request = json!({"repositoryName": repository, "imageId": image_id});
+
+        let started = ok(&router, repository, "StartImageScan", &request).await;
+        assert!(
+            !started["imageScanStatus"]["status"].is_null(),
+            "case {repository:?}: the first scan has to be admitted for the second to be \
+             refused, got {started:?}"
         );
 
         let body = refused(
             &router,
-            name,
-            "StartLifecyclePolicyPreview",
-            &request(name),
-            "LifecyclePolicyPreviewInProgressException",
+            repository,
+            "StartImageScan",
+            &request,
+            "LimitExceededException",
         )
         .await;
         let message = body["message"].as_str().unwrap_or_default();
-        let expected = preview_in_progress(name);
+        let identifier = if by_tag {
+            format!("imageId {{imageDigest:'null', imageTag:'{tag}'}}")
+        } else {
+            format!("imageId {{imageDigest:'{digest}', imageTag:'null'}}")
+        };
+        let expected = format!(
+            "The image with '{identifier}' in the repository with name '{repository}' in \
+             the registry with id '{REGISTRY_ID}' has already been scanned: a basic image \
+             scan can only be started once per 24 hours on an individual image"
+        );
         assert_eq!(
             message, expected,
-            "case {name:?}: expected the message {expected:?}, got {message:?}"
+            "case {repository:?}: expected the message {expected:?}, got {message:?}"
         );
-        for other in repositories {
+        for (other, _, _) in rows {
             assert!(
-                other == name || !message.contains(other),
-                "case {name:?}: the refusal must not name {other:?}, got {message:?}"
+                other == repository || !message.contains(other),
+                "case {repository:?}: the refusal must not name {other:?}, got {message:?}"
             );
         }
     }

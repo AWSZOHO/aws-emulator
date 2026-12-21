@@ -59,6 +59,32 @@ pub enum BlobRegistration {
     RepositoryFull,
 }
 
+/// What a layer part whose declared range does not describe the blob it carried is refused
+/// with: the size the range CLAIMS the part is, and the size of the blob the request
+/// actually carried.
+///
+/// Both numbers come from the request — the claim is `partLastByte - partFirstByte + 1`,
+/// how many bytes that closed range spans, and the blob size is the payload's own length —
+/// so nothing of the upload reaches the sentence and a client reads back exactly the two
+/// figures that disagree. A range that ends before it begins spans no bytes at all, which
+/// is the claim of zero bytes this states for it.
+///
+/// Worded here, beside the push this registry performs, rather than inside the handler, so
+/// the sentence sits with the rule it reports on.
+pub fn layer_part_size_mismatch_message(
+    part_first_byte: i64,
+    part_last_byte: i64,
+    blob_len: usize,
+) -> String {
+    let claimed = part_last_byte
+        .checked_sub(part_first_byte)
+        .and_then(|span| span.checked_add(1))
+        .unwrap_or(0)
+        .max(0);
+    let carried = i64::try_from(blob_len).unwrap_or(i64::MAX);
+    format!("Provided layer part size {claimed} does not match the blob size {carried}")
+}
+
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// Open an in-flight layer upload against `repository_name` in `region` at `now`, and
     /// answer the id a later call addresses it by.

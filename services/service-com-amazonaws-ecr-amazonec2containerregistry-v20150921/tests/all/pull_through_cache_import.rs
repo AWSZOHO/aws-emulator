@@ -865,19 +865,23 @@ struct Unscannable<'a> {
     /// The tag it is pushed under.
     tag: &'a str,
     /// Whether the scan request carries the image's digest, and whether it carries the tag
-    /// — a member it leaves out is rendered `null` in the refusal.
+    /// — how the image is addressed does not change the refusal.
     by_digest: bool,
     by_tag: bool,
+    /// The media type the refusal must name: the one the stored document declares, or
+    /// `None` for a document that declares none at all.
+    media_type: Option<&'a str>,
 }
 
-/// An image a basic scan genuinely cannot examine is refused `UnsupportedImageTypeException`
-/// in AWS's own sentence, which names the identifier the request sent, the repository it
-/// named and the registry that holds it, and ENDS at "is of a type that cannot be scanned".
+/// An artifact a basic scan genuinely cannot examine is refused `UnsupportedImageTypeException`
+/// in AWS's own sentence, which names the MEDIA TYPE of the artifact that was refused and
+/// nothing of the request — so a client learns which artifact type basic scanning does not
+/// take, whichever identifier it addressed the image by.
 ///
 /// The rows differ along what declares no filesystem layer — a manifest list and an OCI
 /// image index (both reference other images), a manifest whose layer list is empty, and a
-/// document that is no image manifest at all — and along how the request addresses the
-/// image, since the identifier is echoed into the sentence.
+/// document that is no image manifest at all, which declares no media type either — crossed
+/// with how the request addresses the image, which the sentence does not depend on.
 #[tokio::test]
 async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words() {
     let child = format!("sha256:{}", "b".repeat(64));
@@ -898,6 +902,7 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             tag: "latest",
             by_digest: false,
             by_tag: true,
+            media_type: Some("application/vnd.docker.distribution.manifest.list.v2+json"),
         },
         Unscannable {
             case: "an OCI image index, addressed by its digest",
@@ -914,6 +919,7 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             tag: "v2",
             by_digest: true,
             by_tag: false,
+            media_type: Some("application/vnd.oci.image.index.v1+json"),
         },
         Unscannable {
             case: "an image manifest whose layer list is empty, addressed by both",
@@ -926,6 +932,7 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             tag: "3.1",
             by_digest: true,
             by_tag: true,
+            media_type: Some("application/vnd.oci.image.manifest.v1+json"),
         },
         Unscannable {
             case: "a document that is no image manifest at all, addressed by its tag",
@@ -934,6 +941,7 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             tag: "latest",
             by_digest: false,
             by_tag: true,
+            media_type: None,
         },
     ];
 
@@ -976,16 +984,16 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             "UnsupportedImageTypeException",
         )
         .await;
-        // The identifier is rendered with BOTH its members, an absent one as `null`, as
-        // every refusal of this registry renders the one the request sent.
-        let expected = format!(
-            "The image with 'imageId {{imageDigest:'{}', imageTag:'{}'}}' in the repository \
-             with name '{}' in the registry with id '{REGISTRY_ID}' is of a type that cannot \
-             be scanned",
-            if row.by_digest { digest.as_str() } else { "null" },
-            if row.by_tag { row.tag } else { "null" },
-            row.repository,
-        );
+        // The sentence names the artifact's media type and nothing else; a document that
+        // declares no media type at all names no artifact type, and is refused in the
+        // words the error class itself carries.
+        let expected = match row.media_type {
+            Some(media_type) => format!(
+                "An artifact with media type '{media_type}' cannot be scanned. For more \
+                 information, see the Amazon ECR documentation."
+            ),
+            None => "The image is of a type that cannot be scanned.".to_string(),
+        };
         assert_eq!(
             body["message"].as_str().unwrap_or_default(),
             expected,

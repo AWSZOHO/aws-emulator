@@ -686,10 +686,7 @@ fn refused_lifecycle_documents() -> Vec<(&'static str, String, String)> {
                     "action": { "type": "expire" },
                 },
             ])),
-            lifecycle_validation(
-                "Must specify the highest rulePriority for the rule with tagStatus=ANY; \
-                 rulePriority 1 is evaluated before rulePriority 2.",
-            ),
+            lifecycle_validation("Rule for tagStatus=ANY must have the lowest priority per storage class."),
         ),
     ]
 }

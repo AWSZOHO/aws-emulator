@@ -62,6 +62,47 @@ pub fn encryption_key_not_for_type_clause(encryption_type: &str) -> String {
     )
 }
 
+/// The encryption type a repository creation template may NOT name: the doubly-encrypted
+/// KMS posture.
+///
+/// `EncryptionConfigurationForRepositoryCreationTemplate$encryptionType` targets the same
+/// `EncryptionType` enum a repository's own configuration does — which carries this value —
+/// but a TEMPLATE takes only the two the member is documented for ("If you use the `KMS`
+/// encryption type […] If you use the `AES256` encryption type […]",
+/// `smithy_query(query="shape",
+/// shape="EncryptionConfigurationForRepositoryCreationTemplate")`), so a template naming
+/// this one is refused and nothing is stored.
+pub const DSSE_ENCRYPTION_TYPE: &str = "KMS_DSSE";
+
+/// What a template whose `encryptionConfiguration` names that type failed: the posture is
+/// not one a repository creation template supports.
+///
+/// The type is spelled from [`DSSE_ENCRYPTION_TYPE`], the value the rule is enforced
+/// against, so the sentence and the rule cannot drift apart; nothing else of the request
+/// reaches it.
+fn dsse_encryption_constraint() -> String {
+    format!("Invalid encryption configuration: {DSSE_ENCRYPTION_TYPE} encryption is not supported.")
+}
+
+/// The refusal of such a template, for an operation that answers a [`Fault`]: the
+/// configuration is the parameter at fault, as it is for the key that does not belong to
+/// its type, and the constraint is the one above.
+pub fn dsse_encryption_not_supported() -> Fault {
+    super::invalid_parameter_at(
+        ENCRYPTION_CONFIGURATION_PARAMETER,
+        &dsse_encryption_constraint(),
+    )
+}
+
+/// The same refusal as TEXT, for an operation that carries it on a modelled error of its
+/// own rather than on a [`Fault`]. See [`encryption_key_not_for_type_clause`].
+pub fn dsse_encryption_not_supported_clause() -> String {
+    super::parameter_constraint(
+        ENCRYPTION_CONFIGURATION_PARAMETER,
+        &dsse_encryption_constraint(),
+    )
+}
+
 /// The refusal of a request that pairs exclusion filters with an `imageTagMutability`
 /// setting that has no exclusion to apply: the filter list is the parameter at fault, and
 /// the constraint names the setting it was sent beside.
@@ -120,6 +161,26 @@ pub fn image_identifier_must_not_be_empty() -> Fault {
         IMAGE_IDENTIFIER_PARAMETER,
         IMAGE_IDENTIFIER_NOT_EMPTY_CONSTRAINT,
     )
+}
+
+/// What a request whose image identifier carries a tag and a digest that name two
+/// DIFFERENT stored images failed: the tag does not map to the digest it was sent with.
+///
+/// Entirely fixed text — neither the tag, nor the digest, nor the images they name reach
+/// it — so every refusal of this class reads the same words, whichever operation resolved
+/// the identifier.
+const IMAGE_TAG_DIGEST_MISMATCH_CONSTRAINT: &str = "Given tag does not map to the given digest";
+
+/// The refusal of a request whose image identifier contradicts itself that way: the pair
+/// AS A WHOLE is what ECR will not accept, so the clause names no member of it and states
+/// the constraint above.
+///
+/// The rule lives where an identifier is resolved ([`super::Repo::resolve_image`]); only
+/// its wording is here.
+pub fn image_tag_does_not_map_to_digest() -> Fault {
+    Fault::InvalidParameter(super::bare_parameter_constraint(
+        IMAGE_TAG_DIGEST_MISMATCH_CONSTRAINT,
+    ))
 }
 
 /// The member a refusal of a malformed image DIGEST names: the member of the identifier

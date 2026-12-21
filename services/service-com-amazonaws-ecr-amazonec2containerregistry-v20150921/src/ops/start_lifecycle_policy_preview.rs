@@ -5,10 +5,14 @@
 //! Starts a preview of a lifecycle policy against one repository: the policy the call
 //! names (or, naming none, the repository's own) is parsed, evaluated against the images
 //! the repository holds at that instant, and the evaluation is stored as a preview the
-//! repository carries. The preview answers `IN_PROGRESS` until the clock makes its
-//! completion due ([`crate::state::LIFECYCLE_PREVIEW_DELAY`]), and a second start while
-//! one is still running is refused with `LifecyclePolicyPreviewInProgressException`.
-//! `GetLifecyclePolicyPreview` reads the stored evaluation back.
+//! repository carries. The start answers with the `IN_PROGRESS` status ECR admits a run
+//! in, and the completion the clock owes it from that same instant
+//! ([`crate::state::LIFECYCLE_PREVIEW_DELAY`]) is written down by the next call that looks
+//! at the preview; a second start while one is still running is refused with
+//! `LifecyclePolicyPreviewInProgressException`. A document the CALL names is reported back
+//! as the request sent it — nothing stores it — while a start that names none reports the
+//! repository's own stored policy. `GetLifecyclePolicyPreview` reads the stored evaluation
+//! back.
 //!
 //! ## Shape of an operation
 //!
@@ -239,7 +243,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A start while one is still running is refused whatever it asks for: the
         // repository carries one preview at a time, so this state-level refusal comes
-        // before anything the request says about the policy.
+        // before anything the request says about the policy. A preview's completion is
+        // owed from the instant the start admitted it
+        // ([`crate::state::LIFECYCLE_PREVIEW_DELAY`]), so the settle above leaves one
+        // running only while the clock has not reached that instant — this is the refusal
+        // ECR answers a caller that does reach a running preview with.
         if repo.lifecycle_preview_in_progress() {
             return Err(
                 StartLifecyclePolicyPreviewErrorModeled::LifecyclePolicyPreviewInProgressException(
@@ -260,16 +268,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // used" — and with neither, "the lifecycle policy could not be found, and no
         // policy is set to the repository".
         //
-        // A document the CALL names is validated as the request sent it (so a text that is
-        // not a lifecycle policy is refused rather than normalised first) and then
-        // normalised, exactly as `PutLifecyclePolicy` normalises one it stores: what the
-        // preview stores and reports is the document ECR reports. The repository's own
-        // policy was normalised when it was stored, so it is taken as it stands — scanning
-        // it again could not change it.
+        // A document the CALL names is evaluated and reported AS THE REQUEST SENT IT: this
+        // operation stores no policy, so there is no stored rendering of it to report, and
+        // what the caller gets back is the candidate document it asked about. (The
+        // repository's own policy is reported in the rendering `PutLifecyclePolicy`
+        // stored it in — `crate::state::normalize_lifecycle_policy` — because that IS the
+        // document the registry holds.) A text that is not a lifecycle policy is refused
+        // rather than previewed. The repository's own policy was normalised when it was
+        // stored, so it is taken as it stands.
         let (policy_text, rules) = match input.lifecycle_policy_text {
             Some(named) => {
                 let rules = crate::state::parse_lifecycle_policy(&named).map_err(fault_error)?;
-                (crate::state::normalize_lifecycle_policy(&named), rules)
+                (named, rules)
             }
             None => {
                 let stored = repo

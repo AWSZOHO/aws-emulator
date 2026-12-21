@@ -601,9 +601,11 @@ async fn assert_every_lookup_echoes(
 
 /// The same rule in a repository that HOLDS stored, tagged images: the identifier a refusal
 /// states is still the request's entry, even where half of it resolves — a stored digest
-/// whose tag nothing carries, a stored digest carrying another image's tag, an unstored
-/// digest beside a tag that does resolve. These are the cases where an identifier read off
-/// the store would differ from the one the request sent.
+/// whose tag nothing carries, an unstored digest beside a tag that does resolve. These are
+/// the cases where an identifier read off the store would differ from the one the request
+/// sent. (An entry whose two members name two DIFFERENT stored images is not a missing image
+/// at all: it is refused as the parameter it is, which `crate::control_plane_refusal_wording`
+/// asserts.)
 ///
 /// The rows differ along which member resolves and which does not, and along which of the two
 /// stored images each half names, crossed with every operation that resolves an identifier.
@@ -627,22 +629,16 @@ async fn an_image_refusal_echoes_the_request_in_a_repository_holding_images() {
             "never-pushed",
         ),
         (
-            "a stored digest with another stored image's tag",
-            json!({"imageDigest": live.clone(), "imageTag": "other"}),
-            live.as_str(),
-            "other",
-        ),
-        (
             "an unstored digest with a stored tag",
             json!({"imageDigest": UNSTORED_DIGEST, "imageTag": "live"}),
             UNSTORED_DIGEST,
             "live",
         ),
         (
-            "the second image's digest with the first one's tag",
-            json!({"imageDigest": other.clone(), "imageTag": "live"}),
+            "the second image's digest with a tag nothing carries",
+            json!({"imageDigest": other.clone(), "imageTag": "never-pushed"}),
             other.as_str(),
-            "live",
+            "never-pushed",
         ),
         (
             "a tag nothing carries, in a repository that holds images",
@@ -877,13 +873,6 @@ async fn an_image_refusal_states_the_entry_the_registry_resolves_first() {
             UNSET_MEMBER.to_string(),
             "absent".to_string(),
         ),
-        (
-            "a tag nothing carries beside a stored digest carrying another image's tag",
-            populated,
-            json!([{"imageTag": "absent"}, {"imageDigest": live.clone(), "imageTag": "other"}]),
-            live.clone(),
-            "other".to_string(),
-        ),
     ];
 
     for (case, repository, ids, digest, tag) in rows {
@@ -901,6 +890,25 @@ async fn an_image_refusal_states_the_entry_the_registry_resolves_first() {
         )
         .await;
     }
+
+    // The same ORDER with a digest-addressed entry that contradicts itself: a digest
+    // carrying another image's tag is resolved before the tag-only entry nothing carries,
+    // so the call is refused about the pair rather than about the absent tag — the parameter
+    // refusal that entry resolves to, not a missing image.
+    let case = "a tag nothing carries beside a stored digest carrying another image's tag";
+    assert_refusal(
+        &router,
+        case,
+        "DescribeImages",
+        &json!({
+            "repositoryName": populated,
+            "imageIds": [{"imageTag": "absent"}, {"imageDigest": live.clone(), "imageTag": "other"}],
+        }),
+        "InvalidParameterException",
+        "Invalid parameter failed to satisfy constraint: 'Given tag does not map to the \
+         given digest'",
+    )
+    .await;
 
     // The admitted side: a list whose every entry resolves — one entry by tag, one by
     // digest — reports both images it named, so the resolution order refuses nothing a

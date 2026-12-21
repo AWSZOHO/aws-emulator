@@ -6,18 +6,19 @@
 //! of the scanned image's content. A run reaches `COMPLETE` — the status whose findings
 //! block, with its completion instant and its per-severity counts, is readable — exactly
 //! where the layers the image's manifest declares carry, between them, an operating-system
-//! release file and the installed-package database of a package manager; an image missing
-//! either ends `FAILED`, and the description says WHY it could not be examined: the
-//! operating-system/package-manager sentence where the scan READ the image's filesystem and
-//! found nothing there to enumerate packages from, and the image-not-supported sentence
-//! where the layers are no filesystem it can read at all. None of the three outcomes is the
-//! default.
+//! release file; an image whose filesystem names no operating system ends `FAILED`, and the
+//! description says WHY it could not be examined: the operating-system/package-manager
+//! sentence where the scan READ the image's filesystem and found no operating system in it,
+//! and the image-not-supported sentence where the layers are no filesystem it can read at
+//! all. The installed-package database decides WHICH packages a run enumerates, not whether
+//! it runs. None of the three outcomes is the default.
 //!
-//! The rows differ along what the rule generalises over: which release file and which
-//! package database the filesystem carries, how the layer's bytes are encoded (gzipped
-//! tar, plain tar, bytes that are no archive), whether the archive carries any member at
-//! all, whether the two sit in one layer or in different ones, and whether the image carries
-//! one of the two or neither. The report's own case is the first row.
+//! The rows differ along what the rule generalises over: which release file the filesystem
+//! carries and which package database it carries beside it, how the layer's bytes are
+//! encoded (gzipped tar, plain tar, bytes that are no archive), whether the archive carries
+//! any member at all, whether the release file and the database sit in one layer or in
+//! different ones, and whether the image carries one of the two or neither. The report's own
+//! case is the first row.
 //!
 //! The wire harness is `crate::wire`'s: every case goes through the router, so it
 //! exercises routing, deserialization, the handlers, the persisted state and
@@ -41,7 +42,7 @@ pub(crate) const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
     "UnsupportedImageError: The image is not supported.";
 
 /// The `description` of a run that read the image's filesystem and identified no operating
-/// system or no package manager in it, spelled out here for the same reason. Shared with
+/// system in it, spelled out here for the same reason. Shared with
 /// `crate::scan_status_description`, so the suites cannot drift apart on it either.
 pub(crate) const UNSUPPORTED_FILESYSTEM_DESCRIPTION: &str =
     "UnsupportedImageError: The operating system and/or package manager are not supported.";
@@ -110,8 +111,7 @@ fn tar_bytes(files: Files<'_>) -> Vec<u8> {
 enum Outcome {
     /// The scan examined the filesystem and finished: findings are readable.
     Complete,
-    /// The scan read the image's filesystem and identified no operating system, or no
-    /// package manager whose packages it could report on.
+    /// The scan read the image's filesystem and identified no operating system in it.
     UnsupportedFilesystem,
     /// The image's layers are no filesystem basic scanning can read at all.
     UnsupportedImage,
@@ -283,15 +283,32 @@ async fn the_terminal_scan_status_follows_the_scanned_filesystem() {
             outcome: Outcome::Complete,
         },
         Case {
+            // A filesystem that names its operating system is examined whether or not it
+            // carries an installed-package database: the database decides which packages a
+            // run enumerates, not whether the run can examine the image.
             case: "a filesystem with a release file but no package database",
             repository: "fs-no-package-database",
             layers: vec![Layer::Gzipped(&[
                 ("etc/os-release", ALPINE_OS_RELEASE),
                 ("usr/bin/app", "the application this image ships"),
             ])],
-            outcome: Outcome::UnsupportedFilesystem,
+            outcome: Outcome::Complete,
         },
         Case {
+            // The reported instance: an image whose layers carry an Amazon Linux 2023
+            // os-release and no installed-package database is examined all the same.
+            case: "an Amazon Linux 2023 release file and no package database",
+            repository: "fs-amazon-linux-2023",
+            layers: vec![Layer::Gzipped(&[(
+                "etc/os-release",
+                "NAME=\"Amazon Linux\"\nVERSION=\"2023\"\nID=\"amzn\"\nID_LIKE=\"fedora\"\n\
+                 VERSION_ID=\"2023\"\nPRETTY_NAME=\"Amazon Linux 2023\"\n",
+            )])],
+            outcome: Outcome::Complete,
+        },
+        Case {
+            // The release file is what names the operating system, so a filesystem carrying
+            // only a package database names none.
             case: "a filesystem with a package database but no release file",
             repository: "fs-no-release-file",
             layers: vec![Layer::Gzipped(&[
@@ -301,13 +318,15 @@ async fn the_terminal_scan_status_follows_the_scanned_filesystem() {
             outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
+            // The rpm database is a DIRECTORY, so a plain file at its path is not one — and
+            // the release file beside it is still what decides the run.
             case: "a file named like the rpm database directory, which is not one",
             repository: "fs-rpm-not-a-directory",
             layers: vec![Layer::Gzipped(&[
                 ("etc/os-release", "ID=rhel\nVERSION_ID=\"9.3\"\n"),
                 ("var/lib/rpm", "not the database directory"),
             ])],
-            outcome: Outcome::UnsupportedFilesystem,
+            outcome: Outcome::Complete,
         },
         Case {
             case: "a filesystem carrying neither a release file nor a package database",

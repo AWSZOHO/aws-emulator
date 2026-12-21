@@ -5,13 +5,12 @@
 //!
 //! The rule under test: a terminal basic scan's `imageScanStatus.description` states WHY the
 //! run could not examine the image — or that it did — so it is a function of the scanned
-//! image's content and of nothing else. A run that read the image's filesystem and found
-//! nothing there to enumerate packages from reports the operating-system/package-manager
-//! sentence, a run whose layers are no filesystem it can read at all reports the
-//! image-not-supported sentence, and a run that examined the filesystem reports the
-//! completion sentence: three distinct sentences, none of them a constant standing in for
-//! another. Because the description belongs to the RUN, the same function decides it however
-//! the run was started.
+//! image's content and of nothing else. A run that read the image's filesystem and found no
+//! operating system named in it reports the operating-system/package-manager sentence, a run
+//! whose layers are no filesystem it can read at all reports the image-not-supported
+//! sentence, and a run that examined the filesystem reports the completion sentence: three
+//! distinct sentences, none of them a constant standing in for another. Because the
+//! description belongs to the RUN, the same function decides it however the run was started.
 //!
 //! The rows differ along what the rule generalises over: what the pushed image's filesystem
 //! carries (a release file and a package database, a release file alone, a package database
@@ -101,7 +100,9 @@ impl Content {
     /// The `imageScanStatus.status` a run on this content ends at.
     fn status(self) -> &'static str {
         match self {
-            Self::Scannable => state::SCAN_STATUS_COMPLETE,
+            // A filesystem that names its operating system is examined, whether or not it
+            // carries a package database to enumerate.
+            Self::Scannable | Self::ReleaseFileOnly => state::SCAN_STATUS_COMPLETE,
             _ => state::SCAN_STATUS_FAILED,
         }
     }
@@ -110,9 +111,9 @@ impl Content {
     /// could not be examined, or the completion sentence where it was.
     fn description(self) -> &'static str {
         match self {
-            Self::Scannable => COMPLETE_DESCRIPTION,
-            // The filesystem was read; there was nothing in it to report packages on.
-            Self::ReleaseFileOnly | Self::PackageDatabaseOnly | Self::EmptyArchive => {
+            Self::Scannable | Self::ReleaseFileOnly => COMPLETE_DESCRIPTION,
+            // The filesystem was read; it named no operating system to report on.
+            Self::PackageDatabaseOnly | Self::EmptyArchive => {
                 UNSUPPORTED_FILESYSTEM_DESCRIPTION
             }
             // Nothing read as a filesystem at all.

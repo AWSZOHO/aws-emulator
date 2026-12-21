@@ -289,18 +289,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A basic scan reads the operating system packages in an image's filesystem, so
-        // a manifest that declares no layer is of a type that cannot be scanned. The
-        // sentence ECR words that refusal with ends there: it names the identifier the
-        // request sent, the repository it named and the registry that holds it, and states
-        // nothing about WHY the image is of such a type.
+        // a manifest that declares no layer is an artifact of a type that cannot be
+        // scanned. The sentence ECR words that refusal with names the MEDIA TYPE of the
+        // artifact it refused, read off the stored manifest, and nothing of the request:
+        // what the caller has to learn is which artifact type basic scanning does not take.
         if !crate::state::is_scannable_image_manifest(&image.manifest) {
+            let media_type = crate::state::scanned_artifact_media_type(image);
             return Err(StartImageScanErrorModeled::UnsupportedImageTypeException(
                 UnsupportedImageTypeException {
-                    message: Some(format!(
-                        "The image with '{}' in the repository with name \
-                         '{repository_name}' in the registry with id '{registry_id}' is \
-                         of a type that cannot be scanned",
-                        crate::state::identifier_description(&input.image_id)
+                    message: Some(crate::state::unsupported_artifact_message(
+                        media_type.as_deref(),
                     )),
                 },
             )

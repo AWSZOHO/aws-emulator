@@ -20,9 +20,11 @@ use crate::wire::{at, call, ok};
 /// beside the empty string.
 const KMS_KEY_ARN: &str = "arn:aws:kms:eu-west-1:000000000000:key/abc-123";
 
-/// The encryption types the model enumerates, from
-/// `smithy_query(query="shape", shape="EncryptionType")`.
-const ENCRYPTION_TYPES: [&str; 3] = ["AES256", "KMS", "KMS_DSSE"];
+/// The encryption types a repository creation template may name, of the three
+/// `EncryptionType` enumerates (`smithy_query(query="shape", shape="EncryptionType")`): a
+/// template takes only the two its own member is documented for, `KMS_DSSE` being refused
+/// (`crate::control_plane_refusal_wording`).
+const ENCRYPTION_TYPES: [&str; 2] = ["AES256", "KMS"];
 
 /// One row: the case name, the `encryptionConfiguration` the request carries, and the
 /// configuration every operation that reports the template must then report.
@@ -47,15 +49,13 @@ fn key_cases() -> Vec<KeyCase> {
             json!({"encryptionType": encryption_type}),
         ));
     }
-    // A key of the caller's belongs to the KMS types (`AES256` encrypts with an Amazon
+    // A key of the caller's belongs to the KMS type (`AES256` encrypts with an Amazon
     // S3-managed key and is refused one), and is reported as given.
-    for encryption_type in ["KMS", "KMS_DSSE"] {
-        cases.push((
-            "a key ARN",
-            json!({"encryptionType": encryption_type, "kmsKey": KMS_KEY_ARN}),
-            json!({"encryptionType": encryption_type, "kmsKey": KMS_KEY_ARN}),
-        ));
-    }
+    cases.push((
+        "a key ARN",
+        json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN}),
+        json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN}),
+    ));
     cases
 }
 
@@ -141,7 +141,7 @@ async fn an_update_resolves_the_key_the_way_the_create_does() {
         ),
         (
             "a key cleared by moving to the S3-managed type with the empty string",
-            json!({"encryptionType": "KMS_DSSE", "kmsKey": KMS_KEY_ARN}),
+            json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN}),
             json!({"encryptionType": "AES256", "kmsKey": ""}),
             json!({"encryptionType": "AES256"}),
         ),
@@ -154,8 +154,8 @@ async fn an_update_resolves_the_key_the_way_the_create_does() {
         (
             "the empty string where the template already held no key",
             json!({"encryptionType": "AES256"}),
-            json!({"encryptionType": "KMS_DSSE", "kmsKey": ""}),
-            json!({"encryptionType": "KMS_DSSE"}),
+            json!({"encryptionType": "KMS", "kmsKey": ""}),
+            json!({"encryptionType": "KMS"}),
         ),
     ];
 
@@ -354,8 +354,8 @@ async fn the_s3_managed_type_refuses_a_key_but_not_the_empty_string() {
             true,
         ),
         (
-            "KMS_DSSE with a key ARN",
-            json!({"encryptionType": "KMS_DSSE", "kmsKey": KMS_KEY_ARN}),
+            "KMS with a key ARN",
+            json!({"encryptionType": "KMS", "kmsKey": KMS_KEY_ARN}),
             true,
         ),
     ];

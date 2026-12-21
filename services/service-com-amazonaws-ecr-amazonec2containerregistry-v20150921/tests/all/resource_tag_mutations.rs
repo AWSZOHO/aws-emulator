@@ -39,11 +39,12 @@ const RESERVED_PREFIX: &str = "aws:";
 /// implementation's wording fails this test.
 const SYSTEM_TAG_MESSAGE: &str = "Caller is an end user and not allowed to mutate system tags";
 
-/// The sentence a tag longer than a tag may be is refused with: the one
-/// `InvalidTagParameterException` is documented with, which states those two limits.
-const TAG_LENGTH_MESSAGE: &str = "An invalid parameter has been specified. Tag keys can have \
-                                 a maximum character length of 128 characters, and tag values \
-                                 can have a maximum length of 256 characters.";
+/// The sentence a tag longer than a tag may be is refused with: the fixed sentence Amazon
+/// ECR answers an unusable tag parameter with, written out here so a change of the
+/// implementation's wording fails this test. The two limits above are what
+/// `InvalidTagParameterException` is DOCUMENTED with; the sentence the service answers with
+/// states neither of them.
+const TAG_LENGTH_MESSAGE: &str = "Tag parameters are invalid";
 
 /// A resource's tag set, keyed by tag key — the order a listing reports is not part of
 /// the contract, the mapping is.

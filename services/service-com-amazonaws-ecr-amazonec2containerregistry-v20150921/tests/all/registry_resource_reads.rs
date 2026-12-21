@@ -177,7 +177,9 @@ async fn image_status_reads_resolve_the_repository_then_the_image() {
                 "repositoryName": "status-reads",
                 "imageId": {"imageDigest": untagged, "imageTag": "v1"},
             }),
-            "ImageNotFoundException",
+            // Both halves name a stored image, but not the same one: the pair is the
+            // parameter the service will not accept rather than an absent image.
+            "InvalidParameterException",
         ),
         (
             // An identifier carrying neither member addresses no image, so it resolves to

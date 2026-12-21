@@ -219,6 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And the posture a template may not name at all is refused here as the create
+            // refuses it, so an update cannot put a template into a state a create could
+            // not: the stored template is left exactly as it was
+            // (`crate::state::dsse_encryption_not_supported_clause`).
+            if encryption.encryption_type == crate::state::DSSE_ENCRYPTION_TYPE {
+                return Err(invalid_parameter(
+                    crate::state::dsse_encryption_not_supported_clause(),
+                )
+                .into());
+            }
         }
 
         // `resourceTags` names the metadata a repository created from this template is to

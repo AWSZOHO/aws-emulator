@@ -337,12 +337,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 repository_name: Some(repository_name),
                                 upload_id: Some(input.upload_id.clone()),
                                 last_valid_byte_received,
-                                message: Some(format!(
-                                    "Invalid layer part: bytes {}-{} do not describe the {} \
-                                     bytes the request carried",
+                                // ECR names the two sizes that disagree: the size the
+                                // request's own range CLAIMS the part is, and the size of
+                                // the blob it carried. Both are read off the request —
+                                // nothing of the upload reaches the sentence — so a client
+                                // reads back the claim it made and the payload it sent.
+                                message: Some(crate::state::layer_part_size_mismatch_message(
                                     input.part_first_byte,
                                     input.part_last_byte,
-                                    input.layer_part_blob.len()
+                                    input.layer_part_blob.len(),
                                 )),
                             },
                         ),

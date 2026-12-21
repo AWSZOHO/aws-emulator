@@ -351,9 +351,13 @@ async fn an_unresolvable_request_is_refused_and_changes_nothing() {
                 "imageId": {"imageDigest": digest, "imageTag": other_tag},
                 "targetStorageClass": ARCHIVE,
             }),
-            "ImageNotFoundException",
-            // Both halves as the request sent them: the tag names the other stored image.
-            image_not_found_message(repository, &digest, other_tag),
+            // Both halves name a stored image, but not the same one: nothing is absent, so
+            // the pair itself is the parameter the service will not accept, stated with no
+            // part of the request in it.
+            "InvalidParameterException",
+            "Invalid parameter failed to satisfy constraint: 'Given tag does not map to \
+             the given digest'"
+                .to_string(),
         ),
         (
             "malformed digest",

@@ -185,18 +185,24 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// credential scope names no region, and ECR's ARNs and repository URIs are regional.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
-/// How long after the `StartLifecyclePolicyPreview` call that starts it the clock owes a
-/// lifecycle policy preview its `IN_PROGRESS` -> `COMPLETE` transition.
+/// When the clock owes a lifecycle policy preview its `IN_PROGRESS` -> `COMPLETE`
+/// transition: the instant the `StartLifecyclePolicyPreview` call that admitted it was
+/// made, so the completion is owed from that instant onward.
 ///
-/// AWS publishes no duration for a preview run, so this is a CHOSEN value inside the
-/// 250–750 ms band this project fixes for a clock-owed transition. It is never zero, so a
-/// caller that starts a second preview straight after the first still meets the
-/// `IN_PROGRESS` state and the `LifecyclePolicyPreviewInProgressException` it answers
-/// with. It is stored as a due instant and never slept for: the completion is owed
-/// whether or not anybody calls again.
-pub const LIFECYCLE_PREVIEW_DELAY: Duration = Duration::from_millis(400);
+/// A preview is a DRY RUN of a policy over the images one repository holds, and a client
+/// that starts one and reads it back finds the results already there — the recorded
+/// behaviour is that no wait sits between the start and the first read of the preview, so
+/// this registry owes the completion as soon as the start has admitted the run rather than
+/// after a span of its own. The start answers with the `IN_PROGRESS` status ECR admits a
+/// preview in, and the next call that looks at the preview writes the completion down
+/// ([`Repo::settle_lifecycle_preview`]): the transition still belongs to the clock and is
+/// still never slept for, and no read invents a result the evaluation did not produce —
+/// the evaluation itself is done by the start call, over the images as they stood then.
+pub const LIFECYCLE_PREVIEW_DELAY: Duration = Duration::ZERO;
 
-/// The `LifecyclePolicyPreviewStatus` a preview carries while it is still running.
+/// The `LifecyclePolicyPreviewStatus` a preview is ADMITTED in: the status the start call
+/// answers with, before any later call has written down the completion the clock owes it
+/// from that same instant ([`LIFECYCLE_PREVIEW_DELAY`]).
 ///
 /// The other two values the enum carries are not reachable here: a policy document that
 /// does not parse is refused at the start call rather than stored as a `FAILED` preview,
@@ -266,16 +272,16 @@ pub const SCAN_IN_PROGRESS_DESCRIPTION: &str = "The scan is in progress.";
 /// text with no part taken from the request or from state, and the `UnsupportedImageError: `
 /// prefix is the machine-readable part of it.
 ///
-/// A run that DID read the image's filesystem and found nothing to enumerate packages from
-/// reports the other unsupported outcome ([`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`]): the
-/// description says WHY the image could not be examined, so the two are not one constant.
+/// A run that DID read the image's filesystem and identified no operating system in it
+/// reports the other unsupported outcome
+/// ([`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`]): the description says WHY the image could
+/// not be examined, so the two are not one constant.
 pub const UNSUPPORTED_IMAGE_SCAN_DESCRIPTION: &str =
     "UnsupportedImageError: The image is not supported.";
 
 /// The `imageScanStatus.description` of a run that read the image's filesystem and
-/// identified no operating system, or no package manager whose installed packages it could
-/// report on — the wording Amazon ECR reports for that outcome, fixed text like
-/// [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] and carrying the same prefix.
+/// identified no operating system in it — the wording Amazon ECR reports for that outcome,
+/// fixed text like [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] and carrying the same prefix.
 pub const UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION: &str =
     "UnsupportedImageError: The operating system and/or package manager are not supported.";
 
@@ -1634,6 +1640,17 @@ pub fn parameter_constraint(parameter: &str, constraint: &str) -> String {
     format!("Invalid parameter at '{parameter}' failed to satisfy constraint: '{constraint}'")
 }
 
+/// The same clause for a refusal that names NO member: the requirement is about the
+/// request's parameter as a whole rather than about any one member of it, so ECR states
+/// the frame without the `at '<parameter>'` part and the constraint carries the whole
+/// account of what was wrong.
+///
+/// Written here beside [`parameter_constraint`], so the two forms of the one frame cannot
+/// drift apart.
+pub fn bare_parameter_constraint(constraint: &str) -> String {
+    format!("Invalid parameter failed to satisfy constraint: '{constraint}'")
+}
+
 /// How a refusal naming SEVERAL refused parameters joins their clauses: every member at
 /// fault, in the order the request carries them, so a caller fixes the whole request from
 /// one message.
@@ -1758,6 +1775,14 @@ fn lifecycle_unmappable() -> Fault {
 /// nothing of the document — not the repeated priority, not which rules carry it — so one
 /// phrase covers every such policy.
 pub const DUPLICATE_RULE_PRIORITY_DETAIL: &str = "Duplicate priority in multiple rules";
+
+/// The validation failure ECR states for a policy whose catch-all rule is not evaluated
+/// last: the clause after [`LIFECYCLE_POLICY_VALIDATION_CONSTRAINT_PREFIX`] names the rule
+/// that was broken and nothing of the document — neither the priority the catch-all rule
+/// carries nor the priority of the rule that sorts after it — so one phrase covers every
+/// such policy and a client keying on the sentence matches each of them.
+pub const CATCH_ALL_RULE_PRIORITY_DETAIL: &str =
+    "Rule for tagStatus=ANY must have the lowest priority per storage class.";
 
 /// [`invalid_document`] for a lifecycle document that breaks the constraint `detail`
 /// states.
@@ -2122,6 +2147,7 @@ pub fn parse_lifecycle_policy(text: &str) -> Result<Vec<LifecycleRule>, Fault> {
     // Then the format's own rules across one rule's members.
     for rule in &parsed {
         tag_filters_stated(rule)?;
+        tag_patterns_within_the_wildcard_limit(rule)?;
     }
 
     // A rule priority is unique within a policy, so each one is recorded as it is read.
@@ -2146,18 +2172,16 @@ pub fn parse_lifecycle_policy(text: &str) -> Result<Vec<LifecycleRule>, Fault> {
     // "A lifecycle policy rule with a tagStatus value of any must have the highest value
     // for rulePriority and be evaluated last", so a catch-all rule is refused exactly
     // when another rule sorts after it. Checked once the rules are in applied order: the
-    // last one is the one with the highest priority.
+    // last one is the one with the highest priority. The constraint ECR states for it is
+    // one of the closed set of validation failures it publishes for the policy format
+    // ([`CATCH_ALL_RULE_PRIORITY_DETAIL`]): entirely fixed text, carrying neither of the
+    // two priorities that are in the wrong order.
     if let Some(last) = parsed.last() {
-        if let Some(catch_all) = parsed
+        if parsed
             .iter()
-            .find(|rule| rule.tag_status == ANY_TAG_STATUS && rule.priority < last.priority)
+            .any(|rule| rule.tag_status == ANY_TAG_STATUS && rule.priority < last.priority)
         {
-            return Err(lifecycle_invalid(format!(
-                "Must specify the highest rulePriority for the rule with \
-                 tagStatus={ANY_TAG_STATUS}; rulePriority {} is evaluated before \
-                 rulePriority {}.",
-                catch_all.priority, last.priority
-            )));
+            return Err(lifecycle_invalid(CATCH_ALL_RULE_PRIORITY_DETAIL.to_string()));
         }
     }
 
@@ -2493,6 +2517,17 @@ impl Repo {
     /// ECR publishes for the class ([`image_digest_malformed`]) and naming the digest
     /// member, whichever input member carried the identifier.
     ///
+    /// An identifier whose two halves CONTRADICT each other — a tag and a digest that each
+    /// name a stored image, but not the same one — is neither of those: nothing is absent,
+    /// the pair the request sent is the thing ECR will not accept, so it is refused as the
+    /// parameter it is ([`image_tag_does_not_map_to_digest`]) rather than reported as a
+    /// missing image. ECR classifies that condition in its own right wherever an entry is
+    /// resolved — it is the `ImageTagDoesNotMatchDigest` failure a batch operation reports
+    /// per entry ([`ImageLookupFailure::ImageTagDoesNotMatchDigest`]) — so an operation
+    /// that refuses the
+    /// WHOLE call states it as a refused parameter, and a caller is told to correct the
+    /// pair rather than to push an image it already has.
+    ///
     /// An identifier carrying NEITHER member is the first kind, not the second: it
     /// addresses nothing, so the answer is the miss the lookup made rather than a
     /// refusal of the value, and the sentence renders both members unset
@@ -2506,22 +2541,23 @@ impl Repo {
         match self.lookup_image(id) {
             Ok(stored) => Ok(stored),
             Err(ImageLookupFailure::InvalidImageDigest) => Err(image_digest_malformed()),
+            Err(ImageLookupFailure::ImageTagDoesNotMatchDigest) => {
+                Err(image_tag_does_not_map_to_digest())
+            }
             // Nothing resolved, so there is no stored image to read an identifier off:
             // the refusal echoes the request's own entry, which is the only identifier
-            // the call named the image by. The three ways an identifier resolves to
+            // the call named the image by. The two ways an identifier resolves to
             // nothing read as one sentence, because each of them is the same fact about
             // this repository — it holds no image the request addressed: nothing answers
-            // to the entry, the digest and the tag name two different stored images, or
-            // the entry names neither of them and so addresses no image to begin with.
-            Err(
-                ImageLookupFailure::ImageNotFound
-                | ImageLookupFailure::ImageTagDoesNotMatchDigest
-                | ImageLookupFailure::MissingDigestAndTag,
-            ) => Err(Fault::ImageNotFound(not_within_repository(
-                &format!("image with {}", identifier_description(id)),
-                &self.name,
-                &self.registry_id,
-            ))),
+            // to the entry, or the entry names neither member and so addresses no image
+            // to begin with.
+            Err(ImageLookupFailure::ImageNotFound | ImageLookupFailure::MissingDigestAndTag) => {
+                Err(Fault::ImageNotFound(not_within_repository(
+                    &format!("image with {}", identifier_description(id)),
+                    &self.name,
+                    &self.registry_id,
+                )))
+            }
         }
     }
 
@@ -4295,24 +4331,16 @@ pub fn repository_name_from_arn(arn: &str) -> Result<String, Fault> {
 pub const SYSTEM_TAG_KEY_MESSAGE: &str =
     "Caller is an end user and not allowed to mutate system tags";
 
-/// What a refusal of a tag longer than a tag may be carries: the sentence
-/// `InvalidTagParameterException` is documented with, which is the one that states those
-/// lengths ("An invalid parameter has been specified. Tag keys can have a maximum
-/// character length of 128 characters, and tag values can have a maximum length of 256
-/// characters").
+/// What a refusal of a tag longer than a tag may be carries: the sentence Amazon ECR
+/// answers `InvalidTagParameterException` with for an unusable tag parameter.
 ///
-/// Fixed text as well — it names the limits rather than the tag that passed one, so a
-/// caller is never told back the key or the value it submitted. The lengths in it are
-/// [`MAX_TAG_KEY_LEN`] and [`MAX_TAG_VALUE_LEN`], the bounds the same documentation
-/// states, so the sentence and the rules it describes cannot drift apart. ECR's `TagKey`
-/// and `TagValue` carry no modelled length, so this class is the handler's to refuse.
-pub fn tag_length_message() -> String {
-    format!(
-        "An invalid parameter has been specified. Tag keys can have a maximum character \
-         length of {MAX_TAG_KEY_LEN} characters, and tag values can have a maximum length \
-         of {MAX_TAG_VALUE_LEN} characters."
-    )
-}
+/// WHOLLY fixed text: it carries neither the limit that was passed nor the key or value
+/// that passed it, so every refusal of this class reads the same words and a client keying
+/// on them matches each of them. The error's own documentation states the two limits
+/// ([`MAX_TAG_KEY_LEN`], [`MAX_TAG_VALUE_LEN`]) — that is the DOC of the class, not the
+/// sentence the service answers with. ECR's `TagKey` and `TagValue` carry no modelled
+/// length, so this class is the handler's to refuse.
+pub const TAG_PARAMETERS_INVALID_MESSAGE: &str = "Tag parameters are invalid";
 
 /// Refuse a tag key no caller may create or remove: one in AWS's reserved namespace, or
 /// one longer than a tag key may be.
@@ -4322,7 +4350,8 @@ pub fn tag_length_message() -> String {
 /// answer with the error ECR models for an unusable tag
 /// (`InvalidTagParameterException`), which is the code a client branches on to decide
 /// whether to drop a tag or fail its request. Each states the sentence of its OWN class:
-/// a system tag's ([`SYSTEM_TAG_KEY_MESSAGE`]), a length's ([`tag_length_message`]).
+/// a system tag's ([`SYSTEM_TAG_KEY_MESSAGE`]), a length's
+/// ([`TAG_PARAMETERS_INVALID_MESSAGE`]).
 fn check_tag_key(key: &str) -> Result<(), Fault> {
     if key.starts_with(RESERVED_TAG_KEY_PREFIX) {
         return Err(Fault::InvalidTagParameter(
@@ -4330,7 +4359,9 @@ fn check_tag_key(key: &str) -> Result<(), Fault> {
         ));
     }
     if key.chars().count() > MAX_TAG_KEY_LEN {
-        return Err(Fault::InvalidTagParameter(tag_length_message()));
+        return Err(Fault::InvalidTagParameter(
+            TAG_PARAMETERS_INVALID_MESSAGE.to_string(),
+        ));
     }
     Ok(())
 }
@@ -4341,7 +4372,9 @@ pub fn check_tags(incoming: &[Tag]) -> Result<(), Fault> {
     for tag in incoming {
         check_tag_key(&tag.key)?;
         if tag.value.chars().count() > MAX_TAG_VALUE_LEN {
-            return Err(Fault::InvalidTagParameter(tag_length_message()));
+            return Err(Fault::InvalidTagParameter(
+                TAG_PARAMETERS_INVALID_MESSAGE.to_string(),
+            ));
         }
     }
     Ok(())
@@ -4911,6 +4944,12 @@ pub mod layer_data_key;
 mod cache_origin_tag;
 mod image_scan;
 mod layer_download;
+/// The wildcard bound one `tagPatternList` entry of a lifecycle policy is held to, and the
+/// refusal of an entry past it, in `state/lifecycle_tag_pattern.rs`. Declared and
+/// re-exported here, so a handler reaches it as `crate::state::…` like every other part of
+/// this store.
+mod lifecycle_tag_pattern;
+pub use lifecycle_tag_pattern::*;
 /// The two refusals of a rule ACROSS members this registry raises, worded in the clause
 /// [`invalid_parameter_at`] states every refused parameter in, in
 /// `state/parameter_clause.rs`. Declared and re-exported here, so a handler reaches it as
