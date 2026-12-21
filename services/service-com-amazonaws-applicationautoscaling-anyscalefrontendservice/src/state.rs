@@ -41,6 +41,10 @@ pub mod capacity_fulfilment;
 /// that owns it.
 pub mod keyspaces_tables;
 
+/// The DynamoDB table a `dynamodb` scalable target names, held to the constraints the owning
+/// service declares for it.
+pub mod dynamodb_table_names;
+
 /// The endpoint a `custom-resource` scalable target is, which is where that target's
 /// capacity is read and moved.
 pub mod custom_resource_endpoint;
@@ -2366,6 +2370,17 @@ pub fn resolve_dynamodb_capacity<Eng: Send + Sync + 'static>(
         )
     };
     let (table_name, index_name) = split_dynamodb_resource_id(resource_id).ok_or_else(malformed)?;
+    // The owning service judges the identifier it is handed by its own model before it looks
+    // for anything, so a table name outside DynamoDB's own constraints is reported as the value
+    // that service refuses rather than as a table that is absent
+    // ([`dynamodb_table_names`]).
+    if let Some(reason) = dynamodb_table_names::refused_table_name(table_name) {
+        return Err(resource_validation_failed(
+            resource_id,
+            scalable_dimension,
+            &reason,
+        ));
+    }
     let Some(store) = dynamodb::state::service_state(engine) else {
         // Not the shared in-memory engine, so there is no store to resolve against: the
         // resource is UNRESOLVABLE rather than refused (a reason about this process, not

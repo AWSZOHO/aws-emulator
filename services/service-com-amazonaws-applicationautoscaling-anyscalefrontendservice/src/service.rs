@@ -24,7 +24,9 @@
 //!   table's, but each operation is served through [`WithSubmittedValues`], so a request
 //!   refused before the handler runs echoes the value the CALLER submitted — including a
 //!   list-valued member, which the framework's walk can only summarise as `<n> items` — and
-//!   quotes a `@pattern` requirement as the expression this service publishes.
+//!   is held to every `@pattern` this service's model declares, including the expressions the
+//!   framework's own walk declares and cannot apply, each quoted as the expression this
+//!   service publishes.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -61,6 +63,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// Whether IAM lets a request perform the action it names — the decision taken ahead of
 /// every operation of this service.
 mod authorization;
+
+/// The members this service publishes a narrower expression for than their modelled shape
+/// declares.
+mod published_patterns;
 
 /// The `com-amazonaws-applicationautoscaling-anyscalefrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -178,6 +184,140 @@ fn as_published(declared: &str) -> String {
     service_common::validation::unanchored(declared)
 }
 
+/// `violation` stating the rejected value only where the layer that worded the clause states
+/// it: a value carrying a character the request validator will not put in a sentence is
+/// reported by its MEMBER alone.
+///
+/// A constraint clause normally echoes the value it refused — `Value '<value>' at '<member>'
+/// failed to satisfy constraint: <requirement>`. The validator in FRONT of this service states
+/// `Value at '<member>' …` instead for a value carrying an unprintable character, naming the
+/// member and the requirement and nothing of the value; the characters it will still state are
+/// the printable ones plus the three whitespace characters these models' own expressions name
+/// (tab, carriage return, line feed), each of which has a text form a sentence can carry. A
+/// clause this SERVICE words itself states the value as submitted whatever it carries
+/// ([`SERVICE_WORDED_MEMBER`]).
+///
+/// Nothing but the ECHO changes: the member path, the requirement and the envelope stay the
+/// framework's own, and the clause is still rendered by
+/// [`constraints::Violation::message`] — which states no value for a violation flagged as one
+/// whose value may not be shown, which is exactly this case.
+fn quoting_only_a_statable_value(violation: &constraints::Violation) -> constraints::Violation {
+    let statable = names_a_service_worded_member(&violation.path)
+        || violation
+            .value
+            .as_deref()
+            .is_none_or(|value| value.chars().all(can_be_stated));
+    if statable {
+        return violation.clone();
+    }
+    constraints::Violation {
+        path: violation.path.clone(),
+        kind: violation.kind.clone(),
+        value: None,
+        sensitive: true,
+    }
+}
+
+/// The member whose constraint clause this SERVICE words rather than the request validator in
+/// front of it: the resource id, which is the member the service itself parses into the
+/// resource a request addresses, and whose clause therefore states the value exactly as
+/// submitted — a control character in it included.
+const SERVICE_WORDED_MEMBER: &str = "resourceId";
+
+/// Whether the member a violation's `path` names is [`SERVICE_WORDED_MEMBER`], at the input's
+/// own members or inside a collection of them.
+fn names_a_service_worded_member(path: &str) -> bool {
+    path.split('.')
+        .next()
+        .is_some_and(|member| member == SERVICE_WORDED_MEMBER)
+}
+
+/// Whether a clause can carry `character` as part of the value it echoes: anything but a
+/// character a sentence has no form for — a control character, or a code point Unicode
+/// permanently reserves as a NON-character (`U+FDD0`–`U+FDEF` and the last two code points of
+/// every plane) — with the three whitespace control characters these models' own expressions
+/// name kept, each of which does have a text form.
+fn can_be_stated(character: char) -> bool {
+    /// The contiguous block of non-characters inside the Arabic Presentation Forms-A block.
+    const RESERVED: std::ops::RangeInclusive<u32> = 0xFDD0..=0xFDEF;
+    /// The last two code points of a plane: `…FFFE` and `…FFFF`, non-characters in every one.
+    const LAST_TWO_OF_A_PLANE: u32 = 0xFFFE;
+
+    let code_point = u32::from(character);
+    let noncharacter =
+        RESERVED.contains(&code_point) || code_point & LAST_TWO_OF_A_PLANE == LAST_TWO_OF_A_PLANE;
+    !noncharacter && (!character.is_control() || matches!(character, '\t' | '\r' | '\n'))
+}
+
+/// The `@pattern` the model declares on `PolicyName`, as the MODEL declares it
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#PolicyName")`).
+///
+/// `\p{Print}` is the POSIX compatibility property, which is the printable 7-bit characters —
+/// `[\x20-\x7E]`, every graphic character and the space — so the expression admits a non-empty
+/// value of those and nothing else. Neither regular-expression engine this tree reaches reads
+/// that property name, which is why the class it names is stated as a predicate over the value
+/// ([`PRINTABLE_CLASS`]) rather than matched; what a CLAUSE quotes is still this declared
+/// expression, so the requirement a refusal publishes is the model's own.
+const POLICY_NAME_PATTERN: &str = r"^\p{Print}+$";
+
+/// Which values [`POLICY_NAME_PATTERN`] admits, read as one pass over the value.
+const PRINTABLE_CLASS: service_common::unapplied_patterns::AdmittedValues = |value| {
+    /// The first and the last character the POSIX `print` class holds: the space and the
+    /// tilde.
+    const PRINTABLE: std::ops::RangeInclusive<char> = ' '..='~';
+
+    !value.is_empty() && value.chars().all(|character| PRINTABLE.contains(&character))
+};
+
+/// The class this service's validator holds a member to where the engines behind `@pattern`
+/// read neither the expression the model declares nor a respelling of it, keyed by that
+/// expression.
+///
+/// One entry, and the model is what put it there: `PolicyName`'s expression names a character
+/// class by a POSIX property name, which no engine here compiles, so without this the
+/// requirement the model publishes for that member would reach no request —
+/// `service_common::unapplied_patterns` leaves an expression nothing can evaluate SATISFIED,
+/// the framework's own treatment. Every other expression of this service's model is read by
+/// one of those engines and is applied as written, which is why no other entry belongs here.
+fn applied_class(declared: &str) -> Option<service_common::unapplied_patterns::AdmittedValues> {
+    (declared == POLICY_NAME_PATTERN).then_some(PRINTABLE_CLASS)
+}
+
+/// The member every error shape of this service carries its text in, as the model declares it
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#ValidationException")`:
+/// `Message`).
+const MESSAGE_MEMBER: &str = "Message";
+
+/// The error shape a refusal reached before any handler runs names, and the only one of this
+/// service's model that such a refusal can name: the constraint channel answers
+/// [`VALIDATION_EXCEPTION`], which the model declares with a `Message` member. An
+/// authorization refusal names a shape this model does NOT declare, so its body is left as the
+/// renderer wrote it.
+const MODELLED_REFUSAL_SHAPES: &[&str] = &[VALIDATION_EXCEPTION];
+
+/// `rendered` with the refusal's text under the member this service's error shapes DECLARE,
+/// beside the one the protocol's pre-dispatch envelope writes it under.
+///
+/// A refusal reached before any handler runs is rendered from the protocol's own synthetic
+/// error shape, whose detail member is the Smithy default spelling (`message`), while every
+/// error shape THIS service's model declares carries its text in [`MESSAGE_MEMBER`] — so a
+/// client reading the member the model documents finds nothing in a pre-handler refusal, and
+/// one reading the protocol's finds nothing in a modelled one. Both members carry the one
+/// sentence here, which is what this service answers a refused request with.
+///
+/// The rewrite itself is the shared one ([`service_common::error_detail_member`], the home for
+/// writing a member the rendering layer had no value for): it is non-destructive, so a member a
+/// handler already serialized keeps the text THAT handler stated, it corrects the advertised
+/// length, and it touches only a body whose `__type` names a shape this service's model
+/// declares ([`MODELLED_REFUSAL_SHAPES`]).
+fn stating_the_modelled_message(rendered: RtResponse, message: &str) -> RtResponse {
+    service_common::error_detail_member::with_error_body_members(
+        rendered,
+        MODELLED_REFUSAL_SHAPES,
+        &[(MESSAGE_MEMBER, message)],
+    )
+}
+
 impl<O, Eng> WithSubmittedValues<O, Eng> {
     /// Wrap one operation, already constructed from the shared engine.
     fn new(operation: O, engine: Arc<Eng>) -> Self {
@@ -197,25 +337,88 @@ where
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // The protocol is read, used and dropped inside this one statement:
+            // The protocol is read, used and dropped inside this one block:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
             // await below would make this future non-`Send`.
-            let (refused, submitted_lists) =
-                service_common::validation::refusing_violations_with_lists::<O>(
-                    svc.definition().protocol(),
-                    req,
+            let (refused, submitted_lists) = {
+                let protocol = svc.definition().protocol();
+                let (walked, submitted_lists) =
+                    service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+                // The expressions the walk above DECLARES and cannot apply, applied: a
+                // `@pattern` the engine that walk validates with will not compile is treated
+                // there as satisfied, so the requirement the model states for such a member
+                // would otherwise reach no request at all
+                // ([`service_common::unapplied_patterns`]).
+                let unapplied =
+                    service_common::unapplied_patterns::unapplied_violations::<O>(protocol, req);
+                // And the expression neither engine READS, applied as the class it names
+                // ([`applied_class`]).
+                let outside: Vec<constraints::Violation> =
+                    service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+                        protocol,
+                        req,
+                        applied_class,
+                        &[],
+                    )
+                    .into_iter()
+                    .map(|(violation, _echo)| violation)
+                    .collect();
+                // One request breaking an expression the walk applies AND one it skips is still
+                // ONE counted refusal, with each clause stated where its member sits.
+                let stated = service_common::unapplied_patterns::stated_together(
+                    O::INPUT_SCHEMA,
+                    walked,
+                    unapplied,
                 );
+                let stated = service_common::unapplied_patterns::stated_together(
+                    O::INPUT_SCHEMA,
+                    stated,
+                    outside,
+                );
+                // And the member whose published expression is narrower than the one its
+                // modelled shape declares, held to the one this service publishes: the clause
+                // the declared expression would have stated for it is dropped, so one broken
+                // expression is stated once ([`published_patterns`]).
+                let narrowed = if published_patterns::declares(O::NAME) {
+                    published_patterns::violations(
+                        O::NAME,
+                        &service_common::validation::submitted_request_leaves::<O>(protocol, req),
+                    )
+                } else {
+                    Vec::new()
+                };
+                let stated: Vec<constraints::Violation> = stated
+                    .into_iter()
+                    .filter(|violation| {
+                        !matches!(violation.kind, constraints::ViolationKind::Pattern(_))
+                            || !published_patterns::restates(O::NAME, &violation.path)
+                    })
+                    .collect();
+                let stated = service_common::unapplied_patterns::stated_together(
+                    O::INPUT_SCHEMA,
+                    stated,
+                    narrowed,
+                );
+                // Each clause states the value the layer that worded it states
+                // ([`quoting_only_a_statable_value`]).
+                let refused: Vec<constraints::Violation> = stated
+                    .iter()
+                    .map(quoting_only_a_statable_value)
+                    .collect();
+                (refused, submitted_lists)
+            };
             if let Some(message) =
                 refusal_message(req, &refused, O::INPUT_SCHEMA, &submitted_lists)
             {
-                return svc.definition().refusal_response(
+                let rendered = svc.definition().refusal_response(
                     ProtocolError::Invalid(refused),
                     Some(Refused {
                         code: VALIDATION_EXCEPTION.to_string(),
-                        message,
+                        message: message.clone(),
                     }),
                     req,
                 );
+                return stating_the_modelled_message(rendered, &message);
             }
             // The authorization gate, ahead of the handler: whether the caller may perform
             // the action at all is a fact of the CREDENTIAL the request presented and the IAM

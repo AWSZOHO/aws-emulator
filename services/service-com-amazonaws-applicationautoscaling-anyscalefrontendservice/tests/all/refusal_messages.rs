@@ -567,9 +567,21 @@ async fn an_illegal_scheduled_action_name_is_refused_and_a_legal_one_is_stored()
             "case {case:?}: expected a ValidationException, got {body:?}"
         );
         let message = error_message(&body);
+        // The clause names the member whose expression the name broke. It echoes the name as
+        // well, except where the name carries an unprintable character: a validator states no
+        // value for one of those (the `modelled_pattern_refusals` suite pins both halves).
         assert!(
+            message.contains("at 'scheduledActionName'"),
+            "case {case:?}: expected the refusal to name the member, got {message:?}"
+        );
+        let statable = name
+            .chars()
+            .all(|character| !character.is_control() || matches!(character, '\t' | '\r' | '\n'));
+        assert_eq!(
             message.contains(name),
-            "case {case:?}: expected the refusal to echo the submitted name, got {message:?}"
+            statable,
+            "case {case:?}: expected the refusal to echo the submitted name only where it can \
+             be stated, got {message:?}"
         );
     }
 

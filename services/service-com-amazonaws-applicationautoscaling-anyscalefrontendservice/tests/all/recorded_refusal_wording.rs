@@ -58,6 +58,22 @@ const ILLEGAL_NAMES: &[(&str, &str)] = &[
     ("a C1 control character", "scale\u{85}up"),
 ];
 
+/// How a clause states the value it refused: quoted, unless the value carries an unprintable
+/// character — where AWS's validator names the member and the requirement alone, which the
+/// `modelled_pattern_refusals` suite pins over every member of this service that declares a
+/// `@pattern`. Tab, carriage return and line feed are stated: each has a text form a sentence
+/// can carry.
+fn stated_value(name: &str) -> String {
+    let statable = name
+        .chars()
+        .all(|character| !character.is_control() || matches!(character, '\t' | '\r' | '\n'));
+    if statable {
+        format!("Value '{name}' at 'scheduledActionName'")
+    } else {
+        "Value at 'scheduledActionName'".to_string()
+    }
+}
+
 #[tokio::test]
 async fn a_scheduled_action_name_outside_its_pattern_carries_the_modelled_constraint_message() {
     let emulator = Emulator::empty();
@@ -78,8 +94,9 @@ async fn a_scheduled_action_name_outside_its_pattern_carries_the_modelled_constr
             "case {case:?}: expected a ValidationException, got {body:?}"
         );
         let expected = format!(
-            "1 validation error detected: Value '{name}' at 'scheduledActionName' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: {}",
+            "1 validation error detected: {} failed to satisfy constraint: Member must satisfy \
+             regular expression pattern: {}",
+            stated_value(name),
             published_name_pattern()
         );
         let message = error_message(&body);

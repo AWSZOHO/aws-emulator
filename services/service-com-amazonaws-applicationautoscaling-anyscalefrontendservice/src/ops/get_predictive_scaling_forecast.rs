@@ -228,6 +228,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration and the capacity window the forecast capacity lies in.
         let (predictive_config, min_capacity, max_capacity) = {
             let state = state.lock();
+            // A forecast is of a policy ON a scalable target, so the TARGET is resolved first:
+            // an identity nothing registered holds no policy of any type, and the refusal names
+            // the resource the request asked for rather than a policy that could not have
+            // existed. That is the order every operation of this service resolves the two in.
+            let Some(target) = state.targets.get(&key.target) else {
+                return Err(no_scalable_target(&key.target.resource_id));
+            };
+            let (min_capacity, max_capacity) = (target.min_capacity, target.max_capacity);
             // This operation models no `ObjectNotFoundException`, so a policy that is not
             // there — or is not a predictive one — is a validation failure, and the SAME one:
             // either way no predictive scaling policy answers to the name the request named,
@@ -241,11 +249,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(config) = record.predictive_config.clone() else {
                 return Err(not_a_predictive_policy(&key.policy_name));
             };
-            let (min_capacity, max_capacity) = state
-                .targets
-                .get(&key.target)
-                .map(|target| (target.min_capacity, target.max_capacity))
-                .unwrap_or_default();
             (config, min_capacity, max_capacity)
         };
 
@@ -672,6 +675,23 @@ fn not_a_predictive_policy(policy_name: &str) -> GetPredictiveScalingForecastErr
     validation(format!(
         "No predictive scaling policy with the name {policy_name} found. Verify the policy name \
          and try again."
+    ))
+}
+
+/// The refusal for a request whose identity names no registered scalable target: the resource
+/// the request asked for, followed by the remediation the caller can act on — the wording this
+/// operation's own recorded refusal of such a request carries, which names the TARGET rather
+/// than the policy and is why the target is resolved first.
+///
+/// The sibling of [`not_a_predictive_policy`], for the resource resolved BEFORE the policy it
+/// would hold. This operation models no `ObjectNotFoundException`, so an identity nothing
+/// registered is reported as the validation failure it is for a forecast — there is no target
+/// whose policies could be looked at — and the sentence names the resource id, which is the
+/// identifier of the target the request addressed.
+fn no_scalable_target(resource_id: &str) -> GetPredictiveScalingForecastError {
+    validation(format!(
+        "No scalable target with the name {resource_id} found. Verify the scalable target and \
+         try again."
     ))
 }
 

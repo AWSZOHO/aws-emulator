@@ -243,7 +243,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.scalable_dimension,
         )
         .map_err(validation)?;
-        check_scheduled_action_name(&input.scheduled_action_name).map_err(validation)?;
 
         // A schedule the request carries has to be one of the three documented
         // expressions: one that cannot be parsed names no instant, so the action could
@@ -414,70 +413,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `@pattern` the model declares on `ScheduledActionName`, as the MODEL declares it.
-///
-/// The `\uXXXX` escapes are part of the expression's own text, which is why this is a raw
-/// string: a caller comparing the refusal against the published constraint reads the
-/// expression, not the control characters it denotes.
-///
-/// The CHECK is against the expression as declared; what a refusal QUOTES is the expression
-/// without the whole-value anchors the model wraps it in
-/// ([`service_common::validation::unanchored`]), which is how AWS states a `@pattern`
-/// requirement.
-const SCHEDULED_ACTION_NAME_PATTERN: &str =
-    r"^(?!((^[ ]+.*)|(.*([\u0000-\u001f]|[\u007f-\u009f]|[:/|])+.*)|(.*[ ]+$))).+$";
-
-/// The lowerCamel member path a constraint clause states this member under, which is how the
-/// framework's own validating walk spells a member of an operation's input.
-const SCHEDULED_ACTION_NAME_PATH: &str = "scheduledActionName";
-
-/// `Ok` when `name` satisfies the `@pattern` the model declares on `ScheduledActionName`,
-/// else AWS's constraint-violation message for it.
-///
-/// [`SCHEDULED_ACTION_NAME_PATTERN`] is a MODELLED constraint, so what refuses it is the
-/// standard constraint-violation message built from the request — the clause naming the
-/// member path, echoing the submitted value and quoting the expression it has to satisfy,
-/// which is the expression AWS publishes rather than the model's anchored wrapping of it
-/// ([`service_common::validation::unanchored`], the same rendering every `@pattern` member of
-/// this service is refused with).
-/// The check runs here rather than at the protocol boundary only because the expression is a
-/// negative lookahead, which the framework's constraint walk cannot compile and therefore
-/// passes over; the sentence it would have written is the one written here, through the
-/// framework's own clause and envelope, so the two cannot drift. The value is echoed in full:
-/// `@length`'s maximum of 256 characters bounds it, and anything longer was already refused
-/// at the boundary by that constraint.
-///
-/// The pattern reads as: a non-empty name that neither starts nor ends with a space and
-/// carries no control character and no `:`, `/` or `|`.
-fn check_scheduled_action_name(name: &str) -> Result<(), String> {
-    use ::aws_smithy_schema_server::constraints::{envelope, Violation, ViolationKind};
-
-    /// The characters the pattern's middle alternative forbids anywhere in the name.
-    const FORBIDDEN: [char; 3] = [':', '/', '|'];
-
-    let forbidden = |character: char| {
-        FORBIDDEN.contains(&character)
-            || character.is_control()
-            || ('\u{7f}'..='\u{9f}').contains(&character)
-    };
-    let satisfied = !name.is_empty()
-        && !name.starts_with(' ')
-        && !name.ends_with(' ')
-        && !name.chars().any(forbidden);
-    if satisfied {
-        return Ok(());
-    }
-    let violations = [Violation {
-        path: SCHEDULED_ACTION_NAME_PATH.to_string(),
-        kind: ViolationKind::Pattern(::service_common::validation::unanchored(
-            SCHEDULED_ACTION_NAME_PATTERN,
-        )),
-        value: Some(name.to_string()),
-        sensitive: false,
-    }];
-    // `envelope` answers `None` only for an empty set of violations, which this is not.
-    Err(envelope(&violations).unwrap_or_else(|| violations[0].message()))
-}
+// The `@pattern` the model declares on `ScheduledActionName` is NOT checked here. It is a
+// modelled constraint of the REQUEST, applied ahead of every operation of this service — in
+// one place, against the expression the model declares, whether or not the engine the
+// framework's boundary validates with can compile it
+// (`crate::service` and `service_common::unapplied_patterns`) — so a value outside it is
+// refused before this handler reads any state, as every other modelled constraint is.
 
 /// This operation's modelled `ValidationException`, carrying `message`.
 fn validation(message: impl Into<String>) -> PutScheduledActionError {
