@@ -16,8 +16,10 @@
 //!   `<Error><Code/><Message/>[<member/>…]<RequestId/><HostId/></Error>`: one
 //!   element, no `<ErrorResponse>` root and no `<Type>`, the pair naming the
 //!   request inside it and mirrored in the two correlation headers; a refusal
-//!   of a request this service could not PARSE, and a refusal for another
-//!   resource of this service, keep the service's own wrapped envelope;
+//!   answered before the addressed resource is resolved — a request this
+//!   service could not PARSE, and one for an account the caller holds no
+//!   credentials for — and a refusal for another resource of this service keep
+//!   the service's own wrapped envelope;
 //! * a configuration id the wire cannot address is refused as a URI this
 //!   service could not parse, naming the resource path the request addressed;
 //!   a document this surface cannot read — or that names another configuration
@@ -34,7 +36,10 @@
 //! readers are the access point and Storage Lens configuration suites', reused
 //! rather than copied.
 
-use crate::access_point_lifecycle::{Emulator, Reply, ACCOUNT, REGION, XMLNS};
+use crate::access_point_lifecycle::{
+    assert_foreign_account_refused, Emulator, Reply, ACCOUNT, OTHER_ACCOUNT, REGION, XMLNS,
+};
+use crate::public_access_block::THIRD_ACCOUNT;
 use crate::storage_lens_configuration::{
     document_xml, documents, get_configuration, get_tagging, leaf, put_configuration, put_tagging,
     sorted, sorted_leaves, tag, tags_xml, Leaf, NO_CONTENT,
@@ -492,6 +497,114 @@ async fn a_refusal_for_another_resource_keeps_the_wrapped_envelope() {
 }
 
 // ---------------------------------------------------------------------------
+// A refusal answered before the addressed resource is resolved
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_request_for_another_account_is_refused_in_the_services_own_envelope() {
+    let emulator = Emulator::start();
+    let present = "authorized-configuration";
+    configuration(&emulator, present).await;
+
+    let valid_tags = vec![tag("team", "storage")];
+    // Every route that addresses a Storage Lens configuration, called in an
+    // account the caller holds no credentials for — a configuration that IS
+    // there and one that is not, two different foreign accounts, and the
+    // reads, the writes and the deletes alike — beside two routes one resource
+    // over, which answer in the same envelope. The account names whose control
+    // plane the request is for rather than a resource in it, so the refusal is
+    // the service's own and never the addressed resource's.
+    let rows: Vec<(&str, &str, String, String, &str)> = vec![
+        (
+            "GetStorageLensConfiguration on a configuration that is there",
+            "GET",
+            configuration_path(present),
+            String::new(),
+            OTHER_ACCOUNT,
+        ),
+        (
+            "GetStorageLensConfiguration on one that is not, a third account",
+            "GET",
+            configuration_path("absent-configuration"),
+            String::new(),
+            THIRD_ACCOUNT,
+        ),
+        (
+            "PutStorageLensConfiguration",
+            "PUT",
+            configuration_path(present),
+            put_body(&smallest_document(present)),
+            OTHER_ACCOUNT,
+        ),
+        (
+            "DeleteStorageLensConfiguration",
+            "DELETE",
+            configuration_path(present),
+            String::new(),
+            THIRD_ACCOUNT,
+        ),
+        (
+            "GetStorageLensConfigurationTagging",
+            "GET",
+            tagging_path(present),
+            String::new(),
+            THIRD_ACCOUNT,
+        ),
+        (
+            "PutStorageLensConfigurationTagging",
+            "PUT",
+            tagging_path(present),
+            put_tagging_body(&valid_tags),
+            OTHER_ACCOUNT,
+        ),
+        (
+            "DeleteStorageLensConfigurationTagging",
+            "DELETE",
+            tagging_path(present),
+            String::new(),
+            THIRD_ACCOUNT,
+        ),
+        (
+            "ListStorageLensConfigurations, which addresses no configuration",
+            "GET",
+            "/v20180820/storagelens".to_string(),
+            String::new(),
+            OTHER_ACCOUNT,
+        ),
+        (
+            "GetAccessPoint, one resource over",
+            "GET",
+            "/v20180820/accesspoint/reports-ap".to_string(),
+            String::new(),
+            OTHER_ACCOUNT,
+        ),
+    ];
+
+    for (case, method, uri, body, account) in rows {
+        let refused = emulator.call(method, &uri, account, &body).await;
+        assert_foreign_account_refused(case, account, &refused);
+        // The envelope is the service's own, whatever resource the path
+        // addresses: the refusal was answered before that resource was
+        // resolved.
+        failure(&refused, case, Envelope::Wrapped);
+    }
+
+    // Nothing the refused calls would have written or removed took: the
+    // account still holds exactly the configuration it held.
+    assert_eq!(
+        listed_ids(&emulator).await,
+        vec![present.to_string()],
+        "expected a request for another account to leave this account alone"
+    );
+    let read = get_configuration(&emulator, ACCOUNT, present).await;
+    assert_eq!(
+        read.status, 200,
+        "expected the caller's own configuration to still be served, got {} {}",
+        read.status, read.body
+    );
+}
+
+// ---------------------------------------------------------------------------
 // A configuration id the wire cannot address
 // ---------------------------------------------------------------------------
 
@@ -501,8 +614,10 @@ async fn a_configuration_id_the_wire_cannot_address_is_refused_as_an_unparseable
 
     // The published bounds of `ConfigId`'s length (1..64) and one row per
     // character class the wire can address a configuration by, against rows
-    // carrying a character it cannot — the dot the model's own pattern admits
-    // in three positions, and characters outside the pattern altogether.
+    // breaking one of the two rules the id's own shape states about its text:
+    // rows carrying a character it cannot — the dot, and characters outside
+    // the pattern altogether — and rows one and many characters past the
+    // published maximum.
     let addressable: Vec<(&str, String)> = vec![
         ("one character, the published minimum", "a".to_string()),
         ("sixty-four characters, the published maximum", "b".repeat(64)),
@@ -524,6 +639,15 @@ async fn a_configuration_id_the_wire_cannot_address_is_refused_as_an_unparseable
         ("a colon", "reports:daily".to_string()),
         ("an escaped character", "reports%20daily".to_string()),
         ("a tilde", "reports~daily".to_string()),
+        (
+            "sixty-five characters, one past the published maximum",
+            "d".repeat(65),
+        ),
+        ("far past the published maximum", "e".repeat(200)),
+        (
+            "past the published maximum, in characters the wire can carry",
+            format!("{}-{}", "Reports_1".repeat(7), "0".repeat(2)),
+        ),
     ];
 
     for (case, config_id) in &addressable {

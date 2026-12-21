@@ -3097,16 +3097,23 @@ pub fn addressable_bucket(bucket: &str) -> bool {
 }
 
 /// The characters a Storage Lens configuration id can be ADDRESSED with: the
-/// ASCII letters and digits, the hyphen and the underscore.
+/// ASCII letters and digits, the hyphen and the underscore — the set the
+/// modelled `ConfigId` pattern admits (`^[a-zA-Z0-9\-\_]+$`, per
+/// `smithy_query(query="shape",shape="ConfigId")`), which is also every
+/// character one path segment can carry an id in.
 ///
-/// The modelled `ConfigId` pattern (`^[a-zA-Z0-9\-\_\.]+$`) also admits the
-/// dot, but the id is read out of the request path before any operation is
-/// named and a segment carrying a dot is not one the wire reads as a
-/// configuration id at all — so the ids the model admits and the ids a URI can
-/// carry are two different sets, and this is the narrower one.
+/// The DOT is outside it on both readings, so an id carrying one is
+/// unaddressable either way: the model's pattern does not admit it, and the id
+/// is read out of the request path before any operation is named, where a
+/// segment carrying a dot is not one the wire reads as a configuration id.
 fn storage_lens_config_id_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
 }
+
+/// The bounds the model states for the LENGTH of a Storage Lens configuration
+/// id: `ConfigId` is `@length(min 1, max 64)`
+/// (`smithy_query(query="shape",shape="ConfigId")`).
+pub const STORAGE_LENS_CONFIG_ID_LEN: ::std::ops::RangeInclusive<usize> = 1..=64;
 
 /// Whether `config_id` is one the wire can ADDRESS a Storage Lens
 /// configuration by.
@@ -3114,11 +3121,15 @@ fn storage_lens_config_id_character(character: char) -> bool {
 /// Read off the request path by `crate::service::envelope` before an operation
 /// is named — exactly as [`addressable_access_point_name`] is one resource over
 /// — so an id the path cannot carry is answered [`INVALID_URI_CODE`] before any
-/// configuration is read, written or deleted. The id's remaining rule, its
-/// length, is the one the model states (`ConfigId` is 1..64) and is held
-/// against the parsed member by the request boundary.
+/// configuration is read, written or deleted. The id travels as one segment of
+/// the request URI, so EVERY rule its shape states about the text — the
+/// characters it is written in ([`storage_lens_config_id_character`]) and how
+/// many of them there may be ([`STORAGE_LENS_CONFIG_ID_LEN`]) — is a rule about
+/// the URI: a segment breaking either names no configuration for the path to
+/// address.
 pub fn addressable_storage_lens_config_id(config_id: &str) -> bool {
-    !config_id.is_empty() && config_id.chars().all(storage_lens_config_id_character)
+    STORAGE_LENS_CONFIG_ID_LEN.contains(&config_id.chars().count())
+        && config_id.chars().all(storage_lens_config_id_character)
 }
 
 /// The ARN of an S3 Storage Lens configuration.

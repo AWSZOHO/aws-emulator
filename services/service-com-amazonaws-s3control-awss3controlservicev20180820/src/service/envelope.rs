@@ -90,9 +90,13 @@
 //! there. [`Envelope`] is which of the two a failure travels in, and it is
 //! decided from the request PATH rather than from the operation, so a failure
 //! answered before an operation is named travels in the same envelope as one a
-//! handler raised. A request whose URI this service could not PARSE is the one
-//! exception: it addresses no resource at all, so it is stated in the service's
-//! own envelope whatever path it carried.
+//! handler raised. A refusal made before the request's addressed resource is
+//! RESOLVED is the exception, because it is a refusal of the request rather
+//! than of any resource, and is stated in the service's own envelope whatever
+//! path it carried: a URI this service could not parse addresses no resource at
+//! all, and a caller holding no credentials for the account the request names
+//! is refused ahead of every other stage — so neither answer is the addressed
+//! resource's to word.
 //!
 //! One thing [`Dispatch`] finishes on a SUCCESS as well: every instant the
 //! answered document reports is rendered at the one resolution this service
@@ -603,9 +607,11 @@ fn storage_lens_config_id(path: &str) -> Option<&str> {
 ///
 /// Decided from the request PATH, for every failure answered once the resource
 /// the request addresses is resolved: the boundary's, the handler's and this
-/// module's own alike. A request whose URI this service could not PARSE has no
-/// resolved resource, so its refusal is stated in [`Envelope::Wrapped`] — the
-/// service's own envelope — whatever path it carried.
+/// module's own alike. A failure answered BEFORE that resolution — a URI this
+/// service could not parse, and a caller not authorized for the account the
+/// request names — is about the request rather than about a resource, so it is
+/// stated in [`Envelope::Wrapped`] — the service's own envelope — whatever path
+/// it carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Envelope {
     /// `<ErrorResponse><Error>…</Error><RequestId/><HostId/></ErrorResponse>`,
@@ -1417,8 +1423,15 @@ impl ErasedOperation for Dispatch {
             // the answer the same whether or not the resource it names exists
             // (see [`super::authorization`]).
             if let Some(account) = authorization::unauthorized_account(req) {
+                // Stated in the service's own envelope whatever path the
+                // request carried: the account names whose control plane the
+                // request is for rather than a resource in it, so this is
+                // answered before the resource the path addresses is resolved
+                // at all — and a refusal made before there is a resolved
+                // resource is the SERVICE's, not that resource's (see the
+                // module docs).
                 return error_response(
-                    Envelope::of(path),
+                    Envelope::Wrapped,
                     crate::state::ACCESS_DENIED_STATUS,
                     crate::state::ACCESS_DENIED_CODE,
                     crate::state::ACCESS_DENIED_MESSAGE,
