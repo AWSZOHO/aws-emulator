@@ -12853,6 +12853,7 @@ dependencies = [
  "evalexpr",
  "hex",
  "http",
+ "http-auth",
  "percent-encoding",
  "png",
  "rcgen",
