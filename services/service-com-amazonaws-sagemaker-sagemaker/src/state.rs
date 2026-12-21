@@ -138,6 +138,12 @@ pub use pipeline_selective_execution::*;
 pub mod pipeline_variables;
 pub use pipeline_variables::*;
 
+/// The STUDIO LIFECYCLE CONFIGURATION slice: the record `CreateStudioLifecycleConfig`
+/// writes and its family reads, pages and releases, with its ARN kind, its bound, its
+/// refusal wording and what still uses one. See `state/studio_lifecycle_config.rs`.
+pub mod studio_lifecycle_config;
+pub use studio_lifecycle_config::*;
+
 use crate::ops::types::{
     AccessControlConfiguration,
     AdditionalInferenceSpecificationDefinition, AppSpecification, ArtifactSource,
@@ -1811,6 +1817,7 @@ tag_accessors!(
     processing_jobs,
     projects,
     spaces,
+    studio_lifecycle_configs,
     training_jobs,
     training_sessions,
     transform_jobs,
@@ -3195,6 +3202,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub notebook_instance_lifecycle_configs: BTreeMap<String, NotebookInstanceLifecycleConfig>,
     /// Keyed by `AppImageConfigName`, which AWS documents as unique to the account.
     pub app_image_configs: BTreeMap<String, AppImageConfig>,
+    /// Studio Lifecycle Configurations, keyed by `StudioLifecycleConfigName` — the one
+    /// identifier every operation of the family addresses one by, so
+    /// `ListStudioLifecycleConfigs` has one stable order to sort and page over. See
+    /// [`StudioLifecycleConfig`], whose slice lives in [`studio_lifecycle_config`].
+    pub studio_lifecycle_configs: BTreeMap<String, StudioLifecycleConfig>,
     /// Keyed by `CodeRepositoryName`.
     pub code_repositories: BTreeMap<String, CodeRepository>,
     /// Keyed by [`AppKey`] — an app is named by five members, not by one name.

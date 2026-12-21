@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteStudioLifecycleConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteStudioLifecycleConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteStudioLifecycleConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: drops the Studio Lifecycle Configuration stored under this
+//! `StudioLifecycleConfigName`, so `DescribeStudioLifecycleConfig` no longer resolves it
+//! and the name is free for a new create; refuses a name nothing is stored under with the
+//! modelled `ResourceNotFound`, and a configuration a running app or a Studio user setting
+//! still names with the modelled `ResourceInUse`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +153,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteStudioLifecycleConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteStudioLifecycleConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteStudioLifecycleConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let mut store = state.lock();
+        // Nothing is dropped for a name nothing is stored under: a 200 there cannot be
+        // told apart from a deletion that happened, and a naming error would be hidden.
+        let Some(config) = store
+            .studio_lifecycle_configs
+            .get(&input.studio_lifecycle_config_name)
+        else {
+            return Err(DeleteStudioLifecycleConfigErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::studio_lifecycle_config_not_found(
+                        &region,
+                        &input.studio_lifecycle_config_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        let arn = config.arn.clone();
+        // A configuration something still USES is not deleted: this operation documents
+        // that no running app may use it and that it must first be removed from the user
+        // settings of every domain and user profile
+        // ([`crate::state::ComAmazonawsSagemakerSagemakerState::studio_lifecycle_config_is_in_use`]).
+        // `ResourceInUse` is what the model binds to that refusal.
+        if store.studio_lifecycle_config_is_in_use(&arn) {
+            return Err(DeleteStudioLifecycleConfigErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::studio_lifecycle_config_in_use(&arn)),
+            })
+            .into());
+        }
+        // The record leaves the one store the create writes and the readers read, so the
+        // deletion is OBSERVABLE: the next `DescribeStudioLifecycleConfig` is refused
+        // `ResourceNotFound`, the listing no longer reports it, and the name is free for a
+        // new create. The resource carries no status member, so there is no non-terminal
+        // state for this delete to wait on and nothing is kept behind for a later sweep.
+        store
+            .studio_lifecycle_configs
+            .remove(&input.studio_lifecycle_config_name);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteStudioLifecycleConfigOutput)
     }
 }
+

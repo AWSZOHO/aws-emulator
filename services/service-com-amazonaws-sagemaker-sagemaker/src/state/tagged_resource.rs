@@ -74,6 +74,7 @@ pub fn tagged_resource_not_found(region: &str, resource_arn: &str) -> String {
             notebook_instance_lifecycle_config_not_found(region, name)
         }
         APP_IMAGE_CONFIG_ARN_KIND => app_image_config_not_found(region, name),
+        STUDIO_LIFECYCLE_CONFIG_ARN_KIND => studio_lifecycle_config_not_found(region, name),
         IMAGE_ARN_KIND => image_does_not_exist(resource_arn),
         // The families whose sentence names the NAME inside the ARN, which is what their
         // own readers reduce an ARN form to ([`name_from_arn_or_name`]).

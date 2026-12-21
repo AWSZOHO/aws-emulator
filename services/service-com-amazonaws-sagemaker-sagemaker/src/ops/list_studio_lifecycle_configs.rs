@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStudioLifecycleConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStudioLifecycleConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStudioLifecycleConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the Studio Lifecycle Configurations this account holds — filtered
+//! by name substring, app type and the creation/modification windows, sorted by the
+//! requested key and order, and paged by `MaxResults`/`NextToken`. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -146,6 +141,18 @@ impl<Eng> ListStudioLifecycleConfigs<Eng> {
     }
 }
 
+/// `MaxResults`' documented default ("The total number of items to return in the
+/// response. … The default value is 10." — this operation's `MaxResults` member doc),
+/// applied when the caller sends none.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// `StudioLifecycleConfigSortKey`'s non-default members, matched by name so the sort key
+/// is never chosen by comparing a bare literal. The accepted value SET is the generated
+/// [`STUDIO_LIFECYCLE_CONFIG_SORT_KEY_VALUES`], so a refusal stays in step with the model.
+const SORT_BY_NAME: &str = "Name";
+/// See [`SORT_BY_NAME`].
+const SORT_BY_LAST_MODIFIED_TIME: &str = "LastModifiedTime";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListStudioLifecycleConfigs<Eng>
 {
@@ -161,20 +168,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStudioLifecycleConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStudioLifecycleConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStudioLifecycleConfigs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Every accepted set is the generated member list of the modelled enum, so a
+        // refusal cannot drift from the model.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !STUDIO_LIFECYCLE_CONFIG_SORT_KEY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                STUDIO_LIFECYCLE_CONFIG_SORT_KEY_VALUES.join(", ")
+            )));
+        }
+        // This listing's own documented default is `Descending` (its `SortOrder` member
+        // doc), the service-wide one.
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+        if let Some(app_type) = input.app_type_equals.as_deref() {
+            if !STUDIO_LIFECYCLE_CONFIG_APP_TYPE_VALUES.contains(&app_type) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "AppTypeEquals must be one of {}; got \"{app_type}\".",
+                    STUDIO_LIFECYCLE_CONFIG_APP_TYPE_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input.modified_time_after.map(crate::state::timestamp_key);
+        let modified_before = input.modified_time_before.map(crate::state::timestamp_key);
+
+        // A reporting call: a lifecycle configuration is ready the moment it is created
+        // and carries no status at all, so the clock owes one nothing and this listing
+        // only READS the store — what it reports is exactly what a later
+        // `DescribeStudioLifecycleConfig` replays.
+        let store = state.lock();
+        let mut matching: Vec<&crate::state::StudioLifecycleConfig> = store
+            .studio_lifecycle_configs
+            .values()
+            .filter(|config| {
+                // `NameContains` selects on a SUBSTRING of the name ("returns only
+                // Lifecycle Configurations whose name contains the specified string"),
+                // matched anywhere in it and byte for byte.
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| config.name.contains(needle))
+            })
+            .filter(|config| {
+                // `AppTypeEquals` selects the App Type the configuration is attached to,
+                // which is exactly the member the create stored.
+                input
+                    .app_type_equals
+                    .as_deref()
+                    .is_none_or(|app_type| config.app_type == app_type)
+            })
+            .filter(|config| {
+                // Every bound of both ranges is inclusive, as the creation-window member
+                // docs state them ("created on or after the specified time"), so a bound
+                // copied straight out of a prior response still selects the configuration
+                // carrying it.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(config.creation_time));
+                let modified =
+                    crate::state::timestamp_key(crate::state::timestamp(config.last_modified_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+                    && modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays
+        // `StudioLifecycleConfigName` ascending in both directions, so two configurations
+        // sharing a sort key keep one order whichever way the page is sorted — and a
+        // `NextToken` resolved against a freshly computed result set lands on the same
+        // boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.name.cmp(&right.name),
+                SORT_BY_LAST_MODIFIED_TIME => {
+                    crate::state::timestamp_key(crate::state::timestamp(left.last_modified_time))
+                        .cmp(&crate::state::timestamp_key(crate::state::timestamp(
+                            right.last_modified_time,
+                        )))
+                }
+                // The only remaining member is `CreationTime`, this listing's documented
+                // default.
+                _ => crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                ),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        // One page of that ordered set, cut by the walk every paginated listing of this
+        // service shares ([`crate::state::name_page`]) over this listing's own documented
+        // default: a token this service never issued, and one whose boundary the set no
+        // longer holds, are the same unusable token and are refused rather than answered
+        // from an arbitrary position.
+        let names: Vec<&str> = matching.iter().map(|config| config.name.as_str()).collect();
+        let (page, next_token) = crate::state::name_page(
+            &names,
+            input.max_results,
+            input.next_token.as_deref(),
+            DEFAULT_MAX_RESULTS,
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        Ok(ListStudioLifecycleConfigsOutput {
+            // The member reports what the account holds, so a store with nothing matching
+            // reports the EMPTY list rather than a missing member.
+            studio_lifecycle_configs: Some(
+                page.iter()
+                    .filter_map(|name| store.studio_lifecycle_configs.get(name))
+                    .map(|config| StudioLifecycleConfigDetails {
+                        studio_lifecycle_config_arn: Some(config.arn.clone()),
+                        studio_lifecycle_config_name: Some(config.name.clone()),
+                        studio_lifecycle_config_app_type: Some(config.app_type.clone()),
+                        creation_time: Some(crate::state::timestamp(config.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(
+                            config.last_modified_time,
+                        )),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
+

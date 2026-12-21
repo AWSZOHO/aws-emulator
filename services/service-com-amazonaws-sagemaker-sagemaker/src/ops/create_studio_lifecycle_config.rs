@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateStudioLifecycleConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateStudioLifecycleConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateStudioLifecycleConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: registers a Studio Lifecycle Configuration in `crate::state` under its
+//! `StudioLifecycleConfigName`, storing the script and the app type it is attached to and
+//! minting the `StudioLifecycleConfigArn` from the request's region, and refuses a name
+//! already in use with the modelled `ResourceInUse`. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +143,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateStudioLifecycleConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateStudioLifecycleConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateStudioLifecycleConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::STUDIO_LIFECYCLE_CONFIG_ARN_KIND,
+            &input.studio_lifecycle_config_name,
+        );
+
+        let mut store = state.lock();
+        // The name identifies one lifecycle configuration of this account, so a name
+        // already taken is refused and the stored record is left exactly as it was —
+        // never overwritten, which would hand back a 200 for a configuration the caller
+        // did not create and silently drop the script the first create stored.
+        // `ResourceInUse` is the only failure this operation models.
+        if store
+            .studio_lifecycle_configs
+            .contains_key(&input.studio_lifecycle_config_name)
+        {
+            return Err(CreateStudioLifecycleConfigErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::RESOURCE_IN_USE_MESSAGE.to_string()),
+            })
+            .into());
+        }
+        // The store is bounded, so a caller varying `StudioLifecycleConfigName` cannot
+        // grow it without end. This operation models no limit error (`smithy_query`
+        // operation=CreateStudioLifecycleConfig lists `ResourceInUse` alone), so the
+        // emulator's own bound is refused as a 400 `ValidationException` rather than as a
+        // limit failure the model does not bind here.
+        if !store.studio_lifecycle_configs_below_quota() {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "The account-level service limit for StudioLifecycleConfigs is {}, with \
+                 current utilization of {} and a request delta of 1.",
+                crate::state::STUDIO_LIFECYCLE_CONFIG_QUOTA,
+                store.studio_lifecycle_configs.len()
+            )));
+        }
+
+        // A configuration is ready as soon as it is created, so both timestamps are the
+        // instant of this call and `LastModifiedTime` only moves when an update does.
+        let now = ::std::time::SystemTime::now();
+        store.studio_lifecycle_configs.insert(
+            input.studio_lifecycle_config_name.clone(),
+            crate::state::StudioLifecycleConfig {
+                name: input.studio_lifecycle_config_name.clone(),
+                arn: arn.clone(),
+                // The script is stored exactly as it arrived: the caller base64-encodes
+                // `StudioLifecycleConfigContent`, and the reader replays that content.
+                content: input.studio_lifecycle_config_content,
+                app_type: input.studio_lifecycle_config_app_type,
+                tags: input.tags.unwrap_or_default(),
+                creation_time: now,
+                last_modified_time: now,
+            },
+        );
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateStudioLifecycleConfigOutput {
+            studio_lifecycle_config_arn: Some(arn),
+        })
     }
 }
+
