@@ -176,12 +176,13 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// # Where these entries come from
 ///
 /// Seeded from an OBSERVED catalog of that namespace — not independently derived:
-/// the head of the list and entries such as `aws-agent-registry`, `bedrock-mantle`
-/// and `claude-platform-on-aws` are identifiers only an observed catalog names, and
-/// the rest are the identifiers AWS services' homes are published under. The same
+/// the head of the list and entries such as `appmonetization`, `assurance`,
+/// `aws-agent-registry`, `bedrock-mantle`, `claude-platform-on-aws`, `context`
+/// and `continuum` are identifiers only an observed catalog names, and the rest
+/// are the identifiers AWS services' homes are published under. The same
 /// observation is what adds `gameliftservers` and `gameliftstreams` (the two
 /// GameLift homes, with no entry beside them for the brand itself), `geo`,
-/// `health-dashboard`, `infrastructure-composer`, `iq`, `kafka`, `managedservices`,
+/// `health-dashboard`, `infrastructure-composer`, `kafka`, `managedservices`,
 /// `medical-imaging`, `mgh`, `mq`, `network-security-manager`, `nova-act`, `odb`,
 /// `partnercentral`, `prometheus`, `sustainability` and `transform`, and the
 /// identifiers the same observation reports beside them — the
@@ -194,9 +195,10 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// `securityhubcspm`, `settings` and `sqlworkbench`. Each of those is an identifier
 /// a console client discovers from the real service and may then set, so while one
 /// was absent here it was a legal setting value this emulator refused. The same
-/// observation is what leaves out identifiers it does not name (`greengrass`,
-/// `health`, `iotanalytics`, `iotevents`, `iotwireless`, `kinesisanalytics`,
-/// `location`, `lookoutmetrics`, `lookoutvision`, `migrationhub`, `msk`, `mwaa`,
+/// observation is what leaves out identifiers it does not name (`finspace`,
+/// `greengrass`, `health`, `iotanalytics`, `iotevents`, `iotwireless`, `iq`,
+/// `kinesisanalytics`, `location`, `lookoutequipment`, `lookoutmetrics`,
+/// `lookoutvision`, `migrationhub`, `msk`, `mwaa`,
 /// `network-firewall`, `networkmanager`, `opensearch`, `opsworks`, `panorama`,
 /// `pca-connector-ad`, and the retired or re-homed `clouddirectory`,
 /// `datapipeline`, `deepracer`, `elastictranscoder`, `gamelift`, `qldb`,
@@ -246,11 +248,13 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "appflow",
     "applicationrecoverycontroller",
     "appmesh",
+    "appmonetization",
     "apprunner",
     "appstream",
     "appstudio",
     "appsync",
     "artifact",
+    "assurance",
     "athena",
     "auditmanager",
     "autoscaling",
@@ -295,6 +299,8 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "config",
     "connect",
     "connect-health",
+    "context",
+    "continuum",
     "controltower",
     "databrew",
     "dataexchange",
@@ -328,7 +334,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "events",
     "evs",
     "finops-agent",
-    "finspace",
     "firehose",
     "flink",
     "forecast",
@@ -352,7 +357,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "iotfleetwise",
     "iotsitewise",
     "iottwinmaker",
-    "iq",
     "ivs",
     "kafka",
     "kendra",
@@ -366,7 +370,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "lex",
     "license-manager",
     "lightsail",
-    "lookoutequipment",
     "m2",
     "machinelearning",
     "macie",

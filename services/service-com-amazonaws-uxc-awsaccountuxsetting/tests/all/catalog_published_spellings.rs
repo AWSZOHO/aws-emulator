@@ -44,7 +44,7 @@ use serde_json::json;
 /// (`gameliftservers`/`gamelift-servers`), the published one is the current product
 /// name where the withheld one is the former one
 /// (`infrastructure-composer`/`application-composer`), and the published one is a
-/// two-character identifier the withheld one prefixes (`iq`/`aws-iq`) — and in
+/// two-character identifier the withheld one prefixes (`ce`/`aws-ce`) — and in
 /// size, from two characters to twenty-four.
 #[tokio::test]
 async fn a_service_is_published_under_one_spelling_and_not_under_a_near_miss_of_it() {
@@ -87,9 +87,9 @@ async fn a_service_is_published_under_one_spelling_and_not_under_a_near_miss_of_
             withheld: "application-composer",
         },
         Row {
-            case: "AWS IQ",
-            published: "iq",
-            withheld: "aws-iq",
+            case: "AWS Cost Explorer",
+            published: "ce",
+            withheld: "aws-ce",
         },
         Row {
             case: "Amazon Managed Service for Prometheus",
@@ -283,6 +283,69 @@ async fn a_service_filed_under_another_home_is_not_an_entry_of_its_own() {
             case: "Amazon GameLift, published as its product homes",
             published: "gameliftservers",
             withheld: "gamelift",
+        },
+    ];
+
+    for row in &rows {
+        assert_row(&catalog, row).await;
+    }
+}
+
+/// Membership is the published list's OWN, never a set of plausible service
+/// names: an identifier that list names is reported and settable even when no
+/// familiar service brand suggests it, and a thoroughly plausible AWS service
+/// name it does not name is neither reported nor settable.
+///
+/// This is the direction a catalog derived from service names gets wrong in both
+/// senses at once — it omits published identifiers no brand would suggest and
+/// publishes brands the list never names — so each row pairs one of each: the
+/// published identifier must be discoverable, settable and read back, the
+/// withheld one refused with the modelled `ValidationException`.
+///
+/// Rows differ in the FORM and SIZE of the published entry (seven characters
+/// through eighteen, one segment through three, unsegmented and hyphenated) and
+/// in WHY the withheld one is plausible — a service brand with its own console
+/// home elsewhere, a two-character brand, a compound brand name and a sibling of
+/// it, a near spelling of a published entry, and the same words without their
+/// published prefix. The last two rows name entries the report that prompted
+/// this test did not cite, so the table is not that report's list.
+#[tokio::test]
+async fn membership_follows_the_published_list_and_not_plausible_service_names() {
+    let catalog = whole_catalog(&build_router()).await;
+
+    let rows: [Row; 6] = [
+        Row {
+            case: "a fifteen-character unsegmented published entry, against a brand the \
+                   published list does not name",
+            published: "appmonetization",
+            withheld: "finspace",
+        },
+        Row {
+            case: "a nine-character published entry, against a two-character brand the \
+                   published list does not name",
+            published: "assurance",
+            withheld: "iq",
+        },
+        Row {
+            case: "a seven-character published entry, against a compound brand the published \
+                   list does not name",
+            published: "context",
+            withheld: "lookoutequipment",
+        },
+        Row {
+            case: "a nine-character published entry, against a sibling of that brand",
+            published: "continuum",
+            withheld: "lookoutvision",
+        },
+        Row {
+            case: "a hyphenated published entry, against a near spelling of it",
+            published: "bedrock-mantle",
+            withheld: "bedrock-agent",
+        },
+        Row {
+            case: "a three-segment published entry, against the same words unprefixed",
+            published: "aws-agent-registry",
+            withheld: "agent-registry",
         },
     ];
 
