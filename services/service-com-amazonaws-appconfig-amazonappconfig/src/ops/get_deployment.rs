@@ -215,26 +215,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let mut store = state.lock();
 
-            // The application the lookup is scoped to is resolved first, as every operation
-            // addressed through an application id resolves it — by that id or by the
-            // application's name, the two forms the member accepts. BELOW that level the
-            // resource this request addresses is the DEPLOYMENT, so an environment that no
-            // longer holds it — a deleted environment took its deployments with it — and a
-            // number the environment never issued are both reported as the deployment that
-            // could not be found, which is the refusal recorded for the first of those. The
-            // deployment's own template names both parent ids, so nothing a level-by-level
-            // refusal would say is withheld by reporting the miss that way.
-            let Some(resolved_application_id) = store.resolve_application_id(&input.application_id)
-            else {
-                return Err(not_found(
-                    crate::state::application_not_found(&input.application_id),
-                    input.application_id,
-                ));
-            };
-            application_id = resolved_application_id;
-            // The environment is named by the id it resolved to, or as the request spelled
-            // it when it resolved to nothing — in which case the lookup below misses and
-            // the deployment is reported as the resource that could not be found.
+            // The resource this request addresses is the DEPLOYMENT, so the whole path is
+            // one lookup: an application that resolves to nothing, an environment that no
+            // longer holds the deployment — a deleted environment took its deployments with
+            // it — and a number the environment never issued are all reported as the
+            // deployment that could not be found, which is the refusal recorded for those
+            // misses. The deployment's own template names both parent ids, so nothing a
+            // level-by-level refusal would say is withheld by reporting the miss that way.
+            // Each parent level is named by the id it resolved to — by that id or by the
+            // resource's name, the two forms these members accept — or as the request
+            // spelled it when it resolved to nothing.
+            application_id = store
+                .resolve_application_id(&input.application_id)
+                .unwrap_or_else(|| input.application_id.clone());
             environment_id = store
                 .resolve_environment_id(&application_id, &input.environment_id)
                 .unwrap_or_else(|| input.environment_id.clone());

@@ -178,11 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // Each level of the path is addressed by the resource's id or by its name, the
             // two forms these members accept; what the lookup resolved is what the
-            // validators and the refusals below name.
+            // validators and the refusals below name. The resource this operation is
+            // ADDRESSED at under the application is the configuration profile whose
+            // validators it runs, so a path that resolves no profile is refused as that
+            // profile, naming both ids, whichever of the two levels is the unresolvable one.
             let Some(application) = store.resolve_application(&input.application_id) else {
                 return Err(not_found(
-                    crate::state::application_not_found(&input.application_id),
-                    input.application_id,
+                    crate::state::configuration_profile_not_found(
+                        &input.application_id,
+                        &input.configuration_profile_id,
+                    ),
+                    input.configuration_profile_id,
                 ));
             };
             let Some(profile) = application.resolve_profile(&input.configuration_profile_id)

@@ -289,18 +289,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (mut content, targets, event, profile_type, previously_stored, resolved) = {
         let mut store = state.lock();
 
-        // A version only exists under a profile, which only exists under an application, so
-        // both parents are resolved outermost-first — each by its id or by its name, the two
-        // forms these members accept — and whichever level is missing is the resource the
-        // 404 names. What the lookup resolved is what the record, the action point's scope
-        // and the refusals below name.
+        // A version only exists under a profile, which only exists under an application. The
+        // resource this write is ADDRESSED at is the configuration PROFILE it adds the
+        // version to, so the whole path is one lookup — each level by its id or by its name,
+        // the two forms these members accept — and a path that resolves no profile is refused
+        // as that profile, naming both ids, whichever of the two levels is the unresolvable
+        // one. What the lookup resolved is what the record, the action point's scope and the
+        // refusals below name.
         let Some(application) = store.resolve_application(&input.application_id) else {
+            let message = crate::state::configuration_profile_not_found(
+                &input.application_id,
+                &input.configuration_profile_id,
+            );
             return Err(CreateHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::application_not_found(
-                        &input.application_id,
-                    )),
-                    resource_name: Some(input.application_id),
+                    message: Some(message),
+                    resource_name: Some(input.configuration_profile_id),
                 },
             )
             .into());

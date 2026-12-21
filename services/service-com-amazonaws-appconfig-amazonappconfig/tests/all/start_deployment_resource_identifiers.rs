@@ -190,9 +190,10 @@ async fn a_deployment_addresses_its_resources_by_id_or_by_name() {
     }
 }
 
-/// RULE: an identifier that resolves to NEITHER an id nor a name at its level is that
-/// level's own not-found refusal, which names each level as the call RESOLVED it: the id
-/// where the identifier resolved, the identifier as the request spelled it where it did not.
+/// RULE: an identifier that resolves to NEITHER an id nor a name is refused as the resource
+/// the request ADDRESSES — the environment this start deploys into, or the configuration
+/// profile its body names — with each level named as the call RESOLVED it: the id where the
+/// identifier resolved, the identifier as the request spelled it where it did not.
 #[tokio::test]
 async fn an_identifier_that_resolves_to_nothing_is_that_levels_refusal() {
     let router = router();
@@ -219,7 +220,10 @@ async fn an_identifier_that_resolves_to_nothing_is_that_levels_refusal() {
             "nosuchapp",
             environment.as_str(),
             profile.as_str(),
-            format!("Application with Id nosuchapp could not be found for account {account}."),
+            format!(
+                "Environment with Application Id nosuchapp and Environment Id {environment} \
+                 could not be found for account {account}."
+            ),
         ),
         (
             "an environment neither id nor name resolves",

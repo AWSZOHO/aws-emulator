@@ -156,8 +156,13 @@ impl From<StopDeploymentErrorModeled> for StopDeploymentError {
     }
 }
 
-/// A `ResourceNotFoundException` (HTTP 404) naming the resource the stop could not
-/// resolve.
+/// A `ResourceNotFoundException` (HTTP 404) the CONTROL PLANE answers for itself: the
+/// sentence and the resource it names, with no relayed clause.
+///
+/// The application is the level the control plane scopes the stop by and resolves itself, so
+/// a path that resolves no application never reaches the component a stop settles a
+/// deployment through — there is no relayed call for the refusal to name
+/// ([`deployment_missing`] is the refusal of the component that answered one).
 fn not_found(message: String, resource_name: String) -> StopDeploymentError {
     StopDeploymentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
@@ -326,17 +331,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let allow_revert = input.allow_revert.unwrap_or(false);
 
-        // The application the stop is scoped to is resolved first, as every operation
-        // addressed through an application id resolves it — by that id or by the
-        // application's name, the two forms the member accepts. BELOW that level the
-        // resource this request addresses is the DEPLOYMENT, so an environment that holds no
-        // such deployment and a number nothing ever issued are both reported as the
-        // deployment that could not be found — the same way `GetDeployment` reports them.
+        // The resource this request addresses is the DEPLOYMENT, so the whole path is one
+        // lookup: an application that resolves to nothing, an environment that holds no such
+        // deployment and a number nothing ever issued are all reported as the deployment
+        // that could not be found — the same way `GetDeployment` reports them. Each parent
+        // level is named by the id it resolved to — by that id or by the resource's name,
+        // the two forms these members accept — or as the request spelled it when it resolved
+        // to nothing. The application is the level the CONTROL PLANE resolves itself, so its
+        // refusal is AppConfig's own and carries no relayed clause; everything below it is
+        // the deployment component's answer, relayed ([`deployment_missing`]).
         let Some(application) = store.resolve_application_mut(&input.application_id) else {
-            return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
-            ));
+            let message = crate::state::deployment_not_found(
+                &input.application_id,
+                &input.environment_id,
+                input.deployment_number,
+            );
+            return Err(not_found(message, input.deployment_number.to_string()));
         };
         // The levels that DID resolve are named by the ids they resolved to; an environment
         // that resolved to nothing is named as the request spelled it, and misses below.

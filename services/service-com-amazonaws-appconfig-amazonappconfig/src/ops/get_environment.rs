@@ -164,13 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::alarm_monitors::settle(&*self.engine, now);
         let mut store = state.lock();
 
+        // The resource this operation reports is the ENVIRONMENT, so the whole path is one
+        // lookup: a path that resolves no environment is refused as that environment —
+        // naming both ids — whichever of the two levels is the unresolvable one. An
+        // application that resolves to nothing holds no environment either, so it is that
+        // environment the caller could not reach.
         let Some(application) = store.resolve_application_mut(&input.application_id) else {
+            let message = crate::state::environment_not_found(
+                &input.application_id,
+                &input.environment_id,
+            );
             return Err(GetEnvironmentErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::application_not_found(
-                        &input.application_id,
-                    )),
-                    resource_name: Some(input.application_id),
+                    message: Some(message),
+                    resource_name: Some(input.environment_id),
                 },
             )
             .into());

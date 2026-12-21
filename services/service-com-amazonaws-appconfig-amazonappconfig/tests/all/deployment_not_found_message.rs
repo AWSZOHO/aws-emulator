@@ -254,17 +254,16 @@ async fn a_deployment_lookup_that_misses_names_its_number_by_the_wire_member_spe
     );
 }
 
-/// A deployment REPORT whose path does not resolve BELOW the application is still reported
-/// as the deployment that could not be found: the application the lookup is scoped to is
-/// resolved first, as every operation addressed through an application id resolves it, and
-/// under it the resource `GetDeployment` and `StopDeployment` address is the deployment — so
-/// an environment that has since been deleted is answered with the deployment's own
-/// template, not the environment's.
+/// A deployment REPORT whose path does not resolve is reported as the DEPLOYMENT that could
+/// not be found, whichever level of the path is the unresolvable one: the resource
+/// `GetDeployment` and `StopDeployment` address is the deployment, so an environment that
+/// has since been deleted and an application that never existed are both answered with the
+/// deployment's own template — naming every id on the path — rather than with the template
+/// of the parent level the lookup happened to miss on first.
 ///
 /// Rows differ along which level of the path is missing and how it came to be missing: an
 /// environment that was deleted after it had issued the deployment, an environment that
-/// never existed, and — the one level that keeps its own template — an application that
-/// never existed.
+/// never existed, and an application that never existed.
 ///
 /// `GetDeployment` reads a deployment THROUGH the environment that holds it, so it misses
 /// on every row. `StopDeployment` resolves the deployment RECORD, whose lifetime is not the
@@ -323,13 +322,17 @@ async fn a_deployment_report_names_the_deployment_whichever_level_of_the_path_is
         String::from_utf8_lossy(&deleted.body)
     );
 
-    // The last column is whether a deployment RECORD was ever written under this path, so
-    // `StopDeployment` has one to settle rather than a miss to report.
-    let rows: Vec<(&str, &str, &str, bool)> = vec![
+    // The columns after the path are whether a deployment RECORD was ever written under it,
+    // so `StopDeployment` has one to settle rather than a miss to report, and whether the
+    // stop's refusal is RELAYED: the application is the level the control plane resolves
+    // itself, so a path that does not resolve one never reaches the component a stop settles
+    // a deployment through.
+    let rows: Vec<(&str, &str, &str, bool, bool)> = vec![
         (
             "the environment that issued it has been deleted",
             &application,
             &environment,
+            true,
             true,
         ),
         (
@@ -337,10 +340,18 @@ async fn a_deployment_report_names_the_deployment_whichever_level_of_the_path_is
             &application,
             "nosuchenv",
             false,
+            true,
+        ),
+        (
+            "an application that never existed",
+            "zzzzzzz",
+            &environment,
+            false,
+            false,
         ),
     ];
 
-    for (case, application_id, environment_id, record_written) in rows {
+    for (case, application_id, environment_id, record_written, stop_is_relayed) in rows {
         let expected = format!(
             "Deployment with Application Id {application_id}, Environment Id {environment_id}, \
              and deploymentNumber 1 could not be found for account {account}."
@@ -356,7 +367,7 @@ async fn a_deployment_report_names_the_deployment_whichever_level_of_the_path_is
             answers.push((
                 "StopDeployment",
                 stop_deployment(&router, application_id, environment_id, 1).await,
-                true,
+                stop_is_relayed,
             ));
         }
         for (operation, answer, relayed) in answers {
@@ -369,38 +380,5 @@ async fn a_deployment_report_names_the_deployment_whichever_level_of_the_path_is
             );
             assert_deployment_refusal(case, operation, &answer, &expected, relayed);
         }
-    }
-
-    // The APPLICATION level keeps its own template: it is the level every operation
-    // addressed through an application id resolves first, as `GetEnvironment` under an
-    // application the account does not hold reports it too.
-    let case = "an application that never existed";
-    let unknown_application = "zzzzzzz";
-    for (operation, answer) in [
-        (
-            "GetDeployment",
-            get_deployment(&router, unknown_application, &environment, 1).await,
-        ),
-        (
-            "StopDeployment",
-            stop_deployment(&router, unknown_application, &environment, 1).await,
-        ),
-    ] {
-        assert_eq!(
-            answer.status,
-            404,
-            "case {case:?}: {operation} must answer 404, got {} / {}",
-            answer.status,
-            String::from_utf8_lossy(&answer.body)
-        );
-        assert_eq!(
-            answer.string("Message"),
-            Some(format!(
-                "Application with Id {unknown_application} could not be found for account \
-                 {account}."
-            )),
-            "case {case:?}: {operation} must answer the application template, got {}",
-            answer.json()
-        );
     }
 }

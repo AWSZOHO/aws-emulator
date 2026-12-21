@@ -173,8 +173,8 @@ async fn a_not_found_message_is_the_looked_up_kinds_own_template() {
         }
 
         // The application template names its one label and the account — on read, write
-        // and child-create paths alike, including a path whose deeper label would have
-        // been the environment's.
+        // and child-create paths alike, which are the paths whose ADDRESSED resource is the
+        // application itself.
         let expected = format!("Application with Id {unknown} could not be found for account {account}.");
         for (operation, method, uri, body) in [
             (
@@ -195,15 +195,43 @@ async fn a_not_found_message_is_the_looked_up_kinds_own_template() {
                 format!("/applications/{unknown}/environments"),
                 json!({ "Name": "orphan" }),
             ),
+        ] {
+            rows.push(Lookup {
+                case: format!("{operation} on application {unknown:?}"),
+                method,
+                uri,
+                body,
+                expected: expected.clone(),
+                withheld: Vec::new(),
+            });
+        }
+
+        // The ENVIRONMENT template again, this time where the unresolvable label is the
+        // APPLICATION: the resource such a path addresses is the environment, so the
+        // refusal names both ids rather than the parent level the lookup missed on first.
+        let expected = format!(
+            "Environment with Application Id {unknown} and Environment Id {environment} could \
+             not be found for account {account}."
+        );
+        let path = format!("/applications/{unknown}/environments/{environment}");
+        for (operation, method, uri, body) in [
+            ("GetEnvironment", "GET", path.clone(), Value::Null),
             (
-                "GetEnvironment under an unknown application",
+                "UpdateEnvironment",
+                "PATCH",
+                path.clone(),
+                json!({ "Description": "x" }),
+            ),
+            ("DeleteEnvironment", "DELETE", path.clone(), Value::Null),
+            (
+                "ListDeployments",
                 "GET",
-                format!("/applications/{unknown}/environments/{environment}"),
+                format!("{path}/deployments"),
                 Value::Null,
             ),
         ] {
             rows.push(Lookup {
-                case: format!("{operation} on application {unknown:?}"),
+                case: format!("{operation} under unknown application {unknown:?}"),
                 method,
                 uri,
                 body,

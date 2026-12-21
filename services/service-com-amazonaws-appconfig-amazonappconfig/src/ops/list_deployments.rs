@@ -171,12 +171,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A deployment only exists under an environment, which only exists under an
         // application, so an unresolvable level of the path is not an empty listing: it is
-        // the 404 this operation models, worded exactly as `GetDeployment` words it. Each
-        // level is addressed by its id or by its name, the two forms these members accept.
+        // the 404 this operation models. The resource the listing is ADDRESSED at is the
+        // environment it lists the deployments of, so the whole path is one lookup and a
+        // path that resolves no environment is refused as that environment, naming both
+        // ids, whichever of the two levels is the unresolvable one. Each level is addressed
+        // by its id or by its name, the two forms these members accept.
         let Some(application) = store.resolve_application_mut(&input.application_id) else {
             return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
+                crate::state::environment_not_found(
+                    &input.application_id,
+                    &input.environment_id,
+                ),
+                input.environment_id,
             ));
         };
         // The level that DID resolve is named by the id it resolved to; the level that did

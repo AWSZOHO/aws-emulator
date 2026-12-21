@@ -174,12 +174,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A hosted configuration version only exists under a profile, which only exists
         // under an application, so an unresolvable level of the path is not an empty
         // listing: it is the 404 this operation models, exactly as the reader answers it.
-        // Each level is addressed by its id or by its name, the two forms these members
-        // accept.
+        // The resource the listing is ADDRESSED at is the configuration profile whose
+        // versions it lists, so the whole path is one lookup and a path that resolves no
+        // profile is refused as that profile, naming both ids, whichever of the two levels
+        // is the unresolvable one. Each level is addressed by its id or by its name, the two
+        // forms these members accept.
         let Some(application) = store.resolve_application(&input.application_id) else {
             return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
+                crate::state::configuration_profile_not_found(
+                    &input.application_id,
+                    &input.configuration_profile_id,
+                ),
+                input.configuration_profile_id,
             ));
         };
         let Some(profile) = application.resolve_profile(&input.configuration_profile_id) else {

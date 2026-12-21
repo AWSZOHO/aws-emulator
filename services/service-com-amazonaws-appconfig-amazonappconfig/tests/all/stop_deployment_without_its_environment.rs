@@ -1208,8 +1208,8 @@ async fn a_surviving_record_is_reachable_only_under_the_ids_it_was_started_with(
 
     // Rows differ along which part of the path does not name the surviving record: a
     // sibling environment that never issued that number, an environment that never
-    // existed, and an application the account does not hold — which is resolved first and
-    // so keeps its own template.
+    // existed, and an application the account does not hold — all three answered as the
+    // DEPLOYMENT the stop addressed, naming every id on the path.
     let rows: [(&str, &str, &str, String); 3] = [
         (
             "a sibling environment that never issued the number",
@@ -1233,7 +1233,10 @@ async fn a_surviving_record_is_reachable_only_under_the_ids_it_was_started_with(
             "an application the account does not hold",
             "zzzzzzz",
             &environment,
-            format!("Application with Id zzzzzzz could not be found for account {account}."),
+            format!(
+                "Deployment with Application Id zzzzzzz, Environment Id {environment}, and \
+                 deploymentNumber 1 could not be found for account {account}."
+            ),
         ),
     ];
 

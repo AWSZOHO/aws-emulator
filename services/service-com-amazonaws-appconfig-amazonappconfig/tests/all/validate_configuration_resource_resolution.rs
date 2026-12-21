@@ -4,11 +4,12 @@
 //! verdict about a configuration.
 //!
 //! The rule under test, in one sentence: an operation addressed by a path of nested
-//! resource identifiers resolves each level against the account's state, outermost level
-//! first, before doing the work it reports on, and refuses a level that resolves to nothing
-//! with `ResourceNotFoundException` (HTTP 404) naming that resource kind, every identifier
-//! the request scoped the lookup with, and the account it was scoped to — so no validator
-//! runs and no other refusal is reported for a request whose resources do not exist.
+//! resource identifiers resolves that whole path against the account's state before doing
+//! the work it reports on, and refuses a path that resolves nothing with
+//! `ResourceNotFoundException` (HTTP 404) naming the resource the path ADDRESSES — its
+//! deepest level, with every identifier the request scoped the lookup with and the account
+//! it was scoped to — whichever of the levels is the unresolvable one, so no validator runs
+//! and no other refusal is reported for a request whose resources do not exist.
 //!
 //! `ValidateConfiguration` names three such levels — `ApplicationId`, then
 //! `ConfigurationProfileId` under it, then `ConfigurationVersion` within that profile
@@ -40,7 +41,8 @@ const CONTENT: &[u8] = br#"{"enabled":true}"#;
 /// Which level of the request's path the row makes unresolvable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Level {
-    /// `ApplicationId`, the outermost level.
+    /// `ApplicationId`, the outermost level — under which no profile resolves either, so
+    /// the refusal is the configuration profile's.
     Application,
     /// `ConfigurationProfileId`, under the application.
     Profile,
@@ -85,15 +87,16 @@ fn message(answer: &Answer) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(&answer.body).to_string())
 }
 
-/// The not-found sentence AppConfig states for each of the three levels, filled in from the
-/// request's own identifiers and the account the lookup was scoped to.
+/// The not-found sentence AppConfig states for a path this operation could not resolve,
+/// filled in from the request's own identifiers and the account the lookup was scoped to.
+///
+/// The resource the path ADDRESSES under the application is the configuration profile whose
+/// validators this operation runs, so an application that resolves to nothing and a profile
+/// the application does not hold are refused alike, as that profile. Only once the profile
+/// resolves does a version it does not hold get the hosted store's own sentence.
 fn not_found_message(level: Level, application: &str, profile: &str, version: &str) -> String {
     match level {
-        Level::Application => format!(
-            "Application with Id {application} could not be found for account {}.",
-            account()
-        ),
-        Level::Profile => format!(
+        Level::Application | Level::Profile => format!(
             "Configuration Profile with Application Id {application} and Configuration Profile \
              Id {profile} could not be found for account {}.",
             account()
@@ -102,6 +105,15 @@ fn not_found_message(level: Level, application: &str, profile: &str, version: &s
             "Configuration version '{version}' of configuration profile '{profile}' is not held \
              in the AppConfig hosted configuration store."
         ),
+    }
+}
+
+/// The identifier `ResourceName` echoes for a path this operation could not resolve: the
+/// identifier of the resource the refusal is ABOUT, as the request spelled it.
+fn expected_resource_name<'a>(level: Level, profile: &'a str, version: &'a str) -> &'a str {
+    match level {
+        Level::Application | Level::Profile => profile,
+        Level::Version => version,
     }
 }
 
@@ -279,13 +291,14 @@ async fn an_unresolvable_resource_is_reported_before_any_validator_runs() {
              nothing, got {:?}",
             message(&refused)
         );
-        // `ResourceName` names the identifier of the level that failed, echoed as the
-        // request carried it — not the one the account does hold.
+        // `ResourceName` names the identifier of the resource the refusal is about, echoed
+        // as the request carried it — not the one the account does hold.
+        let named = expected_resource_name(row.level, requested_profile, requested_version);
         assert_eq!(
             refused.string("ResourceName").as_deref(),
-            Some(misnamed.as_str()),
-            "case {case:?}: ResourceName must echo the identifier that resolved to nothing, got \
-             {:?}",
+            Some(named),
+            "case {case:?}: ResourceName must echo {named:?}, the identifier of the resource the \
+             refusal is about, got {:?}",
             refused.string("ResourceName")
         );
 
@@ -304,11 +317,12 @@ async fn an_unresolvable_resource_is_reported_before_any_validator_runs() {
     }
 }
 
-/// With every level of the path unresolvable at once, the refusal names the OUTERMOST one:
-/// a lookup scoped by an application that does not exist never reaches the profile, and one
-/// scoped by a profile that does not exist never reaches a version.
+/// With several levels of the path unresolvable at once, the refusal is still the one for
+/// the resource the path ADDRESSES: a path that resolves no configuration profile — because
+/// the application resolves to nothing, or because it holds no such profile — is refused as
+/// that profile, and only a path whose profile DOES resolve reports the version level.
 #[tokio::test]
-async fn the_outermost_unresolvable_level_is_the_one_reported() {
+async fn the_resource_the_path_addresses_is_the_one_reported() {
     let router = router();
     let application = create_application(&router, "outermost").await;
     let profile = given_profile(&router, "outermost", &application, "outermost", &[]).await;
@@ -322,8 +336,8 @@ async fn the_outermost_unresolvable_level_is_the_one_reported() {
     )
     .await;
 
-    // Rows differ along how many levels are unresolvable and which; the expected level is
-    // always the outermost of them.
+    // Rows differ along how many levels are unresolvable and which; the refusal is the
+    // profile's until the profile resolves.
     let rows = [
         (
             "an unknown application, profile and version",
@@ -378,7 +392,7 @@ async fn the_outermost_unresolvable_level_is_the_one_reported() {
                 requested_profile,
                 requested_version
             ),
-            "case {case:?}: the outermost unresolvable level ({level:?}) is the one reported, got \
+            "case {case:?}: the resource the path addresses ({level:?}) is the one reported, got \
              {:?}",
             message(&refused)
         );

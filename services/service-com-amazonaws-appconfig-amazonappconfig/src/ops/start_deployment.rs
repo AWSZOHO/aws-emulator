@@ -454,11 +454,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same lookup every other reader of that resource uses. What is RECORDED is the id
         // the lookup resolved, since that is what the output's `Id` members report — and a
         // refusal below names each level the same way: the id where the identifier resolved,
-        // the label the request spelled where it did not.
+        // the label the request spelled where it did not. The resource this call is
+        // ADDRESSED at is the ENVIRONMENT it deploys into, so a path that resolves no
+        // environment — because the application resolves to nothing, or because it holds no
+        // such environment — is refused as that environment, naming both ids.
         let Some(application_id) = store.resolve_application_id(&input.application_id) else {
             return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
+                crate::state::environment_not_found(
+                    &input.application_id,
+                    &input.environment_id,
+                ),
+                input.environment_id,
             ));
         };
         let Some(application) = store.application(&application_id) else {

@@ -20,9 +20,10 @@
 //! `Allow-Revert` says — none of which changes the refusal beyond the identifiers it echoes.
 //!
 //! The second suite pins the BOUNDARY of that rule: a level the control plane resolves
-//! itself before any of this is relayed — the application — is refused in AppConfig's own
-//! words with no relayed clause, and so is the deployment REPORT, which reads the deployment
-//! out of the control-plane tree rather than stopping it.
+//! itself before any of this is relayed — the application — is refused without a relayed
+//! clause, and so is the deployment REPORT, which reads the deployment out of the
+//! control-plane tree rather than stopping it. Both state the deployment sentence, since the
+//! deployment is the resource those paths address.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -290,10 +291,12 @@ async fn a_stop_that_resolves_no_deployment_relays_the_components_refusal() {
 /// The boundary of the rule: a refusal the CONTROL PLANE answers for itself carries no
 /// relayed clause.
 ///
-/// Two of them, which is what the rows differ along: the application, the level every
-/// operation addressed through an application id resolves before anything else — so a stop
-/// never reaches the component with it — and `GetDeployment`, which REPORTS a deployment out
-/// of the control-plane tree rather than stopping one.
+/// Two of them, which is what the rows differ along: the application, the level the control
+/// plane scopes the stop by and resolves before anything is relayed — so a stop never
+/// reaches the component with it — and `GetDeployment`, which REPORTS a deployment out of
+/// the control-plane tree rather than stopping one. Both name the DEPLOYMENT the path
+/// addresses, which is the sentence the relayed refusal carries too; what they do not carry
+/// is the clause.
 #[tokio::test]
 async fn a_refusal_the_control_plane_answers_itself_carries_no_relayed_clause() {
     let router = router();
@@ -307,8 +310,8 @@ async fn a_refusal_the_control_plane_answers_itself_carries_no_relayed_clause() 
             "a stop under an application the account does not hold",
             stop(&router, unknown_application, &environment, 1, None).await,
             format!(
-                "Application with Id {unknown_application} could not be found for account \
-                 {account}."
+                "Deployment with Application Id {unknown_application}, Environment Id \
+                 {environment}, and deploymentNumber 1 could not be found for account {account}."
             ),
         ),
         (
@@ -323,8 +326,8 @@ async fn a_refusal_the_control_plane_answers_itself_carries_no_relayed_clause() 
             "a report under an application the account does not hold",
             get_deployment(&router, unknown_application, &environment, 1).await,
             format!(
-                "Application with Id {unknown_application} could not be found for account \
-                 {account}."
+                "Deployment with Application Id {unknown_application}, Environment Id \
+                 {environment}, and deploymentNumber 1 could not be found for account {account}."
             ),
         ),
     ];
