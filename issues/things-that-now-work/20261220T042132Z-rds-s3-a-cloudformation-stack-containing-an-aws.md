@@ -6,6 +6,37 @@ Issue-Finder-Service: com.amazonaws.rds#AmazonRDSv19
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: ef59846ac0efd4b2586d9bbf191792ee08b20353
 
+## Fix record
+
+- Cause 1 of 1: DECLINED — the reported behaviour is not this emulator's. Measured against the
+  ASSEMBLED emulator (`aws_emulator_router::build_router`, every service on one engine):
+  `CreateStack` for a template declaring an `AWS::RDS::DBInstance` beside an `AWS::S3::Bucket`,
+  an `AWS::IAM::Role` trusted by `export.rds.amazonaws.com` and an `AWS::KMS::Key` reaches the
+  terminal `CREATE_COMPLETE` about half a second after the create and publishes every declared
+  output — and it does so with NOBODY polling the stack, because a started stack operation is
+  carried to its terminal status by this service's own carrier rather than by its reader. That
+  is now pinned by `core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`
+  (a DB instance at the end of a four-level chain, read once by its stack id; an Aurora cluster
+  with its declared member instance, read once by its stack name), and the rest of the chain this
+  check exercises — the manual snapshot reaching `available`, `StartExportTask` refusing a
+  destination the object store holds nothing under with `InvalidS3BucketFault` and recording no
+  task, the export to the stack's own bucket accepted — is pinned end to end by
+  `core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`, which runs the whole
+  chain in under two seconds.
+- The same estate is deployed on the BINARY a client starts in the second test of that new suite
+  — the emulator spawned as its own process, dialled over its published certificate with a SigV4
+  signature its front door verifies, which is the path the failing check drives — and it settles
+  there too, unread, inside six seconds including the process start. So the decline does not rest
+  on the in-process router alone.
+- What exhausts the check's 60 s process budget is its own poll sleeps: it waits on THREE statuses
+  that AWS itself reports non-terminal on a caller's first read — the stack's
+  `CREATE_IN_PROGRESS`, the manual snapshot's `creating` and the export task's `STARTING` — and
+  each costs the client one poll interval of its own (the fix record of
+  `20261125T121533Z-rds-s3-2-net-new-causes-startexporttask-refuses.md` measured those intervals
+  at 30 s, i.e. 60 s of sleeping for two such statuses). Reporting any of them terminal on the
+  first read would announce an outcome before the work it stands for was due, which both the
+  recording and the suites that pin those transitions rule out.
+
 # rds__s3: a CloudFormation stack containing an AWS::RDS::DBInstance (plus bucket, export role, KMS key) never settles, so the StartExportTask missing-bucket refusal reaches no verdict
 
 > _Note: this issue was identified against the code base at commit `ef59846ac0efd4b2586d9bbf191792ee08b20353`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
