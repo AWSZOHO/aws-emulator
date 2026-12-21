@@ -5,15 +5,15 @@
 //! The rule, one level above the recorded case that filed the issue (a function URL read
 //! back by a client pointed at the emulator's loopback endpoint):
 //!
-//! > The address this service announces for a function URL is one this emulator itself
-//! > answers on: its AUTHORITY is a `host:port` the core bound — never a name this process
-//! > composed under a zone, which no resolver on this machine leads back here — and the url
-//! > id travels in the PATH, behind the reserved data-plane marker
-//! > (`https://<host:port>/_aws/lambda-url/<url-id>/`), so a client that follows `FunctionUrl`
-//! > verbatim reaches the function the URL is attached to and a consumer appends its own path
-//! > to the value. Whichever address it is, the value is resolved once at creation, so
-//! > `CreateFunctionUrlConfig`, `GetFunctionUrlConfig`, `ListFunctionUrlConfigs` and
-//! > `UpdateFunctionUrlConfig` all report the one announced address.
+//! > The address this service announces for a function URL names the URL in its HOST — the
+//! > url id as the first label, `lambda-url` behind it and the Region behind that — in a zone
+//! > that leads back to this process, on the port this emulator answers that URL on, with the
+//! > endpoint's own root as its whole path. So a client that follows `FunctionUrl` verbatim
+//! > reaches the function the URL is attached to, and a consumer that keeps only the HOST
+//! > reaches it too, appending its own path. Whichever address it is, the value is resolved
+//! > once at creation, so `CreateFunctionUrlConfig`, `GetFunctionUrlConfig`,
+//! > `ListFunctionUrlConfigs` and `UpdateFunctionUrlConfig` all report the one announced
+//! > address.
 //!
 //! The rows span what the rule generalises over: the endpoint the control-plane request was
 //! addressed at (an IPv4 loopback literal with a port, a loopback NAME with a port, a
@@ -53,15 +53,10 @@ const SLACK: Duration = Duration::from_millis(200);
 const FUNCTION_URL_MIN_LEN: usize = 40;
 const FUNCTION_URL_MAX_LEN: usize = 100;
 
-/// The label that names this plane inside a published address, as
-/// `crate::state::function_url` spells it behind the reserved data-plane namespace
-/// (`/_aws/lambda-url/<url-id>/`) and as `FunctionUrlConfig$FunctionUrl` documents the host
-/// form (`https://<url-id>.lambda-url.<region>.on.aws`).
+/// The label every function URL endpoint host carries after its url id, as
+/// `FunctionUrlConfig$FunctionUrl` is published
+/// (`https://<url-id>.lambda-url.<region>.<zone>/`).
 const PLANE_LABEL: &str = "lambda-url";
-
-/// The reserved path segment a data plane is named behind on an address this emulator serves
-/// its whole surface at (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`).
-const EMULATOR_NAMESPACE: &str = "_aws";
 
 /// The front door's envelope for a request no service claimed. The defect this suite pins
 /// is an address nothing serves, so this is never a legitimate answer here.
@@ -324,12 +319,13 @@ fn announced_parts(announced: &str) -> (String, String) {
 /// Assert `announced` is the address this emulator published for this function URL, and
 /// answer the authority and the base path a client fetches it at.
 ///
-/// The ADDRESS is one this emulator is reached at: a `host:port` the core bound — an authority
-/// the core itself admits as its own (`emulator_server::is_loopback_host`, the `Host` allowlist
-/// of every listener it opens) — never a host under one of AWS's zones and never a name
-/// composed for the resource, which nothing on this machine resolves. The IDENTITY of the URL
-/// is in the PATH, behind the reserved data-plane marker, and the path a client appends is what
-/// follows it.
+/// The IDENTITY of the URL is in the HOST: the url id as its first label, [`PLANE_LABEL`]
+/// behind it and the Region behind that, with the endpoint's own root as the whole path. The
+/// ZONE that host sits in is one that leads back to this process
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`, the workspace's one
+/// reading of the names a resolver here answers with the interface the core bound) rather than
+/// one of AWS's own, which nothing on this machine resolves, and the PORT is the one this
+/// emulator answers that URL on.
 fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, String) {
     let case = row.case;
     assert!(
@@ -350,8 +346,8 @@ fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, Stri
          emulator resolves, got {announced:?}"
     );
     assert!(
-        ::emulator_server::is_loopback_host(&host),
-        "case {case:?}: {reporter} must announce an authority this emulator answers at, got \
+        ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
+        "case {case:?}: {reporter} must announce a host that leads back to this emulator, got \
          {announced:?}"
     );
     assert!(
@@ -361,17 +357,25 @@ fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, Stri
         "case {case:?}: {reporter} must announce the host:port this emulator answers on, \
          got {announced:?}"
     );
-    let url_id = base_path
-        .strip_prefix(&format!("/{EMULATOR_NAMESPACE}/{PLANE_LABEL}/"))
-        .and_then(|rest| rest.strip_suffix('/'))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: {reporter} must announce the url id behind the reserved \
-                 /{EMULATOR_NAMESPACE}/{PLANE_LABEL}/ marker, with the endpoint's own root as \
-                 the path below it, got {announced:?}"
-            )
-        });
-    assert_opaque_url_id(case, reporter, url_id, announced);
+    assert_eq!(
+        base_path, "/",
+        "case {case:?}: {reporter} must announce the endpoint's own root as the whole path, \
+         got {announced:?}"
+    );
+    let labels: Vec<&str> = host.split('.').collect();
+    assert_eq!(
+        labels.get(1).copied(),
+        Some(PLANE_LABEL),
+        "case {case:?}: {reporter} must announce the {PLANE_LABEL} label behind the url id, \
+         got {announced:?}"
+    );
+    assert_eq!(
+        labels.get(2).copied(),
+        Some(row.region),
+        "case {case:?}: {reporter} must announce the function's Region behind that label, got \
+         {announced:?}"
+    );
+    assert_opaque_url_id(case, reporter, labels.first().copied().unwrap_or_default(), announced);
     (authority, base_path)
 }
 

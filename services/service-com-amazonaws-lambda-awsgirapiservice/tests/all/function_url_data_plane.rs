@@ -367,15 +367,15 @@ pub(crate) async fn given_configured_url_at(
         .expect("the minted URL carries a host")
         .to_string();
     // The path the announced value carries below that authority, ending in the `/` a function
-    // URL's own root is addressed by: the reserved data-plane path for a URL published on this
-    // emulator's own address, and `/` for the documented host form.
+    // URL's own root is addressed by: `/` for the endpoint host form a function URL is
+    // announced in, and the reserved data-plane path for a value that carries the url id there.
     let base_path = url
         .strip_prefix("https://")
         .and_then(|rest| rest.find('/').map(|at| rest[at..].to_string()))
         .unwrap_or_else(|| "/".to_string());
-    // The url id as the ANNOUNCED address carries it: in the path of the address a function
-    // URL is published at (`/_aws/lambda-url/<url-id>/`), and in the first label of the host
-    // for the documented form. One reading of the announced value, so a row addressing the
+    // The url id as the ANNOUNCED address carries it: the FIRST LABEL of the endpoint host a
+    // function URL is announced at, and the segment behind the plane label for a value that
+    // carries it in the path. One reading of the announced value, so a row addressing the
     // endpoint by its id uses the id that address names.
     let url_id = url
         .split('/')

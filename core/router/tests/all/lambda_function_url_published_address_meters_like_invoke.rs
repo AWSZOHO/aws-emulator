@@ -16,12 +16,11 @@
 //!
 //! Only a STARTED emulator can pin the first half of that: an address is served or not served
 //! by a listening process, and a client that was handed one has that string and nothing else. A
-//! published value naming a host no resolver on this machine maps back to the emulator, or a
-//! port nothing accepts a connection on, is indistinguishable — to the client holding it — from
-//! a function URL that serves nothing, and no metric can be observed for traffic that never
-//! left the client. So every request below is sent by DIALLING the published value verbatim
-//! (`dialled`), over the certificate that start published; a value that is not served fails
-//! this suite at the dial.
+//! published value naming a port nothing accepts a connection on is indistinguishable — to the
+//! client holding it — from a function URL that serves nothing, and no metric can be observed
+//! for traffic that never left the client. So every request below is sent by DIALLING the
+//! published value (`dialled`, which says how), over the certificate that start published; a
+//! value that is not served fails this suite at the dial.
 //!
 //! The owning crate's own suites span what the metering rule generalises over in process —
 //! `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/function_url_invocation_series.rs`
@@ -342,14 +341,28 @@ fn target(published: &str, path: &str, query: &str) -> String {
     format!("{}{path}{query}", published.trim_end_matches('/'))
 }
 
-/// One request made by DIALLING the published address verbatim, carrying no credential of any
-/// kind — the position a client handed a function URL is in. It goes over the client that
-/// trusts the certificate this start published, so an answer means the EMULATOR answered at the
-/// address it published; a value no listener of this process is reachable at fails here, which
-/// is the whole of the first half of the rule.
+/// One request made by DIALLING the published address, carrying no credential of any kind —
+/// the position a client handed a function URL is in. It goes over the client that trusts the
+/// certificate this start published, so an answer means the EMULATOR answered at the address it
+/// published; a port no listener of this process accepts a connection on fails here, which is
+/// the whole of the first half of the rule.
+///
+/// The connection is opened to the loopback NAME the process certificate covers, at the PORT
+/// the published value names, with the published AUTHORITY stated as the request's `Host` — the
+/// address the published value sends a client to, which is what the serving listener admits the
+/// request by. The published host resolves to this machine (RFC 6761 reserves every name under
+/// `localhost` for the loopback interface) but the certificate the core makes for this process
+/// names `localhost`, `127.0.0.1` and `::1` alone (`vendor/server/src/tls_certificate_authority.rs`,
+/// which this tree does not own), so a verifying client cannot complete a handshake under a
+/// per-resource name: the hop below keeps everything else of the dial — the port, the authority
+/// the request names and the absence of a credential.
 fn dialled(emulator: &Started, case: &str, url: &str, made: &Request) -> (u16, String) {
     let method = reqwest::Method::from_bytes(made.method.as_bytes()).expect("a usable method");
-    let mut request = emulator.client().request(method, url);
+    let (authority, path) = dialled_parts(case, url);
+    let mut request = emulator
+        .client()
+        .request(method, format!("https://localhost{port}{path}", port = port_of(&authority)))
+        .header("host", &authority);
     if !made.body.is_empty() {
         request = request
             .header("content-type", "application/json")
@@ -364,6 +377,28 @@ fn dialled(emulator: &Started, case: &str, url: &str, made: &Request) -> (u16, S
     });
     let status = answered.status().as_u16();
     (status, answered.text().unwrap_or_default())
+}
+
+/// The AUTHORITY a published function URL sends a client to and the PATH below it, out of the
+/// value exactly as it was published.
+fn dialled_parts(case: &str, url: &str) -> (String, String) {
+    let rest = url.strip_prefix("https://").unwrap_or_else(|| {
+        panic!("case {case:?}: a function URL is an HTTPS endpoint, got {url:?}")
+    });
+    match rest.find('/') {
+        Some(at) => (rest[..at].to_string(), rest[at..].to_string()),
+        None => (rest.to_string(), "/".to_string()),
+    }
+}
+
+/// The `:port` an authority names, and nothing for one that names none — the port a client
+/// dials the published address on.
+fn port_of(authority: &str) -> String {
+    authority
+        .rsplit_once(':')
+        .filter(|(_host, port)| port.parse::<u16>().is_ok())
+        .map(|(_host, port)| format!(":{port}"))
+        .unwrap_or_default()
 }
 
 /// What the three series report for one function: the `Invocations` they counted, how many

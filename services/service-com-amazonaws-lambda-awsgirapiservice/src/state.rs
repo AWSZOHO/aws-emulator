@@ -1574,8 +1574,8 @@ pub const FUNCTION_URL_HOST_SUFFIX: &str = "lambda-url";
 ///
 /// What this service ANNOUNCES for a function URL is
 /// [`function_url::announced_function_url`], which answers this form only where this emulator
-/// is served on no address at all — every other caller is announced an address this emulator
-/// itself answers on, carrying the url id in the path this plane claims it behind.
+/// is served on no address at all — every other caller is announced the same endpoint host in
+/// a zone that leads back to this process, on the port this emulator answers that URL on.
 #[must_use]
 pub fn function_url(region: &str, url_id: &str) -> String {
     format!(
@@ -1844,10 +1844,10 @@ pub struct FunctionUrlConfigRecord {
     pub url: String,
     /// The `host:port` of the LISTENER this URL is published on
     /// ([`function_url_endpoint`]), when one was opened for it: the SOCKET's own address,
-    /// held on its own so a request addressed at that authority alone — which is how a
-    /// consumer that dialled the address and supplies a path of its own addresses it —
-    /// resolves to this URL. The announced value, which carries the url id in its path,
-    /// resolves out of that path instead ([`function_url::named_endpoint`]). Absent for a URL
+    /// held on its own so a request addressed at that authority alone — the address the core
+    /// bound, which a client that resolves no name of this emulator's dials — resolves to this
+    /// URL. The announced value, which carries the url id in the first label of its HOST,
+    /// resolves off that host instead ([`function_url::named_endpoint`]). Absent for a URL
     /// published on the emulator's own shared endpoint, whose authority names no function URL
     /// and must never be read as one.
     pub endpoint_authority: Option<String>,
@@ -3250,9 +3250,9 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
     /// Each address is an open socket, so what a caller can drive up is bounded here and not
     /// by how many function URLs it creates: a deleted URL's address keeps answering until the
     /// room it holds is needed, and a create past the cap opens no socket at all — that URL is
-    /// published on the emulator's own endpoint instead, which serves it by path
-    /// ([`function_url::announced_function_url`]). A configuration this store still holds is
-    /// never closed: that address is live.
+    /// published on the emulator's own endpoint port instead, which serves it by the endpoint
+    /// host it is announced under ([`function_url::announced_function_url`]). A configuration
+    /// this store still holds is never closed: that address is live.
     ///
     /// `true` COUNTS the address this caller is about to open
     /// ([`Self::function_url_endpoint_reservations`]), because the socket is opened with no

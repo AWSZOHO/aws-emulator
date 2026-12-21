@@ -344,17 +344,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        let announced = crate::state::function_url::announced_function_url(
+            ctx,
+            &record.region,
+            &url_id,
+            endpoint
+                .as_ref()
+                .map(crate::state::FunctionUrlEndpoint::authority),
+        );
         let created = crate::state::FunctionUrlConfigRecord {
             url_id: url_id.clone(),
             // Resolved once, from the request that created the URL: the endpoint announced
             // is one this emulator answers on, and every later read reports this same
             // value.
-            url: crate::state::function_url::announced_function_url(
-                ctx,
-                &record.region,
-                &url_id,
-                endpoint.as_ref().map(crate::state::FunctionUrlEndpoint::authority),
-            ),
+            url: announced.clone(),
             // The authority of that address, when it is the URL's OWN listener: a request
             // addressed there names this function URL and nothing else.
             endpoint_authority: endpoint
@@ -395,8 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The listener is held for as long as this store keeps room for it: an address a
         // function URL was published on answers a caller that reads it even once the
         // configuration behind it is gone, exactly as a function URL's own host does
-        // (`crate::state::function_url_endpoint`).
-        if let Some(endpoint) = endpoint {
+        // (`crate::state::function_url_endpoint`). The address the URL was ANNOUNCED at is
+        // recorded as one this service answers at beside the socket's own, because nobody can
+        // read a service off it either (`FunctionUrlEndpoint::also_answers_at`).
+        if let Some(mut endpoint) = endpoint {
+            endpoint.also_answers_at(&announced);
             store.function_url_endpoints.insert(url_id, endpoint);
         }
 

@@ -4,14 +4,13 @@
 //!
 //! `FunctionUrlConfig$FunctionUrl` is "the HTTP URL endpoint for your function", handed to a
 //! caller to FETCH. AWS puts the identity of that endpoint in its HOST
-//! (`<url-id>.lambda-url.<region>.on.aws`) and SERVES that name; this emulator cannot, because
-//! no resolver on the machine it runs on maps a name it composes back to this process — so
-//! what it announces is an address it is REACHED at, with the url id in the path
+//! (`<url-id>.lambda-url.<region>.on.aws`) and SERVES that name; this emulator announces the
+//! same layout in a zone that leads back to this process, on the port the core bound
 //! (`crate::state::function_url::announced_function_url`).
 //!
 //! So each function URL gets a listener of the EMULATOR's own, opened through the core
 //! (`engine.listeners().tcp_plaintext(..)`, which owns the socket and the bind interface), and
-//! the URL is announced on the `host:port` that listener answers at: ONE listener per function
+//! the URL is announced on the port that listener answers at: ONE listener per function
 //! URL, so the ADDRESS alone identifies the URL for a consumer that dialled it and supplies a
 //! path of its own — an origin's `DomainName`, an integration's host, an operator's
 //! `curl https://<host>/<path>`.
@@ -160,23 +159,31 @@ pub struct FunctionUrlEndpoint {
     /// at.
     authority: String,
     /// The url id of the ONE function URL this listener was opened for, which the address that
-    /// URL is announced at names in its path
+    /// URL is announced at names in its first host label
     /// (`crate::state::function_url::announced_function_url`).
     url_id: String,
     /// The engine-wide record of which service answers at [`Self::authority`], withdrawn when
     /// this handle is dropped.
     published: Option<::service_common::published_data_planes::PublishedPlanes>,
+    /// The AUTHORITY this URL was ANNOUNCED at, once the create that opened this socket has
+    /// resolved it ([`FunctionUrlEndpoint::also_answers_at`]): recorded engine-wide beside
+    /// [`Self::authority`] and withdrawn with it, because it is a second address the same
+    /// socket answers at.
+    announced: Option<String>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ResourceListener,
 }
 
-/// Withdraws the engine-wide record with the port: the listener closes when this handle is
-/// dropped, so nothing answers at that address any more and a caller addressed there must not
-/// be routed as though something did.
+/// Withdraws the engine-wide records with the port: the listener closes when this handle is
+/// dropped, so nothing answers at those addresses any more and a caller addressed there must
+/// not be routed as though something did.
 impl Drop for FunctionUrlEndpoint {
     fn drop(&mut self) {
         if let Some(published) = &self.published {
             published.withdraw(&self.authority);
+            if let Some(announced) = &self.announced {
+                published.withdraw(announced);
+            }
         }
     }
 }
@@ -199,12 +206,41 @@ impl FunctionUrlEndpoint {
         &self.authority
     }
 
+    /// Record that this service also answers at the authority of `announced_url`, the value
+    /// this URL was ANNOUNCED as — the `host:port` a client that was handed it dials.
+    ///
+    /// Nobody can read a service off such an address: its first label is the url id and its
+    /// zone is one this emulator announces its own names in
+    /// (`crate::state::function_url::announced_function_url`), so
+    /// `::service_common::data_plane_addressing::service_named_by_host` answers nothing for it
+    /// and every reader that has to place a request addressed there — a plane of another
+    /// service deciding whether a path on a host naming no service is its own, a running
+    /// handler signing a request it dials — asks the engine-wide record instead. The record is
+    /// written here, beside the socket's own, and withdrawn with it when the port closes.
+    ///
+    /// Called once, by the create that opened this socket, as soon as it has resolved the
+    /// value: the socket is already open then, and the address it answers at is what the value
+    /// is composed from.
+    pub fn also_answers_at(&mut self, announced_url: &str) {
+        let Some(authority) =
+            ::service_common::data_plane_addressing::addressed_authority(announced_url, None)
+                .filter(|authority| !authority.eq_ignore_ascii_case(&self.authority))
+        else {
+            return;
+        };
+        if let Some(published) = &self.published {
+            published.publish(authority, crate::ROUTE_KEY);
+        }
+        self.announced = Some(authority.to_string());
+    }
+
     /// Whether `host` is one of the addresses this function URL is published at: the socket's
-    /// own `host:port`, which is the authority
-    /// `crate::state::function_url::announced_function_url` announces this URL on, and a
+    /// own `host:port`, the address the core bound for this one URL, and a
     /// function URL ENDPOINT HOST naming THIS url id
     /// (`crate::state::function_url::function_url_id_of_host`, which admits only the zones
-    /// such a host can lead here in) — the documented name a consumer may address it by.
+    /// such a host can lead here in) — the form this URL is announced under
+    /// (`crate::state::function_url::announced_function_url`) and the name a consumer may
+    /// address it by.
     ///
     /// Both are addresses of this emulator's own choosing rather than anything a client wrote:
     /// the socket's host is the core's bind, and the name's first label is the url id this
@@ -262,6 +298,7 @@ pub async fn open_function_url_endpoint<Eng: Send + Sync + 'static>(
         authority,
         url_id: url_id.to_string(),
         published,
+        announced: None,
         _listener: listener,
     })
 }
@@ -809,19 +846,41 @@ fn reads_only(method: &str) -> bool {
     READ_ONLY_METHODS.contains(&method)
 }
 
-/// Whether `host` is one of the ADDRESSES the function URL `url_id` is published at, read off
-/// the handle this store holds open for it ([`FunctionUrlEndpoint::answers_at`]): the socket's
-/// own `host:port` and an endpoint host naming that url id.
+/// Whether `host` is one of the ADDRESSES the function URL `url_id` is published at: the ones
+/// the handle this store holds open for it names ([`FunctionUrlEndpoint::answers_at`]) — the
+/// socket's own `host:port` and an endpoint host naming that url id — and the AUTHORITY this
+/// service ANNOUNCED for the URL, read off the configuration it is stored on.
+///
+/// The announced authority is read as well because the zone an announced endpoint host is
+/// written in is the one this emulator may announce a name of its own in
+/// (`crate::state::function_url::announced_function_url`), which on an emulator an operator
+/// serves under a name of their own is that name rather than a zone the host READING admits:
+/// such a value is still an address of this emulator's own choosing, so a client that followed
+/// the announced value verbatim is served rather than turned away at the socket that announced
+/// it.
 fn published_at(
     state: &::engine::ServiceState<ServiceState>,
     url_id: &str,
     host: &str,
 ) -> bool {
-    state
-        .lock()
+    let store = state.lock();
+    if store
         .function_url_endpoints
         .get(url_id)
         .is_some_and(|endpoint| endpoint.answers_at(host))
+    {
+        return true;
+    }
+    let authority = host.rsplit('@').next().unwrap_or(host);
+    store
+        .functions
+        .values()
+        .flat_map(|function| function.url_configs.values())
+        .filter(|config| config.url_id == url_id)
+        .any(|config| {
+            ::service_common::data_plane_addressing::addressed_authority(&config.url, None)
+                .is_some_and(|announced| announced.eq_ignore_ascii_case(authority))
+        })
 }
 
 /// The origins the function URL `url_id`'s own `Cors$AllowOrigins` admits, read out of this

@@ -7,17 +7,16 @@
 //! configured with the emulator's loopback endpoint, refused on the announced value before it
 //! could send a request to it):
 //!
-//! > A URL this service hands a caller to FETCH names an authority this emulator is REACHED
-//! > at — the `host:port` of a socket the core bound, or the endpoint the request itself
-//! > arrived on — and never a name this process composed under a zone, because no resolver on
-//! > the machine this emulator runs on maps such a name back to it. The resource's identity
-//! > therefore travels in the PATH, behind the reserved data-plane marker, so the announced
-//! > value followed verbatim reaches the function the URL is attached to.
+//! > A URL this service hands a caller to FETCH LEADS BACK to this emulator: its host sits in
+//! > a zone a resolver on this machine answers with the interface the core bound, or is the
+//! > endpoint the request itself arrived at, and it names the PORT this emulator answers that
+//! > URL on — never a zone AWS serves, which resolves nowhere near this process. So the
+//! > announced value followed verbatim reaches the function the URL is attached to.
 //!
-//! The HOST and PORT of any one run are the environment's and are NOT the requirement: this
-//! suite asserts that the announced authority is an address this emulator answers on, that no
-//! label of it was invented for the resource, and that a client following the value verbatim
-//! is served by the function the URL is attached to.
+//! The ZONE and PORT of any one run are the environment's and are NOT the requirement: this
+//! suite asserts that the announced authority is one this emulator answers on, and that a
+//! client following the value verbatim is served by the function the URL is attached to. WHERE
+//! the URL's identity sits inside that value is `function_url_announced_host_identity`'s rule.
 //!
 //! The rows differ along what the rule generalises over: the endpoint the client that creates
 //! the URL is configured with — an IPv4 loopback literal with a port, a loopback NAME with a
@@ -28,8 +27,6 @@
 //! `given_configured_url_at`, `grant_public_access`, `router_on`, `send`) is the one
 //! `function_url_data_plane` builds; `tests/all/main.rs` is this binary's crate root, so it is
 //! reached through `crate::function_url_data_plane`.
-
-use std::net::IpAddr;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,14 +42,9 @@ const FUNCTION_URL_MIN_LEN: usize = 40;
 /// See [`FUNCTION_URL_MIN_LEN`].
 const FUNCTION_URL_MAX_LEN: usize = 100;
 
-/// The label that names this plane inside a published address, as
-/// `crate::state::function_url` spells it behind the reserved data-plane namespace, and the
-/// label the documented host form carries after the url id.
+/// The label a function URL endpoint host carries after its url id, as
+/// `FunctionUrlConfig$FunctionUrl` is published.
 const PLANE_LABEL: &str = "lambda-url";
-
-/// The reserved path segment a data plane is named behind on an address this emulator serves
-/// its whole surface at (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`).
-const EMULATOR_NAMESPACE: &str = "_aws";
 
 /// Where `GetFunctionUrlConfig` is bound.
 const URL_URI: &str = "/2021-10-31/functions";
@@ -175,12 +167,12 @@ async fn given_public_url(router: &MultiServiceRouter, row: &Row) -> Endpoint {
     endpoint
 }
 
-/// Assert `announced` is an address this emulator is reached at, carrying the url id behind the
-/// reserved marker and nothing this service invented in its host.
+/// Assert `announced` is an address this emulator answers at: a host that leads back to this
+/// process, naming this url id and this plane, and the port this emulator serves the URL on.
 ///
-/// `reached_at` is the endpoint the client that created the URL was configured with: an
-/// announced host is either that endpoint's own host or an address literal the core bound, and
-/// nothing else leads back to this process.
+/// `reached_at` is the endpoint the client that created the URL was configured with: the zone
+/// an announced host sits in is either the loopback zone RFC 6761 reserves for the interface
+/// the core binds on or that endpoint's own host, and nothing else leads back to this process.
 fn assert_announced_address(case: &str, announced: &str, reached_at: &str, url_id: &str) {
     assert!(
         announced.len() >= FUNCTION_URL_MIN_LEN && announced.len() <= FUNCTION_URL_MAX_LEN,
@@ -207,32 +199,28 @@ fn assert_announced_address(case: &str, announced: &str, reached_at: &str, url_i
         "case {case:?}: the announced authority must be the host:port this emulator answers \
          on, got {authority:?} in {announced:?}"
     );
-    // An address this emulator is REACHED at: the literal the core bound its socket on, or the
-    // endpoint this very request arrived at. Never a name composed for the resource — a name
-    // carrying the url id or this plane's label is one no resolver here maps back to this
-    // process, which is exactly the defect under test.
-    let is_an_address_literal = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<IpAddr>()
-        .is_ok();
+    // A host that LEADS BACK to this process: one in the zone reserved for the interface the
+    // core binds on, or the very endpoint this request arrived at. Never a zone AWS serves,
+    // which resolves nowhere near this process — exactly the defect under test.
+    let leads_back = ::service_common::data_plane_addressing::names_the_loopback_interface(host);
     let reached_host = ::service_common::data_plane_addressing::host_only(reached_at);
     assert!(
-        is_an_address_literal || host.eq_ignore_ascii_case(reached_host),
-        "case {case:?}: the announced host must be an address this emulator is reached at \
-         (an address literal, or {reached_host:?}), got {host:?} in {announced:?}"
+        leads_back || host.ends_with(reached_host),
+        "case {case:?}: the announced host must lead back to this emulator (the loopback zone, \
+         or {reached_host:?}), got {host:?} in {announced:?}"
     );
-    assert!(
-        !host.to_ascii_lowercase().contains(PLANE_LABEL) && !host.contains(url_id),
-        "case {case:?}: the announced host must carry no label composed for this resource, \
-         got {host:?} in {announced:?}"
-    );
-    // The resource's identity, in the path this plane claims it behind.
+    // The resource's identity, in the labels that name it: this url id, then this plane.
+    let labels: Vec<&str> = host.split('.').collect();
     assert_eq!(
-        path,
-        format!("/{EMULATOR_NAMESPACE}/{PLANE_LABEL}/{url_id}/"),
-        "case {case:?}: the announced path must name this url id behind the reserved marker, \
-         got {announced:?}"
+        (labels.first().copied(), labels.get(1).copied()),
+        (Some(url_id), Some(PLANE_LABEL)),
+        "case {case:?}: the announced host must name this url id and then {PLANE_LABEL}, got \
+         {announced:?}"
+    );
+    assert_eq!(
+        path, "/",
+        "case {case:?}: the whole path of an announced function URL is the endpoint's own \
+         root, got {announced:?}"
     );
 }
 
