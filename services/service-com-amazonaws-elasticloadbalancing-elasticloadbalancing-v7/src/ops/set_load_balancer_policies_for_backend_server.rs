@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SetLoadBalancerPoliciesForBackendServer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SetLoadBalancerPoliciesForBackendServer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: replaces the set of policies enabled on ONE port an EC2 instance behind a
+//! load balancer is listening on, which is what enables back-end server authentication and
+//! Proxy Protocol for that port. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SetLoadBalancerPoliciesForBackendServer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The counterpart of [`crate::ops::set_load_balancer_policies_of_listener`], which enables
+//! policies on the port a CLIENT sends traffic to: the set written here is what
+//! `DescribeLoadBalancers` reports under the load balancer's `BackendServerDescriptions`,
+//! and a policy it still enables is still in use, so `DeleteLoadBalancerPolicy` refuses to
+//! remove it ([`crate::state::LoadBalancer::policy_is_enabled`]).
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +150,157 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SetLoadBalancerPoliciesForBackendServer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SetLoadBalancerPoliciesForBackendServerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SetLoadBalancerPoliciesForBackendServer"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation's model declares no server-fault error, and a 501 would
+            // claim "not implemented", so an unreachable store is refused instead.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the Elastic Load Balancing store is unavailable",
+            ));
+        };
+        let region = crate::state::region_from_request(ctx.parts());
+
+        // `InstancePort` is modelled as a plain integer here, but the member that REPORTS
+        // it — `BackendServerDescription$InstancePort` — is modelled `@range(min: 1, max:
+        // 65535)`, so a number outside that range is not a port an EC2 instance can be
+        // listening on.
+        if !(1..=PORT_RANGE_MAX).contains(&input.instance_port) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
+                "InstancePort must be between 1 and {PORT_RANGE_MAX}; got {}",
+                input.instance_port
+            )));
+        }
+
+        let mut guard = state.lock();
+        // A load balancer is a regional resource, so the name is resolved in the region
+        // this request is signed for; a name no record holds there is not found.
+        let Some(record) = guard
+            .load_balancers_in_mut(&region)
+            .and_then(|records| records.get_mut(&input.load_balancer_name))
+        else {
+            return Err(
+                SetLoadBalancerPoliciesForBackendServerErrorModeled::AccessPointNotFoundException(
+                    AccessPointNotFoundException {
+                        message: Some(format!(
+                            "There is no ACTIVE Load Balancer named '{}'",
+                            input.load_balancer_name
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "Use the PolicyNames parameter to list the policies that you want to enable":
+        // every name has to be a policy THIS load balancer holds, and the whole list is
+        // resolved before anything is written, so a request naming one unknown policy
+        // changes nothing. A list that repeats a name enables it once — a set is what is
+        // stored — which is why the quota below is applied to the distinct names.
+        let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+        let mut enabled: Vec<String> = Vec::with_capacity(input.policy_names.len());
+        for policy_name in &input.policy_names {
+            let Some(policy) = record.policies.get(policy_name) else {
+                return Err(
+                    SetLoadBalancerPoliciesForBackendServerErrorModeled::PolicyNotFoundException(
+                        PolicyNotFoundException {
+                            message: Some(policy_not_found_message(
+                                policy_name,
+                                &input.load_balancer_name,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            // "At this time, only the back-end server authentication policy type can be
+            // applied to the instance ports", beside the Proxy Protocol support the same
+            // documentation points at: a policy of any OTHER type configures the traffic a
+            // LISTENER terminates, so it cannot be enabled on an instance port.
+            let policy_type_name = policy.kind.policy_type_name();
+            if !crate::state::is_backend_server_policy_type(policy_type_name) {
+                return Err(
+                    SetLoadBalancerPoliciesForBackendServerErrorModeled::InvalidConfigurationRequestException(
+                        InvalidConfigurationRequestException {
+                            message: Some(policy_cannot_be_enabled_message(policy_name)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if seen.insert(policy_name.as_str()) {
+                enabled.push(policy_name.clone());
+            }
+        }
+        // The set holds policies OF this load balancer, which holds at most the quota, and
+        // every name above is known to be one of them — so a request whose distinct names
+        // outnumber the quota names a policy twice over and cannot be satisfied. The
+        // backstop that keeps the stored set bounded by the store rather than by the
+        // caller.
+        if enabled.len() > crate::state::MAX_POLICIES_PER_LOAD_BALANCER {
+            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
+                "PolicyNames must name at most {} distinct policies; got {}",
+                crate::state::MAX_POLICIES_PER_LOAD_BALANCER,
+                enabled.len()
+            )));
+        }
+
+        // "Replaces the set of policies associated with the specified port ... with a new
+        // set of policies", and "if the list is empty, then all current polices are removed
+        // from the EC2 instance" — a port with no policy enabled is a port no back-end
+        // server description is reported for, so its entry goes rather than being stored
+        // empty.
+        if enabled.is_empty() {
+            record.backend_server_policies.remove(&input.instance_port);
+            return Ok(SetLoadBalancerPoliciesForBackendServerOutput {});
+        }
+        // A port the load balancer already enables policies on keeps its entry, so only a
+        // port it does not grows the set — bounded by the ports its own back-end servers
+        // listen on, which its listeners bound.
+        if !record
+            .backend_server_policies
+            .contains_key(&input.instance_port)
+            && record.backend_server_policies.len()
+                >= crate::state::MAX_LISTENERS_PER_LOAD_BALANCER
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
+                "a load balancer enables policies on at most {} instance ports; {} already \
+                 carry policies",
+                crate::state::MAX_LISTENERS_PER_LOAD_BALANCER,
+                record.backend_server_policies.len()
+            )));
+        }
+        record
+            .backend_server_policies
+            .insert(input.instance_port, enabled);
+
+        // The modelled output carries no members: what this call persisted is read back
+        // through `DescribeLoadBalancers`, which reports the enabled set under the load
+        // balancer's `BackendServerDescriptions`.
+        Ok(SetLoadBalancerPoliciesForBackendServerOutput {})
     }
+}
+
+/// The highest port number an EC2 instance can be listening on, as
+/// `BackendServerDescription$InstancePort` — the member this operation's `InstancePort` is
+/// reported under — is modelled: `@range(min: 1, max: 65535)`.
+const PORT_RANGE_MAX: i32 = 65535;
+
+/// How this operation states `InvalidConfigurationRequestException` for a policy that
+/// cannot be enabled on an instance port.
+///
+/// The sentence names the policy the caller has to drop from `PolicyNames`, which is the
+/// one thing the request can fix: which of the policies it named cannot be enabled here.
+fn policy_cannot_be_enabled_message(policy_name: &str) -> String {
+    format!("{policy_name} cannot be enabled")
+}
+
+/// How this operation states `PolicyNotFoundException` — "one or more of the specified
+/// policies do not exist" — naming the policy the request asked to enable and the load
+/// balancer whose policy set does not hold it.
+///
+/// The same facts the readers of a policy state it over
+/// ([`crate::state::policy_not_found_message`]), worded as Elastic Load Balancing words it
+/// where the request asks to ENABLE a policy: the sentence ends with the load balancer's
+/// name rather than a full stop.
+fn policy_not_found_message(policy_name: &str, load_balancer_name: &str) -> String {
+    format!("There is no policy with name {policy_name} for load balancer {load_balancer_name}")
 }

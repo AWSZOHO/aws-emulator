@@ -325,7 +325,19 @@ fn describe(record: &crate::state::LoadBalancer) -> LoadBalancerDescription {
         // Answered from the policies the record HOLDS, so a policy a create persisted is
         // what a later describe reports.
         policies: Some(policies(record)),
-        backend_server_descriptions: Some(Vec::new()),
+        // Answered from the policies enabled on each back-end instance port, so a port
+        // `SetLoadBalancerPoliciesForBackendServer` enabled policies on is described with
+        // exactly those names; a port carrying none is not described at all.
+        backend_server_descriptions: Some(
+            record
+                .backend_server_policies
+                .iter()
+                .map(|(instance_port, policy_names)| BackendServerDescription {
+                    instance_port: Some(*instance_port),
+                    policy_names: Some(policy_names.clone()),
+                })
+                .collect(),
+        ),
         // Every zone the load balancer is in: the zones a request named directly plus the
         // zone of each attached subnet, which is what makes a subnet-placed load balancer
         // report the zones its placement puts it in.

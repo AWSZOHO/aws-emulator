@@ -394,6 +394,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // holds none until a caller creates one — or until one of its listeners is given
             // the predefined security policy it negotiates with, below.
             policies: ::std::collections::BTreeMap::new(),
+            // No policy is enabled on a back-end instance port until
+            // `SetLoadBalancerPoliciesForBackendServer` enables one.
+            backend_server_policies: ::std::collections::BTreeMap::new(),
             // The service defaults, so `DescribeLoadBalancerAttributes` reports the same
             // attribute set AWS reports for a load balancer nobody has modified.
             attributes: crate::state::AttributeConfig::default(),

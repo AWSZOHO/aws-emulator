@@ -648,6 +648,28 @@ pub fn policy_not_found_message(policy_name: &str, load_balancer_name: Option<&s
     }
 }
 
+/// The policy types that configure the EC2 INSTANCES behind a load balancer rather than
+/// one of its listeners — the types `SetLoadBalancerPoliciesForBackendServer` may enable
+/// on an instance port.
+///
+/// Source: that operation's own documentation, which names both — "only the back-end
+/// server authentication policy type can be applied to the instance ports; this policy
+/// type is composed of multiple public key policies ... For more information about Proxy
+/// Protocol, see Configure Proxy Protocol Support". A public key policy is what the
+/// authentication policy is COMPOSED of rather than something applied to a port itself, so
+/// it is not one of them; every other predefined type ([`POLICY_TYPE_NAMES`]) configures
+/// the traffic a LISTENER terminates.
+pub const BACKEND_SERVER_POLICY_TYPES: &[&str] = &[
+    "BackendServerAuthenticationPolicyType",
+    "ProxyProtocolPolicyType",
+];
+
+/// Whether a policy of `policy_type_name` configures the back-end instances, and so may be
+/// enabled on an instance port.
+pub fn is_backend_server_policy_type(policy_type_name: &str) -> bool {
+    BACKEND_SERVER_POLICY_TYPES.contains(&policy_type_name)
+}
+
 /// A load balancer's health-check configuration.
 ///
 /// Seeded at create with the Classic Load Balancer defaults so
@@ -857,6 +879,18 @@ pub struct LoadBalancer {
     /// holds one policy and a describe reports them in one stable order. Bounded by
     /// [`MAX_POLICIES_PER_LOAD_BALANCER`].
     pub policies: BTreeMap<String, PolicyRecord>,
+    /// The policies enabled on each port an EC2 instance behind this load balancer listens
+    /// on, keyed by that `InstancePort` so one port holds one set and
+    /// `DescribeLoadBalancers` reports them in one stable order — the
+    /// `BackendServerDescriptions` of this load balancer, written by
+    /// `SetLoadBalancerPoliciesForBackendServer`.
+    ///
+    /// A port whose set is empty holds NO entry: "if the list is empty, then all current
+    /// polices are removed from the EC2 instance" (`PolicyNames`' own documentation on that
+    /// operation), and AWS describes a back-end server only while policies are enabled for
+    /// it. Every name in a set is a policy of [`LoadBalancer::policies`], so a policy still
+    /// enabled here is still in use ([`LoadBalancer::policy_is_enabled`]).
+    pub backend_server_policies: BTreeMap<i32, Vec<String>>,
     /// The modifiable attributes `DescribeLoadBalancerAttributes` reports and
     /// `ModifyLoadBalancerAttributes` writes, seeded with the service defaults.
     pub attributes: AttributeConfig,
@@ -864,6 +898,26 @@ pub struct LoadBalancer {
 }
 
 impl LoadBalancer {
+    /// Whether this load balancer has `policy_name` enabled anywhere — on one of its
+    /// listeners, or on one of the instance ports its back-end servers listen on.
+    ///
+    /// An ENABLED policy is one the load balancer is configured with, so removing it would
+    /// change that configuration behind the caller's back: the condition
+    /// `DeleteLoadBalancerPolicy` refuses on, stated over both places a policy is enabled
+    /// rather than over listeners alone, so a describe never reports a policy name the
+    /// policy set no longer holds.
+    pub fn policy_is_enabled(&self, policy_name: &str) -> bool {
+        let on_a_listener = self
+            .listeners
+            .iter()
+            .any(|listener| listener.policy_names.iter().any(|name| name == policy_name));
+        on_a_listener
+            || self
+                .backend_server_policies
+                .values()
+                .any(|enabled| enabled.iter().any(|name| name == policy_name))
+    }
+
     /// The name a Route 53 alias record points at to reach this load balancer, which is
     /// what `CanonicalHostedZoneName` reports — or `None` for a load balancer that has no
     /// such alias target.

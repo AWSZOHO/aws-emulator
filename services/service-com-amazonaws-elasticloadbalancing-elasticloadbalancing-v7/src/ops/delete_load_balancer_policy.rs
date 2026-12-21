@@ -158,14 +158,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // "This policy must not be enabled for any listeners": a policy a listener is
-        // configured with is in use, so removing it would change that listener's
-        // configuration behind the caller's back.
-        if record
-            .listeners
-            .iter()
-            .any(|listener| listener.policy_names.contains(&input.policy_name))
-        {
+        // "This policy must not be enabled for any listeners": a policy the load balancer
+        // is configured with — on a listener, or on one of the instance ports its back-end
+        // servers listen on — is in use, so removing it would change that configuration
+        // behind the caller's back.
+        if record.policy_is_enabled(&input.policy_name) {
             return Err(
                 DeleteLoadBalancerPolicyErrorModeled::InvalidConfigurationRequestException(
                     InvalidConfigurationRequestException {

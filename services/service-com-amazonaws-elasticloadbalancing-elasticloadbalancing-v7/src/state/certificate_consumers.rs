@@ -184,6 +184,7 @@ mod tests {
             network_interface_ids: Vec::new(),
             health_check: crate::state::HealthCheckConfig::default_for_instance_port(80),
             policies: ::std::collections::BTreeMap::new(),
+            backend_server_policies: ::std::collections::BTreeMap::new(),
             attributes: crate::state::AttributeConfig::default(),
             tags: ::std::collections::BTreeMap::new(),
         };
