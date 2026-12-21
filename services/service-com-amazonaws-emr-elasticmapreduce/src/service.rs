@@ -133,6 +133,7 @@ pub mod declared_patterns;
 pub mod editors_plane;
 pub mod enum_value_sets;
 pub mod identifier_class;
+pub mod narrower_lengths;
 pub mod request_authorization;
 pub mod request_layer;
 pub mod reserved_pagination;
@@ -359,12 +360,13 @@ type OwnEnumMemberMessage = fn(&str, &str) -> String;
 /// The operations that word a value outside the value set of one of their OWN enum-valued
 /// input members themselves, and the sentence each states.
 ///
-/// RECORDED for both: the on-cluster application-UI read states the member and then the value
+/// RECORDED for all three: the on-cluster application-UI read states the member and then the value
 /// the request sent, quoted ([`member_and_value_not_valid`]) — the same `<thing> '<value>' is
 /// not valid.` tail that surface states an unresolvable cluster id and an unusable target
 /// resource with ([`crate::state::not_valid_message`]) — while the persistent application-UI
-/// read states the MEMBER alone ([`member_not_valid`]), which is the one sentence it states
-/// for every type it cannot open an interface for. Which sentence an operation words is a
+/// plane states the MEMBER alone ([`member_not_valid`], [`member_alone_not_valid`]), which is
+/// the one sentence it states for every type it cannot open an interface for and for every
+/// profiler it cannot create one for. Which sentence an operation words is a
 /// per-OPERATION fact here as it is for every other table above: the collection-valued filters
 /// enumerate their rejected values, the Studio/notebook plane states its backend's own
 /// sentence, and a metric alarm's members are stated in prose.
@@ -372,6 +374,7 @@ type OwnEnumMemberMessage = fn(&str, &str) -> String;
 /// Sorted, which [`own_enum_member_message_of`] relies on for `binary_search_by_key` and
 /// `the_operations_that_word_their_own_enum_member_are_sorted` pins.
 const WORDS_ITS_OWN_ENUM_MEMBER: &[(&str, OwnEnumMemberMessage)] = &[
+    ("CreatePersistentAppUI", member_alone_not_valid),
     ("GetOnClusterAppUIPresignedURL", member_and_value_not_valid),
     ("GetPersistentAppUIPresignedURL", member_not_valid),
 ];
@@ -390,6 +393,19 @@ fn member_and_value_not_valid(member: &str, value: &str) -> String {
 /// of its input shape.
 fn member_not_valid(_member: &str, _value: &str) -> String {
     crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string()
+}
+
+/// The MEMBER the request carried the value on, with no value in it: the sentence the
+/// persistent application-UI PLANE states for a value outside one of its enum-valued members
+/// ([`crate::state::member_not_valid_message`]), naming the member as the model spells it.
+///
+/// RECORDED for the profiler a persistent interface is created for: the whole sentence is
+/// fixed text naming that member, with neither the rejected value nor the value set in it —
+/// the same sentence the read beside it states for the interface type it cannot open
+/// ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]), which is the one sentence this plane
+/// words such a refusal with.
+fn member_alone_not_valid(member: &str, _value: &str) -> String {
+    crate::state::member_not_valid_message(&opening(member))
 }
 
 /// How `operation` words a value outside one of its own enum-valued input members, where it
@@ -596,6 +612,19 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                     return response;
                 }
             }
+            // A member a PLANE of this service accepts at a width narrower than the bound its
+            // target declares is refused for that width before anything is looked up, in the
+            // counted constraint envelope naming the member — the refusal the boundary states
+            // for a bound the model does carry ([`narrower_lengths`]).
+            if let Some(message) =
+                narrower_lengths::refusal_of_a_value_past_an_accepted_width(operation, req)
+            {
+                if let Some(response) =
+                    own_or_validation_refusal_response(served, svc, req, message)
+                {
+                    return response;
+                }
+            }
             // The `@pattern` a member of this model declares is a rule about the REQUEST,
             // and the boundary validator declares the ones this model writes without
             // applying them: a value outside one is refused HERE, before the handler reads
@@ -749,16 +778,7 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
         // input, and so its own modelled client error wherever the operation declares one —
         // the identity an SDK client branching on `emr.exceptions.InvalidRequestException`
         // catches. An operation that declares no client error keeps the generic validator's.
-        if served.models_client_error {
-            let refusal = InvalidRequestException {
-                error_code: None,
-                message: Some(message.clone()),
-            };
-            if let Some(response) = modelled_refusal_response(svc, req, refusal) {
-                return Some(response);
-            }
-        }
-        validation_refusal_response(svc, req, message)
+        own_or_validation_refusal_response(served, svc, req, message)
     }
 
     /// The refusal the served operation would have answered for the `ClusterId` the
@@ -890,6 +910,31 @@ fn instance_fleet_capacity_first_response(
         json_integer(&fleet, TARGET_SPOT_CAPACITY),
     )?;
     modelled_refusal_response(svc, req, refusal)
+}
+
+/// `message` under the error identity the SERVED operation declares for a value its own input
+/// shape carries: Amazon EMR's own modelled client error wherever the operation declares one —
+/// the identity an SDK client branching on `emr.exceptions.InvalidRequestException` catches —
+/// and the generic request validator's where it declares none.
+///
+/// The one place that choice is made, so every refusal this file answers from in front of the
+/// walk carries the same identity for the same operation.
+fn own_or_validation_refusal_response(
+    served: ServedOperation,
+    svc: &dyn Service,
+    req: &aws_smithy_runtime_api::http::Request,
+    message: String,
+) -> Option<aws_smithy_runtime_api::http::Response> {
+    if served.models_client_error {
+        let refusal = InvalidRequestException {
+            error_code: None,
+            message: Some(message.clone()),
+        };
+        if let Some(response) = modelled_refusal_response(svc, req, refusal) {
+            return Some(response);
+        }
+    }
+    validation_refusal_response(svc, req, message)
 }
 
 /// `refusal` as this service answers it: the modelled client error, serialized through

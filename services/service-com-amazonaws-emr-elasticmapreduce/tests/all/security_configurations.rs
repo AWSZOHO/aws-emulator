@@ -15,8 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_emr_elasticmapreduce::state::{
-    AUDIT_TARGET, LIST_PAGE_SIZE as PAGE_SIZE, MAX_SECURITY_CONFIGURATIONS,
-    MAX_SECURITY_CONFIGURATION_BYTES,
+    AUDIT_TARGET, LIST_PAGE_SIZE as PAGE_SIZE, LONGEST_SECURITY_CONFIGURATION_NAME,
+    MAX_SECURITY_CONFIGURATIONS, MAX_SECURITY_CONFIGURATION_BYTES,
 };
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -28,10 +28,11 @@ use super::job_flow_lifecycle::{
     assert_refused, at, epoch_secs, served_epoch_secs, Emr, REQUEST_TARGET,
 };
 
-/// `CreateSecurityConfiguration$Name` targets `XmlString`, whose documented length
-/// bound is `len 0..10280`
-/// (`smithy_query(query="operation", operation="CreateSecurityConfiguration")`).
-const NAME_MAX_LEN: usize = 10280;
+/// The widest `Name` the security-configuration plane accepts, read off the service's own
+/// statement of it: the member targets `XmlString` (`len 0..10280`), while the plane itself
+/// accepts a name of at most this many characters and refuses every wider one on the create,
+/// the read and the delete alike.
+const NAME_MAX_LEN: usize = LONGEST_SECURITY_CONFIGURATION_NAME;
 
 /// Every value `S3EncryptionConfiguration.EncryptionMode` may take, with the companions
 /// that mode needs. (Amazon EMR Management Guide, "Encryption options" / the security
@@ -300,7 +301,7 @@ async fn created_security_configurations_are_read_back_verbatim() {
             document: "{}".to_string(),
         },
         Case {
-            label: "a name at the published maximum length of 10280",
+            label: "a name at the widest width the plane accepts",
             name: max_name,
             document: "{}".to_string(),
         },
@@ -380,7 +381,7 @@ async fn created_security_configurations_are_read_back_verbatim() {
     }
 }
 
-/// THE RULE: a name longer than the published bound is refused, not stored.
+/// THE RULE: a name wider than the width the plane accepts is refused, not stored.
 #[tokio::test]
 async fn a_name_past_the_published_length_bound_is_refused() {
     let emr = SecurityConfigurations::new();

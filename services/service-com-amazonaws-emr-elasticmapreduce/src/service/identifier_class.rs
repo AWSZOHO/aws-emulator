@@ -122,7 +122,11 @@ struct IdentifierMember {
 /// So it is ONE width for the whole class rather than one per member: Amazon EMR's front end
 /// admits an id of a minted prefix and a body no wider than this, whatever member carries it,
 /// and every value past it names no resource the service could ever hold.
-const LONGEST_MINTED_ID: usize = 130;
+///
+/// Stated once in this service's state ([`crate::state::LONGEST_MINTED_ID`]), so this reading
+/// and the one the application-UI create makes of the cluster id inside a target ARN
+/// ([`crate::state::is_ui_target_cluster_id`]) cannot come apart.
+const LONGEST_MINTED_ID: usize = crate::state::LONGEST_MINTED_ID;
 
 /// A value quoted exactly as the request sent it, which is how every identifier member but
 /// the cluster-id class is quoted back.
@@ -150,9 +154,9 @@ fn as_the_id_it_derives_from(value: &str) -> String {
 /// words no shape reading of its own.
 ///
 /// Source: `smithy_query(query="operation", operation=...)` for the operations that carry
-/// them, which spell the target of each member and its `@length`: `ClusterId` and
-/// `SessionId` target the shapes of those names, `InstanceGroupId` and `InstanceFleetId`
-/// theirs, and `JobFlowId`, `StudioId`, `NotebookExecutionId` and `PersistentAppUIId` target
+/// them, which spell the target of each member and its `@length`: `ClusterId` targets the
+/// shape of that name, `InstanceGroupId` and `InstanceFleetId` theirs, and `JobFlowId`,
+/// `StudioId`, `NotebookExecutionId` and `PersistentAppUIId` target
 /// `XmlStringMaxLen256` — every one of them `len 0..256`. The `ResourceId` a tag call names
 /// carries no modelled bound at all (`smithy_query(query="shape", shape="ResourceId")`), so
 /// there is nothing of its length to apply and it has no row; the id of a step is the same
@@ -292,7 +296,10 @@ fn only_scopes_a_named_resource(key: &str, member: &str, object: &::serde_json::
 /// A member as a validator member path spells it: the wire spelling with its first letter
 /// lower cased (`PersistentAppUIId` -> `persistentAppUIId`), which is how Amazon EMR names
 /// the member in the sentence that refuses its value.
-fn as_a_member_path(member: &str) -> String {
+///
+/// `pub(super)` so the seam that refuses a value past the width its plane accepts names a
+/// member the same way ([`super::narrower_lengths`]).
+pub(super) fn as_a_member_path(member: &str) -> String {
     let mut characters = member.chars();
     match characters.next() {
         Some(first) => first.to_lowercase().chain(characters).collect(),

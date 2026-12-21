@@ -616,9 +616,10 @@ async fn a_target_resource_that_names_no_emr_resource_is_refused_and_stores_noth
     }
 
     // A profiler type the model does not declare is refused by the modelled enum
-    // constraint at the boundary, before the handler runs — and this service words an
-    // enum-value refusal as its own modelled `InvalidRequestException` (see
-    // `EmulatedService::override_refusal`), not as the generic validator's error.
+    // constraint at the boundary, before the handler runs — in the sentence this plane
+    // words such a refusal with, under the identity Amazon EMR keeps for a refusal it does
+    // not answer its own error for (see `EmulatedService::override_refusal` and
+    // `tests/all/persistent_app_ui_input_refusals.rs`).
     let (status, payload) = uis
         .create(json!({ "TargetResourceArn": cluster_arn, "ProfilerType": "SPARKUI" }))
         .await;
@@ -626,7 +627,7 @@ async fn a_target_resource_that_names_no_emr_resource_is_refused_and_stores_noth
         "an undeclared ProfilerType",
         status,
         &payload,
-        "InvalidRequestException",
+        "ValidationException",
     );
 
     // A value shorter than `ArnType`'s documented minimum of 20 characters never

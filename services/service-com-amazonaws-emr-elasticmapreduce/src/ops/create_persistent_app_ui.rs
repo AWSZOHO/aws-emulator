@@ -82,6 +82,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The input member that carries "the profiler type for the persistent application user
+/// interface" (`CreatePersistentAppUI$ProfilerType` doc), as the MODEL spells it — which is
+/// how the sentence that refuses a value of it names the member
+/// ([`crate::state::member_not_valid_message`]).
+const PROFILER_TYPE: &str = "ProfilerType";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -196,22 +202,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.target_resource_arn,
             )));
         }
+        // An ARN names a resource by an id of the class that resource's ids are drawn from,
+        // so one carrying a value outside that class — a cluster id wider than any this
+        // plane resolves, or one carrying characters no minted id is drawn from
+        // ([`crate::state::is_ui_target_cluster_id`]) — names no resource either, however
+        // well formed the ARN around it is. It is the same rejection of the same member as
+        // the two above, so it answers the same refusal, naming the whole value sent rather
+        // than the cluster the ARN would have named.
+        if cluster_id
+            .as_deref()
+            .is_some_and(|cluster_id| !crate::state::is_ui_target_cluster_id(cluster_id))
+        {
+            return Err(refuse(crate::state::not_valid_message(
+                &input.target_resource_arn,
+            )));
+        }
 
         // The UI publishes the profiler the request asked for, in the vocabulary the UI
         // is addressed by later (`PersistentAppUIType`, which spells the Tez UI `TEZ`).
-        // The modelled enum constraint already refuses any other value at the boundary;
-        // the refusal below is what keeps this mapping total rather than guessing a UI
-        // type for a profiler the model does not declare.
+        // The modelled enum constraint already refuses any other value at the boundary,
+        // in the sentence this plane words such a refusal with
+        // (`crate::state::member_not_valid_message`, chosen by
+        // `crate::service::WORDS_ITS_OWN_ENUM_MEMBER`); the refusal below is what keeps
+        // this mapping total rather than guessing a UI type for a profiler the model does
+        // not declare, and states that same sentence so the two cannot word one refusal two
+        // ways.
         let ui_type = match input.profiler_type.as_deref() {
             None => crate::state::DEFAULT_PERSISTENT_APP_UI_TYPE,
             Some(profiler) => match crate::state::persistent_app_ui_type_of_profiler(profiler) {
                 Some(ui_type) => ui_type,
-                None => {
-                    return Err(refuse(format!(
-                        "ProfilerType '{profiler}' is not valid; it must be one of {}.",
-                        PROFILER_TYPE_VALUES.join(", ")
-                    )))
-                }
+                None => return Err(refuse(crate::state::member_not_valid_message(PROFILER_TYPE))),
             },
         };
 

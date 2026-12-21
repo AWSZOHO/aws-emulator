@@ -27,7 +27,21 @@
 //!   doc) — a selector for WHICH application's interface the URL opens, not an identifier
 //!   the service resolves — and such a read is recorded being served with a value at that
 //!   member's modelled maximum, past it, and carrying characters the member's `@pattern`
-//!   does not admit, the answer being about the user interface the request named.
+//!   does not admit, the answer being about the user interface the request named;
+//! * the members a notebook-execution LISTING filters by are matched rather than validated:
+//!   `ListNotebookExecutions$EditorId` and `$ExecutionEngineId` name the editor and the
+//!   execution engine whose executions the caller wants, and a listing carrying a value
+//!   their `@pattern` does not admit is recorded being ANSWERED rather than refused for the
+//!   expression — with the page the filter matches, which is empty when nothing matches,
+//!   and with the editor surface's OWN sentence for a value that is no editor id at all
+//!   ([`crate::state::is_editor_id_shaped`]), which that surface states for every value
+//!   outside the form it mints;
+//! * the `TargetResourceArn` an application-UI create names its target by is judged by whether
+//!   it NAMES a resource rather than by its width: a value past that member's modelled maximum
+//!   is recorded drawing the same unusable-target refusal every other value that names no
+//!   resource gets ([`crate::state::not_valid_message`]), quoting the ARN as sent, rather than
+//!   the walk's constraint envelope. The member's MINIMUM is applied as the model writes it:
+//!   a value too short to be an ARN at all is refused by the walk.
 //!
 //! Nothing else is relaxed: every other member keeps the bound the model declares, and a
 //! request that breaks one of those is refused by the framework's own walk, in this
@@ -60,16 +74,20 @@ use ::smithy_server_runtime::{
 /// Read off the members named in this module's docs and the operations whose input shapes
 /// carry them (`smithy_query(query="operation", operation="AddInstanceFleet,
 /// ModifyInstanceFleet,RunJobFlow,GetPersistentAppUIPresignedURL,
-/// GetOnClusterAppUIPresignedURL")`): the three operations that take an instance fleet
-/// configuration carrying `InstanceTypeConfigs`, and the two application-user-interface reads
-/// that take an `ApplicationId`.
+/// GetOnClusterAppUIPresignedURL,ListNotebookExecutions,CreatePersistentAppUI")`): the three
+/// operations that take an instance fleet configuration carrying `InstanceTypeConfigs`, the
+/// two application-user-interface reads that take an `ApplicationId`, the notebook-execution
+/// listing whose filters are matched rather than validated, and the application-UI create that
+/// names its target by ARN.
 ///
 /// Sorted, which [`serves_values_past_a_constraint`] relies on for `binary_search` and
 /// `the_operations_served_past_the_walk_are_sorted` pins.
 const SERVES_VALUES_PAST_A_CONSTRAINT: &[&str] = &[
     "AddInstanceFleet",
+    "CreatePersistentAppUI",
     "GetOnClusterAppUIPresignedURL",
     "GetPersistentAppUIPresignedURL",
+    "ListNotebookExecutions",
     "ModifyInstanceFleet",
     "RunJobFlow",
 ];
@@ -95,6 +113,15 @@ const INSTANCE_FLEET_ID: &str = "instanceFleetId";
 /// member path spells it.
 const APPLICATION_ID: &str = "applicationId";
 
+/// The members a notebook-execution listing FILTERS by, as a validator member path spells
+/// them: the editor whose executions are wanted and the execution engine they ran on.
+const EDITOR_ID: &str = "editorId";
+const EXECUTION_ENGINE_ID: &str = "executionEngineId";
+
+/// The member an application-UI create names its target resource by, as a validator member
+/// path spells it.
+const TARGET_RESOURCE_ARN: &str = "targetResourceArn";
+
 /// Whether `violation` is one of the requirements Amazon EMR does not apply on the wire (see
 /// this module's docs), on an operation that carries the member it is about.
 ///
@@ -111,6 +138,8 @@ pub fn is_unenforced(operation: &str, violation: &Violation) -> bool {
     is_an_instance_type_priority_floor(&steps, violation)
         || is_a_resolved_fleet_ids_length(&steps, violation)
         || is_the_application_selector(&steps)
+        || is_a_listing_filters_expression(&steps, violation)
+        || is_a_ui_targets_length(&steps, violation)
 }
 
 /// Whether the violation is the `@range` FLOOR of the priority an instance type
@@ -133,6 +162,22 @@ fn is_a_resolved_fleet_ids_length(steps: &[&str], violation: &Violation) -> bool
 /// whatever the class: that member is judged by nothing.
 fn is_the_application_selector(steps: &[&str]) -> bool {
     steps == [APPLICATION_ID]
+}
+
+/// Whether the violation is the `@pattern` of a member a notebook-execution listing filters
+/// by: the expression is not applied to a value the listing MATCHES, which is answered by the
+/// page it matches or by the editor surface's own reading of an editor id. Every other class
+/// of violation of those members keeps its refusal.
+fn is_a_listing_filters_expression(steps: &[&str], violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::Pattern(_))
+        && (steps == [EDITOR_ID] || steps == [EXECUTION_ENGINE_ID])
+}
+
+/// Whether the violation is the `@length` MAXIMUM of the target an application-UI create names
+/// its resource by: a value that names no resource is refused as the value it was, whatever its
+/// width.
+fn is_a_ui_targets_length(steps: &[&str], violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MaxLength(_)) && steps == [TARGET_RESOURCE_ARN]
 }
 
 /// Dispatch [`response_past_the_walk`] on the routing key, one line per operation of
@@ -174,8 +219,10 @@ pub async fn response_served_past_the_walk<Eng: Send + Sync + 'static>(
         req,
         ctx,
         add_instance_fleet::AddInstanceFleet,
+        create_persistent_app_ui::CreatePersistentAppUI,
         get_on_cluster_app_ui_presigned_url::GetOnClusterAppUIPresignedURL,
         get_persistent_app_ui_presigned_url::GetPersistentAppUIPresignedURL,
+        list_notebook_executions::ListNotebookExecutions,
         modify_instance_fleet::ModifyInstanceFleet,
         run_job_flow::RunJobFlow,
     )
@@ -268,16 +315,18 @@ mod tests {
         );
     }
 
-    /// RULE: exactly three requirements go unapplied — an instance type configuration's
+    /// RULE: exactly five requirements go unapplied — an instance type configuration's
     /// priority FLOOR at whatever depth the input nests it, the maximum length of the
-    /// instance fleet id a modification resolves, and every requirement on the application an
-    /// application-UI read selects — and each only on an operation that carries the member.
+    /// instance fleet id a modification resolves, every requirement on the application an
+    /// application-UI read selects, the `@pattern` of a member a notebook-execution
+    /// listing filters by, and the maximum length of the target an application-UI create names
+    /// — and each only on an operation that carries the member.
     ///
     /// The rows span the depth the member sits at, the class of violation, the other classes
     /// of violation of the same members, the neighbouring members, and an operation that
     /// carries none of them.
     #[test]
-    fn only_the_three_unapplied_requirements_are_served_past_the_walk() {
+    fn only_the_unapplied_requirements_are_served_past_the_walk() {
         // (case, the operation, the violation, whether it goes unapplied)
         let rows: Vec<(&str, &str, Violation, bool)> = vec![
             (
@@ -374,6 +423,48 @@ mod tests {
                     "instanceFleet.instanceTypeConfigs.1.member.priority",
                     ViolationKind::MinValue("0".to_string()),
                 ),
+                false,
+            ),
+            (
+                "the editor a notebook-execution listing filters by, outside its pattern",
+                "ListNotebookExecutions",
+                violation("editorId", ViolationKind::Pattern("[ -~]*".to_string())),
+                true,
+            ),
+            (
+                "the execution engine it filters by, outside its pattern",
+                "ListNotebookExecutions",
+                violation("executionEngineId", ViolationKind::Pattern("[ -~]*".to_string())),
+                true,
+            ),
+            (
+                "the editor it filters by, past a maximum length",
+                "ListNotebookExecutions",
+                violation("editorId", ViolationKind::MaxLength(256)),
+                false,
+            ),
+            (
+                "the page token beside them, outside its pattern",
+                "ListNotebookExecutions",
+                violation("marker", ViolationKind::Pattern("[ -~]*".to_string())),
+                false,
+            ),
+            (
+                "an editor id outside its pattern on the START, which stores it",
+                "StartNotebookExecution",
+                violation("editorId", ViolationKind::Pattern("[ -~]*".to_string())),
+                false,
+            ),
+            (
+                "the target an application-UI create names, past its maximum length",
+                "CreatePersistentAppUI",
+                violation("targetResourceArn", ViolationKind::MaxLength(2_048)),
+                true,
+            ),
+            (
+                "that target below the minimum width an ARN has",
+                "CreatePersistentAppUI",
+                violation("targetResourceArn", ViolationKind::MinLength(20)),
                 false,
             ),
         ];

@@ -216,7 +216,7 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
         // release of the 7.x series onward, at the version that series' "Application
         // versions" table carries for it; the releases before it bundle no such
         // application, which is what an empty row span below the first line means.
-        versions: &[((7, 0), "1.300031.1")],
+        versions: &[((7, 0), "1.300031.1"), ((7, 6), "1.300032.2")],
         removed_from: None,
     },
     CatalogApplication {
@@ -268,6 +268,7 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 9), "3.3.3"),
             ((6, 15), "3.3.6"),
             ((7, 5), "3.4.0"),
+            ((7, 6), "3.4.1"),
         ],
         removed_from: None,
     },
@@ -345,7 +346,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 15), "0.14.0"),
             ((7, 2), "0.15.0"),
         ],
-        removed_from: None,
+        // The 7.6 line's "Application versions" table no longer lists Hudi.
+        removed_from: Some((7, 6)),
     },
     CatalogApplication {
         name: "Hue",
@@ -374,7 +376,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((7, 0), "1.4.2"),
             ((7, 2), "1.5.0"),
         ],
-        removed_from: None,
+        // The 7.6 line's "Application versions" table no longer lists Iceberg.
+        removed_from: Some((7, 6)),
     },
     CatalogApplication {
         name: "JupyterEnterpriseGateway",
@@ -423,7 +426,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 4), "1.8.0"),
             ((6, 9), "1.9.1"),
         ],
-        removed_from: None,
+        // The 7.6 line's "Application versions" table no longer lists MXNet.
+        removed_from: Some((7, 6)),
     },
     CatalogApplication {
         name: "Oozie",
@@ -537,7 +541,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
         name: "Sqoop",
         // One version across the lines that bundle it at all.
         versions: &[((4, 2), "1.4.6"), ((5, 0), "1.4.6"), ((5, 30), "1.4.7"), ((6, 0), "1.4.7")],
-        removed_from: None,
+        // The 7.6 line's "Application versions" table no longer lists Sqoop.
+        removed_from: Some((7, 6)),
     },
     CatalogApplication {
         name: "TensorFlow",

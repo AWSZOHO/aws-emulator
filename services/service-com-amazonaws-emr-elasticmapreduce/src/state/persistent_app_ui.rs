@@ -27,6 +27,43 @@ use super::*;
 /// sleeps.
 pub const PERSISTENT_APP_UI_ATTACH_SPAN: Duration = CLUSTER_PHASE_SPAN;
 
+/// The widest value an id of any class Amazon EMR MINTS is drawn from, in Unicode characters.
+///
+/// RECORDED, and narrower than the `@length` maximum the members carrying such an id declare:
+/// this plane reads the `PersistentAppUIId` a read names as the cluster-prefixed id it derives
+/// from ([`persistent_app_ui_id_as_the_id_it_derives_from`]) and so holds it to the width that
+/// form has — a read carrying an id of 130 characters reaches the lookup and is answered for
+/// the user interface, while 131 and every wider value is refused as an id that is not valid.
+/// The cluster an interface is CREATED for is named by the id inside its target ARN, drawn from
+/// that same form, so it is held to the same width ([`is_ui_target_cluster_id`]) — and so is
+/// every other identifier member of this service's inputs
+/// ([`crate::service::identifier_class`]), which reads this one statement of the width.
+pub const LONGEST_MINTED_ID: usize = 130;
+
+/// Whether `cluster_id` is a cluster id this plane can attach a user interface to: it is drawn
+/// from the characters every minted id is ([`is_minted_id_shaped`]) and is no wider than the
+/// widest id Amazon EMR mints ([`LONGEST_MINTED_ID`]).
+///
+/// A value outside that class names no cluster this service could ever have minted an id for,
+/// so an ARN carrying one names no resource at all — which is why the refusal is about the
+/// ARN rather than about the cluster it would have named.
+pub fn is_ui_target_cluster_id(cluster_id: &str) -> bool {
+    is_minted_id_shaped(cluster_id) && cluster_id.chars().count() <= LONGEST_MINTED_ID
+}
+
+/// How the persistent application-UI plane refuses a value outside the value set one of its
+/// enum-valued members declares: the MEMBER alone, named as the model spells it, and that it
+/// is not valid.
+///
+/// Recorded behavior for the text, on the profiler a persistent interface is created for and
+/// on the interface type a presigned-URL read opens
+/// ([`PRESIGNED_URL_NO_SUCH_UI_MESSAGE`] is this template for that member): the sentence is
+/// fixed text naming the member, with neither the rejected value nor the admissible set in it,
+/// so one template serves every member of the plane.
+pub fn member_not_valid_message(member: &str) -> String {
+    format!("{member} is not valid.")
+}
+
 /// One persistent application user interface, as this service holds it.
 ///
 /// The wire `PersistentAppUI` is a PROJECTION of this record

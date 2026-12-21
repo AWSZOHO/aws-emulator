@@ -21,6 +21,7 @@
 //! id in `tests/all/cluster_id_refusal_code.rs`.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_emr_elasticmapreduce::state::LONGEST_SECURITY_CONFIGURATION_NAME;
 
 use crate::job_flow_lifecycle::{assert_refused, at, kept_alive_request, Emr};
 use crate::refusal_messages::{message, studio_request, UNKNOWN_STUDIO_IDS};
@@ -34,11 +35,11 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFound";
 const DOCUMENT: &str =
     r#"{"EncryptionConfiguration":{"EnableInTransitEncryption":false,"EnableAtRestEncryption":false}}"#;
 
-/// `CreateSecurityConfiguration$Name` targets `XmlString`, whose documented length bound
-/// is `len 0..10280`
-/// (`smithy_query(query="operation", operation="DescribeSecurityConfiguration")`), so a
-/// name of the maximum length reaches the handler rather than the boundary validator.
-const NAME_MAX_LEN: usize = 10280;
+/// The widest `Name` the security-configuration plane accepts, read off the service's own
+/// statement of it: the member targets `XmlString` (`len 0..10280`) while the plane accepts
+/// this many characters, so a name of that width reaches the handler rather than being
+/// refused for its width.
+const NAME_MAX_LEN: usize = LONGEST_SECURITY_CONFIGURATION_NAME;
 
 /// The `ErrorCode` member of a refusal, or `None` when the refusal carries none.
 fn error_code(payload: &Value) -> Option<String> {
@@ -60,8 +61,8 @@ fn assert_not_found(case: &str, status: u16, payload: &Value) {
 /// Names no security configuration is held under. Rows differ along the form of the
 /// name, which is what the rule generalises over: a plain one, one carrying spaces,
 /// punctuation and digits, a non-ASCII one, a one-character one, the empty string (the
-/// member's length bound starts at 0, so the handler sees it) and one of the maximum
-/// documented length.
+/// member's length bound starts at 0, so the handler sees it) and one at the widest width
+/// the plane accepts.
 fn absent_names() -> Vec<String> {
     vec![
         "never-created".to_string(),

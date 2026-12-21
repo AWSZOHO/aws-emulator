@@ -50,6 +50,12 @@ use crate::ops::types::{
 mod instance_catalog;
 pub use instance_catalog::*;
 
+/// The `Name` the security-configuration plane addresses a configuration by — the width it
+/// accepts and how a sentence echoes one — split out of this root as its own concern and
+/// re-exported the same way.
+mod security_configuration_names;
+pub use security_configuration_names::*;
+
 /// The release catalog's PAGE TOKENS — what one hands back and what it is refused for —
 /// split out of this root as its own concern and re-exported the same way.
 mod release_label_tokens;
@@ -844,68 +850,6 @@ pub const ABSENT_VALUE: &str = "null";
 pub fn resource_not_found(message: String) -> InvalidRequestException {
     InvalidRequestException {
         error_code: Some(error_code::RESOURCE_NOT_FOUND.to_string()),
-        message: Some(message),
-    }
-}
-
-/// How the security-configuration surface words a `Name` the account holds no
-/// configuration under: Amazon EMR's own sentence for that refusal, which quotes the name
-/// the request sent with DOUBLE quotes.
-///
-/// Recorded behavior for the text, shared by `DescribeSecurityConfiguration` and
-/// `DeleteSecurityConfiguration`: one template in one place, so the two operations cannot
-/// come to word the same refusal differently. The class is an ABSENT resource, so the
-/// refusal is built through [`resource_not_found`] and carries that discriminator.
-pub fn unknown_security_configuration(name: &str) -> InvalidRequestException {
-    resource_not_found(format!(
-        "Security configuration with name \"{name}\" does not exist."
-    ))
-}
-
-/// How `CreateSecurityConfiguration` words a `Name` the account already holds a
-/// configuration under: Amazon EMR's own sentence for that refusal, which names the
-/// SHAPE (`SecurityConfiguration`) and single-quotes the name the request sent.
-///
-/// Recorded behavior for the text. The class is a conflict rather than an absent
-/// resource, so the refusal carries no discriminator — Amazon EMR publishes none for it.
-pub fn security_configuration_exists_message(name: &str) -> String {
-    format!("SecurityConfiguration with name '{name}' already exists.")
-}
-
-/// The prefix Amazon EMR states every DOCUMENT-level rejection of a security
-/// configuration with: the clause saying what is wrong with the document follows it.
-///
-/// Recorded behavior for the text, on the malformed-document class and on a field whose
-/// value is outside the set the document schema defines. It is the one part of those
-/// sentences a caller groups the whole class by, so the clause is never stated without
-/// it ([`invalid_security_configuration_message`]).
-pub const INVALID_SECURITY_CONFIGURATION_PREFIX: &str = "Invalid security configuration; ";
-
-/// How `CreateSecurityConfiguration` refuses a `SecurityConfiguration` document that is
-/// not JSON: Amazon EMR's own CONSTANT clause for that refusal.
-///
-/// Recorded behavior for the text. It is constant by design — it names neither the
-/// parser, nor the position it stopped at, nor anything the document carried — so a
-/// caller matching it recognises every malformed document the same way.
-pub const MALFORMED_SECURITY_CONFIGURATION_CLAUSE: &str = "Malformed Json string.";
-
-/// `clause` as Amazon EMR states a document-level rejection of a security configuration:
-/// the prefix that groups the class ([`INVALID_SECURITY_CONFIGURATION_PREFIX`]), then the
-/// clause saying what is wrong with the document.
-pub fn invalid_security_configuration_message(clause: &str) -> String {
-    format!("{INVALID_SECURITY_CONFIGURATION_PREFIX}{clause}")
-}
-
-/// The refusal `CreateSecurityConfiguration` answers a document it will not store with:
-/// the sentence for what is wrong with the document, under the discriminator Amazon EMR
-/// publishes for an unusable security configuration
-/// ([`error_code::INVALID_SECURITY_CONFIGURATION`]).
-///
-/// The code is paired with the wording HERE, in the one place a document refusal is
-/// built, so no branch of the document validation can answer the class without its code.
-pub fn invalid_security_configuration(message: String) -> InvalidRequestException {
-    InvalidRequestException {
-        error_code: Some(error_code::INVALID_SECURITY_CONFIGURATION.to_string()),
         message: Some(message),
     }
 }

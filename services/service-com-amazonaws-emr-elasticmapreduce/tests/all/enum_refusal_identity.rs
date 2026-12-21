@@ -319,7 +319,12 @@ fn refused_cases(cluster: &str, group: &str) -> Vec<Case> {
             json!({ "ClusterId": cluster, "InstanceFleetType": "WORKER" }),
             "instanceFleetType",
         ),
-        own_envelope(
+        // The persistent application-UI plane states its own sentence for a value outside one
+        // of its enum-valued members: the MEMBER alone, with neither the rejected value nor
+        // the admissible set in it, under the identity Amazon EMR keeps for a refusal it does
+        // not answer its own error for — which `tests/all/persistent_app_ui_input_refusals.rs`
+        // states over that plane.
+        generic_sentence(
             "a ProfilerType outside ProfilerType",
             "CreatePersistentAppUI",
             json!({
@@ -327,7 +332,7 @@ fn refused_cases(cluster: &str, group: &str) -> Vec<Case> {
                     "arn:aws:elasticmapreduce:us-east-1:000000000000:cluster/j-ABCDEFGHIJKLM",
                 "ProfilerType": "SPARKUI",
             }),
-            "profilerType",
+            "ProfilerType is not valid.",
         ),
         // An undeclared value on a member of the input shape of an operation whose
         // model declares NO client error: `RunJobFlow` declares only
@@ -761,12 +766,6 @@ const ACTION_ON_FAILURE: ValueSet = ValueSet {
     ],
 };
 
-/// `com.amazonaws.emr#ProfilerType` (`smithy_query(query="shape", shape="ProfilerType")`).
-const PROFILER_TYPE: ValueSet = ValueSet {
-    declared: &["SHS", "TEZUI", "YTS"],
-    listed: &["YTS", "TEZUI", "SHS"],
-};
-
 /// `com.amazonaws.emr#InstanceFleetType` (`smithy_query(query="shape",
 /// shape="InstanceFleetType")`).
 const INSTANCE_FLEET_TYPE: ValueSet = ValueSet {
@@ -949,17 +948,13 @@ async fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
         // A member of the operation's own input shape, answered under EMR's OWN client
         // error: one order, whichever identity carries the clause.
         (
-            "CreatePersistentAppUI with an undeclared ProfilerType",
-            "CreatePersistentAppUI",
-            json!({
-                "TargetResourceArn":
-                    "arn:aws:elasticmapreduce:us-east-1:000000000000:cluster/j-ABCDEFGHIJKLM",
-                "ProfilerType": "SPARKUI",
-            }),
+            "ListInstances with an undeclared InstanceFleetType",
+            "ListInstances",
+            json!({ "ClusterId": &cluster, "InstanceFleetType": "WORKER" }),
             SELF_CHECKED,
-            "SPARKUI",
-            "profilerType",
-            &PROFILER_TYPE,
+            "WORKER",
+            "instanceFleetType",
+            &INSTANCE_FLEET_TYPE,
         ),
     ];
 
