@@ -184,6 +184,12 @@ pub struct UserPool {
     /// one entry of this map and it holds at most [`MAX_CLIENTS_PER_POOL`]
     /// styles.
     pub managed_login_branding: BTreeMap<String, ManagedLoginBranding>,
+    /// This pool's Client ID Metadata Document policies keyed by their minted
+    /// `CIMDPolicyId`, ordered so a read of several is stable. A policy is
+    /// associated with one app client of this pool and the model names no
+    /// uniqueness beyond its own id, so several policies may name one app
+    /// client; the store is bounded by [`MAX_CIMD_POLICIES_PER_POOL`].
+    pub cimd_policies: BTreeMap<String, CimdPolicy>,
     /// This pool's classic hosted UI branding keyed by the app client it
     /// customizes, with [`ALL_APP_CLIENTS`] holding the pool-level
     /// default: "Set the default configuration for all clients with a ClientId
@@ -3066,6 +3072,7 @@ pub fn new_user_pool(
         identity_providers: BTreeMap::new(),
         terms: BTreeMap::new(),
         managed_login_branding: BTreeMap::new(),
+        cimd_policies: BTreeMap::new(),
         ui_customizations: BTreeMap::new(),
         user_import_jobs: BTreeMap::new(),
         // A pool's token-signing keys exist from the moment the pool does, as on

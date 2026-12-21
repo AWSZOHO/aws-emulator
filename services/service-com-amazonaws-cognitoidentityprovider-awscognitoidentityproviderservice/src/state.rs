@@ -29,6 +29,9 @@ mod pool_resources;
 /// pool it names, and the refusal a Region that does not serve an operation
 /// answers.
 mod pool_region_role;
+/// The Client ID Metadata Document policies of a pool: the record a create
+/// stores, and what a pool holding one accepts as an app client id.
+mod cimd_policies;
 /// The order a pool holds the OAuth scopes an app client may authorize in.
 mod scope_order;
 /// The order an app client holds its authentication flows in.
@@ -198,6 +201,7 @@ pub use feature_plan::*;
 pub use attributes::*;
 pub use branding_validation::*;
 pub use challenge_dispatch::*;
+pub use cimd_policies::*;
 pub use choice_auth::*;
 pub use web_authn::*;
 pub use custom_auth::*;

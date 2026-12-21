@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateCIMDPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateCIMDPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateCIMDPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the configuration a request carries onto one STORED CIMD policy of the pool it
+//! names, and answers the policy as it now stands.
 //!
 //! ## Shape of an operation
 //!
@@ -182,20 +176,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateCIMDPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateCIMDPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateCIMDPolicy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut guard = state.lock();
+        // Every refusal is decided on a SHARED borrow of the store, because the
+        // wording of an unresolved app-client lookup depends on whether the
+        // `ClientId` names an app client of ANOTHER pool — a question about the
+        // whole store, which cannot be asked while this pool is borrowed
+        // mutably. The mutable borrow is taken once nothing can refuse.
+        let pool = guard
+            .pool(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id, &input.client_id))?;
+
+        if !pool.cimd_policies.contains_key(&input.cimd_policy_id) {
+            return Err(cimd_policy_not_found());
+        }
+
+        // "The ID of the app client that you want to associate with the CIMD
+        // policy" (`UpdateCIMDPolicy.ClientId`): the association this update
+        // writes names an app client of the pool the policy belongs to, so an id
+        // that pool does not hold names nothing to associate it with.
+        if !pool.clients.contains_key(&input.client_id) {
+            return Err(client_not_found(guard.app_client_lookup_refusal(
+                &input.user_pool_id,
+                &input.client_id,
+                &crate::state::app_client_not_found_message(&input.client_id),
+            )));
+        }
+
+        let policy = guard
+            .pool_mut(&input.user_pool_id)
+            .and_then(|pool| pool.cimd_policies.get_mut(&input.cimd_policy_id))
+            .ok_or_else(internal_error)?;
+        // The members the request carries are written; the two the request may
+        // leave out keep what the policy holds. Neither has a documented default
+        // to revert to — this operation's documentation states none — and
+        // `CIMDPolicyType.PolicyName` is a required member of the stored policy,
+        // so a policy an update left unnamed could not be reported at all.
+        policy.client_id = input.client_id.clone();
+        if let Some(policy_name) = input.policy_name.clone() {
+            policy.policy_name = policy_name;
+        }
+        if let Some(cache_duration) = input.cache_duration {
+            policy.cache_duration = Some(cache_duration);
+        }
+        policy.url_patterns = input.url_patterns.clone();
+        policy.last_modified_date = now;
+
+        // Rendered from the record this call WROTE, so the response is what a
+        // later read sees.
+        let stored = guard
+            .pool(&input.user_pool_id)
+            .and_then(|pool| pool.cimd_policy_view(&input.cimd_policy_id))
+            .ok_or_else(internal_error)?;
+        Ok(UpdateCIMDPolicyOutput {
+            cimd_policy: stored,
+        })
     }
+}
+
+/// This operation's `ResourceNotFoundException` for a `UserPoolId` that resolves
+/// no stored pool, worded as
+/// [`crate::state::absent_pool_for_app_client_message`] words that lookup: the
+/// absent pool for an id that could name one, and the app-client lookup naming
+/// both ids for an id no pool could ever have.
+fn user_pool_not_found(user_pool_id: &str, client_id: &str) -> UpdateCIMDPolicyError {
+    UpdateCIMDPolicyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::absent_pool_for_app_client_message(
+            user_pool_id,
+            client_id,
+        )),
+    })
+    .into()
+}
+
+/// This operation's `ResourceNotFoundException` for an app client the named pool
+/// does not hold, carrying the sentence the store's shared app-client lookup
+/// refusal words for it: [`crate::state::app_client_not_found_message`] for a
+/// `ClientId` that names no app client at all, and
+/// [`crate::state::app_client_not_found_in_pool_message`] for one that names an
+/// app client of another pool.
+fn client_not_found(message: String) -> UpdateCIMDPolicyError {
+    UpdateCIMDPolicyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `ResourceNotFoundException` for a `CIMDPolicyId` the named
+/// pool does not hold, worded as
+/// [`crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE`] — the one sentence every CIMD
+/// policy lookup that resolves nothing answers.
+fn cimd_policy_not_found() -> UpdateCIMDPolicyError {
+    UpdateCIMDPolicyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> UpdateCIMDPolicyError {
+    UpdateCIMDPolicyErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

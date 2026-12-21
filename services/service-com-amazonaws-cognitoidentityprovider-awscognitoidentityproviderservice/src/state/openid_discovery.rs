@@ -42,6 +42,12 @@ const SCOPES_SUPPORTED: [&str; 4] = ["openid", "email", "phone", "profile"];
 const TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED: [&str; 2] =
     ["client_secret_basic", "client_secret_post"];
 
+/// The metadata parameter an authorization server advertises support for client
+/// ID metadata documents under: a client that identifies itself with an HTTPS
+/// URL as its client id reads it before presenting one ("OAuth Client ID
+/// Metadata Document", the authorization-server metadata parameter it defines).
+const CLIENT_ID_METADATA_DOCUMENT_SUPPORTED: &str = "client_id_metadata_document_supported";
+
 impl UserPool {
     /// Where this pool's HOSTED authorization server is reached, for a document published
     /// under `document_base`: the address this emulator serves its OAuth2 and managed-login
@@ -108,7 +114,7 @@ impl UserPool {
             Some(base) => format!("{base}{hosted_path}"),
             None => format!("{served}{served_path}"),
         };
-        serde_json::json!({
+        let mut document = serde_json::json!({
             "authorization_endpoint": endpoint("/oauth2/authorize", "/authorize"),
             "end_session_endpoint": endpoint("/logout", "/logout"),
             "id_token_signing_alg_values_supported": [
@@ -123,7 +129,22 @@ impl UserPool {
             "token_endpoint": endpoint("/oauth2/token", "/token"),
             "token_endpoint_auth_methods_supported": TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED,
             "userinfo_endpoint": endpoint("/oauth2/userInfo", "/userInfo"),
-        })
+        });
+        // A client ID metadata document URL is accepted only while a CIMD policy
+        // of this pool holds a pattern it can match
+        // ([`UserPool::accepts_client_id_metadata_documents`]), so the document
+        // advertises the capability exactly while the pool holds one: a client
+        // that reads it otherwise would present a URL as its client id that
+        // nothing here could resolve.
+        if self.accepts_client_id_metadata_documents() {
+            if let Some(members) = document.as_object_mut() {
+                members.insert(
+                    CLIENT_ID_METADATA_DOCUMENT_SUPPORTED.to_string(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+        }
+        document
     }
 }
 
