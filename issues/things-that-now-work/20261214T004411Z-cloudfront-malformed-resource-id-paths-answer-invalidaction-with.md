@@ -64,3 +64,41 @@ Status codes are already correct in all three clusters (404/404 and 201/201); wh
 2. Cause 1 — fixture cloudfront-cfode-distribution-lookup-identifier-mistakes, step task#4: GET /2020-05-31/distribution/<malformed id>/config. Observe 404 with ErrorResponse.Error.Code 'InvalidAction' and no Error.Message; AWS returns Code 'NoSuchDistribution' with Message 'Id format is invalid'.
 3. Cause 2 — fixture cloudfront-icc-distribution-identifier-mistakes, step task#2: POST /2020-05-31/distribution/<malformed id>/invalidation with an InvalidationBatch body. Observe the same 404 'InvalidAction' with no Message; AWS returns 'NoSuchDistribution' with Message 'DistributionId format is invalid' (member name taken from that operation's path label).
 4. Cause 3 — fixture cloudfront-traffic-policy-weight-to-header-round-trip, step setup#3: POST /2020-05-31/distribution/{PrimaryDistributionId}/copy and read Distribution.DomainName in the 201 payload. It is '<ip>:<port>/_aws/cloudfront/<id>' rather than an '<id>.cloudfront.net'-form DNS name; compare the value's FORM, not the recorded string.
+
+## Resolution
+
+All three causes answer correctly in this checkout — the tree drifted past the commit this
+issue was filed against — so what this change adds is the COVERAGE the rule was missing on
+the half of the family nobody had driven, plus the evidence for each cause.
+
+- Causes 1 and 2 FIXED. A request whose distribution-identifier path label is written outside
+  the alphabet CloudFront writes an entity identifier in reaches the operation the route binds
+  and is answered by that operation's own modelled not-found class, under the sentence naming
+  the MODEL's own label member (`state::unresolved_distribution_id`, whose `member` argument
+  each handler passes from its own `@httpLabel`: `Id`, `DistributionId`,
+  `PrimaryDistributionId`). Replay reports both GetDistributionConfig keys `fixed` and both
+  CreateInvalidation keys no longer failing on the refusal.
+- Cause 3 FIXED. `CopyDistribution` mints the copy through the one create path every other
+  distribution create uses (`store::create_distribution` over `opened_edge_endpoint`), so the
+  copy publishes the same kind of `DomainName` value every create and read of a distribution
+  publishes rather than a URI with a path in it; replay reports the key `fixed` and
+  `tests/all/assigned_cloudfront_domain_name_form.rs` already drives the copy route beside the
+  two other mints.
+- New coverage: `tests/all/distribution_identifier_on_the_mutating_routes.rs` drives both of
+  the crate's identifier tables through every MUTATING route addressed by a distribution
+  identifier (`UpdateDistribution`, `CopyDistribution`,
+  `UpdateDistributionWithStagingConfig`, `CreateMonitoringSubscription`,
+  `DeleteMonitoringSubscription`) and asserts the status, the code, the member-named sentence,
+  that nothing of the submitted value is echoed back, and that each refusal leaves the store
+  untouched. The reading routes were already pinned by
+  `distribution_identifier_reads_its_alphabet` / `_reads_no_form`; these five bind three
+  DIFFERENT label members, which is the half of cause 2's rule one hard-coded sentence cannot
+  serve.
+- Residual on cause 2's unit, DECLINED: the fixture's later `CreateInvalidation` 201 step
+  still differs at `$headers.location`, a cause this issue does not carry (it is
+  `cloudfront|CreateInvalidation|2xx->2xx|$headers.location`). The only difference left in
+  that header is the minted invalidation id and the announced authority, both per-run,
+  server-generated values of the right form — the same residual the resolved
+  20261212T164641Z-cloudfront-location-headers-name-an-identifier-that-identifies.md and
+  20261119T145348Z-cloudfront-location-uris-on-create-do-not-identify.md already declined,
+  with the header built from the id the create stored and reports as `Invalidation$Id`.
