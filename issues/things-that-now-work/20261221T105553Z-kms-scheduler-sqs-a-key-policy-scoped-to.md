@@ -36,3 +36,48 @@ Replay report, ### kms__scheduler__sqs: '[mismatch] kms__scheduler__sqs.key-poli
 3. scheduler:CreateSchedule(Name=<chosen>, KmsKeyArn=<key>, FlexibleTimeWindow={Mode:OFF}, ScheduleExpression=at(<now+75s>), Target={Arn:<queue-arn>, RoleArn:<role>, Input:'{"from":"<aws.scheduler.schedule-arn>"}'}) -> accepted.
 4. scheduler:CreateSchedule with the same body under a sibling Name -> AWS refuses 400 ValidationException 'Unable to access the KMS key <key-arn>. ...'; the emulator does not refuse it, and GetSchedule on the sibling should then answer 404 ResourceNotFoundException 'Schedule <sibling> does not exist.'
 5. sqs:ReceiveMessage on the queue -> AWS delivers exactly one message with body {"from":"arn:aws:scheduler:<region>:<account>:schedule/default/<chosen>"}; against the emulator nothing arrives and the check hits its 60s cap.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value: the fire instant the check itself asks for.
+
+Both halves the cause claims are missing are implemented against this code base, and the
+whole recorded wiring — the key policy's fence, the sibling's refusal, the 404 the refused
+name reads as, and the admitted schedule's delivery carrying its own ARN — now runs end to
+end in
+`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/context_fenced_key_admits_only_its_own_schedule.rs`,
+with Amazon SQS, IAM and KMS mounted beside EventBridge Scheduler on one engine:
+
+* the key is exercised FOR the schedule, under the encryption context naming it:
+  `src/state/kms_key_authorization.rs` draws the schedule's data key through the key
+  service's own `GenerateDataKey`, in a forward access session for the caller, carrying the
+  single context entry `aws:scheduler:schedule:arn` = that schedule's ARN, and refuses the
+  write — persisting nothing — where the key service answers that no authority in force
+  reaches the operation, with this service's own sentence for a key it cannot use
+  (`src/state/kms_key_refusal`). Both writes that state a schedule's whole configuration ask
+  it, so the fence holds on `CreateSchedule` and on `UpdateSchedule` alike;
+* the occurrence is dispatched: `src/state/invocation.rs` resolves `Target.RoleArn` against
+  IAM at the instant the expression names, decides `sqs:SendMessage` on the target queue
+  against that role's own permissions and the queue's policy, and sends `Target.Input` with
+  the schedule's context attributes substituted — `<aws.scheduler.schedule-arn>` becoming the
+  firing schedule's own group-qualified ARN.
+
+What the recorded check reaches no verdict on is the lead instant it states: it arms its one
+occurrence at `at(now+75s)` and then polls the target queue inside a 60 s check budget, so the
+window in which anything is observable closes some twenty seconds before the instant the
+request asked for. An `at(<instant>)` occurrence is due when the caller said and never
+earlier — a delivery before the named instant is itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so no faithful change makes that check reach its delivery assertion. The same lead-time
+decline was taken for the sibling scheduler/SQS delivery checks in
+`issues/things-that-now-work/20261213T035511Z-scheduler-sqs-a-one-time-schedule-with-a.md` and
+`issues/things-that-now-work/20261209T100820Z-scheduler-sqs-a-one-time-schedule-re-created.md`.
+
+The rule itself is pinned over a SET of inputs rather than the recorded case: the new suite
+tables the fence written as an explicit `Deny` over the negated comparison — string equality,
+ARN equality, a string pattern naming the one schedule, and the same pattern widened to every
+schedule of the account, which denies none — and carries the admitted schedule through to its
+target in the built-in group and in a client-created one, since the group is part of the ARN
+both the encryption context and the substituted payload carry. The allow-scoped half of the
+same fence, and the refusal's status, code and message, were already tabled in
+`tests/all/kms_key_use_authorization.rs`.
