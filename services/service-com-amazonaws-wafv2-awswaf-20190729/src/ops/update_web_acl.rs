@@ -316,6 +316,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(refusal) = crate::service::requests::judge_scope(&input.scope, ctx.parts()) {
             return Err(refusal.refuse(UpdateWebACLErrorModeled::WAFInvalidParameterException));
         }
+        // What IAM lets this caller do, asked for WAF's own action for this operation on
+        // the ARN the request's triple composes, with the tags that web ACL carries as the
+        // request's condition context — taken BEFORE the web ACL is resolved and before
+        // anything is written, so a refused call changes nothing and tells its caller
+        // nothing about what the account holds
+        // (`crate::service::caller_authorization`).
+        if let Some(refusal) = crate::service::caller_authorization::addressed_resource_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.scope,
+            crate::state::WEB_ACL_ARN_KIND,
+            &input.name,
+            &input.id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
         // The rule tree comes straight off the wire and nests, so its depth is
         // bounded here, before anything walks, stores or measures it.
         if let Err(reason) =
@@ -565,6 +582,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             );
             return Err(UpdateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
+        }
+
+        // The Amazon Bedrock Guardrails roles the AI security rule groups of this
+        // namespace are configured with are a quota of the account, so an update that
+        // would take it past the number of DISTINCT roles WAF allows is refused and
+        // the stored web ACL is left untouched. The roles this web ACL names TODAY are
+        // left out of the count, because the new rule list replaces them
+        // (`crate::state::MAX_GUARDRAILS_ROLES_PER_SCOPE`).
+        if state.guardrails_roles_exhausted(
+            &input.scope,
+            &region,
+            Some(&input.id),
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                "WAFLimitsExceededException",
+            );
+            return Err(UpdateWebACLErrorModeled::WAFLimitsExceededException(
+                crate::state::limits_exceeded_exception(),
+            )
+            .into());
         }
 
         // Read out of state before the entry is borrowed mutably, so the derived

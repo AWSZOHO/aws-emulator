@@ -212,6 +212,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // What IAM lets this caller do, asked for WAF's own action for this operation on
+        // the ARN the request's triple composes, with the tags that pattern set carries as
+        // the request's condition context — taken BEFORE the set is resolved and before
+        // anything is written, so a refused call changes nothing
+        // (`crate::service::caller_authorization`).
+        if let Some(refusal) = crate::service::caller_authorization::addressed_resource_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.scope,
+            crate::state::REGEX_PATTERN_SET_ARN_KIND,
+            &input.name,
+            &input.id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateRegexPatternSetErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

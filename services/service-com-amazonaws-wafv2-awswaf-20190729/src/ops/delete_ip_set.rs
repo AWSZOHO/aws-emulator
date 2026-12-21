@@ -182,6 +182,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(refusal) = crate::service::requests::validate_scope(&input.scope, ctx.parts()) {
             return Err(DeleteIPSetErrorModeled::WAFInvalidParameterException(refusal).into());
         }
+        // What IAM lets this caller do, asked for WAF's own action for this operation on
+        // the ARN the request's triple composes, with the tags that IP set carries as the
+        // request's condition context — taken BEFORE the set is resolved and before
+        // anything is removed, so a refused call changes nothing and tells its caller
+        // nothing about what the account holds
+        // (`crate::service::caller_authorization`).
+        if let Some(refusal) = crate::service::caller_authorization::addressed_resource_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.scope,
+            crate::state::IP_SET_ARN_KIND,
+            &input.name,
+            &input.id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteIPSetErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

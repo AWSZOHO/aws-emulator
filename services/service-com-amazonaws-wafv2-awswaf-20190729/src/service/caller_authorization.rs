@@ -12,9 +12,16 @@
 //! resource those are is the asking operation's own statement — the owning service's
 //! action on the protected resource for the association mutations
 //! ([`super::association_authorization`]), WAF's own web ACL read for the report of the web
-//! ACL in front of a resource — and the decision is taken BEFORE anything is resolved or
-//! written, so a refused call changes nothing and tells its caller nothing about what the
-//! account holds.
+//! ACL in front of a resource, and `wafv2:<OperationName>` on the ARN of the resource of
+//! THIS service a request addresses ([`addressed_resource_denial`]) — and the decision is
+//! taken BEFORE anything is resolved or written, so a refused call changes nothing and
+//! tells its caller nothing about what the account holds.
+//!
+//! A decision about a resource of this service carries the tags that resource HOLDS as the
+//! request's condition context ([`RESOURCE_TAG_KEYS`]), so a grant conditioned on
+//! `aws:ResourceTag/<key>` admits exactly the resources IAM would admit: those tags are
+//! ones this service holds, which is why the whole family is answerable here and a clause
+//! over a tag the addressed resource does not carry is decided rather than left undecided.
 //!
 //! ## The three pieces
 //!
@@ -30,10 +37,10 @@
 //!    collection rule lives — so a document `iam:PutRolePolicy` wrote takes effect on the
 //!    next request and deleting it lifts it again;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the tree's ONE evaluation
-//!    of those documents against `(action, resource)`, so this service and every other one
-//!    handed the same documents answer alike: an explicit `Deny` wins, otherwise an `Allow`
-//!    about the request grants it, and with neither the request falls to IAM's default
-//!    deny.
+//!    of those documents against `(action, resource, condition context)`, so this service
+//!    and every other one handed the same documents answer alike: an explicit `Deny` wins,
+//!    otherwise an `Allow` about the request grants it, and with neither the request falls
+//!    to IAM's default deny.
 //!
 //! Only the store LOOKUPS live here; neither the decision nor the wording of the refusal
 //! does. Hoisting the lookups into `service-common` would make every service that depends
@@ -55,11 +62,117 @@
 //! * **An engine carrying no IAM store**, where no principal and no policy can exist.
 //!
 //! LOCK ORDER: the IAM store's lock is taken and released BEFORE this service's own store
-//! lock, every caller authorizing first and reaching the store after. IAM does not read
-//! this service's state.
+//! lock, every caller authorizing first and reaching the store after; the tags a decision
+//! about a resource of this service reads are taken out of this service's store and the
+//! guard given up again before the IAM store is reached, so no request holds the two at
+//! once. IAM does not read this service's state.
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
+
+/// The namespace this service's own actions are published under: `wafv2`, which is this
+/// service's `arnNamespace` and its SigV4 signing name alike
+/// (`smithy_query(query="service_info")`) — so a policy statement spells one of them
+/// `wafv2:<OperationName>`.
+pub const ACTION_PREFIX: &str = "wafv2";
+
+/// The condition keys this gate can answer for when it is asked about a resource of THIS
+/// service: the resource-tag FAMILY, written up to and including the separator its members
+/// are named after.
+///
+/// `aws:ResourceTag/<key>` "compares the tag key-value pair that you specify in the policy
+/// with the key-value pair attached to the resource" (IAM's global condition keys), and the
+/// tags a resource of this service carries are ones this service holds
+/// ([`crate::state::ComAmazonawsWafv2Awswaf20190729State::tags_by_arn`]) — so the whole
+/// family is answerable here, including answering that the addressed resource carries no
+/// value for a key. A key outside this set leaves its statement undecided, which never
+/// grants and never weakens a deny.
+const RESOURCE_TAG_KEYS: &[&str] = &["aws:ResourceTag/"];
+
+/// The condition keys this gate can answer for when it is asked about a resource of
+/// ANOTHER service: none. Nothing here can read what tags such a resource carries, so a
+/// clause over one stays undecided rather than being read as "it carries none".
+const NO_PUBLISHED_KEYS: &[&str] = &[];
+
+/// The IAM action `operation` is performed under: `wafv2:<OperationName>`, the
+/// qualification [`::service_common::iam_authorization::iam_action`] states for every
+/// service.
+#[must_use]
+pub fn action_for(operation: &str) -> String {
+    iam::iam_action(ACTION_PREFIX, operation)
+}
+
+/// The refusal a request to `operation` gets when the documents in force do not allow the
+/// caller to perform it on the resource of THIS service the request addresses by its
+/// `(Scope, Name, Id)` triple, and `None` when they do.
+///
+/// The resource is the ARN that triple composes ([`crate::state::resource_arn`]) — the same
+/// ARN the resource is created with and reported under — and the condition context is the
+/// tags it carries ([`RESOURCE_TAG_KEYS`]), which is what lets a grant scoped to a tagged
+/// resource be decided here exactly as IAM decides it. A resource the account does not hold
+/// carries no tags, so a grant conditioned on one is not about the request: the decision is
+/// taken BEFORE the resource is resolved, so a refused call never tells an unauthorized
+/// caller whether it exists.
+///
+/// This service's store is read for those tags and the guard DROPPED before the IAM store
+/// is reached, so no request holds the two at once (see the module docs' lock order).
+#[must_use]
+pub fn addressed_resource_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    scope: &str,
+    kind: &str,
+    name: &str,
+    id: &str,
+) -> Option<String> {
+    let region = crate::service::requests::namespace_region(scope, ctx.parts());
+    let resource = crate::state::resource_arn(scope, &region, kind, name, id);
+    resource_denial(engine, ctx, operation, &resource)
+}
+
+/// [`addressed_resource_denial`] for a request that carries the ARN of the resource of this
+/// service it addresses rather than the triple composing it.
+#[must_use]
+pub fn resource_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+) -> Option<String> {
+    let context = resource_tag_context(engine, resource);
+    decided(
+        engine,
+        ctx,
+        &action_for(operation),
+        resource,
+        &context,
+        RESOURCE_TAG_KEYS,
+    )
+}
+
+/// The condition keys the request carries values for: one `aws:ResourceTag/<key>` per tag
+/// the addressed resource HOLDS, and nothing for a resource this account does not hold.
+///
+/// A READ of this service's own store, taken and given up again before anything else, so it
+/// changes nothing a later caller sees.
+fn resource_tag_context<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    resource: &str,
+) -> Vec<(String, String)> {
+    let Some(state) = crate::state::service_state(engine) else {
+        return Vec::new();
+    };
+    let store = state.lock();
+    store
+        .tags_by_arn(resource)
+        .map(|tags| {
+            tags.iter()
+                .map(|tag| (format!("aws:ResourceTag/{}", tag.key), tag.value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The refusal this request is answered with when IAM does not allow the caller to perform
 /// `action` on `resource`, and `None` when nothing refuses it.
@@ -78,13 +191,26 @@ pub fn denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     action: &str,
     resource: &str,
 ) -> Option<String> {
+    decided(engine, ctx, action, resource, &[], NO_PUBLISHED_KEYS)
+}
+
+/// The one decision every caller of this module is answered from: who the request speaks
+/// for, what that principal may do, and what IAM makes of `(action, resource, context)`.
+fn decided<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    published: &'static [&'static str],
+) -> Option<String> {
     let caller = caller(engine, ctx);
     // Nothing this gate can read bears on the request: no document that could deny it, no
     // boundary that could cap it, and a credential it does not bound.
     if caller.documents.is_empty() && caller.boundary.is_none() && caller.unbounded() {
         return None;
     }
-    let refusal = withheld(&caller, action, resource)?;
+    let refusal = withheld(&caller, action, resource, context, published)?;
     ::tracing::info!(
         action,
         "iam does not allow this caller to perform the action on the resource it named"
@@ -101,13 +227,25 @@ pub fn denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
 /// the permissions boundary caps it — "a permissions boundary sets the maximum permissions
 /// that an identity-based policy can grant" (IAM, permissions boundaries) — taking
 /// permissions away and granting none of its own.
-fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<String> {
+///
+/// `context` carries the condition keys the request answers for and `published` the keys it
+/// MODELS, so a clause over a tag the addressed resource does not carry is decided rather
+/// than left undecided.
+fn withheld(
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    published: &'static [&'static str],
+) -> Option<String> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and the services these decisions are taken for publish no resource-based
-    // policy over the resources they address, so the decision rests on the action and the
-    // resource.
-    let request = iam::Request::new(action, resource, &caller.principals);
+    // policy over the resources they address, so the decision rests on the action, the
+    // resource and the condition context.
+    let request = iam::Request::new(action, resource, &caller.principals)
+        .with_context(context)
+        .with_published_keys(published);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // Taken FIRST, so an explicit `Deny` in a document that CAN be read refuses the request
     // whatever else the principal carries — including a grant this emulator cannot read,
@@ -379,7 +517,7 @@ mod tests {
         ];
         for (case, action, resource, document, authorized) in rows {
             let caller = session_caller(&[document.as_str()]);
-            let withheld = withheld(&caller, action, resource);
+            let withheld = withheld(&caller, action, resource, &[], NO_PUBLISHED_KEYS);
             assert_eq!(
                 withheld.is_none(),
                 *authorized,
@@ -398,7 +536,7 @@ mod tests {
         let caller = session_caller(&[
             r#"{"Statement":[{"Effect":"Allow","Action":"wafv2:*","Resource":"*"}]}"#,
         ]);
-        let stated = withheld(&caller, action, stage)
+        let stated = withheld(&caller, action, stage, &[], NO_PUBLISHED_KEYS)
             .unwrap_or_else(|| panic!("case \"no grant\": the call must be refused"));
         assert_eq!(
             stated,
@@ -409,5 +547,140 @@ mod tests {
             ),
             "case \"no grant\": expected IAM's wording, got {stated:?}"
         );
+    }
+
+    /// RULE: a decision about a resource of THIS service carries the tags that resource
+    /// holds, so a grant conditioned on `aws:ResourceTag/<key>` admits exactly the resources
+    /// whose tags satisfy the clause — and refuses one that carries no value for the key,
+    /// because the tags of a resource of this service are ones this gate answers for rather
+    /// than keys it cannot decide.
+    ///
+    /// The rows differ along what the rule generalises over: whether the addressed resource
+    /// carries the key at all, whether its value is the one the clause states, how many tags
+    /// it carries beside it, which operator the clause is written with, and whether the
+    /// clause sits on an allow or on a deny.
+    #[test]
+    fn a_resource_tag_clause_is_decided_from_the_tags_the_resource_holds() {
+        let ip_set = "arn:aws:wafv2:us-west-2:123456789012:regional/ipset/allowlist/\
+                      1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d";
+        let action = action_for("GetIPSet");
+        let tagged = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| (format!("aws:ResourceTag/{key}"), (*value).to_string()))
+                .collect()
+        };
+        // (case, the caller's one policy document, the tags the addressed resource holds,
+        // whether the call is authorized)
+        type TagRow = (&'static str, String, Vec<(String, String)>, bool);
+        let rows: Vec<TagRow> = vec![
+            (
+                "the tag the grant is conditioned on",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("team", "alpha")]),
+                true,
+            ),
+            (
+                "that tag beside others",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("stage", "prod"), ("team", "alpha")]),
+                true,
+            ),
+            (
+                "another value for the same tag key",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("team", "beta")]),
+                false,
+            ),
+            (
+                "no tag at all",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                Vec::new(),
+                false,
+            ),
+            (
+                "another tag key than the one the grant names",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("stage", "prod")]),
+                false,
+            ),
+            (
+                "a pattern the tag's value matches",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringLike":{{"aws:ResourceTag/team":"al*"}}}}}}]}}"#
+                ),
+                tagged(&[("team", "alpha")]),
+                true,
+            ),
+            (
+                "an unconditioned grant, whatever the resource carries",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*"}}]}}"#
+                ),
+                tagged(&[("team", "beta")]),
+                true,
+            ),
+            (
+                "a deny conditioned on the tag the resource carries",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*"}},
+                    {{"Effect":"Deny","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("team", "alpha")]),
+                false,
+            ),
+            (
+                "a deny conditioned on a tag the resource does not carry",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"*"}},
+                    {{"Effect":"Deny","Action":"{action}","Resource":"*",
+                    "Condition":{{"StringEquals":{{"aws:ResourceTag/team":"alpha"}}}}}}]}}"#
+                ),
+                tagged(&[("team", "beta")]),
+                true,
+            ),
+        ];
+        for (case, document, context, authorized) in rows {
+            let caller = session_caller(&[document.as_str()]);
+            let withheld = withheld(&caller, &action, ip_set, &context, RESOURCE_TAG_KEYS);
+            assert_eq!(
+                withheld.is_none(),
+                authorized,
+                "case {case:?}: expected authorized == {authorized}, got {withheld:?}"
+            );
+        }
+    }
+
+    /// RULE: the action a request is judged under is this service's own namespace followed
+    /// by the operation's name, which is how every AWS action is published.
+    #[test]
+    fn the_action_is_this_services_namespace_and_the_operation_name() {
+        // The rows span the operation families this gate decides: a read, a mutation and a
+        // delete of a resource of this service.
+        for operation in ["GetIPSet", "UpdateIPSet", "DeleteWebACL"] {
+            let stated = action_for(operation);
+            assert_eq!(
+                stated,
+                format!("{ACTION_PREFIX}:{operation}"),
+                "case {operation:?}: expected the published action, got {stated:?}"
+            );
+        }
     }
 }

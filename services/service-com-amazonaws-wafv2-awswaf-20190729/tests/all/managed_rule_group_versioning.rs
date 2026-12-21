@@ -59,6 +59,7 @@ const PUBLISHED_VERSIONING: &[(&str, bool)] = &[
     ("AWSManagedRulesATPRuleSet", true),
     ("AWSManagedRulesACFPRuleSet", true),
     ("AWSManagedRulesAntiDDoSRuleSet", true),
+    ("AWSManagedRulesAISecurityRuleSet", true),
 ];
 
 /// The summaries a `ListAvailableManagedRuleGroups` response lists.

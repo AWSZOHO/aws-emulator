@@ -51,6 +51,9 @@ mod catalog;
 mod constraint_clauses;
 /// The `Description` an entity carries, and the form it has to take.
 mod description;
+/// The Amazon Bedrock Guardrails roles a web ACL's AI security rule groups call, and
+/// how many distinct ones one namespace may have configured.
+mod guardrails_roles;
 /// What WAF answers a request whose ARN it cannot use, or that leaves out information
 /// the call cannot be made without.
 mod identifier_refusals;
@@ -93,6 +96,7 @@ pub use catalog::*;
 pub use constraint_clauses::*;
 pub use description::*;
 pub use events::*;
+pub use guardrails_roles::*;
 pub use identifier_refusals::*;
 pub use ip_set_addresses::*;
 pub use managed_products::*;

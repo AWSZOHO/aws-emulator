@@ -222,6 +222,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(refusal.refuse(GetWebACLErrorModeled::WAFInvalidParameterException));
             }
         }
+        // What IAM lets this caller do, asked for WAF's own action for this operation on
+        // the web ACL the request addresses — the ARN it carries, or the one its
+        // (Scope, Name, Id) triple composes — with the tags that web ACL carries as the
+        // request's condition context. Taken BEFORE the web ACL is resolved, so a refused
+        // call tells its caller nothing about what the account holds
+        // (`crate::service::caller_authorization`).
+        let addressed = match (
+            input.arn.as_deref(),
+            input.scope.as_deref(),
+            input.name.as_deref(),
+            input.id.as_deref(),
+        ) {
+            (Some(arn), ..) => Some(arn.to_string()),
+            (None, Some(scope), Some(name), Some(id)) => Some(crate::state::resource_arn(
+                scope,
+                &crate::service::requests::namespace_region(scope, ctx.parts()),
+                crate::state::WEB_ACL_ARN_KIND,
+                name,
+                id,
+            )),
+            _ => None,
+        };
+        if let Some(resource) = addressed.as_deref() {
+            if let Some(refusal) = crate::service::caller_authorization::resource_denial(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                resource,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+            }
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetWebACLErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

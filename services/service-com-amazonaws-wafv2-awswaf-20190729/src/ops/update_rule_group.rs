@@ -252,6 +252,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateRuleGroupErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // What IAM lets this caller do, asked for WAF's own action for this operation on
+        // the ARN the request's triple composes, with the tags that rule group carries as
+        // the request's condition context — taken BEFORE the group is resolved and before
+        // anything is written, so a refused call changes nothing
+        // (`crate::service::caller_authorization`).
+        if let Some(refusal) = crate::service::caller_authorization::addressed_resource_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.scope,
+            crate::state::RULE_GROUP_ARN_KIND,
+            &input.name,
+            &input.id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         // The rule tree comes straight off the wire and nests, so its depth is
         // bounded here, before anything walks, stores or measures it.
         if let Err(reason) =

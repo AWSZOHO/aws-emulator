@@ -759,6 +759,22 @@ pub const MANAGED_RULE_GROUP_CATALOGUE: &[ManagedRuleGroupDescriptor] = &[
         ANTI_DDOS_RULES,
         NO_TOKEN_LABELS,
     ),
+    advanced(
+        "AWSManagedRulesAISecurityRuleSet",
+        "ai-security",
+        50,
+        AI_SECURITY_VERSIONS,
+        NO_RETIRED_VERSIONS,
+        "Provides protection for generative AI applications against prompt \
+         injection, prompt attacks and other misuse of a model-backed endpoint. The \
+         rule group always runs its own inspections, and can also use Amazon Bedrock \
+         Guardrails to inspect web requests, or web requests and responses.",
+        "AI security",
+        "Detects and manages requests that are part of the misuse of a generative AI \
+         application, optionally using Amazon Bedrock Guardrails to inspect them.",
+        AI_SECURITY_RULES,
+        NO_TOKEN_LABELS,
+    ),
 ];
 
 /// The version a group the WAF Developer Guide publishes no version HISTORY for
@@ -886,6 +902,11 @@ pub(super) const ACFP_VERSIONS: &[ManagedRuleGroupRelease] = &[
 /// [`BOT_CONTROL_VERSIONS`].
 pub(super) const ANTI_DDOS_VERSIONS: &[ManagedRuleGroupRelease] =
     &[release("Version_1.0", "2025-05-14T00:00:00Z")];
+
+/// The versions offered of `AWSManagedRulesAISecurityRuleSet`. See
+/// [`BOT_CONTROL_VERSIONS`].
+pub(super) const AI_SECURITY_VERSIONS: &[ManagedRuleGroupRelease] =
+    &[release("Version_1.0", "2025-11-18T00:00:00Z")];
 
 /// One [`MANAGED_RULE_GROUP_CATALOGUE`] entry, of the AWS vendor: a RULE SET its
 /// vendor publishes in named versions, offered with [`CURRENT_VERSION_ONLY`] and
@@ -1346,6 +1367,23 @@ pub(super) const ACFP_RULES: &[PublishedManagedRule] = &[
 pub(super) const ANTI_DDOS_RULES: &[PublishedManagedRule] = &[
     challenge("ChallengeDDoSRequests"),
     challenge("ChallengeAllDuringEvent"),
+];
+
+/// The rules of `AWSManagedRulesAISecurityRuleSet`.
+///
+/// What the group inspects is what its own configuration documents: "the rule group
+/// always runs its own inspections", and the configuration "determines whether the
+/// rule group also uses Amazon Bedrock Guardrails to inspect web requests, or web
+/// requests and responses"
+/// (`smithy_query(query="shape",shape="AWSManagedRulesAISecurityRuleSet")`) — so the
+/// group runs one rule for each of those inspections. Their names and actions are what
+/// THIS catalogue publishes for the group, stable per call and per rule, the same
+/// reading as the version ladder every entry carries ([`CURRENT_VERSION_ONLY`]): the
+/// vendor's own rule list for this group is not among the ones this catalogue cites.
+/// No label is cited for either rule, the same reading as [`ATP_RULES`].
+pub(super) const AI_SECURITY_RULES: &[PublishedManagedRule] = &[
+    block("AISecurityInspection"),
+    block("BedrockGuardrailsInspection"),
 ];
 
 /// One version of a group, named `name` and last updated at `last_update` (see

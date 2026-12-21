@@ -560,6 +560,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The Amazon Bedrock Guardrails roles the AI security rule groups of this
+        // namespace are configured with are a quota of the account, so a create that
+        // would take it past the number of DISTINCT roles WAF allows is refused and
+        // nothing is stored — judged before the web ACL is minted, like every other
+        // limit below (`crate::state::MAX_GUARDRAILS_ROLES_PER_SCOPE`).
+        if state.guardrails_roles_exhausted(
+            &input.scope,
+            &region,
+            None,
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                "CreateWebACL",
+                &input.scope,
+                &input.name,
+                "",
+                "WAFLimitsExceededException",
+            );
+            return Err(CreateWebACLErrorModeled::WAFLimitsExceededException(
+                crate::state::limits_exceeded_exception(),
+            )
+            .into());
+        }
+
         if state.web_acls_in_scope(&input.scope, &region) >= crate::state::MAX_WEB_ACLS_PER_SCOPE
             || state.region_partitions_exhausted(&input.scope, &region)
         {
