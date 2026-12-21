@@ -79,3 +79,36 @@ Cause 6: AssertionError: the call was expected to be refused but returned {'HTTP
 4. CreateSchedule with a plain standard-queue Target and poll the queue — nothing arrives.
 5. CreateSchedule with Target.Arn='arn:aws:sqs:<region>::sendMessage' (Region field present) — returns 200 instead of ValidationException.
 6. CreateSchedule with a universal target whose Input is truncated JSON — returns 200 instead of ValidationException.
+
+## Resolution
+
+Cause 1 (a five-field cron), Cause 3 (`IS_PAYLOAD_TRUNCATED`) and Cause 5 (a universal
+target ARN carrying a Region) are FIXED and their replays pass. Cause 6 (an unparseable
+universal-target `Input`) is implemented: the write is now refused 400
+`ValidationException` and nothing is created, in this service's own recorded sentence for
+an `Input` that is not well-formed JSON; its replay still differs in the position clause
+that sentence ends with, which is computed from the submitted payload's own byte length.
+Causes 2 and 4 are declined: the delivery they are about is performed — both target kinds
+are driven end to end in `tests/all/queue_target_message_group.rs` — and what the replay
+reports is its own observation window, as measured for this same family of checks in
+`issues/things-that-now-work/20261218T095935Z-scheduler-sqs-a-one-time-at-schedule-with.md`.
+
+* Cause 1 — `src/state/schedule_definition.rs`: how many fields a `cron(...)` body carries
+  is now read in ONE place (`documented_cron_fields`), by the validator and by the
+  evaluator that names the instants (`src/state/occurrence.rs`): the YEAR is the last of
+  the documented fields and the one a body may leave out, so a body stating the five before
+  it is read as those six with `*` in the sixth place, and a body carrying any other number
+  of fields states no schedule.
+* Cause 3 — `src/state/dead_letter.rs` and `src/state/invocation.rs`: a dead-letter record
+  is one message of the queue `Target.DeadLetterConfig` names, so the failed event and the
+  attributes beside it are cut to fit that queue's own `MaximumMessageSize`, and every
+  record states `IS_PAYLOAD_TRUNCATED` — `true` when the payload was cut, `false` when the
+  record carries the whole event.
+* Cause 5 — `src/state/target_service.rs` (new) and
+  `src/state/universal_target.rs`: a universal target's ARN names a CALL, so it carries
+  neither a Region nor an account; one that carries either names no call, and what it then
+  names is a resource of this service's own namespace, which is no service a schedule has a
+  target for — refused `<service> is not a supported service for a target.`
+* Cause 6 — `src/state/target_input_document.rs`: a universal target's `Input` IS the
+  request of the operation its ARN names, so it is held to the same JSON-document rule as
+  every other target whose API takes the payload as a document.
