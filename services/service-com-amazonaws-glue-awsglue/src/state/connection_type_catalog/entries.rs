@@ -330,11 +330,14 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: an application server reached either through the vendor's own
+        // authorization server or in the connector's OWN logon mode, whose credential keys
+        // the connector itself defines ([`CONNECTOR_PROFILES`]).
         "SAPODATA",
         ConnectionFamily::RestSource,
         "SAPODATA",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_OR_API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -555,11 +558,13 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the account id and token the connector itself defines the
+        // keys of, rather than with an account's user name and password.
         "TWILIO",
         ConnectionFamily::RestSource,
         "TWILIO",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -1037,14 +1042,18 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: an engine the catalog publishes BOTH as a Spark connector and as one a
+        // federated catalog can query, which is what its own compute-environment rows
+        // configure ([`EXPORTING_WAREHOUSE_ENVIRONMENTS`]).
         "VERTICA",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     // The connectors reaching an application or a model provider over the vendor's own API
     // with a key or a token the vendor issues, rather than through an authorization server:
     // published like every other SaaS connector — under the vendor's own id, filed as an

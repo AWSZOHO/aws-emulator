@@ -37,7 +37,8 @@
 //! (`AthenaConnectionProperties`, `PythonConnectionProperties`, `SparkConnectionProperties`)
 //! holds the create properties the environment addresses by keys of its OWN, so a type whose
 //! properties every environment addresses by the key the create states them under reports
-//! none of the three.
+//! none of the three — and a type whose catalog records what one environment's own driver
+//! takes reports that environment's map from it.
 //!
 //! What the answer carries BESIDE the modelled members is the rest of the document both
 //! connection-type reads answer: the type's publication — the display name the catalogue

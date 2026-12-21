@@ -306,6 +306,13 @@ pub struct ConnectorProfile {
     pub authorization_code_urls: &'static [PublishedValue],
     /// The scopes this connector asks its access token for, as the provider names them.
     pub scope: Option<&'static str>,
+    /// The port this connector's server listens on unless a create states another, where the
+    /// catalog publishes one: the engine's own default port, which is what makes the create's
+    /// port a property it may leave unset.
+    pub default_port: Option<&'static str>,
+    /// What this connector publishes about the compute environments it supports, one row per
+    /// environment the catalog records anything of its own for ([`EnvironmentProfile`]).
+    pub environments: &'static [EnvironmentProfile],
 }
 
 /// A profile recording nothing yet, which every row below states its own data over.
@@ -318,6 +325,8 @@ const fn profile(connection_type: &'static str) -> ConnectorProfile {
         token_urls: &[],
         authorization_code_urls: &[],
         scope: None,
+        default_port: None,
+        environments: &[],
     }
 }
 
@@ -358,17 +367,74 @@ impl ConnectorProfile {
         self
     }
 
+    /// The same profile, whose engine's server listens on this port unless a create states
+    /// another.
+    const fn listening_on(mut self, port: &'static str) -> Self {
+        self.default_port = Some(port);
+        self
+    }
+
+    /// The same profile, publishing its own configuration of these compute environments.
+    const fn in_environments(mut self, environments: &'static [EnvironmentProfile]) -> Self {
+        self.environments = environments;
+        self
+    }
+
+    /// What this connector publishes about `environment`, or `None` where its catalog records
+    /// nothing of its own for that environment.
+    #[must_use]
+    pub fn environment_profile(&self, environment: &str) -> Option<&EnvironmentProfile> {
+        self.environments
+            .iter()
+            .find(|published| published.environment == environment)
+    }
+
+    /// The options the driver `published` is this connector's configuration of takes, over the
+    /// ones the type publishes for every environment.
+    #[must_use]
+    pub fn published_environment_options(
+        &self,
+        published: &EnvironmentProfile,
+        shared_options: HashMap<String, Property>,
+    ) -> HashMap<String, Property> {
+        published.published_connection_options(
+            shared_options,
+            &connection_properties_section_url(self.connection_type),
+        )
+    }
+
+    /// The connection's properties as that same environment addresses them, under the keys its
+    /// own driver takes them under, or `None` where the catalog records none for it.
+    #[must_use]
+    pub fn published_environment_properties(
+        &self,
+        published: &EnvironmentProfile,
+    ) -> Option<HashMap<String, Property>> {
+        published.published_connection_properties(&connection_properties_section_url(
+            self.connection_type,
+        ))
+    }
+
     /// The create properties of this connector, over the ones its family publishes.
     #[must_use]
     pub fn published_connection_properties(
         &self,
         family_properties: HashMap<String, Property>,
     ) -> HashMap<String, Property> {
-        published_in_order(
+        let mut published = published_in_order(
             family_properties,
             self.connection_properties,
             &connection_properties_section_url(self.connection_type),
-        )
+        );
+        // The port the engine's own server listens on is published as the value the property
+        // takes when a create states none; whether a create must state one is what the
+        // family's own descriptor says, because an engine with a default port is reached on
+        // the port the create states just the same.
+        if let (Some(port), Some(descriptor)) = (self.default_port, published.get_mut(PORT_PROPERTY))
+        {
+            descriptor.default_value = Some(port.to_string());
+        }
+        published
     }
 
     /// The script options of this connector, over the ones its family publishes.
@@ -388,7 +454,7 @@ impl ConnectorProfile {
 /// The descriptors `published` state, over the ones `shared` holds: a key only `published`
 /// names is added, and a key both name is the connector's own descriptor, because what the
 /// connector publishes about its own key is what a read of that connector answers.
-fn published_over(
+pub(super) fn published_over(
     mut shared: HashMap<String, Property>,
     published: &[PropertySpec],
     documentation_url: &str,
@@ -440,6 +506,14 @@ const SUBDOMAIN: &str = "SUBDOMAIN";
 /// The key the address of a tenant's own instance of a product is addressed by.
 const INSTANCE_URL: &str = "INSTANCE_URL";
 
+/// The form a value admitting the two boolean literals is matched against where the
+/// connector publishes the match rather than the pair of values: either literal, however it
+/// is capitalised.
+const BOOLEAN_LITERAL_PATTERN: &str = "^(?i)(true|false)$";
+
+/// What that form requires of the value.
+const BOOLEAN_LITERAL_VALIDATION: &str = "Entry must be true or false";
+
 /// The environments of a product a connection may be created against, where the product runs
 /// a separate one for the customer's own trials of it.
 const PRODUCT_ENVIRONMENTS: &[PublishedValue] = &[
@@ -465,7 +539,7 @@ pub const SANDBOX_ENVIRONMENT: &str = "Sandbox";
 /// The two values a property that takes a boolean admits, each under the label a console
 /// renders it as, because the value as written is the literal a request sends rather than a
 /// word a user reads.
-const BOOLEAN_CHOICES: &[PublishedValue] = &[
+pub(super) const BOOLEAN_CHOICES: &[PublishedValue] = &[
     described_value("true", "True").named("True"),
     described_value("false", "False").named("False"),
 ];
@@ -785,11 +859,21 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         )])
         .asking_for("channels:read users:read"),
     profile("ZENDESK")
-        .properties(&[PropertySpec::new(
-            SUBDOMAIN,
-            "The subdomain of the Zendesk account this connection reads.",
-        )
-        .required()])
+        .properties(&[
+            PropertySpec::new(
+                SUBDOMAIN,
+                "The subdomain of the Zendesk account this connection reads.",
+            )
+            .required(),
+            PropertySpec::new(
+                INSTANCE_URL,
+                "The URL of the Zendesk account this connection reads.",
+            )
+            .required()
+            // The address of a tenant's own instance takes the form every address of this
+            // document does ([`ENDPOINT_URL_PATTERN`]).
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
         .authorization_urls(&[described_value(
             "https://{SUBDOMAIN}.zendesk.com/oauth/authorizations/new",
             "Zendesk authorization code URL.",
@@ -810,11 +894,19 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         )])
         .asking_for("read:jira-work offline_access"),
     profile("SERVICENOW")
-        .properties(&[PropertySpec::new(
-            INSTANCE_URL,
-            "The URL of the ServiceNow instance this connection reads.",
-        )
-        .required()])
+        .properties(&[
+            PropertySpec::new(
+                INSTANCE_URL,
+                "The URL of the ServiceNow instance this connection reads.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+            PropertySpec::new(
+                SUBDOMAIN,
+                "The subdomain of the ServiceNow instance this connection reads.",
+            )
+            .required(),
+        ])
         .authorization_urls(&[described_value(
             "https://{INSTANCE_URL}/oauth_auth.do",
             "ServiceNow authorization code URL.",
@@ -842,6 +934,19 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "Intercom token URL.",
         )]),
     profile("QUICKBOOKS")
+        .properties(&[
+            PropertySpec::new(
+                "REALM_ID",
+                "The id of the QuickBooks company this connection reads.",
+            )
+            .required(),
+            PropertySpec::new(
+                INSTANCE_URL,
+                "The URL of the QuickBooks API this connection reads the company through.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
         .authorization_urls(&[described_value(
             "https://appcenter.intuit.com/connect/oauth2",
             "QuickBooks authorization code URL.",
@@ -966,6 +1071,99 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         "The URL of the WooCommerce store this connection reads.",
     )
     .required()]),
+    profile("SAPODATA")
+        .properties(&[
+            PropertySpec::new(
+                INSTANCE_URL,
+                "The URL of the SAP application host this connection reads.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+            PropertySpec::new(
+                "SERVICE_PATH",
+                "The path of the OData service the application host serves the entities under.",
+            )
+            .required(),
+            PropertySpec::new(
+                "PORT_NUMBER",
+                "The port the application host serves that service on.",
+            )
+            .required(),
+            PropertySpec::new(
+                "CLIENT_NUMBER",
+                "The client of the SAP system the connection logs on to.",
+            )
+            .required(),
+            PropertySpec::new(
+                "LOGON_LANGUAGE",
+                "The language the connection logs on with.",
+            ),
+        ])
+        .options(&[PropertySpec::new(
+            "PAGE_SIZE",
+            "The number of records the service returns per page of a read.",
+        )
+        .scoped_to(&[DATA_OPERATION_READ])])
+        .credentials(&[
+            PropertySpec::new(
+                "basicAuthUsername",
+                "The user the connection logs on to the SAP system as.",
+            )
+            .required()
+            .credential(),
+            PropertySpec::new(
+                "basicAuthPassword",
+                "The password of that user.",
+            )
+            .required()
+            .credential(),
+            PropertySpec::new(
+                "basicAuthDisableSSO",
+                "Whether the logon bypasses the system's single sign-on.",
+            )
+            .credential()
+            .matching(BOOLEAN_LITERAL_PATTERN, BOOLEAN_LITERAL_VALIDATION),
+            PropertySpec::new(
+                "customAuthenticationType",
+                "Which of the connector's own authentication modes the logon uses.",
+            )
+            .required()
+            .credential(),
+        ]),
+    profile("TWILIO")
+        .properties(&[PropertySpec::new(
+            "EDGE_LOCATION",
+            "The edge location of the Twilio network the requests are sent through.",
+        )])
+        .credentials(&[
+            PropertySpec::new("accountSID", "The SID of your Twilio account.")
+                .required()
+                .credential(),
+            PropertySpec::new("authToken", "The auth token of that account.")
+                .required()
+                .credential(),
+        ]),
+    // The relational engines, each publishing the port its own server listens on unless a
+    // create states another, and the two whose own Spark and federated-catalog configurations
+    // the catalog records ([`EXPORTING_WAREHOUSE_ENVIRONMENTS`]).
+    profile("MYSQL").listening_on("3306"),
+    profile("POSTGRESQL").listening_on("5432"),
+    profile("ORACLE").listening_on("1521"),
+    profile("SQLSERVER").listening_on("1433"),
+    profile("AZURESQL").listening_on("1433"),
+    profile("SYNAPSE").listening_on("1433"),
+    profile("DB2").listening_on("50000"),
+    profile("DB2AS400").listening_on("446"),
+    profile("SAPHANA").listening_on("30015"),
+    profile("CLOUDERAHIVE").listening_on("10000"),
+    profile("CLOUDERAIMPALA").listening_on("21050"),
+    profile("TERADATA")
+        .listening_on("1025")
+        .in_environments(STAGED_LOAD_ENVIRONMENTS),
+    profile("TERADATANOS").listening_on("1025"),
+    profile("VERTICA")
+        .listening_on("5433")
+        .in_environments(EXPORTING_WAREHOUSE_ENVIRONMENTS),
     // The Amazon Web Services services whose Spark options are the service client's own.
     profile("DYNAMODB").options(&[
         PropertySpec::new(

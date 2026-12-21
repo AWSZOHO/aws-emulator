@@ -162,8 +162,11 @@ impl RegisteredConnectionTypeEntry {
         let summary = self.summary();
         let capabilities = summary.capabilities;
         let connection_options = family.connection_options();
+        // A registration declares no configuration of a compute environment's own driver: the
+        // connector is configured in every environment with what a REST source's family
+        // publishes, so no connector catalog is read for one.
         let compute_environment_configurations =
-            family.compute_environment_configurations(&capabilities, &connection_options);
+            family.compute_environment_configurations(&capabilities, &connection_options, None);
         ConnectionTypeDetails {
             connection_type: summary.connection_type,
             description: summary.description,

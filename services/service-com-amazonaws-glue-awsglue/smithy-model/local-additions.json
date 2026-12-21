@@ -151,7 +151,52 @@
     },
     "com.amazonaws.glue#ComputeEnvironmentConfiguration": {
       "type": "structure",
-      "members": {}
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.glue#ComputeEnvironmentName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.glue#ComputeEnvironmentConfigurationDescriptionString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ComputeEnvironment": {
+          "target": "com.amazonaws.glue#ComputeEnvironment",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupportedAuthenticationTypes": {
+          "target": "com.amazonaws.glue#AuthenticationTypes",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ConnectionOptions": {
+          "target": "com.amazonaws.glue#PropertiesMap",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ConnectionPropertyNameOverrides": {
+          "target": "com.amazonaws.glue#PropertyNameOverrides",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ConnectionOptionNameOverrides": {
+          "target": "com.amazonaws.glue#PropertyNameOverrides",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ConnectionPropertiesRequiredOverrides": {
+          "target": "com.amazonaws.glue#ListOfString",
+          "traits": { "smithy.api#required": {}, "smithy.api#default": [] }
+        },
+        "PhysicalConnectionPropertiesRequired": { "target": "com.amazonaws.glue#Bool" },
+        "ConnectionPropertyExclusions": { "target": "com.amazonaws.glue#ListOfString" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#ComputeEnvironmentConfigurationDescriptionString": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 1024 } }
+    },
+    "com.amazonaws.glue#PropertyNameOverrides": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#PropertyName" },
+      "value": { "target": "com.amazonaws.glue#PropertyName" }
     },
     "com.amazonaws.glue#ConnectorAuthenticationConfiguration": {
       "type": "structure",

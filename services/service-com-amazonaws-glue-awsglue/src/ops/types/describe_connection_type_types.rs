@@ -163,7 +163,14 @@ pub struct AuthConfiguration {
     pub __type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ComputeEnvironmentConfiguration")]
+/// `ComputeEnvironmentConfiguration` as the connection-type catalog answers one, declared
+/// from this crate's overlay model for the same reason as [`Property`]: the snapshot's own
+/// nine members, plus the create properties the environment does not take and the type
+/// discriminator the catalog writes beside them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#ComputeEnvironmentConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ComputeEnvironmentConfiguration {
     pub name: String,
@@ -175,5 +182,12 @@ pub struct ComputeEnvironmentConfiguration {
     pub connection_option_name_overrides: std::collections::HashMap<String, String>,
     pub connection_properties_required_overrides: Vec<String>,
     pub physical_connection_properties_required: Option<bool>,
+    /// The create properties this compute environment does NOT take — the ones its own
+    /// driver addresses under no key of its own — reported only for an environment the
+    /// catalog records any for.
+    pub connection_property_exclusions: Option<Vec<String>>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. See [`Property::__type`].
+    pub __type: Option<String>,
 }
 

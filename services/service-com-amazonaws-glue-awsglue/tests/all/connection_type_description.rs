@@ -275,11 +275,24 @@ fn assert_description(connection_type: &str, body: &Value) {
             "case {case}: the {environment} configuration must support the type's own \
              authentication kinds, got {configuration}"
         );
+        // A compute environment carries the type's own options and, where the connector's
+        // catalog records a configuration of that environment, the options the driver it
+        // loads takes there beside them.
+        let published_there: BTreeSet<String> = connector_profile(connection_type)
+            .and_then(|profile| profile.environment_profile(environment))
+            .into_iter()
+            .flat_map(|published| {
+                published
+                    .connection_options
+                    .iter()
+                    .map(|spec| spec.name.to_string())
+            })
+            .collect();
         assert_eq!(
             map_keys(configuration, "ConnectionOptions"),
-            options,
+            options.union(&published_there).cloned().collect(),
             "case {case}: the {environment} configuration must carry the type's connection \
-             options, got {configuration}"
+             options and the ones its own driver takes, got {configuration}"
         );
         assert_properties(
             &format!("{case} / {environment}"),

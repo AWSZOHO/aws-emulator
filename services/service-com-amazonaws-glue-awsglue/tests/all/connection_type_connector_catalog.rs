@@ -578,6 +578,8 @@ async fn a_runtime_addresses_a_connectors_properties_by_the_keys_it_names() {
         let read = describe(&router, row.connection_type).await;
         let overrides = &read["ComputeEnvironmentConfigurations"]["SPARK"]
             ["ConnectionPropertyNameOverrides"];
+        // The overrides are keyed by the key the runtime addresses the value under, each
+        // naming the create property it stands for.
         assert_eq!(
             keys_of(
                 &read["ComputeEnvironmentConfigurations"]["SPARK"],
@@ -585,15 +587,15 @@ async fn a_runtime_addresses_a_connectors_properties_by_the_keys_it_names() {
             ),
             row.renamed
                 .iter()
-                .map(|(property, _)| (*property).to_string())
+                .map(|(_, key)| (*key).to_string())
                 .collect::<BTreeSet<String>>(),
             "case {case:?}: the Spark runtime renames the keys the connector's driver names, \
              got {overrides}"
         );
         for (property, key) in row.renamed {
             assert_eq!(
-                overrides.get(property).and_then(Value::as_str),
-                Some(*key),
+                overrides.get(key).and_then(Value::as_str),
+                Some(*property),
                 "case {case:?}: the Spark runtime addresses {property} as {key}, got {overrides}"
             );
         }

@@ -43,10 +43,12 @@ use crate::ops::types::{
 
 mod connectors;
 mod entries;
+mod environments;
 mod publication;
 
 pub use connectors::*;
 pub use entries::*;
+pub use environments::*;
 pub use publication::*;
 
 /// The `AuthenticationType` whose credentials are the caller's own IAM identity, so the
@@ -67,6 +69,10 @@ const AUTH_CONFIGURATION_TYPE_TAG: &str = "AuthConfiguration";
 /// The `__type` tag the connection-type catalog writes onto a nested `Capabilities`. See
 /// [`PROPERTY_TYPE_TAG`].
 const CAPABILITIES_TYPE_TAG: &str = "Capabilities";
+
+/// The `__type` tag it writes onto a nested `ComputeEnvironmentConfiguration`. See
+/// [`PROPERTY_TYPE_TAG`].
+const COMPUTE_ENVIRONMENT_CONFIGURATION_TYPE_TAG: &str = "ComputeEnvironmentConfiguration";
 
 /// The `__type` tag the connection-type catalog writes onto a nested `RestConfiguration`,
 /// the one structure of the document only a REGISTERED type carries. See
@@ -104,6 +110,16 @@ pub const OAUTH2_GRANT_AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
 /// OAuth2 grant type", so a client reading a condition addresses the same member a create
 /// states the grant in.
 const OAUTH2_GRANT_TYPE_CONDITION: &str = "OAuth2GrantType";
+
+/// The grants an access token may be obtained by, as the modelled `OAuth2GrantType` declares
+/// them: the values the grant property admits, which are also the cases the provider's token
+/// endpoint is addressed in, since every one of them obtains its token there.
+const OAUTH2_GRANTS: &[&str] = &[
+    OAUTH2_GRANT_AUTHORIZATION_CODE,
+    "CLIENT_CREDENTIALS",
+    "JWT_BEARER",
+    "REFRESH_TOKEN",
+];
 
 /// The type of a property's VALUE where that value is text, named by the modelled
 /// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
@@ -415,7 +431,7 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         None => family.connection_options(),
     };
     let compute_environment_configurations =
-        family.compute_environment_configurations(&capabilities, &connection_options);
+        family.compute_environment_configurations(&capabilities, &connection_options, profile);
     let authentication_configuration =
         authentication_configuration(entry.authentication_types, family, profile);
     let shared_properties =
@@ -425,7 +441,13 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         None => shared_properties,
     };
     let environment_properties = |environment: &str| {
-        environment_connection_properties(&capabilities, &connection_properties, family, environment)
+        environment_connection_properties(
+            &capabilities,
+            &connection_properties,
+            family,
+            profile,
+            environment,
+        )
     };
     Some(ConnectionTypeDetails {
         connection_type: summary.connection_type,
@@ -455,14 +477,17 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
 
 /// The create properties the runtime named here addresses by keys of ITS OWN, under those
 /// keys: the properties "specific to" that compute environment, which are the ones the
-/// environment renames ([`ConnectionFamily::property_name_overrides`]). `None` where the type
-/// is not published as usable from that environment at all, or where that environment
-/// addresses every property by the key the create states it under — a type that publishes no
-/// property of its own for an environment reports no map for it rather than an empty one.
+/// environment states for itself ([`EnvironmentProfile::connection_properties`]) and, where
+/// the catalog records none, the ones it renames ([`ConnectionFamily::property_name_overrides`]).
+/// `None` where the type is not published as usable from that environment at all, or where
+/// that environment addresses every property by the key the create states it under — a type
+/// that publishes no property of its own for an environment reports no map for it rather than
+/// an empty one.
 fn environment_connection_properties(
     capabilities: &Capabilities,
     connection_properties: &HashMap<String, Property>,
     family: ConnectionFamily,
+    profile: Option<&ConnectorProfile>,
     environment: &str,
 ) -> Option<HashMap<String, Property>> {
     if !capabilities
@@ -472,7 +497,17 @@ fn environment_connection_properties(
     {
         return None;
     }
-    let renamed = family.property_name_overrides(environment);
+    // The connector's own configuration of this environment, where the catalog records one:
+    // the properties that environment's driver takes under keys of its own, which are no
+    // rename of a create's key and so cannot be derived from one.
+    let published = profile.and_then(|profile| profile.environment_profile(environment));
+    if let Some(properties) = profile
+        .zip(published)
+        .and_then(|(profile, published)| profile.published_environment_properties(published))
+    {
+        return Some(properties);
+    }
+    let renamed = environment_property_name_overrides(family, published, environment);
     let properties: HashMap<String, Property> = renamed
         .iter()
         .filter_map(|(property, key)| {
@@ -488,6 +523,33 @@ fn environment_connection_properties(
         })
         .collect();
     (!properties.is_empty()).then_some(properties)
+}
+
+/// The keys an environment addresses a connection's create properties by, as the
+/// configuration REPORTS them: keyed by the key the environment's own driver takes the value
+/// under, each naming the create property it stands for, so a client holding the
+/// environment's own key finds the property of the create it has to fill in.
+fn reported_name_overrides(renamed: &HashMap<String, String>) -> HashMap<String, String> {
+    renamed
+        .iter()
+        .map(|(property, key)| (key.clone(), property.clone()))
+        .collect()
+}
+
+/// The keys the compute environment named here addresses a connection's CREATE PROPERTIES by:
+/// the ones the CONNECTOR publishes for that environment where its catalog records any
+/// (`published`, the row the caller resolved), and otherwise the ones every connector reached
+/// the same way publishes ([`ConnectionFamily::property_name_overrides`]) — the same rule
+/// every other descriptor of the document follows, the connector's own over its family's.
+fn environment_property_name_overrides(
+    family: ConnectionFamily,
+    published: Option<&EnvironmentProfile>,
+    environment: &str,
+) -> HashMap<String, String> {
+    match published.filter(|published| !published.property_name_overrides.is_empty()) {
+        Some(published) => published.name_overrides(),
+        None => family.property_name_overrides(environment),
+    }
 }
 
 impl ConnectionTypeEntry {
@@ -652,7 +714,7 @@ impl ConnectionFamily {
             ],
             Self::Relational => vec![
                 required_input("HOST", "The host name of the database server."),
-                required_input("PORT", "The port the database server listens on."),
+                required_input(PORT_PROPERTY, "The port the database server listens on."),
                 optional_input("DATABASE", "The name of the database to connect to."),
                 enforce_ssl_property(),
             ],
@@ -690,7 +752,7 @@ impl ConnectionFamily {
             Self::FileTransfer => vec![
                 required_input("HOST", "The host name of the file transfer endpoint."),
                 defaulting(
-                    optional_input("PORT", "The port the file transfer endpoint listens on."),
+                    optional_input(PORT_PROPERTY, "The port the file transfer endpoint listens on."),
                     "22",
                 ),
             ],
@@ -883,15 +945,29 @@ impl ConnectionFamily {
     /// properties by ([`Self::property_name_overrides`]) — the empty map where an environment
     /// renames nothing, because an empty override is what "nothing is renamed in this
     /// environment" says.
+    ///
+    /// `profile` is the CONNECTOR's own catalog, where the service records one: the options a
+    /// runtime's driver takes, the keys it addresses the create's properties by and the create
+    /// properties it takes under no key at all are published per connector AND per environment
+    /// ([`EnvironmentProfile`]), so two connectors reached the same way are configured in one
+    /// runtime by their own drivers rather than by one shared descriptor.
     pub fn compute_environment_configurations(
         self,
         capabilities: &Capabilities,
         connection_options: &HashMap<String, Property>,
+        profile: Option<&ConnectorProfile>,
     ) -> HashMap<String, ComputeEnvironmentConfiguration> {
         capabilities
             .supported_compute_environments
             .iter()
             .map(|environment| {
+                let published = profile
+                    .and_then(|profile| profile.environment_profile(environment));
+                let options = match profile.zip(published) {
+                    Some((profile, published)) => profile
+                        .published_environment_options(published, connection_options.clone()),
+                    None => connection_options.clone(),
+                };
                 (
                     environment.clone(),
                     ComputeEnvironmentConfiguration {
@@ -901,14 +977,20 @@ impl ConnectionFamily {
                         supported_authentication_types: capabilities
                             .supported_authentication_types
                             .clone(),
-                        connection_options: connection_options.clone(),
-                        connection_property_name_overrides: self
-                            .property_name_overrides(environment),
+                        connection_options: options,
+                        connection_property_name_overrides: reported_name_overrides(
+                            &environment_property_name_overrides(self, published, environment),
+                        ),
                         connection_option_name_overrides: HashMap::new(),
                         connection_properties_required_overrides: Vec::new(),
                         physical_connection_properties_required: Some(
                             self.physical_placement_required(),
                         ),
+                        // The create properties this environment's own driver addresses under
+                        // no key of its own, where the connector's catalog records any.
+                        connection_property_exclusions: published
+                            .and_then(EnvironmentProfile::exclusions),
+                        __type: Some(COMPUTE_ENVIRONMENT_CONFIGURATION_TYPE_TAG.to_string()),
                     },
                 )
             })
@@ -930,7 +1012,7 @@ impl ConnectionFamily {
         }
         let renamed: &[(&str, &str)] = match self {
             Self::DocumentStore => &[("CONNECTION_URL", "connection.uri")],
-            Self::GenericJdbc | Self::Relational => &[("JDBC_ENFORCE_SSL", "ssl")],
+            Self::GenericJdbc | Self::Relational => &[(ENFORCE_SSL_PROPERTY, "ssl")],
             _ => &[],
         };
         renamed
@@ -1261,20 +1343,20 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
                     "The OAuth2 grant the access token is obtained by.",
                 ),
                 // The modelled `OAuth2GrantType` values.
-                &[
-                    OAUTH2_GRANT_AUTHORIZATION_CODE,
-                    "CLIENT_CREDENTIALS",
-                    "JWT_BEARER",
-                    "REFRESH_TOKEN",
-                ],
+                OAUTH2_GRANTS,
             ),
             OAUTH2_GRANT_AUTHORIZATION_CODE,
         ),
         // The token endpoint is the PROVIDER's: the connector publishes the addresses of it
         // and the caller reads one, except where the address belongs to the caller's own
         // tenant of the product, which only the caller knows — and then no token can be
-        // obtained without it, so every create of such a connection states it.
-        endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
+        // obtained without it, so every create of such a connection states it. Every grant
+        // obtains its token there, so the descriptor states the grants it is due of
+        // ([`required_for_grants`]) beside that requirement.
+        required_for_grants(
+            endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
+            OAUTH2_GRANTS,
+        ),
         // The authorization endpoint is the one the USER is sent to, under the same rule; a
         // create of the grant whose leg sends them there is the one it is due of, so it is
         // conditional rather than required of every create even where the caller states it.
@@ -1511,6 +1593,18 @@ fn basic_authentication_properties(family: ConnectionFamily) -> HashMap<String, 
     )
 }
 
+/// The key a create states the port a connection's server is reached on under: the value of
+/// the modelled `ConnectionPropertyKey` enum for it, which is the key a connector publishing
+/// the port its own server listens on states that default under
+/// ([`ConnectorProfile::default_port`]).
+pub const PORT_PROPERTY: &str = "PORT";
+
+/// The key a create states the encryption of a JDBC-reached connection under: the value of
+/// the modelled `ConnectionPropertyKey` enum for it, which is the key the family's own
+/// descriptor is reported under, the key a runtime renames, and the key a runtime whose
+/// driver carries its own encryption takes under no key at all.
+pub const ENFORCE_SSL_PROPERTY: &str = "JDBC_ENFORCE_SSL";
+
 /// The key a create states the user name of a basic credential under: the value of the
 /// modelled `ConnectionPropertyKey` enum for it, which is the key the credential descriptor
 /// is reported under too, so the key a create sends the value under and the key the
@@ -1740,7 +1834,7 @@ fn enforce_ssl_property() -> Property {
     allowing(
         defaulting(
             optional_input(
-                "JDBC_ENFORCE_SSL",
+                ENFORCE_SSL_PROPERTY,
                 "Whether the JDBC connection to the data store is encrypted.",
             ),
             "false",

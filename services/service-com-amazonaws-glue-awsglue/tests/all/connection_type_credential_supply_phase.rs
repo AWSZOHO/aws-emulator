@@ -360,13 +360,20 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
-        // The address of the provider's token endpoint is one the SERVICE publishes wherever
-        // the connector's catalog records the addresses, and then the create states none of
-        // its own and the descriptor states no condition either.
+        // Every grant obtains its token at the provider's token endpoint, so that descriptor
+        // states the grants it is due of — whichever of them the create picks.
         let token_url = &oauth2["TokenUrl"];
-        assert!(
-            token_url.get("ConditionallyRequired").is_none(),
-            "case {case:?}: the token URL states no condition, got {token_url}"
+        assert_eq!(
+            required_for_grants(token_url),
+            grant["AllowedValues"]
+                .as_array()
+                .map(|values| values
+                    .iter()
+                    .filter_map(|value| value["Value"].as_str().map(str::to_string))
+                    .collect::<Vec<String>>())
+                .unwrap_or_default(),
+            "case {case:?}: the token URL is due of the grants that obtain a token, got \
+             {token_url}"
         );
         let published_endpoints = !token_url["AllowedValues"].is_null();
         assert_eq!(

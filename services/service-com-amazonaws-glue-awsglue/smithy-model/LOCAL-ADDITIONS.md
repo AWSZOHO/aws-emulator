@@ -24,6 +24,7 @@ here is a stub, because the value is written by its own generated type.
 
 `GlueTable$__type`, `DataQualityGlueTable$__type`, `Property$__type`,
 `AuthConfiguration$__type`, `Capabilities$__type`, `RestConfiguration$__type`,
+`ComputeEnvironmentConfiguration$__type`,
 `ConnectorAuthenticationConfiguration$__type`, `PrincipalPermissions$__type`,
 `ErrorDetail$__type`, `AuthenticationConfiguration$__type`
 
@@ -113,6 +114,24 @@ shape it targets), `AllowedValue$DisplayName`
   the page that catalog records for the property (`crate::state::documented`); and
   `Validations` is the empty list for a property whose value has no form of its own, an
   address, an ARN and a tenant key being the ones that have.
+
+## The compute-environment members the connection-type document carries beside the modelled ones
+
+`ComputeEnvironmentConfiguration$ConnectionPropertyExclusions`
+
+- **What AWS does**: `DescribeConnectionType` answers a compute environment's configuration with
+  the create properties that environment takes under no key of its own — the ones the driver it
+  loads for the connector addresses under none — beside the keys it renames. The snapshot
+  declares no such member, and declares no `__type` on this shape either (see the type
+  discriminator above).
+- **Where it is filled**: the catalog's own builder
+  (`crate::state::ConnectionFamily::compute_environment_configurations`), from the connector's
+  published configuration of that environment (`crate::state::EnvironmentProfile`); an
+  environment that takes every create property states no exclusion at all rather than an empty
+  list.
+
+`tests/all/connection_type_compute_environment_catalog.rs` pins both members on the wire, over a
+table of connectors and environments.
 
 ## The capability flags of a connection type
 
