@@ -397,11 +397,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             task.target_health_due_at = None;
             task.last_status = STATUS_RUNNING.to_string();
             // A task that has only just reached `RUNNING` has not yet shown that the
-            // service can KEEP it, which is confirmed one span later and is what the
+            // service can KEEP it, which is confirmed once it has gone on running for the
+            // span a container's work is performed in ([`TASK_HELD_SPAN`]) and is what the
             // rollout that placed it waits for
             // ([`TaskRecord::kept_running_at`]): the confirmation is owed from HERE,
             // because this is where the task reaches that status.
-            task.kept_running_due_at = Some(now + TRANSITION_SPAN);
+            task.kept_running_due_at = Some(now + TASK_HELD_SPAN);
         }
     }
 

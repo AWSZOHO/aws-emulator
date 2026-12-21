@@ -163,14 +163,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                             };
                             task.started_at = Some(reported_instant(due));
                             // A task that has STARTED has not yet shown that the service can
-                            // keep it: that is confirmed one span later, and until then the
-                            // rollout that placed it has achieved nothing by it
-                            // ([`TaskRecord::kept_running_at`]). A task that is `ACTIVATING`
-                            // has not reached the status that confirmation is about, so it is
-                            // owed from where the task reaches `RUNNING` instead
-                            // ([`Self::settle_activating_tasks`]).
+                            // keep it: that is confirmed once it has gone on running for the
+                            // span a container's work is performed in ([`TASK_HELD_SPAN`]),
+                            // and until then the rollout that placed it has achieved nothing
+                            // by it ([`TaskRecord::kept_running_at`]). A task that is
+                            // `ACTIVATING` has not reached the status that confirmation is
+                            // about, so it is owed from where the task reaches `RUNNING`
+                            // instead ([`Self::settle_activating_tasks`]).
                             if task.last_status == STATUS_RUNNING {
-                                task.kept_running_due_at = Some(due + TRANSITION_SPAN);
+                                task.kept_running_due_at = Some(due + TASK_HELD_SPAN);
                             }
                             // A task placed on its own runs the work it was placed for
                             // and then ends, so the instant that work is finished is owed

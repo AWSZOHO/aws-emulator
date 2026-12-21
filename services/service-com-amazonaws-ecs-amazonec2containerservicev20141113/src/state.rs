@@ -1802,6 +1802,29 @@ pub const ESSENTIAL_CONTAINER_EXITED_REASON: &str = "Essential container in task
 /// by the clock pump; nothing sleeps for it.
 pub const CONTAINER_WORK_SPAN: Duration = Duration::from_secs(3);
 
+/// How long after it starts a task must GO ON running before the service that placed it has
+/// been shown to KEEP it ([`TaskRecord::kept_running_at`]).
+///
+/// `Deployment$failedTasks` counts "a task ... [that] doesn't transition to a `RUNNING` state,
+/// or ... fails any of its defined health checks and is stopped" and resets that count only
+/// once the deployment has "one or more successfully running tasks", so what a rollout has
+/// achieved is a task set that STAYED up — a task set that stood at the count the service
+/// wants for one instant has shown nothing.
+///
+/// Whether a task stayed up is decided by what its containers' PROGRAMS did: an essential
+/// container that ends takes the task with it ("if the `essential` parameter of a container is
+/// marked as `true`, and that container fails or stops for any reason, all other containers
+/// that are part of the task are stopped"), and the end of such a program is observed when the
+/// run this emulator performs for it finishes ([`container_runtime`]). The confirmation
+/// therefore waits out the span a container's work is performed in
+/// ([`CONTAINER_WORK_SPAN`]): a program that is going to end has ended well within it on any
+/// host, so what the containers did decides the verdict rather than how fast the host that
+/// performed them happened to be. A narrower span would confirm a task whose program had not
+/// been performed yet, and a revision whose containers exit as soon as they start would be
+/// reported as a task set its rollout kept. Stored on the task
+/// ([`TaskRecord::kept_running_due_at`]) and materialised by the clock; nothing sleeps for it.
+pub const TASK_HELD_SPAN: Duration = CONTAINER_WORK_SPAN;
+
 /// The network mode that gives each task its own elastic network interface, from the
 /// `NetworkMode` enum. Named here because three derivations key off it: which launch
 /// types a revision is compatible with, which container-instance attributes it
@@ -4395,7 +4418,7 @@ pub struct TaskRecord {
     /// move is owed whether or not anybody calls, so the pump must not stand down while a
     /// task is still waiting for it.
     pub target_health_due_at: Option<SystemTime>,
-    /// When this task's run is CONFIRMED HELD — one [`TRANSITION_SPAN`] after it started —
+    /// When this task's run is CONFIRMED HELD — one [`TASK_HELD_SPAN`] after it started —
     /// and `None` once that has been materialised (or for a task that has not started).
     pub kept_running_due_at: Option<SystemTime>,
     /// When this task's run WAS confirmed held: the instant above, materialised by the clock

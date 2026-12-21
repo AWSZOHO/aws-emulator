@@ -28,27 +28,16 @@
 //! are about the real clock and the wire, so every claim is read back through the
 //! operations a client has.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    cluster_with_capacity, list, ok, refused, register_definition, service, string,
+    cluster_with_capacity, list, ok, poll_until, refused, register_definition, service, string,
 };
 use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
     MAX_SCALE_PERCENT, MIN_SCALE_PERCENT, ROLLOUT_COMPLETED, ROLLOUT_IN_PROGRESS,
     SCALE_UNIT_PERCENT, SERVICE_DEPLOYMENT_IN_PROGRESS, SERVICE_DEPLOYMENT_SUCCESSFUL,
-    TRANSITION_SPAN,
 };
-
-/// Long enough for the rollout the clock owes to fall due: the deployment reaches its
-/// steady state only once the tasks it placed are running, which is one span of its own,
-/// plus margin for a loaded test machine. Derived from the span the service itself holds,
-/// so the two cannot drift.
-fn past_the_rollout() -> Duration {
-    2 * TRANSITION_SPAN + Duration::from_millis(400)
-}
 
 /// Which side of the clock-owed steady state a rollout is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,9 +309,21 @@ async fn a_rollouts_reported_share_follows_the_clock_and_no_call_of_the_clients_
             seen = now;
         }
 
-        // Past the span the clock owed the steady state in: every member that reports the
-        // rollout has moved with it.
-        tokio::time::sleep(past_the_rollout()).await;
+        // Once the steady state the clock owed has fallen due: every member that reports
+        // the rollout has moved with it. Waited for as the CONDITION it is — the rollout is
+        // settled by the clock, at the instants the tasks it placed are owed and held over —
+        // rather than for a span of this suite's own, and every look re-asserts that the
+        // three members report one fact ([`phase_of`]).
+        poll_until(
+            case,
+            "the rollout to take the service over",
+            || async {
+                json!(phase(&router, cluster, service_name, case, "past the span").await
+                    == Phase::TakenOver)
+            },
+            |taken_over| taken_over == &json!(true),
+        )
+        .await;
         assert_eq!(
             phase(&router, cluster, service_name, case, "past the span").await,
             Phase::TakenOver,

@@ -41,7 +41,9 @@
 //!    stood at the count the service wants for one instant settles nothing — a revision
 //!    whose containers end as soon as they start is never reported as a rollout that
 //!    succeeded, and the breaker watching it takes it to a terminal `ROLLBACK` status
-//!    instead.
+//!    instead. What a task has to stay up FOR is the span a container's work is performed in
+//!    (`state::TASK_HELD_SPAN`), so what decides the rollout is what its containers' programs
+//!    did rather than how fast the host that performed them happened to be.
 //!
 //! The containers below run REAL programs through the container data plane (the same
 //! session a `RunTask` container's command runs in), so the exit each row asserts on is one
@@ -54,8 +56,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    cluster_with_capacity, count, describe_service_deployment, list, ok, present_count, service,
-    string,
+    cluster_with_capacity, count, describe_service_deployment, list, ok, poll_until_within,
+    present_count, service, string,
 };
 
 /// The cluster every service below runs in.
@@ -159,6 +161,10 @@ fn primary(view: &Value, case: &str) -> Value {
 }
 
 /// Re-read one service until `settled` holds of it, and answer it.
+///
+/// The suites' one shared wait ([`poll_until_within`]), given the budget these rows state:
+/// every condition below is one the CLOCK materialises, so a row waits for the condition
+/// rather than for a span of its own.
 async fn poll_service(
     router: &MultiServiceRouter,
     name: &str,
@@ -166,18 +172,14 @@ async fn poll_service(
     what: &str,
     settled: impl Fn(&Value) -> bool,
 ) -> Value {
-    let deadline = Instant::now() + POLL_BUDGET;
-    loop {
-        let view = describe(router, name, case).await;
-        if settled(&view) {
-            return view;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected {what}, got {view}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    poll_until_within(
+        case,
+        what,
+        POLL_BUDGET,
+        || describe(router, name, case),
+        settled,
+    )
+    .await
 }
 
 /// The task ARNs `ListTasks` reports for one service, in the `desiredStatus` asked for.
@@ -292,21 +294,24 @@ async fn a_service_task_is_stopped_and_replaced_when_its_essential_container_end
         if row.stops_the_task {
             // The task is stopped with the code a task whose essential container exited
             // earns, and the scheduler maintains the count: a replacement is placed.
-            let deadline = Instant::now() + POLL_BUDGET;
-            let (arn, task) = loop {
-                let arns = task_arns(&router, &name, "STOPPED", case).await;
-                if let Some(arn) = arns.first() {
-                    let task = describe_task(&router, arn, case).await;
-                    if !string(&task, "stopCode", case).is_empty() {
-                        break (arn.clone(), task);
+            let task = poll_until_within(
+                case,
+                "a stopped task carrying a stop code",
+                POLL_BUDGET,
+                || async {
+                    match task_arns(&router, &name, "STOPPED", case).await.first() {
+                        Some(arn) => describe_task(&router, arn, case).await,
+                        None => Value::Null,
                     }
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "case {case:?}: expected a stopped task with a stop code, got {arns:?}"
-                );
-                tokio::time::sleep(POLL_INTERVAL).await;
-            };
+                },
+                |task| {
+                    task.get("stopCode")
+                        .and_then(Value::as_str)
+                        .is_some_and(|code| !code.is_empty())
+                },
+            )
+            .await;
+            let arn = string(&task, "taskArn", case);
             assert_eq!(
                 string(&task, "stopCode", case),
                 ESSENTIAL_CONTAINER_EXITED,
@@ -683,19 +688,14 @@ async fn run_standalone(router: &MultiServiceRouter, family: &str, case: &str) -
 
 /// Read one task again until its `lastStatus` is `status`, and answer it.
 async fn task_at(router: &MultiServiceRouter, arn: &str, status: &str, case: &str) -> Value {
-    let deadline = Instant::now() + STANDALONE_POLL_BUDGET;
-    loop {
-        let task = describe_task(router, arn, case).await;
-        if string(&task, "lastStatus", case) == status {
-            return task;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the task to reach {status} within the poll budget, got \
-             {task}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    poll_until_within(
+        case,
+        &format!("the task to reach {status}"),
+        STANDALONE_POLL_BUDGET,
+        || describe_task(router, arn, case),
+        |task| string(task, "lastStatus", case) == status,
+    )
+    .await
 }
 
 /// The exit status one named container of a described task reports, and `None` for a
@@ -884,23 +884,18 @@ async fn a_container_still_running_past_the_stop_span_reports_its_own_exit_statu
 
     // Both programs end, however long after the stop span that is, and each reports the
     // status it ended with.
-    let deadline = Instant::now() + STANDALONE_POLL_BUDGET;
-    let settled = loop {
-        let task = describe_task(&router, &arn, case).await;
-        let codes: Vec<Option<i64>> = ["writer", "reader"]
-            .iter()
-            .map(|name| exit_code_of(&task, name, case))
-            .collect();
-        if codes.iter().all(Option::is_some) {
-            break task;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected both containers to report an exit status, got {codes:?} \
-             in {task}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    };
+    let settled = poll_until_within(
+        case,
+        "both containers to report an exit status",
+        STANDALONE_POLL_BUDGET,
+        || describe_task(&router, &arn, case),
+        |task| {
+            ["writer", "reader"]
+                .iter()
+                .all(|name| exit_code_of(task, name, case).is_some())
+        },
+    )
+    .await;
     for name in ["writer", "reader"] {
         let reported = exit_code_of(&settled, name, case);
         assert_eq!(
@@ -1035,25 +1030,28 @@ const ROLLOUT_ROWS: [RolloutRow; 5] = [
 
 /// Watch one rollout until it reaches a terminal status, and answer every status it was seen
 /// in, in the order it was seen in them.
+///
+/// The suites' one shared wait does the looking ([`poll_until_within`]) — the condition is a
+/// terminal status rather than a span — and each reading is recorded as it is read, so the
+/// statuses answered are the ones that wait observed.
 async fn observed_statuses(router: &MultiServiceRouter, arn: &str, case: &str) -> Vec<String> {
-    let deadline = Instant::now() + POLL_BUDGET;
-    let mut seen: Vec<String> = Vec::new();
-    loop {
-        let record = describe_service_deployment(router, arn, case).await;
-        let status = string(&record, "status", case);
-        if seen.last() != Some(&status) {
-            seen.push(status.clone());
-        }
-        if TERMINAL_DEPLOYMENT_STATUSES.contains(&status.as_str()) {
-            return seen;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the rollout to reach a terminal status, saw {seen:?}: \
-             {record}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    poll_until_within(
+        case,
+        "the rollout to reach a terminal status",
+        POLL_BUDGET,
+        || describe_service_deployment(router, arn, case),
+        |record| {
+            let status = string(record, "status", case);
+            let mut seen = seen.borrow_mut();
+            if seen.last() != Some(&status) {
+                seen.push(status.clone());
+            }
+            TERMINAL_DEPLOYMENT_STATUSES.contains(&status.as_str())
+        },
+    )
+    .await;
+    seen.into_inner()
 }
 
 /// RULE: a rollout has reached the steady state it was rolling out only once the task set it
@@ -1172,11 +1170,20 @@ async fn a_rollout_whose_task_set_does_not_stay_up_is_never_reported_successful(
         // And what the floor the rollout ran under owed the service: a lower limit on the
         // tasks that "must continue to run" is one a rollout may not take the service below,
         // however badly the revision it was rolling out ends, so the service is still
-        // holding a task of its own once the rollout has.
+        // holding a task of its own once the rollout has. Waited for rather than read in the
+        // one instant the rollout's own end fell in: the scheduler's steps are the CLOCK's,
+        // so a read taken as the rollout ends reports whatever step it happened to catch.
         if row.keeps_a_running_task {
-            let running = running_task_count(&router, row.name, case).await;
+            let running = poll_until_within(
+                case,
+                "the floor to keep a task of the service running through the rollout",
+                POLL_BUDGET,
+                || async { json!(running_task_count(&router, row.name, case).await) },
+                |running| running.as_u64().unwrap_or_default() >= 1,
+            )
+            .await;
             assert!(
-                running >= 1,
+                running.as_u64().unwrap_or_default() >= 1,
                 "case {case:?}: expected the floor to keep a task of the service running \
                  through the rollout, got {running} running task(s)"
             );
@@ -1204,6 +1211,186 @@ async fn a_rollout_whose_task_set_does_not_stay_up_is_never_reported_successful(
                 expected_revision,
                 "case {case:?}: expected the converged rollout to run the revision the \
                  service was left on, got {converged}"
+            );
+        }
+    }
+}
+
+// --- rule 4's own span: WHAT a task has to outlast before its rollout has achieved it -----
+
+/// The span a started task has to GO ON running for before the service that placed it has
+/// been shown to keep it (`state::TASK_HELD_SPAN`), read from the emulator's own constant
+/// rather than restated here: the rows below state absolute spans, and each is asserted to
+/// stand on the side of this one its own expectation says it does.
+const HELD_SPAN: Duration =
+    service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::TASK_HELD_SPAN;
+
+/// The terminal `ServiceDeploymentStatus` of a rollout the circuit breaker ended WHERE IT
+/// STOOD, which is what a breaker configured with no rollback leaves: "a service deployment
+/// will transition to a failed state and stop launching new tasks".
+const STOPPED: &str = "STOPPED";
+
+/// One row: how long the revision's essential container runs before its program ends, and the
+/// terminal status that leaves the rollout which placed it in.
+#[derive(Debug, Clone, Copy)]
+struct HeldRow {
+    case: &'static str,
+    /// How long the container's program goes on for before it ends, and `None` for a program
+    /// that does not end at all.
+    ends_after: Option<Duration>,
+    /// The terminal `ServiceDeploymentStatus` the rollout ends in.
+    ends: &'static str,
+}
+
+/// The argument vector one row's container runs: a program that goes on for `ends_after` and
+/// then ends with a status of its own, and [`STAYS_UP`] for a program that does not end.
+///
+/// A wait of a container whose task a SERVICE maintains is performed in full (the wait
+/// ceilings of `state::container_shell` take no hold of one), so the span the row states is
+/// the span its container really runs for.
+fn program_ending_after(ends_after: Option<Duration>) -> Vec<String> {
+    match ends_after {
+        Some(after) => vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("sleep {}; exit 1", after.as_secs()),
+        ],
+        None => STAYS_UP.iter().map(|word| (*word).to_string()).collect(),
+    }
+}
+
+/// RULE: a task counts for the rollout that placed it only once it has STAYED up for the span
+/// a container's work is performed in, so a revision whose essential container ends INSIDE
+/// that span never produces a task its rollout kept — the breaker watching it ends the rollout
+/// where it stood, and no reader is ever told that rollout succeeded — while one whose
+/// container outlasts the span does, whatever it goes on to do afterwards.
+///
+/// The rows differ along the one thing the rule generalises over: HOW LONG the container runs
+/// before it ends, taken against the span itself ([`HELD_SPAN`]) — none of it, a second of it,
+/// twice it, and a program that never ends at all.
+#[tokio::test]
+async fn a_rollout_settles_only_on_a_task_that_outlasts_the_span_it_is_held_over() {
+    let rows: [HeldRow; 4] = [
+        HeldRow {
+            case: "a container that ends as soon as its program starts",
+            ends_after: Some(Duration::ZERO),
+            ends: STOPPED,
+        },
+        HeldRow {
+            case: "a container that ends a second into its run",
+            ends_after: Some(Duration::from_secs(1)),
+            ends: STOPPED,
+        },
+        HeldRow {
+            case: "a container that ends well past the span",
+            ends_after: Some(Duration::from_secs(6)),
+            ends: SUCCESSFUL,
+        },
+        HeldRow {
+            case: "a container whose program does not end at all",
+            ends_after: None,
+            ends: SUCCESSFUL,
+        },
+    ];
+
+    let router = service();
+    cluster_with_capacity(&router, CLUSTER, "the span a task is held over").await;
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        // Where this row stands against the span itself: a container that ends INSIDE the
+        // span a task is held over is one its rollout never kept, and one that outlasts the
+        // span is one it did. Asserted of the row so that a span narrow enough to leave
+        // these programs unperformed — the span a container's exit has to be recorded
+        // within for the rollout to count it at all — is reported here rather than read as
+        // a rule that failed.
+        assert_eq!(
+            row.ends_after.is_some_and(|after| after < HELD_SPAN),
+            row.ends != SUCCESSFUL,
+            "case {case:?}: a container that ends after {:?} does not stand where the \
+             {HELD_SPAN:?} a task is held over puts a rollout that ends {:?}",
+            row.ends_after,
+            row.ends
+        );
+        let name = format!("heldrollout{index}");
+        let body = ok(
+            &router,
+            "RegisterTaskDefinition",
+            json!({
+                "family": &name,
+                "containerDefinitions": [{
+                    "name": "app",
+                    "image": IMAGE,
+                    "memory": 128,
+                    "essential": true,
+                    "command": program_ending_after(row.ends_after),
+                }],
+            }),
+            case,
+        )
+        .await;
+        let definition = string(&body["taskDefinition"], "taskDefinitionArn", case);
+        // The breaker watches every row, with NO rollback: a rollout whose task set the
+        // service could not keep then ends where it stood rather than putting a revision back
+        // — which is this row's own subject, and a service's FIRST rollout has nothing to put
+        // back anyway.
+        create_service(
+            &router,
+            &name,
+            &definition,
+            json!({ "deploymentCircuitBreaker": { "enable": true, "rollback": false } }),
+            case,
+        )
+        .await;
+        let view = describe(&router, &name, case).await;
+        let rollout = string(&view, "currentServiceDeployment", case);
+
+        let seen = observed_statuses(&router, &rollout, case).await;
+        assert_eq!(
+            seen.last().map(String::as_str),
+            Some(row.ends),
+            "case {case:?}: a container that ends after {:?} of the {HELD_SPAN:?} a task is \
+             held over leaves the rollout {:?}, saw {seen:?}",
+            row.ends_after,
+            row.ends
+        );
+        if row.ends == SUCCESSFUL {
+            // The rollout reached the steady state it was rolling out, and the task set it
+            // placed is one the service holds: read back through its own tasks.
+            let held = poll_until_within(
+                case,
+                "the service to hold the task set its rollout settled on",
+                POLL_BUDGET,
+                || async { json!(running_task_count(&router, &name, case).await) },
+                |running| running.as_u64().unwrap_or_default() == 1,
+            )
+            .await;
+            assert_eq!(
+                held.as_u64(),
+                Some(1),
+                "case {case:?}: expected the service to hold the task its rollout settled on, \
+                 got {held} running task(s)"
+            );
+        } else {
+            assert!(
+                !seen.iter().any(|status| status == SUCCESSFUL),
+                "case {case:?}: expected a rollout whose task set did not stay up never to be \
+                 reported {SUCCESSFUL:?}, saw {seen:?}"
+            );
+            // And what the breaker counted while it watched: every task the rollout placed
+            // ended inside the span, so none of them is one the service kept and the rollout
+            // reaches the terminal state the breaker takes it to.
+            let failed = poll_service(
+                &router,
+                &name,
+                case,
+                "the breaker to fail the rollout over the launches it lost",
+                |view| string(&primary(view, case), "rolloutState", case) == FAILED,
+            )
+            .await;
+            assert!(
+                count(&primary(&failed, case), "failedTasks", case) >= 1,
+                "case {case:?}: expected the failed rollout to count the launches it lost, \
+                 got {failed}"
             );
         }
     }
