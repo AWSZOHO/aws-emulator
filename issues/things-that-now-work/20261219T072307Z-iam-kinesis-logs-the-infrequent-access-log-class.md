@@ -11,6 +11,27 @@ Issue-Commit: 76e75d6b85524f63b1f2e7ffb10827841e7d6fab
 
 > _Note: this issue was identified against the code base at commit `76e75d6b85524f63b1f2e7ffb10827841e7d6fab`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+The cause was DECLINED with evidence rather than fixed: no leg of the wiring below is missing.
+Driven as a client drives it against the emulator a client STARTS — signed, over TLS, request
+authentication on — the whole flow completes in about a second: the stream reaches ACTIVE and
+reports its ARN and shard, the put on the Standard-class group is served and reads back, its
+ingested batch is delivered to the destination, and the identical put on the INFREQUENT_ACCESS
+twin is refused HTTP 400 `ValidationException` "This operation is only supported on the Standard
+log class." while nothing of that group reaches the destination. That driving is now pinned by
+`core/router/tests/all/logs_kinesis_subscription_delivery_on_a_started_emulator.rs`, beside the
+CloudWatch Logs crate's own `tests/all/subscription_filter_log_class_delivery.rs` and
+`tests/all/subscription_delivery_signed_requests.rs`, which pin the delivered envelope's own
+members over every value of the model's `LogGroupClass`.
+
+The replay key therefore stays `still_failing`: the check's closing step holds a quiescence
+window of max(3x the measured control latency, 60 s) while confirming the refused group delivers
+nothing — recorded in the two earlier reports of this same key
+(`20261206T073912Z-iam-kinesis-logs-the-infrequent-access-putsubscriptionfilter-contract.md`,
+`20261201T135845Z-iam-kinesis-logs-the-infrequent-access-subscription-filter.md`) — so the
+check's own internal budget exceeds the harness's 60.0 s cap whatever the emulator costs, and no
+change to this emulator can shorten it. The body below is the report as filed.
+
 ## Operation
 PutSubscriptionFilter
 
