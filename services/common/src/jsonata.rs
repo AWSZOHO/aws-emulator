@@ -480,7 +480,9 @@ pub struct Expression<'a> {
     /// ([`MAX_INPUT_BYTES`], [`MAX_EVALUATION_DEPTH`]) before the engine is handed the
     /// text of it.
     pub input: &'a Value,
-    /// The variables bound for it, each read under `$<name>`.
+    /// The variables bound for it, each read under `$<name>` — whatever the language's
+    /// own function library binds that name to, which a variable shadows as it does on
+    /// the calling service ([`shadowed::bound_variable`]).
     pub variables: &'a [(&'a str, &'a Value)],
     /// The most milliseconds this evaluation may run for: the calling service's own,
     /// so an operation with a deadline can hand over what is left of it.
@@ -729,14 +731,17 @@ fn contained(
     let text = expression.text;
     // What the ENGINE is handed: the expression as the BODY of a block that binds the
     // names whose binding in this engine is not the language's — the functions it
-    // computes something else for ([`shadowed`]) and, where the calling service supplied
-    // the instant its own clock stands at, the language's two clock functions
-    // ([`clock`]) — which is the only binding of those names the engine leaves standing.
+    // computes something else for ([`shadowed`]), the VARIABLES the calling service bound
+    // ([`shadowed::bound_variable`]) and, where the calling service supplied the instant
+    // its own clock stands at, the language's two clock functions ([`clock`]) — which is
+    // the only binding of those names the engine leaves standing.
     // The block adds a FIXED prefix and one closing bracket, whose size and nesting are
     // this module's own and not a caller's, so the ceilings already applied to the
     // caller's text still bound what is parsed here. Every diagnosis quotes the
     // expression the CALLER wrote.
-    let composed = shadowed::binding_block(text, expression.clock, expression.provided);
+    let names: Vec<&str> = expression.variables.iter().map(|(name, _)| *name).collect();
+    let composed =
+        shadowed::binding_block(text, expression.clock, expression.provided, &names);
     let handed = composed.as_str();
     // Nothing a previous evaluation on this thread worded is this evaluation's to report
     // ([`worded`]).
@@ -788,7 +793,15 @@ fn contained(
         }
         for (name, value) in expression.variables {
             let bound = arena_value(&arena, value, MAX_EVALUATION_DEPTH)?;
-            parsed.assign_var(name, bound);
+            // Under the name the BLOCK reads the variable into the caller's own name
+            // from, where that name is one an expression could read at all: a binding the
+            // engine makes when an evaluation starts replaces anything registered under
+            // one of its own names, and a variable is as liable to carry one of those
+            // names as a function is ([`shadowed::bound_variable`]).
+            match shadowed::bound_variable(name) {
+                Some(carried) => parsed.assign_var(&carried, bound),
+                None => parsed.assign_var(name, bound),
+            }
         }
         // The functions of the language's library this engine leaves unbound, supplied
         // before anything is evaluated, so a caller's expression computes with the
@@ -2265,6 +2278,161 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// RULE: a variable the calling service bound is read under its OWN name, whatever
+    /// the language's library binds that name to — a variable and a function share one
+    /// namespace in this language, and the binding of a name shadows the one around it —
+    /// so an expression that names a bound variable reads that value rather than a
+    /// function of the library.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH kind of binding the
+    /// name would otherwise reach (a function the engine binds natively, one this seam
+    /// replaces, one it reads the call in front of, one the calling service's own library
+    /// adds, one the calling service's clock answers, and a name no function of the
+    /// library carries at all), what SHAPE the bound value is (an empty array, an array,
+    /// an object, a number, a string), and whether the expression reads the variable
+    /// itself or hands it to a function.
+    #[test]
+    fn a_bound_variable_is_read_under_its_own_name() {
+        /// One row: the case, the variable's name and value, the expression, and the
+        /// document that expression produces over them.
+        struct Row {
+            case: &'static str,
+            name: &'static str,
+            value: Value,
+            text: &'static str,
+            produced: Value,
+            /// Whether the functions the CALLING SERVICE's own library adds are bound,
+            /// and whether that service supplied the instant its clock stands at.
+            provided: bool,
+            clock: bool,
+        }
+        let at = ::std::time::UNIX_EPOCH + ::std::time::Duration::from_secs(1_600_000_000);
+        let rows = [
+            Row {
+                case: "a name no function of the library carries",
+                name: "gathered",
+                value: json!(["a"]),
+                text: "$append($gathered, ['b'])",
+                produced: json!(["a", "b"]),
+                provided: false,
+                clock: false,
+            },
+            Row {
+                // The recorded class: an accumulator named for the library's own reader
+                // of an object's keys, which starts out holding no members at all.
+                case: "a name the engine binds a function to natively",
+                name: "keys",
+                value: json!([]),
+                text: "$keys",
+                produced: json!([]),
+                provided: false,
+                clock: false,
+            },
+            Row {
+                case: "the same name handed to a function",
+                name: "keys",
+                value: json!([]),
+                text: "$append($keys, ['line-01', 'line-02'])",
+                produced: json!(["line-01", "line-02"]),
+                provided: false,
+                clock: false,
+            },
+            Row {
+                case: "a name this seam replaces the function of",
+                name: "count",
+                value: json!(3),
+                text: "$count + 1",
+                produced: json!(4),
+                provided: false,
+                clock: false,
+            },
+            Row {
+                case: "a name this seam reads the call in front of",
+                name: "match",
+                value: json!({ "found": "yes" }),
+                text: "$match.found",
+                produced: json!("yes"),
+                provided: false,
+                clock: false,
+            },
+            Row {
+                case: "a name the calling service's own library adds",
+                name: "random",
+                value: json!(5),
+                text: "$random * 2",
+                produced: json!(10),
+                provided: true,
+                clock: false,
+            },
+            Row {
+                case: "a name the calling service's clock answers",
+                name: "now",
+                value: json!("the span the run stands at"),
+                text: "$now",
+                produced: json!("the span the run stands at"),
+                provided: false,
+                clock: true,
+            },
+            Row {
+                case: "a name this seam replaces, bound to an object",
+                name: "string",
+                value: json!({ "member": 1 }),
+                text: "$string.member",
+                produced: json!(1),
+                provided: false,
+                clock: false,
+            },
+        ];
+        for row in &rows {
+            let answered = evaluate(&Expression {
+                text: row.text,
+                input: &json!({}),
+                variables: &[(row.name, &row.value)],
+                allowed_ms: 250,
+                allowance: 1024,
+                clock: row.clock.then_some(at),
+                provided: row.provided,
+            });
+            let Ok(Some((value, _))) = answered.as_ref() else {
+                panic!(
+                    "case {:?}: expected the expression {:?} to produce {}, got {answered:?}",
+                    row.case, row.text, row.produced
+                );
+            };
+            assert_eq!(
+                value, &row.produced,
+                "case {:?}: expected {} from {:?}, got {value}",
+                row.case, row.produced, row.text
+            );
+        }
+
+        // And a name NO variable carries still reaches the library's own function, so the
+        // shadowing is the binding's and not a rewriting of the text.
+        let library = [
+            ("the library's own reader of an object's keys", "$count($keys($))", json!(2)),
+            ("a function this seam replaces", "$count([1, 2])", json!(2)),
+            ("a function this seam reads the call in front of", "$split('a,b', ',')", json!(["a", "b"])),
+        ];
+        for (case, text, produced) in library {
+            let answered = evaluate(&Expression {
+                text,
+                input: &json!({ "member": 1, "other": 2 }),
+                variables: &[("gathered", &json!([]))],
+                allowed_ms: 250,
+                allowance: 1024,
+                clock: None,
+                provided: false,
+            });
+            let Ok(Some((value, _))) = answered.as_ref() else {
+                panic!("case {case:?}: expected {text:?} to produce {produced}, got {answered:?}");
+            };
+            assert_eq!(
+                value, &produced,
+                "case {case:?}: expected {produced} from {text:?}, got {value}"
+            );
         }
     }
 }

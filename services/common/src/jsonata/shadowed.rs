@@ -28,6 +28,14 @@
 //! block reads once and then leaves bound to nothing, so the caller's expression sees
 //! only the language's names.
 //!
+//! The VARIABLES a calling service bound are in the same block for the same reason: the
+//! engine's own binding of a native function replaces a variable under that name as
+//! readily as it replaces a registered function, and a variable and a function share one
+//! namespace in this language — so a variable is carried in under a name of this crate's
+//! own and read into the caller's own name by the block ([`bound_variable`]), where it
+//! shadows whatever the library binds that name to, exactly as the language's own
+//! `$<name> := <value>` does.
+//!
 //! Each replacement reads its call against the function's SIGNATURE ([`super::signature`])
 //! and computes from the arguments it is handed, as the language defines that function.
 //! None opens a host surface the engine does not already open, and each walk over a value
@@ -72,8 +80,9 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function(BOUND_TO_MILLIS, 2 + GUARDED_ARITY, to_millis);
 }
 
-/// `text` evaluated with every name below bound to the replacement for it, and — where
-/// the calling service supplied the instant its own clock stands at — with the
+/// `text` evaluated with every name below bound to the replacement for it, with the
+/// variables `variables` names bound to the values the calling service handed in, and —
+/// where the calling service supplied the instant its own clock stands at — with the
 /// language's two clock functions bound to that instant ([`super::clock`]).
 ///
 /// The body is `text` unchanged, so what the block answers is what the expression
@@ -89,7 +98,12 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
 /// Its own nesting is a fixed handful of levels — the statements are a sequence, and the
 /// deepest of them is the wrapper's inner function — so what the thread's stack is sized
 /// against stays the ceilings a caller's own text was held to.
-pub(super) fn binding_block(text: &str, clock: Option<SystemTime>, provided: bool) -> String {
+pub(super) fn binding_block(
+    text: &str,
+    clock: Option<SystemTime>,
+    provided: bool,
+    variables: &[&str],
+) -> String {
     let mut block = String::from("(");
     for (language, bound) in SHADOWED {
         block.push_str(&format!("${language} := ${bound}; "));
@@ -121,9 +135,53 @@ pub(super) fn binding_block(text: &str, clock: Option<SystemTime>, provided: boo
         block.push_str(&format!("${reading} := ${UNBOUND}; "));
     }
     block.push_str(&format!("${WRAPPER} := ${UNBOUND}; "));
+    // And the VARIABLES the calling service bound, LAST: a variable and a function of the
+    // library share one namespace in this language, and a name bound in a frame shadows
+    // the binding around it for the rest of the block — so a caller that bound a variable
+    // under the name of a function reads its own value, which is what the language's own
+    // `$<name> := <value>` does and what every binding below the body of this block is
+    // for. Each is read out of the name this crate carried it in under and then left
+    // bound to nothing, exactly as the replacements above are.
+    for name in variables {
+        if let Some(carried) = bound_variable(name) {
+            block.push_str(&format!("${name} := ${carried}; "));
+        }
+    }
+    for name in variables {
+        if let Some(carried) = bound_variable(name) {
+            block.push_str(&format!("${carried} := ${UNBOUND}; "));
+        }
+    }
     block.push_str(text);
     block.push(')');
     block
+}
+
+/// The name this crate hands the engine the caller's variable `name` under, or `None` for
+/// a name whose value [`binding_block`] does not read into the language's own namespace.
+///
+/// A variable is bound BEFORE an evaluation starts and the engine binds its own native
+/// functions when one does, replacing whatever stands under one of their names — a
+/// variable as readily as a registered function — so a variable is carried in under a
+/// name of this crate's own and read into the caller's own name by the block, which binds
+/// it in a frame the engine's own bindings do not reach.
+///
+/// `None` is answered for two kinds of name, neither of which an expression reads a value
+/// of its own by: a name that is no name of the language at all (its references are
+/// written `$<name>`, over letters, digits and underscores, beginning with a letter or an
+/// underscore), and one under the prefix this crate's own bindings are named with
+/// ([`RESERVED_PREFIX`]), which [`binding_block`] writes its own bindings under and leaves
+/// bound to nothing. Such a variable is handed to the engine under its own name, exactly
+/// as it was before this reading was written.
+pub(super) fn bound_variable(name: &str) -> Option<String> {
+    let mut characters = name.chars();
+    let starts = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
+    let nameable = starts
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+        && !name.starts_with(RESERVED_PREFIX);
+    nameable.then(|| format!("{BOUND_VARIABLE}{name}"))
 }
 
 /// Each function this module replaces: the name the LANGUAGE calls it by, and the name
@@ -214,6 +272,15 @@ const BOUND_TO_MILLIS: &str = "rbMls";
 /// The name the block binds the wrapper it writes under, which it also leaves bound to
 /// nothing.
 const WRAPPER: &str = "rbWrap";
+
+/// The prefix the names of every binding this crate carries into the engine begin with,
+/// and which therefore names nothing of the caller's ([`bound_variable`]).
+const RESERVED_PREFIX: &str = "rb";
+
+/// The prefix the name a caller's VARIABLE is carried in under begins with, under
+/// [`RESERVED_PREFIX`], so that no two variables and no binding of this crate's own are
+/// carried in under one name.
+const BOUND_VARIABLE: &str = "rbVar";
 
 /// The name [`binding_block`] reads nothing through, which is what it leaves each of the
 /// names above bound to.
@@ -469,7 +536,13 @@ fn merged<'a>(
                     (false, _) => false,
                     // The member from the right half is taken only when the left one is
                     // placed AFTER it, so an undecided pair keeps its order.
-                    (true, true) => !after(context, comparator, ordered[first], ordered[second])?,
+                    (true, true) => !after(
+                        context,
+                        comparator,
+                        ordered[first],
+                        ordered[second],
+                        left,
+                    )?,
                 };
                 match take_first {
                     true => {
@@ -503,16 +576,22 @@ fn merged<'a>(
 /// what the language refuses the single-argument form with rather than answering an order
 /// it did not decide ([`super::worded`], for a code the engine's error type has no
 /// variant of).
+///
+/// `left` is the budget the WHOLE sort walks under ([`merged`]), threaded through to the
+/// reading of what a supplied comparator answered: one comparison is as liable to answer a
+/// value that is expensive to walk as any other value a caller hands in, and the number of
+/// comparisons is bounded by that same budget — so the reading is charged to it rather
+/// than given one of its own, and the value visits of one call stay bounded by it.
 fn after<'a>(
     context: &FunctionContext<'a, '_>,
     comparator: Option<&'a Value<'a>>,
     first: &'a Value<'a>,
     second: &'a Value<'a>,
+    left: &mut usize,
 ) -> Result<bool> {
     if let Some(comparator) = comparator {
         let answered = context.evaluate_function(comparator, &[first, second])?;
-        let mut left = MAX_WALKED_VALUES;
-        return truthy(answered, &mut left);
+        return truthy(answered, left);
     }
     if first.is_number() && second.is_number() {
         return Ok(first.as_f64() > second.as_f64());
@@ -1164,11 +1243,16 @@ const MAX_WRITTEN_BYTES: usize = super::MAX_INPUT_BYTES;
 /// equal value a document does carry, since neither reading consults the order a document
 /// was written in.
 ///
-/// The walk is ITERATIVE, over an explicit stack, and every value it visits is charged to
-/// `left`: the engine's values form a DAG, so a value aliased into many places costs the
-/// arena one pointer per place and multiplies what a walk over it visits. Every BYTE it
-/// writes is charged to `bytes`, because the text is built on the global heap where the
-/// arena's own allocation limit does not reach.
+/// The walk is ITERATIVE, over an explicit stack, and every step it PUSHES onto that
+/// stack is charged to `left` before it is pushed: the engine's values form a DAG, so a
+/// value aliased into many places costs the arena one pointer per place and multiplies
+/// what a walk over it visits — and a walk charged only for the step it takes would hold a
+/// stack as wide as the product of those places before refusing any of them, on the global
+/// heap. Charging the push is what the other walk of this seam over a caller's value does
+/// ([`truthy`]), and every step pushed is a step taken, so one walk still visits what that
+/// budget carries. Every BYTE it writes is charged to `bytes` where the text is built or
+/// pushed, for the same reason: the text is on the global heap, where the arena's own
+/// allocation limit does not reach.
 fn canonical<'a>(value: &'a Value<'a>, left: &mut usize, bytes: &mut usize) -> Result<String> {
     /// One step of the walk: a value to write, or text to write as it stands.
     enum Step<'v> {
@@ -1177,12 +1261,12 @@ fn canonical<'a>(value: &'a Value<'a>, left: &mut usize, bytes: &mut usize) -> R
     }
 
     let mut written = String::new();
+    walked(left)?;
     let mut pending: Vec<Step<'a>> = vec![Step::Value(value)];
     while let Some(step) = pending.pop() {
-        walked(left)?;
         let value = match step {
+            // Charged where it was pushed, so writing it costs nothing further.
             Step::Text(text) => {
-                charge(bytes, text.len())?;
                 written.push_str(&text);
                 continue;
             }
@@ -1191,42 +1275,54 @@ fn canonical<'a>(value: &'a Value<'a>, left: &mut usize, bytes: &mut usize) -> R
         if value.is_array() {
             charge(bytes, 1)?;
             written.push('[');
+            charge(bytes, 1)?;
+            walked(left)?;
             pending.push(Step::Text("]".to_string()));
-            for (at, member) in value
-                .members()
-                .enumerate()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-            {
+            // Collected so that the members are pushed in the order the walk writes
+            // them, and charged as they are collected: the collection is as wide as the
+            // array, which is a caller's own fan-out.
+            let mut members: Vec<&'a Value<'a>> = Vec::new();
+            for member in value.members() {
+                walked(left)?;
+                members.push(member);
+            }
+            for (at, member) in members.into_iter().enumerate().rev() {
                 pending.push(Step::Value(member));
                 if at > 0 {
+                    charge(bytes, 1)?;
+                    walked(left)?;
                     pending.push(Step::Text(",".to_string()));
                 }
             }
             continue;
         }
         if value.is_object() {
-            let mut members: Vec<(&str, &Value<'_>)> = value
-                .entries()
-                .map(|(name, member)| (name.as_str(), *member))
-                .collect();
+            let mut members: Vec<(&str, &Value<'_>)> = Vec::new();
+            for (name, member) in value.entries() {
+                walked(left)?;
+                members.push((name.as_str(), *member));
+            }
             members.sort_by_key(|(name, _)| *name);
             charge(bytes, 1)?;
             written.push('{');
+            charge(bytes, 1)?;
+            walked(left)?;
             pending.push(Step::Text("}".to_string()));
             for (at, (name, member)) in members.into_iter().enumerate().rev() {
                 pending.push(Step::Value(member));
                 // The name is the caller's own text, so it is written as the JSON string
                 // it is rather than relied on to carry no separator of its own.
-                pending.push(Step::Text(format!(
+                let text = format!(
                     "{}{}:",
                     match at {
                         0 => "",
                         _ => ",",
                     },
                     ::serde_json::Value::String(name.to_string())
-                )));
+                );
+                charge(bytes, text.len())?;
+                walked(left)?;
+                pending.push(Step::Text(text));
             }
             continue;
         }
