@@ -1,18 +1,13 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: ssm.send-command-rejects-nonexistent-instance ssm.send-command-repeated-instance-id-rejected ssm.send-command-notification-arn-of-another-service-rejected ssm.send-command-notification-config-without-topic-rejected ssm.deploy-ssm-document-via-cloudformation-then-send-command ssm.automation-api-step-typed-outputs-feed-the-next-step-and-the-run-outputs ssm.automation-parameter-outside-its-character-bounds-rejected ssm.automation-runs-the-requested-runbook-version-and-follows-the-default ssm.automation-step-max-attempts-retries-until-success-and-stops-at-the-bound ssm.automation-string-list-outside-its-item-bounds-rejected ssm.describe-automation-executions-status-filter-naming-no-status-matches-nothing ssm.automation-step-status-filter-with-unknown-status-matches-no-step ssm.automation-execution-listing-with-unparseable-start-time-rejected ssm.automation-step-listing-with-two-start-time-after-values-rejected ssm.get-parameters-by-path-empty-segment-rejected ssm.ops-item-dedup-string-change-on-update-rejected ssm.ops-item-dedup-key-delete-on-update-rejected ssm.ops-item-dedup-string-holds-while-open-and-releases-once-resolved ssm.lambda-task-client-context-not-base64-rejected ssm.runbook-step-max-attempts-below-one-rejected
+Issue-Trace-Ids: ssm.send-command-rejects-nonexistent-instance ssm.send-command-repeated-instance-id-rejected ssm.send-command-notification-arn-of-another-service-rejected ssm.send-command-notification-config-without-topic-rejected ssm.deploy-ssm-document-via-cloudformation-then-send-command ssm.describe-automation-executions-status-filter-naming-no-status-matches-nothing ssm.automation-step-status-filter-with-unknown-status-matches-no-step ssm.automation-execution-listing-with-unparseable-start-time-rejected ssm.automation-step-listing-with-two-start-time-after-values-rejected ssm.get-parameters-by-path-empty-segment-rejected ssm.ops-item-dedup-string-change-on-update-rejected ssm.ops-item-dedup-key-delete-on-update-rejected ssm.ops-item-dedup-string-holds-while-open-and-releases-once-resolved ssm.lambda-task-client-context-not-base64-rejected ssm.runbook-step-max-attempts-below-one-rejected
 Issue-Shape-Id: com.amazonaws.ssm#AmazonSSM
 Issue-Key: ssm.send-command-rejects-nonexistent-instance|run#9|AssertionError|assert message == "Instances not in a valid state for account", message
 Issue-Key: ssm.send-command-repeated-instance-id-rejected|run#8|AssertionError|assert once == ("InvalidInstanceId", "Instances not in a valid state for account"), (
 Issue-Key: ssm.send-command-notification-arn-of-another-service-rejected|run#7|AssertionError|assert control == ("InvalidInstanceId", "Instances not in a valid state for account"), (
 Issue-Key: ssm.send-command-notification-config-without-topic-rejected|run#8|AssertionError|assert with_topic == absent_instance, (
 Issue-Key: ssm.deploy-ssm-document-via-cloudformation-then-send-command|run#19|AssertionError|assert real_doc_message == "Instances not in a valid state for account", real_doc_message
-Issue-Key: ssm.automation-api-step-typed-outputs-feed-the-next-step-and-the-run-outputs|run#22|AssertionError|raise AssertionError(
-Issue-Key: ssm.automation-parameter-outside-its-character-bounds-rejected|_finish#7|AssertionError|raise AssertionError(
-Issue-Key: ssm.automation-runs-the-requested-runbook-version-and-follows-the-default|_ran#9|AssertionError|raise AssertionError(
-Issue-Key: ssm.automation-step-max-attempts-retries-until-success-and-stops-at-the-bound|_finish#11|AssertionError|raise AssertionError(
-Issue-Key: ssm.automation-string-list-outside-its-item-bounds-rejected|_terminal#8|AssertionError|raise AssertionError(
 Issue-Key: ssm|DescribeAutomationExecutions|InvalidFilterValue
 Issue-Key: ssm|DescribeAutomationStepExecutions|InvalidFilterValue
 Issue-Key: ssm.automation-execution-listing-with-unparseable-start-time-rejected|run#17|AssertionError|assert got == (
@@ -31,6 +26,12 @@ Issue-Commit: abafe1f8861317210adcb1f8c3ed1f1a5f690f85
 
 > _Note: this issue was identified against the code base at commit `abafe1f8861317210adcb1f8c3ed1f1a5f690f85`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Cause 2 of 10 ("a started Automation execution never leaves Pending") was SPLIT OUT of this
+> report, with its five replay keys and trace ids, into
+> `issues/things-that-do-not-work/20261218T090000Z-ssm-automation-five-behavioural-checks-still-report-a-started-execution-pending.md`:
+> it is not fixed, so it is not recorded here as working. Causes 1 and 3 to 10 are fixed and
+> their keys pass._
+
 ## Operation
 SendCommand
 
@@ -44,7 +45,10 @@ Why: a client that matches or displays the refusal reason (SDK retries, CLI erro
 Fix: the SendCommand handler's instance-resolution refusal path — build the InvalidInstanceId error with the fixed message and no interpolated values.
 Traces: ssm.send-command-rejects-nonexistent-instance, ssm.send-command-repeated-instance-id-rejected, ssm.send-command-notification-arn-of-another-service-rejected, ssm.send-command-notification-config-without-topic-rejected, ssm.deploy-ssm-document-via-cloudformation-then-send-command. (The last three only reach the instance check after the notification checks pass, so they fail on the same message.)
 
-Cause 2 of 10: a started Automation execution never leaves Pending.
+Cause 2 of 10: a started Automation execution never leaves Pending. SPLIT OUT, NOT FIXED — see
+the note above and `issues/things-that-do-not-work/20261218T090000Z-ssm-automation-five-behavioural-checks-still-report-a-started-execution-pending.md`,
+which carries this cause's five replay keys and what has been established about the engine path
+since.
 AWS: recorded behavior only. StartAutomationExecution returns an execution that moves Pending -> InProgress -> a terminal status; a runbook whose only step is aws:sleep PT1S ends Success within seconds.
 Emulator: GetAutomationExecution keeps reporting AutomationExecutionStatus 'Pending' until the check's deadline; no step is ever started.
 Why: every caller that waits for an automation to finish (SDK waiters, CloudFormation/Quick Setup handlers, operator scripts) hangs forever and then times out. Note: open issue 20261213T034626Z-ssm-automation-a-started-execution-never-leaves-pending.md records this symptom for other checks; it does NOT carry the replay keys below, so they are filed here.
