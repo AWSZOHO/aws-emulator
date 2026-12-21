@@ -2855,6 +2855,12 @@ pub use observed_ec2::*;
 pub mod observed_lightsail;
 pub use observed_lightsail::*;
 
+// What a pass OBSERVES in Amazon API Gateway's version 2 control plane — this Region's HTTP
+// and WebSocket APIs and the stages deployed on them — lives in
+// `state/observed_apigatewayv2.rs`, re-exported here for the same reason.
+pub mod observed_apigatewayv2;
+pub use observed_apigatewayv2::*;
+
 // What a pass OBSERVES in AWS CloudTrail — this account's trails, and whether each is
 // logging — lives in `state/observed_cloudtrail.rs`, re-exported here for the same reason.
 pub mod observed_cloudtrail;

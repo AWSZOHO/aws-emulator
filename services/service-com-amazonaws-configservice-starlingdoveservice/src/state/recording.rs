@@ -61,10 +61,12 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 10] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
     super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE,
+    super::observed_apigatewayv2::APIGATEWAYV2_API_RESOURCE_TYPE,
+    super::observed_apigatewayv2::APIGATEWAYV2_STAGE_RESOURCE_TYPE,
     super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE,
     super::observed_iam::IAM_ROLE_RESOURCE_TYPE,
     super::observed_iam::IAM_POLICY_RESOURCE_TYPE,
@@ -106,6 +108,27 @@ impl ObservedResources {
             unread: BTreeSet::new(),
         }
     }
+}
+
+/// `name` as a configuration item's `resourceName` carries it, or `None` for a member the
+/// owning service did not report or reported empty — which is NO custom name rather than an
+/// empty one.
+///
+/// Shared by every observation beside this one (`super::observed_acm`,
+/// `super::observed_apigatewayv2`, `super::observed_lightsail`), so one rule decides what
+/// counts as a name whichever service reported it.
+pub(super) fn named(name: Option<&str>) -> Option<String> {
+    name.filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+}
+
+/// One instant as a configuration item records it: the date-time spelling every recorded
+/// instant is rendered in, or `None` for a member the owning service did not report.
+///
+/// Shared for the same reason [`named`] is: two observations of the same instant render it
+/// the same way.
+pub(super) fn instant(at: Option<&::aws_smithy_types::DateTime>) -> Option<String> {
+    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
 }
 
 /// The queue attributes a configuration item records as an Amazon SQS queue's
@@ -256,7 +279,7 @@ pub struct RecordedSubject<'a> {
 /// listed here is left unevaluated — Config records no verdict for it rather than a
 /// made-up one — which is why this table is the single statement of what this emulator
 /// can judge.
-pub const MANAGED_RULES: [ManagedRule; 4] = [
+pub const MANAGED_RULES: [ManagedRule; 5] = [
     ManagedRule {
         identifier: "S3_BUCKET_VERSIONING_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
@@ -271,6 +294,11 @@ pub const MANAGED_RULES: [ManagedRule; 4] = [
         identifier: "ACM_CERTIFICATE_RSA_CHECK",
         resource_type: Some(super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE),
         verdict: certificate_rsa_key_verdict,
+    },
+    ManagedRule {
+        identifier: "API_GWV2_STAGE_DEFAULT_ROUTE_DETAILED_METRICS_ENABLED",
+        resource_type: Some(super::observed_apigatewayv2::APIGATEWAYV2_STAGE_RESOURCE_TYPE),
+        verdict: stage_default_route_detailed_metrics_verdict,
     },
     ManagedRule {
         identifier: "REQUIRED_TAGS",
@@ -391,6 +419,26 @@ fn certificate_rsa_key_verdict(subject: &RecordedSubject<'_>) -> &'static str {
         Some(bits) => verdict(bits >= CERTIFICATE_MIN_RSA_KEY_BITS),
         None => COMPLIANCE_TYPE_NOT_APPLICABLE,
     }
+}
+
+/// `API_GWV2_STAGE_DEFAULT_ROUTE_DETAILED_METRICS_ENABLED` — checks whether an API Gateway
+/// v2 stage has detailed metrics enabled in its DEFAULT route settings: COMPLIANT exactly
+/// while the stage's `defaultRouteSettings.detailedMetricsEnabled` is `true`, read off what
+/// the recorder recorded for the stage
+/// ([`super::observed_apigatewayv2::STAGE_DEFAULT_ROUTE_SETTINGS`],
+/// [`super::observed_apigatewayv2::ROUTE_DETAILED_METRICS_ENABLED`]).
+///
+/// A stage whose default route settings carry no such preference — one created without any,
+/// and one with no default route settings at all — does not have detailed metrics enabled,
+/// so it is NON_COMPLIANT rather than left unjudged: the rule is non-compliant wherever
+/// `detailedMetricsEnabled` is not set to `true` in those settings, and an unset route
+/// setting is the setting being off.
+fn stage_default_route_detailed_metrics_verdict(subject: &RecordedSubject<'_>) -> &'static str {
+    verdict(
+        subject.recorded.configuration[super::observed_apigatewayv2::STAGE_DEFAULT_ROUTE_SETTINGS]
+            [super::observed_apigatewayv2::ROUTE_DETAILED_METRICS_ENABLED]
+            == ::serde_json::Value::Bool(true),
+    )
 }
 
 /// How many tag requirements one `REQUIRED_TAGS` rule states: "you can check up to 6 tags
@@ -1225,6 +1273,24 @@ async fn observed_resources(
                 super::observed_acm::observed_acm_certificates(callback, region, now, only).await
             {
                 observed.push((resource_type, certificates));
+            }
+        }
+        if resource_type == super::observed_apigatewayv2::APIGATEWAYV2_API_RESOURCE_TYPE {
+            if let Some(apis) = super::observed_apigatewayv2::observed_apigatewayv2_apis(
+                callback, region, now, only,
+            )
+            .await
+            {
+                observed.push((resource_type, ObservedResources::read_in_full(apis)));
+            }
+        }
+        if resource_type == super::observed_apigatewayv2::APIGATEWAYV2_STAGE_RESOURCE_TYPE {
+            if let Some(stages) = super::observed_apigatewayv2::observed_apigatewayv2_stages(
+                callback, region, now, only,
+            )
+            .await
+            {
+                observed.push((resource_type, ObservedResources::read_in_full(stages)));
             }
         }
         if resource_type == super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE {
@@ -2226,6 +2292,98 @@ mod tests {
                 placed, expected,
                 "case {case:?}: expected {identifier} to place the bucket at {expected}, \
                  got {placed:?}"
+            );
+        }
+    }
+
+    /// A recorded API Gateway v2 stage whose configuration item carries `default_route` as
+    /// its default route settings document.
+    fn stage(arn: &str, default_route: ::serde_json::Value) -> RecordedResource {
+        let configuration = ::serde_json::json!({
+            "stageName": "a-stage",
+            crate::state::observed_apigatewayv2::STAGE_DEFAULT_ROUTE_SETTINGS: default_route,
+        });
+        RecordedResource {
+            resource_type: crate::state::observed_apigatewayv2::APIGATEWAYV2_STAGE_RESOURCE_TYPE
+                .to_string(),
+            resource_id: arn.to_string(),
+            recorded: RecordedConfiguration {
+                configuration,
+                supplementary: BTreeMap::new(),
+            },
+            captured_at: SystemTime::UNIX_EPOCH,
+            tags: BTreeMap::new(),
+        }
+    }
+
+    /// `API_GWV2_STAGE_DEFAULT_ROUTE_DETAILED_METRICS_ENABLED` places a recorded stage from
+    /// the detailed-metrics preference of its DEFAULT route settings and from nothing else.
+    ///
+    /// The rows differ along what those settings carry: the preference on, off, absent, the
+    /// settings absent altogether, and the preference carried under the PER-ROUTE settings
+    /// instead — which say nothing about the default route.
+    #[test]
+    fn the_detailed_metrics_check_places_a_stage_by_its_default_route_settings() {
+        let cases: [(&str, ::serde_json::Value, &str); 6] = [
+            (
+                "detailed metrics on",
+                ::serde_json::json!({ "detailedMetricsEnabled": true }),
+                COMPLIANCE_TYPE_COMPLIANT,
+            ),
+            (
+                "detailed metrics on, beside other route settings",
+                ::serde_json::json!({
+                    "detailedMetricsEnabled": true,
+                    "throttlingBurstLimit": 100,
+                    "loggingLevel": "INFO",
+                }),
+                COMPLIANCE_TYPE_COMPLIANT,
+            ),
+            (
+                "detailed metrics off",
+                ::serde_json::json!({ "detailedMetricsEnabled": false }),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (
+                "default route settings carrying no such preference",
+                ::serde_json::json!({ "throttlingRateLimit": 10.0 }),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (
+                "no default route settings at all",
+                ::serde_json::Value::Null,
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (
+                "the preference as a string rather than a boolean",
+                ::serde_json::json!({ "detailedMetricsEnabled": "true" }),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+        ];
+
+        let managed = MANAGED_RULES
+            .iter()
+            .find(|managed| {
+                managed.identifier == "API_GWV2_STAGE_DEFAULT_ROUTE_DETAILED_METRICS_ENABLED"
+            })
+            .expect("API_GWV2_STAGE_DEFAULT_ROUTE_DETAILED_METRICS_ENABLED is in the catalogue");
+        assert_eq!(
+            managed.resource_type,
+            Some(crate::state::observed_apigatewayv2::APIGATEWAYV2_STAGE_RESOURCE_TYPE),
+            "the rule judges API Gateway v2 stages alone, got {:?}",
+            managed.resource_type
+        );
+
+        for (case, default_route, expected) in cases {
+            let recorded = stage(
+                "arn:aws:apigateway:us-west-2::/apis/a1b2c3d4e5/stages/a-stage",
+                default_route,
+            );
+            let parameters = RuleParameters::default();
+            let placed = (managed.verdict)(&recorded.subject(&parameters));
+            assert_eq!(
+                placed, expected,
+                "case {case:?}: expected the stage placed at {expected}, got {placed:?}"
             );
         }
     }

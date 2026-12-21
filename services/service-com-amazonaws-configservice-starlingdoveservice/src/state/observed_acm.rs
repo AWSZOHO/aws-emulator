@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+use super::recording::instant;
 use super::{DiscoveredResourceEntry, ObservedResources};
 
 /// The resource type Config records an ACM certificate under, a
@@ -357,12 +358,6 @@ fn recorded_certificate_configuration(
                 .map(|method| method.as_str()),
         })),
     })
-}
-
-/// One instant as a configuration item records it: the date-time spelling every recorded
-/// instant here is rendered in, or `None` for a member ACM did not report.
-fn instant(at: Option<&::aws_smithy_types::DateTime>) -> Option<String> {
-    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
 }
 
 /// An ACM client over the in-process callback, built the way this crate's other

@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+use super::recording::{instant, named};
 use super::DiscoveredResourceEntry;
 
 /// The resource type Config records an Amazon Lightsail static IP under, a
@@ -555,18 +556,6 @@ fn recorded_id(arn: Option<&str>, only: Option<&BTreeSet<String>>) -> Option<Str
         return None;
     }
     Some(arn.to_string())
-}
-
-/// The custom name a configuration item records for a Lightsail resource, or `None` where
-/// Lightsail reported none.
-fn named(name: Option<&str>) -> Option<String> {
-    name.filter(|name| !name.is_empty()).map(str::to_string)
-}
-
-/// One instant as the recorded configuration document carries it, or `None` where
-/// Lightsail reported none.
-fn instant(at: Option<&::aws_smithy_types::DateTime>) -> Option<String> {
-    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
 }
 
 /// A Lightsail resource's location as the recorded configuration document carries it, from

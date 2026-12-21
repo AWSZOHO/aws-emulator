@@ -42,6 +42,11 @@ aws-sdk-sqs = { version = "1", default-features = false }
 # through ACM's own API (`state::observed_acm`), the way it observes every other resource
 # type it records.
 aws-sdk-acm = { version = "1", default-features = false }
+# The AWS SDK for Amazon API Gateway's version 2 control plane, driven over the same
+# callback: a running configuration recorder observes this Region's HTTP and WebSocket APIs
+# and the stages deployed on them through API Gateway's own API
+# (`state::observed_apigatewayv2`), the way it observes every other resource type it records.
+aws-sdk-apigatewayv2 = { version = "1", default-features = false }
 # The AWS SDK for Amazon SNS: a delivery channel "sends notifications and updated
 # configuration states" to the topic its `snsTopicARN` names, so each configuration item
 # Config records is published to that topic with `Publish`
@@ -177,6 +182,10 @@ service-com-amazonaws-lightsail-lightsail-20161128 = { workspace = true }
 # discovers: the recorder reads them from ACM's own API, so without ACM mounted there is
 # nothing to discover.
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# API Gateway's version 2 control plane is mounted beside Config where the suite is about the
+# HTTP API stages a recorder discovers: the recorder reads them from API Gateway's own API,
+# so without it mounted there is nothing to discover.
+service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
 # `zip`: a function's deployment package — the .zip archive that suite writes in memory —
 # is uploaded the way a caller uploads one.
 zip = { version = "9", default-features = false, features = ["deflate"] }
