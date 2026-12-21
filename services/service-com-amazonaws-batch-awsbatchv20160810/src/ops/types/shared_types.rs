@@ -153,13 +153,6 @@ pub struct EksConfiguration {
     pub access_entry: Option<EksAccessEntry>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.batch#EksAccessEntry")]
-#[derive(Debug, Clone, Default)]
-pub struct EksAccessEntry {
-    pub desired_state: String,
-    pub status: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.batch#EcsSettings")]
 #[derive(Debug, Clone, Default)]
 pub struct EcsSettings {

@@ -213,6 +213,12 @@ pub(super) async fn settle_backing_clusters(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     state: &::engine::ServiceState<ComAmazonawsBatchAwsbatchv20160810State>,
 ) {
+    // The OTHER resource of another service a compute-environment change owes: the Amazon EKS
+    // access entry AWS Batch manages on the cluster an environment is bound to
+    // ([`super::eks_cluster`]). Delivered from here so there is ONE seam the whole
+    // compute-environment plane's cross-service work is made through, and every operation that
+    // settles the backing clusters settles the access entries too.
+    settle_access_entries(callback, state).await;
     // The guard is taken and dropped inside this statement: the records are moved out here so
     // no call is made twice, and no lock is held across an await.
     let calls = state.lock().take_pending_ecs_clusters();

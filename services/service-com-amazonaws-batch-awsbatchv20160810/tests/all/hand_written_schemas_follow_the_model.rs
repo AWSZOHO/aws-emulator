@@ -2,13 +2,15 @@
 
 //! The shapes this crate declares BY HAND, pinned against the model they are declared from.
 //!
-//! Four of this service's shapes cannot be declared through
+//! Five of this service's shapes cannot be declared through
 //! `#[smithy_macros::smithy(shape = ...)]`, because the derive admits exactly the model's
 //! member list and writes a member only when it holds a value:
 //!
 //! * `JobDetail` and `DescribeServiceJobResponse` each carry a `startedAt` that is modelled
 //!   `@required` AND `@clientOptional` — Smithy's statement that a server legally omits it —
 //!   so the member is held as an `Option` and written only for a job whose run began;
+//! * `EksAccessEntry` carries a `desiredState` modelled the same way, which a compute
+//!   environment that stated none records none of and no read of it reports;
 //! * `ContainerProperties` reports the two deprecated resource reservations whatever the
 //!   registration supplied, as an explicit null where it supplied neither;
 //! * `NetworkConfiguration` reports an interface-configuration list the published model
@@ -32,8 +34,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_batch_awsbatchv20160810::ops::types::{
-    CONTAINER_PROPERTIES_SCHEMA, DESCRIBE_SERVICE_JOB_OUTPUT_SCHEMA, JOB_DETAIL_SCHEMA,
-    NETWORK_CONFIGURATION_SCHEMA,
+    CONTAINER_PROPERTIES_SCHEMA, DESCRIBE_SERVICE_JOB_OUTPUT_SCHEMA, EKS_ACCESS_ENTRY_SCHEMA,
+    JOB_DETAIL_SCHEMA, NETWORK_CONFIGURATION_SCHEMA,
 };
 
 use crate::job_lifecycle::{
@@ -95,6 +97,11 @@ fn hand_written_shapes() -> Vec<(
             "com.amazonaws.batch#NetworkConfiguration",
             NETWORK_CONFIGURATION_SCHEMA.members(),
             &[RECORDED_MEMBER],
+        ),
+        (
+            "com.amazonaws.batch#EksAccessEntry",
+            EKS_ACCESS_ENTRY_SCHEMA.members(),
+            &[],
         ),
     ]
 }

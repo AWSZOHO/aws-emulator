@@ -53,6 +53,12 @@ aws-sdk-cloudwatchlogs = { version = "1", default-features = false }
 # with the environment — through Amazon ECS's own API (`state::ecs_cluster`) rather than
 # being a name only this crate believes in.
 aws-sdk-ecs = { version = "1", default-features = false }
+# The AWS SDK for Amazon EKS, driven over the same in-process callback: the cluster a compute
+# environment's `eksConfiguration` names is THAT service's resource, so the create resolves it
+# through its own `DescribeCluster` before storing anything, and the access entry Batch manages
+# for the environment is created and deleted through its own access-entry API
+# (`state::eks_cluster`) rather than being a status only this crate believes in.
+aws-sdk-eks = { version = "1", default-features = false }
 # The Amazon ECR service, which SERVES the image pull a placed job's container needs:
 # whether this account's registry holds the image the reference names, which decides
 # whether the container can be started at all (`state::image_pull`). The repositories and

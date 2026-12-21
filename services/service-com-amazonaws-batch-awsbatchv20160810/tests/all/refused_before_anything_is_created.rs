@@ -288,7 +288,8 @@ async fn an_unsupported_image_kubernetes_version_is_refused() {
     // (case, the version the entry asks for, or None for an entry asking for none)
     let rows: &[(&str, Option<&str>)] = &[
         ("no version at all", None),
-        ("a version inside the window", Some("1.30")),
+        ("a version inside the window", Some("1.34")),
+        ("a version Batch has retired", Some("1.30")),
         ("a version far below the window", Some("1.9")),
         ("a version far above the window", Some("1.99")),
         ("another major line", Some("2.30")),
@@ -336,12 +337,16 @@ async fn an_unsupported_image_kubernetes_version_is_refused() {
             );
             continue;
         }
-        assert_enveloped(
-            case,
-            status,
-            &answered,
-            state::UNSUPPORTED_IMAGE_KUBERNETES_VERSION,
-        );
+        // The two ways a version falls outside the window read differently: one Batch has
+        // RETIRED tells the caller to upgrade, any other one is simply not offered
+        // (`state::kubernetes_version_support`).
+        let expected = match version.map(state::kubernetes_version_support) {
+            Some(state::KubernetesVersionSupport::Deprecated) => {
+                state::deprecated_image_kubernetes_version_message()
+            }
+            _ => state::UNSUPPORTED_IMAGE_KUBERNETES_VERSION.to_string(),
+        };
+        assert_enveloped(case, status, &answered, &expected);
         assert_eq!(
             described_environments(&batch, &name).await,
             0,

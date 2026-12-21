@@ -230,45 +230,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let details = page
                 .into_iter()
-                .map(|environment| ComputeEnvironmentDetail {
-                    compute_environment_name: environment.name,
-                    compute_environment_arn: environment.arn,
-                    unmanagedv_cpus: environment.unmanagedv_cpus,
-                    // The Amazon ECS cluster this environment's jobs run as tasks of, as the
-                    // service that HOLDS that cluster answered it (`state::ecs_cluster`);
-                    // absent for an environment orchestrated with Amazon EKS, whose cluster
-                    // its `eksConfiguration` names instead.
-                    ecs_cluster_arn: environment.ecs_cluster_arn,
-                    // Always materialised: an environment created with no tags is described
-                    // with an EMPTY map, never with the member missing.
-                    tags: batch::materialized_tags(&environment.tags),
-                    r#type: Some(environment.ce_type),
-                    state: Some(environment.state),
-                    status: Some(environment.status),
-                    status_reason: environment.status_reason,
-                    // Always materialised: the modelled collections of the compute resources
-                    // are reported present and EMPTY where the environment holds nothing in
-                    // them — a Fargate environment's EC2-only lists, for one — never with the
-                    // member missing ([`batch::described_compute_resource`]).
-                    compute_resources: environment
-                        .compute_resources
-                        .as_ref()
-                        .map(batch::described_compute_resource),
-                    service_role: environment.service_role,
-                    // The infrastructure update policy the last `UpdateComputeEnvironment`
-                    // set, which AWS Batch reports back here; `None` until one sets it.
-                    update_policy: environment.update_policy,
-                    // `OrchestrationType`: EKS when the environment was created with an
-                    // `eksConfiguration`, else ECS — derived where the rule lives
-                    // ([`batch::orchestration_type`]), beside the job-queue type it decides.
-                    container_orchestration_type: Some(
-                        batch::orchestration_type(environment.eks_configuration.as_ref())
-                            .to_string(),
-                    ),
-                    eks_configuration: environment.eks_configuration,
-                    uuid: Some(environment.uuid),
-                    context: environment.context,
-                    ecs_settings: environment.ecs_settings,
+                .map(|environment| {
+                    // Read before the record is taken apart: `accessEntry.status` is "the
+                    // observed state of the access entry on the cluster … a read-only field
+                    // returned by DescribeComputeEnvironments", so the configuration a read
+                    // reports is the recorded one plus what Amazon EKS last answered for that
+                    // entry (`state::described_eks_configuration`).
+                    let eks_configuration = batch::described_eks_configuration(&environment);
+                    ComputeEnvironmentDetail {
+                        compute_environment_name: environment.name,
+                        compute_environment_arn: environment.arn,
+                        unmanagedv_cpus: environment.unmanagedv_cpus,
+                        // The Amazon ECS cluster this environment's jobs run as tasks of, as
+                        // the service that HOLDS that cluster answered it
+                        // (`state::ecs_cluster`); absent for an environment orchestrated with
+                        // Amazon EKS, whose cluster its `eksConfiguration` names instead.
+                        ecs_cluster_arn: environment.ecs_cluster_arn,
+                        // Always materialised: an environment created with no tags is described
+                        // with an EMPTY map, never with the member missing.
+                        tags: batch::materialized_tags(&environment.tags),
+                        r#type: Some(environment.ce_type),
+                        state: Some(environment.state),
+                        status: Some(environment.status),
+                        status_reason: environment.status_reason,
+                        // Always materialised: the modelled collections of the compute
+                        // resources are reported present and EMPTY where the environment holds
+                        // nothing in them — a Fargate environment's EC2-only lists, for one —
+                        // never with the member missing ([`batch::described_compute_resource`]).
+                        compute_resources: environment
+                            .compute_resources
+                            .as_ref()
+                            .map(batch::described_compute_resource),
+                        service_role: environment.service_role,
+                        // The infrastructure update policy the last `UpdateComputeEnvironment`
+                        // set, which AWS Batch reports back here; `None` until one sets it.
+                        update_policy: environment.update_policy,
+                        // `OrchestrationType`: EKS when the environment was created with an
+                        // `eksConfiguration`, else ECS — derived where the rule lives
+                        // ([`batch::orchestration_type`]), beside the job-queue type it
+                        // decides.
+                        container_orchestration_type: Some(
+                            batch::orchestration_type(environment.eks_configuration.as_ref())
+                                .to_string(),
+                        ),
+                        eks_configuration,
+                        uuid: Some(environment.uuid),
+                        context: environment.context,
+                        ecs_settings: environment.ecs_settings,
+                    }
                 })
                 .collect();
 

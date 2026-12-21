@@ -101,7 +101,11 @@ static NETWORK_CONFIGURATION_M_ASSIGN_PUBLIC_IP_TRAITS: ::std::sync::LazyLock<
 /// reads from the operation input inwards — what the derive's own `within_member` wrapping
 /// gives every member of every derived shape of this service. A schema carrying no member name
 /// attributes nothing rather than attributing the failure to an empty name.
-fn within_enclosing_member(
+///
+/// `pub(super)` because the other hand-written shape declarations of this service's `types/`
+/// modules wrap their reads with it too: `types/mod.rs` re-exports this module, so a sibling
+/// module reaches it from here rather than writing the wrapping a second time.
+pub(super) fn within_enclosing_member(
     error: ::aws_smithy_schema::serde::SerdeError,
     member: &::aws_smithy_schema::Schema,
 ) -> ::aws_smithy_schema::serde::SerdeError {

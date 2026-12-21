@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The rules AWS Batch holds the `computeResources` of a compute-environment create to
-//! BEFORE it provisions anything: which members apply to the compute type the request
-//! names, and which Kubernetes version the AMI selection it carries may ask for.//!
-//! Both are boundaries in front of the provisioning a create would otherwise start — the
-//! capacity provider it would configure, and the Amazon EKS cluster it would look up — so a
-//! request outside either is refused and NO environment is stored. The sentences are
-//! recorded behaviour, not model text: each constant below says what it was observed on,
-//! and neither carries a value of one call that is not read out of the request.
+//! BEFORE it provisions anything: which members apply to the compute type the request names.
+//!
+//! It is a boundary in front of the provisioning a create would otherwise start — the capacity
+//! provider it would configure — so a request outside it is refused and NO environment is
+//! stored. The sentences are recorded behaviour, not model text: each constant below says what
+//! it was observed on, and none carries a value of one call that is not read out of the
+//! request. The other boundary the same create is held to, the Kubernetes version its AMI
+//! selection may ask for, lives in [`super::kubernetes_versions`].
 
 use super::*;
 
@@ -52,75 +53,8 @@ pub fn inapplicable_compute_resource_detail(resources: &ComputeResource) -> Opti
         .map(|member| inapplicable_compute_resource_message(member, &resources.r#type))
 }
 
-/// The Kubernetes MAJOR version every version Batch supports is of.
-///
-/// `Ec2Configuration$imageKubernetesVersion` is "the Kubernetes version for the compute
-/// environment. If you don't specify a value, the latest version that Batch supports is
-/// used" and targets a plain `KubernetesVersion` string (`@length(1, 256)`, no enum), so the
-/// set of versions is not in the model: it is the window Batch publishes for Batch on Amazon
-/// EKS, which is a `<major>.<minor>` pair of the one Kubernetes major line.
-const KUBERNETES_MAJOR_VERSION: u32 = 1;
-
-/// The oldest Kubernetes MINOR version Batch supports on Amazon EKS, and
-/// [`MAX_KUBERNETES_MINOR_VERSION`] the newest — the published support window for Batch on
-/// Amazon EKS compute environments (see [`KUBERNETES_MAJOR_VERSION`] for why the window is
-/// not read from the model).
-const MIN_KUBERNETES_MINOR_VERSION: u32 = 23;
-
-/// The newest Kubernetes minor version Batch supports; see
-/// [`MIN_KUBERNETES_MINOR_VERSION`].
-const MAX_KUBERNETES_MINOR_VERSION: u32 = 34;
-
-/// What AWS Batch answers a create whose `ec2Configuration` asks for a Kubernetes version it
-/// does not support.
-///
-/// The sentence names the member and the structure it arrived on and nothing of the value,
-/// so one caller naming a version below the window and another above it read the same one.
-/// Recorded for `CreateComputeEnvironment`, answered BEFORE the Amazon EKS cluster the
-/// request names is resolved — a request whose version Batch supports gets past this check
-/// and is refused for the cluster instead.
-pub const UNSUPPORTED_IMAGE_KUBERNETES_VERSION: &str =
-    "At least one imageKubernetesVersion in EC2Configuration is not supported.";
-
-/// Whether `version` is a Kubernetes version Batch supports: the one major line, and a minor
-/// version inside the published window ([`MIN_KUBERNETES_MINOR_VERSION`]).
-///
-/// Anything that is not a `<major>.<minor>` pair of decimal numbers is no Kubernetes version
-/// at all, so it is not one Batch supports either.
-pub fn is_supported_image_kubernetes_version(version: &str) -> bool {
-    let Some((major, minor)) = version.split_once('.') else {
-        return false;
-    };
-    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else {
-        return false;
-    };
-    major == KUBERNETES_MAJOR_VERSION
-        && (MIN_KUBERNETES_MINOR_VERSION..=MAX_KUBERNETES_MINOR_VERSION).contains(&minor)
-}
-
-/// The detail a create whose `computeResources.ec2Configuration` asks for a Kubernetes
-/// version Batch does not support is refused with, and `None` when every entry that states
-/// one asks for a version it supports.
-///
-/// An entry that states NO version asks for none: "if you don't specify a value, the latest
-/// version that Batch supports is used", so it cannot be unsupported.
-pub fn unsupported_image_kubernetes_version_detail(
-    resources: &ComputeResource,
-) -> Option<&'static str> {
-    resources
-        .ec2_configuration
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|configuration| configuration.image_kubernetes_version.as_deref())
-        .any(|version| !is_supported_image_kubernetes_version(version))
-        .then_some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION)
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::ops::types::Ec2Configuration;
-
     use super::*;
 
     /// The compute resources a create carries, with nothing else stated.
@@ -215,64 +149,5 @@ mod tests {
                 row.case
             );
         }
-    }
-
-    /// RULE: an `imageKubernetesVersion` outside the versions Batch supports is refused,
-    /// whichever side of the window it falls and whatever shape it has, while a version
-    /// inside it — including each published bound — is accepted.
-    #[test]
-    fn only_a_kubernetes_version_batch_supports_is_accepted() {
-        let inside = format!("{KUBERNETES_MAJOR_VERSION}.{MIN_KUBERNETES_MINOR_VERSION}");
-        let newest = format!("{KUBERNETES_MAJOR_VERSION}.{MAX_KUBERNETES_MINOR_VERSION}");
-        let below = format!("{KUBERNETES_MAJOR_VERSION}.{}", MIN_KUBERNETES_MINOR_VERSION - 1);
-        let above = format!("{KUBERNETES_MAJOR_VERSION}.{}", MAX_KUBERNETES_MINOR_VERSION + 1);
-
-        // (case, the version, whether Batch supports it)
-        let rows: Vec<(&str, String, bool)> = vec![
-            ("the oldest supported minor", inside.clone(), true),
-            ("the newest supported minor", newest, true),
-            ("one minor below the window", below, false),
-            ("one minor above the window", above, false),
-            ("another major line", "2.30".to_string(), false),
-            ("a major-only version", "1".to_string(), false),
-            ("a patch version", "1.30.4".to_string(), false),
-            ("not a version at all", "latest".to_string(), false),
-            ("the empty string", String::new(), false),
-        ];
-
-        for (case, version, supported) in rows {
-            let built = is_supported_image_kubernetes_version(&version);
-            assert_eq!(
-                built, supported,
-                "case {case}: expected supported: {supported} for {version:?}, got {built}"
-            );
-            let detail = unsupported_image_kubernetes_version_detail(&ComputeResource {
-                ec2_configuration: Some(vec![Ec2Configuration {
-                    image_type: "EKS_AL2023".to_string(),
-                    image_kubernetes_version: Some(version.clone()),
-                    ..Ec2Configuration::default()
-                }]),
-                ..resources("EC2")
-            });
-            assert_eq!(
-                detail.is_none(),
-                supported,
-                "case {case}: expected the create to be refused: {}, got {detail:?}",
-                !supported
-            );
-        }
-
-        // An entry that states no version asks for none, so it is never unsupported.
-        let stated_none = unsupported_image_kubernetes_version_detail(&ComputeResource {
-            ec2_configuration: Some(vec![Ec2Configuration {
-                image_type: "EKS_AL2023".to_string(),
-                ..Ec2Configuration::default()
-            }]),
-            ..resources("EC2")
-        });
-        assert_eq!(
-            stated_none, None,
-            "case an entry stating no version: expected no refusal, got {stated_none:?}"
-        );
     }
 }

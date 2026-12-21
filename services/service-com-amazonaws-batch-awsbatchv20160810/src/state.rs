@@ -110,6 +110,8 @@ mod described_collections;
 mod ec2_capacity;
 mod ecs_cluster;
 mod ecs_task;
+mod eks_cluster;
+mod kubernetes_versions;
 mod fargate;
 mod image_pull;
 mod input_rules;
@@ -142,6 +144,8 @@ pub use described_collections::*;
 pub use ec2_capacity::*;
 pub use ecs_cluster::*;
 pub use ecs_task::*;
+pub use eks_cluster::*;
+pub use kubernetes_versions::*;
 pub use fargate::*;
 pub use image_pull::*;
 pub use input_rules::*;
@@ -166,8 +170,10 @@ use crate::ops::types::{
     AttemptContainerDetail, AttemptDetail, CapacityLimit, ClientException, ComputeEnvironmentOrder,
     ComputeResource,
     ConsumableResourceProperties, ContainerDetail, ContainerOverrides, ContainerProperties,
-    EcsProperties, EcsSettings, EcsTaskProperties, EksConfiguration, EvaluateOnExit,
-    FairsharePolicy, JobDefinition,
+    EcsProperties, EcsSettings, EcsTaskProperties, EksAccessEntry, EksConfiguration, EksContainer,
+    EksContainerDetail, EksContainerEnvironmentVariable, EksContainerOverride, EksPodProperties,
+    EksPodPropertiesDetail, EksProperties, EksPropertiesDetail, EksMetadata,
+    EksPropertiesOverride, EvaluateOnExit, FairsharePolicy, JobDefinition,
     JobDependency,
     JobQueueDetail, JobStateTimeLimitAction, JobTimeout, KeyValuePair, NetworkInterface,
     NodeProperties,
@@ -211,6 +217,8 @@ pub use job_events::*;
 /// How this service words the refusal of a value outside the closed set an enum member
 /// declares, per member ([`enum_value_refusals`]).
 mod enum_value_refusals;
+mod job_overrides;
+pub use job_overrides::*;
 pub use enum_value_refusals::*;
 
 /// What AWS Batch answers a `DescribeJobs` naming more than
@@ -1357,6 +1365,17 @@ pub struct ComputeEnvironment {
     pub update_policy: Option<UpdatePolicy>,
     pub service_role: Option<String>,
     pub eks_configuration: Option<EksConfiguration>,
+    /// The `accessConfig.authenticationMode` Amazon EKS answered for this environment's
+    /// cluster when it was created, and `None` for an environment bound to no cluster
+    /// ([`eks_cluster`]).
+    ///
+    /// Internal bookkeeping, not a modelled member: it is what an `accessEntry` that defers to
+    /// the cluster is resolved against when the entry Batch manages is reconciled.
+    pub eks_authentication_mode: Option<String>,
+    /// `EksAccessEntry$status` — "the observed state of the access entry on the cluster" — as
+    /// the last call Amazon EKS ANSWERED left it, and `None` while nothing has settled one
+    /// ([`eks_cluster`]).
+    pub eks_access_entry_status: Option<String>,
     pub ecs_settings: Option<EcsSettings>,
     pub context: Option<String>,
     pub tags: Option<HashMap<String, String>>,
@@ -1540,6 +1559,10 @@ pub struct Job {
     /// decides and no request can repeat.
     pub attempts: Vec<JobAttempt>,
     pub node_properties: Option<NodeProperties>,
+    /// The Kubernetes pod this job runs as: the definition's `eksProperties` with the submit's
+    /// `eksPropertiesOverride` applied over it ([`job_overrides`]), and `None` for a job whose
+    /// definition declares none.
+    pub eks_properties: Option<EksProperties>,
     pub retry_strategy: Option<RetryStrategy>,
     pub timeout: Option<JobTimeout>,
     pub depends_on: Option<Vec<JobDependency>>,
@@ -2563,6 +2586,13 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     /// once the lock is released (see
     /// [`Self::take_pending_ecs_clusters`] and [`ecs_cluster`]).
     pending_ecs_clusters: VecDeque<PendingClusterCall>,
+    /// The calls this store owes Amazon EKS for the access entries AWS Batch manages on the
+    /// clusters its compute environments are bound to, oldest first ([`eks_cluster`]).
+    ///
+    /// Queued where an environment on a cluster is created, updated or removed — under this
+    /// store's lock, with no in-process request — and drained by the operation that caused it
+    /// once the lock is released.
+    pending_eks_access_entries: VecDeque<PendingAccessEntryCall>,
     /// Whether a clock pump ([`drive_job_clock`]) is already waiting on this store's
     /// due instants, so a second submit does not start a second one.
     clock_pump_running: bool,
@@ -2999,6 +3029,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 // and the call is made where every cross-service delivery of this store is
                 // made — by the caller, once this lock is released ([`ecs_cluster`]).
                 self.queue_backing_cluster_deletion(&removed);
+                // And the Amazon EKS access entry Batch manages for the cluster an environment
+                // was bound to is reconciled across the environments that are LEFT on it, so
+                // the entry of a cluster whose last environment just went is deleted too
+                // ([`eks_cluster`]).
+                self.reconcile_removed_access_entry(&removed);
             }
         }
         if let Some(at) = capacity_at {
@@ -4754,124 +4789,6 @@ pub const BAD_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn: bad synt
 pub fn malformed_resource_arn<E>(resource_arn: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
     let is_arn = arn_resource(resource_arn).is_some_and(|resource| !resource.is_empty());
     (!is_arn).then(|| crate::scaffolded::Scaffolded::frontend_refusal(BAD_RESOURCE_ARN_MESSAGE))
-}
-
-/// The container a job actually gets: the definition's `containerProperties` with
-/// the submit request's `containerOverrides` applied over it.
-///
-/// `command`, `vcpus`, `memory` and `instanceType` are replaced by the override
-/// when it carries one; `environment` and `resourceRequirements` are merged
-/// entry-wise (an override entry replaces the definition's entry of the same
-/// name/type and is otherwise added), which is what AWS Batch documents for them.
-pub fn effective_container(
-    properties: Option<&ContainerProperties>,
-    overrides: Option<&ContainerOverrides>,
-) -> Option<ContainerDetail> {
-    let properties = properties?;
-    let mut detail = ContainerDetail {
-        image: properties.image.clone(),
-        vcpus: properties.vcpus,
-        memory: properties.memory,
-        command: properties.command.clone(),
-        job_role_arn: properties.job_role_arn.clone(),
-        execution_role_arn: properties.execution_role_arn.clone(),
-        volumes: properties.volumes.clone(),
-        environment: properties.environment.clone(),
-        mount_points: properties.mount_points.clone(),
-        readonly_root_filesystem: properties.readonly_root_filesystem,
-        ulimits: properties.ulimits.clone(),
-        privileged: properties.privileged,
-        user: properties.user.clone(),
-        instance_type: properties.instance_type.clone(),
-        resource_requirements: properties.resource_requirements.clone(),
-        linux_parameters: properties.linux_parameters.clone(),
-        log_configuration: properties.log_configuration.clone(),
-        secrets: properties.secrets.clone(),
-        network_configuration: properties.network_configuration.clone(),
-        fargate_platform_configuration: properties.fargate_platform_configuration.clone(),
-        ephemeral_storage: properties.ephemeral_storage.clone(),
-        runtime_platform: properties.runtime_platform.clone(),
-        repository_credentials: properties.repository_credentials.clone(),
-        enable_execute_command: properties.enable_execute_command,
-        ..ContainerDetail::default()
-    };
-    if let Some(overrides) = overrides {
-        if let Some(command) = overrides.command.as_ref().filter(|it| !it.is_empty()) {
-            detail.command = Some(command.clone());
-        }
-        if let Some(vcpus) = overrides.vcpus {
-            detail.vcpus = Some(vcpus);
-        }
-        if let Some(memory) = overrides.memory {
-            detail.memory = Some(memory);
-        }
-        if let Some(instance_type) = overrides.instance_type.as_ref() {
-            detail.instance_type = Some(instance_type.clone());
-        }
-        if let Some(environment) = overrides.environment.as_deref() {
-            detail.environment = Some(merged_environment(
-                detail.environment.as_deref(),
-                environment,
-            ));
-        }
-        if let Some(requirements) = overrides.resource_requirements.as_deref() {
-            detail.resource_requirements = Some(merged_requirements(
-                detail.resource_requirements.as_deref(),
-                requirements,
-            ));
-        }
-    }
-    Some(detail)
-}
-
-/// `base` with every `overrides` entry replacing the entry of the same name, or
-/// appended when there is none.
-fn merged_environment(base: Option<&[KeyValuePair]>, overrides: &[KeyValuePair]) -> Vec<KeyValuePair> {
-    let mut merged = base.unwrap_or_default().to_vec();
-    for pair in overrides {
-        match merged.iter_mut().find(|entry| entry.name == pair.name) {
-            Some(entry) => entry.value = pair.value.clone(),
-            None => merged.push(pair.clone()),
-        }
-    }
-    merged
-}
-
-/// `base` with every `overrides` requirement replacing the requirement of the
-/// same type, or appended when there is none.
-fn merged_requirements(
-    base: Option<&[ResourceRequirement]>,
-    overrides: &[ResourceRequirement],
-) -> Vec<ResourceRequirement> {
-    let mut merged = base.unwrap_or_default().to_vec();
-    for requirement in overrides {
-        match merged
-            .iter_mut()
-            .find(|entry| entry.r#type == requirement.r#type)
-        {
-            Some(entry) => entry.value = requirement.value.clone(),
-            None => merged.push(requirement.clone()),
-        }
-    }
-    merged
-}
-
-/// The job definition's parameter defaults with the submit request's parameters
-/// applied over them, as AWS Batch documents for `SubmitJob$parameters`.
-pub fn merged_parameters(
-    defaults: Option<&HashMap<String, String>>,
-    overrides: Option<&HashMap<String, String>>,
-) -> Option<HashMap<String, String>> {
-    if defaults.is_none() && overrides.is_none() {
-        return None;
-    }
-    let mut merged = defaults.cloned().unwrap_or_default();
-    if let Some(overrides) = overrides {
-        for (key, value) in overrides {
-            merged.insert(key.clone(), value.clone());
-        }
-    }
-    Some(merged)
 }
 
 /// Whether `candidate` matches a listing filter `value` the way the `JOB_NAME` filter is

@@ -23,6 +23,15 @@
 //! environments", so an environment of any other type must name the role itself: a create that
 //! names none for one is refused (`state::missing_service_role_detail`).
 //!
+//! An environment created with an `eksConfiguration` is bound to a cluster of Amazon EKS, which
+//! "must exist before the compute environment can be created": the create RESOLVES that cluster
+//! through `eks:DescribeCluster` before it stores anything and relays what that service answered
+//! for one it cannot read, then holds the configuration to what the cluster reported — the
+//! Kubernetes version its control plane runs against the window Batch supports, and the access
+//! entry the configuration asks for against the way the cluster authenticates
+//! (`state::eks_cluster`). The access entry Batch manages on the cluster is then reconciled
+//! across every environment targeting it and created where Amazon EKS holds it.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -233,6 +242,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = batch::request_region(ctx);
         let now = batch::now_millis();
+        // The AMI selection a create carries is checked against the Kubernetes versions Batch
+        // supports BEFORE the Amazon EKS cluster the request names is resolved
+        // ([`batch::unsupported_image_kubernetes_version_detail`]): a version Batch cannot select
+        // an image for describes an environment that could never launch a node, so the refusal
+        // arrives here rather than from the cluster lookup, and a request whose version IS
+        // supported gets past this check to that lookup.
+        if let Some(detail) = input
+            .compute_resources
+            .as_ref()
+            .and_then(batch::unsupported_image_kubernetes_version_detail)
+        {
+            return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            )
+            .into());
+        }
+        // THE CLUSTER IS RESOLVED BEFORE ANYTHING IS STORED: an `eksConfiguration` names a
+        // cluster of Amazon EKS, and "the cluster must exist before the compute environment can
+        // be created" — the caller "must have permissions to call eks:DescribeCluster" — so the
+        // create asks that service for it here, with no lock held, and relays what it answered
+        // for a cluster it cannot read (`state::eks_cluster`).
+        let cluster = match input.eks_configuration.as_ref() {
+            Some(configuration) => {
+                if let Err(detail) = batch::caller_may_read_eks_cluster(
+                    &*self.engine,
+                    ctx,
+                    &configuration.eks_cluster_arn,
+                ) {
+                    return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                        batch::client_exception(detail),
+                    )
+                    .into());
+                }
+                match batch::resolve_eks_cluster(ctx.callback(), &configuration.eks_cluster_arn)
+                    .await
+                {
+                    // The sentence Amazon EKS answered with, BARE: Batch surfaces that
+                    // service's own refusal for the cluster, rather than wrapping it in the
+                    // envelope its frontend puts around the refusals it words itself.
+                    Err(detail) => {
+                        return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                            batch::client_exception(detail),
+                        )
+                        .into());
+                    }
+                    Ok(facts) => facts,
+                }
+            }
+            None => None,
+        };
+        // What the cluster answered makes this configuration impossible: the Kubernetes version
+        // its control plane runs against the window Batch supports — Batch's OWN refusal, so it
+        // carries the envelope its frontend puts around the refusals it words itself — and the
+        // access entry the configuration asks for against the way the cluster authenticates,
+        // whose sentence is whole and fixed and carries no envelope
+        // (`state::DISABLED_ACCESS_ENTRY_ON_API_CLUSTER`).
+        if let (Some(configuration), Some(facts)) =
+            (input.eks_configuration.as_ref(), cluster.as_ref())
+        {
+            if let Some(detail) =
+                batch::unsupported_cluster_kubernetes_version_detail(&facts.version)
+            {
+                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception_enveloped(detail),
+                )
+                .into());
+            }
+            if let Some(detail) = batch::disabled_access_entry_detail(configuration, facts) {
+                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception(detail),
+                )
+                .into());
+            }
+        }
+        // The cluster this environment is bound to, kept for the reconciliation below: the
+        // configuration itself is moved onto the record.
+        let cluster_arn = input
+            .eks_configuration
+            .as_ref()
+            .map(|configuration| configuration.eks_cluster_arn.clone());
         // The store's guard lives in this block alone: the cluster this creation provisions
         // is created where Amazon ECS holds it, which is an in-process request and so is made
         // with no lock held (see `state::ecs_cluster`).
@@ -307,22 +396,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            // The AMI selection a create carries is checked against the Kubernetes versions
-            // Batch supports BEFORE the Amazon EKS cluster the request names is resolved
-            // ([`batch::unsupported_image_kubernetes_version_detail`]): a version Batch
-            // cannot select an image for describes an environment that could never launch a
-            // node, so the refusal arrives here rather than from the cluster lookup, and a
-            // request whose version IS supported gets past this check to that lookup.
-            if let Some(detail) = input
-                .compute_resources
-                .as_ref()
-                .and_then(batch::unsupported_image_kubernetes_version_detail)
-            {
-                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
-                    batch::client_exception_enveloped(detail),
-                )
-                .into());
-            }
             // The networking the compute resources are LAUNCHED INTO is required for every
             // compute type that is launched into subnets, whoever manages it
             // ([`batch::compute_resource_subnets_detail`]) — a request that names none
@@ -388,6 +461,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 update_policy: None,
                 service_role,
                 eks_configuration: input.eks_configuration,
+                // What Amazon EKS answered for the cluster this environment is bound to, which
+                // is what an `accessEntry` that defers to the cluster is resolved against
+                // (`state::eks_cluster`); nothing has observed the entry itself yet.
+                eks_authentication_mode: cluster.map(|facts| facts.authentication_mode),
+                eks_access_entry_status: None,
                 ecs_settings: input.ecs_settings,
                 context: input.context,
                 tags: input.tags,
@@ -400,6 +478,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .compute_environments_by_arn
                 .insert(arn.clone(), name.clone());
             store.compute_environments.insert(name.clone(), environment);
+            // The access entry AWS Batch manages on the cluster is reconciled across EVERY
+            // environment that targets it, this one included, and whatever it now owes Amazon
+            // EKS is queued for the delivery below (`state::eks_cluster`).
+            if let Some(cluster_arn) = cluster_arn {
+                store.reconcile_access_entry(&cluster_arn);
+            }
             (name, arn)
         };
         // The cluster the creation queued is created in Amazon ECS now, with the lock

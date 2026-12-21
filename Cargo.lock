@@ -12637,6 +12637,7 @@ dependencies = [
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-ecs",
+ "aws-sdk-eks",
  "aws-sdk-eventbridge",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",

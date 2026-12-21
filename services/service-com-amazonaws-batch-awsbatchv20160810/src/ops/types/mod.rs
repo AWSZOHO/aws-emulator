@@ -30,6 +30,7 @@ pub mod delete_quota_share_types;
 pub mod delete_scheduling_policy_types;
 pub mod delete_service_environment_types;
 pub mod deregister_job_definition_types;
+pub mod eks_access_entry_wire;
 pub mod describe_compute_environments_types;
 pub mod describe_consumable_resource_types;
 pub mod describe_job_definitions_types;
@@ -97,6 +98,8 @@ pub use delete_scheduling_policy_types::*;
 pub use delete_service_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use deregister_job_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use eks_access_entry_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_compute_environments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -446,6 +446,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = batch::request_region(ctx);
         let now = batch::now_millis();
+        // An update that changes the access entry is held to the SAME rules as the create: the
+        // configuration is judged against the cluster the environment is bound to, so the
+        // cluster is read through Amazon EKS first, with no lock held (`state::eks_cluster`).
+        // The environment is looked up twice for it — once for the cluster it names, and again
+        // below where the update is applied — because no in-process request may be made while
+        // this store's guard is held.
+        let cluster = match input.eks_configuration.as_ref() {
+            Some(_) => {
+                let bound = state
+                    .lock()
+                    .compute_environment(&input.compute_environment)
+                    .and_then(batch::ComputeEnvironment::eks_cluster_arn)
+                    .map(str::to_string);
+                match bound {
+                    Some(cluster_arn) => {
+                        match batch::resolve_eks_cluster(ctx.callback(), &cluster_arn).await {
+                            Err(detail) => return Err(refuse(detail)),
+                            Ok(facts) => facts,
+                        }
+                    }
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        // The store's guard lives in THIS block and no longer: the access entry the
+        // reconciliation below queues is created where Amazon EKS holds it, which is an
+        // in-process request and so is made with no lock held (`state::eks_cluster`).
+        let answered = {
         let mut state = state.lock();
         state.materialize_due(now);
 
@@ -503,6 +532,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 environment.name,
                 batch::ORCHESTRATION_TYPE_ECS,
             )));
+        }
+        // The SAME rule the create holds an `accessEntry` to: a cluster that authenticates only
+        // through access entries cannot be asked to stop managing Batch's
+        // (`state::disabled_access_entry_detail`). Judged on the configuration this update would
+        // LEAVE BEHIND, and before anything is written, so a refused update changes nothing a
+        // later caller sees.
+        if let (Some(configuration), Some(facts)) = (
+            environment
+                .eks_configuration
+                .clone()
+                .map(|mut configuration| {
+                    if let Some(access_entry) = input
+                        .eks_configuration
+                        .as_ref()
+                        .and_then(|update| update.access_entry.clone())
+                    {
+                        configuration.access_entry = Some(access_entry);
+                    }
+                    configuration
+                }),
+            cluster.as_ref(),
+        ) {
+            if let Some(detail) = batch::disabled_access_entry_detail(&configuration, facts) {
+                return Err(refuse(detail));
+            }
         }
 
         // `ComputeResource$instanceRole`: "This parameter isn't applicable to jobs that are
@@ -585,8 +639,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compute_environment_name: Some(environment.name.clone()),
             compute_environment_arn: Some(environment.arn.clone()),
         };
-        // The lock is released before the clock is driven below.
-        drop(state);
+        // The access entry AWS Batch manages on the cluster is reconciled across every
+        // environment that targets it, this one included, so an update that flips the recorded
+        // `desiredState` is what makes the entry's creation or removal fall due
+        // (`state::eks_cluster`).
+        let cluster_arn = environment
+            .eks_cluster_arn()
+            .map(str::to_string);
+        if let Some(cluster_arn) = cluster_arn {
+            state.reconcile_access_entry(&cluster_arn);
+        }
+        answered
+        };
+        // What that reconciliation owes Amazon EKS is delivered now, with no lock held, the way
+        // a create delivers it (`state::settle_compute_environment_clusters`).
+        batch::settle_compute_environment_clusters(ctx, &*self.engine).await;
 
         // What this update made due is the SCHEDULER's work, not the next caller's: the
         // environment settles out of `UPDATING` one span from now, and an environment

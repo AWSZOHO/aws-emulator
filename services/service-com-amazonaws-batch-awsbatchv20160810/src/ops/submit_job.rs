@@ -309,9 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "SubmitJob with nodeOverrides",
                 ));
             }
-            if input.ecs_properties_override.is_some() || input.eks_properties_override.is_some() {
+            if input.ecs_properties_override.is_some() {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "SubmitJob with ecsPropertiesOverride or eksPropertiesOverride",
+                    "SubmitJob with ecsPropertiesOverride",
                 ));
             }
 
@@ -353,9 +353,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             };
-            if definition.container_properties.is_none() && definition.node_properties.is_none() {
+            if definition.container_properties.is_none()
+                && definition.node_properties.is_none()
+                && definition.eks_properties.is_none()
+            {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "SubmitJob against an ecsProperties or eksProperties job definition",
+                    "SubmitJob against an ecsProperties job definition",
                 ));
             }
 
@@ -539,6 +542,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // (`state::container_run`).
                 container_run: None,
                 node_properties: definition.node_properties.clone(),
+                // The Kubernetes pod this job runs as: the definition's `eksProperties` with
+                // this submit's `eksPropertiesOverride` applied over it, which is what
+                // `DescribeJobs` reports for it (`state::effective_eks_properties`).
+                eks_properties: batch::effective_eks_properties(
+                    definition.eks_properties.as_ref(),
+                    input.eks_properties_override.as_ref(),
+                ),
                 retry_strategy: input.retry_strategy.or(definition.retry_strategy),
                 timeout: input.timeout.or(definition.timeout),
                 depends_on: input.depends_on,

@@ -261,7 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     tags: batch::materialized_tags(&job.tags),
                     propagate_tags: job.propagate_tags,
                     platform_capabilities: job.platform_capabilities.clone(),
-                    eks_properties: None,
+                    eks_properties: job
+                        .eks_properties
+                        .as_ref()
+                        .map(batch::described_eks_properties),
                     // "A list of job attempts that are associated with this job"
                     // (`JobDetail$eksAttempts`): the attempts of a job running as a POD of an
                     // Amazon EKS cluster, of which a container job has none — materialised

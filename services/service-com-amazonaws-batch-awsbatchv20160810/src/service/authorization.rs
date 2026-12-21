@@ -219,6 +219,29 @@ pub struct Denial {
     pub message: String,
 }
 
+/// Whether the policies in force on the caller of THIS request let it perform `action` on
+/// `resource`, where the action belongs to ANOTHER service.
+///
+/// What a handler asks before it makes a call to another service ON THE CALLER'S BEHALF:
+/// `CreateComputeEnvironment$eksConfiguration` states that "to create a compute environment
+/// that uses EKS resources, the caller must have permissions to call `eks:DescribeCluster`", so
+/// that cluster lookup is authorized against the CALLER rather than against this emulator's own
+/// identity — the in-process hop can only be signed with the emulator's credentials, so the
+/// permission the other service's own gate would decide is decided here, against the very
+/// documents that gate reads ([`caller`], [`authorize_caller`]).
+///
+/// `action` is the fully qualified IAM action of that other service (`<its namespace>:<ApiName>`)
+/// and `resource` the ARN the call addresses, so the sentence a refusal carries names the
+/// action and resource the OTHER service was asked about.
+pub fn caller_may_perform<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    action: &str,
+    resource: &str,
+) -> Result<(), Denial> {
+    authorize_caller(&caller(engine, ctx), action, resource)
+}
+
 /// This service's IAM action prefix: the signing name the request's own resolved identity
 /// carries, which is this service's `arnNamespace` and `sigv4Name` alike.
 #[must_use]

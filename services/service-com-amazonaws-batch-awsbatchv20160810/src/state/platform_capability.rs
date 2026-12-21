@@ -145,6 +145,8 @@ mod tests {
             update_policy: None,
             service_role: None,
             eks_configuration: None,
+            eks_authentication_mode: None,
+            eks_access_entry_status: None,
             ecs_settings: None,
             context: None,
             tags: None,
