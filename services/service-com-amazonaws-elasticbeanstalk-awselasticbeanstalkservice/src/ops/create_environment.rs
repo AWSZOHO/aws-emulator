@@ -5,7 +5,8 @@
 //! newly created environment reports, and answers with the `EnvironmentDescription` built
 //! from what was stored. The request has to name where the environment's configuration
 //! comes from — a configuration template, a solution stack or a custom platform version —
-//! and that absent-parameter check runs before any resource the request names is looked
+//! and that absent-parameter check runs before any other member of the request is read
+//! and before any resource the request names is looked
 //! up; the platform version a `SolutionStackName` or a `PlatformArn` names is then
 //! resolved BEFORE the application the environment is created in, since the request
 //! names it on its own. A CNAME prefix the caller states has to be one a host name
@@ -19,7 +20,8 @@
 //! rather than `Ready` (`crate::state::environment_launch_failure`). Whether the caller
 //! may launch at all is IAM's decision, taken before anything is read or written
 //! (`crate::service::authorization`), and an `OperationsRole` the launch carries has to
-//! name a role this service can act under (`crate::state::operations_role`). The
+//! name a role this service can act under (`crate::state::operations_role`) — a member
+//! read only once the request has said what to launch at all. The
 //! environment takes the CNAME its stated or generated prefix forms at the moment of the
 //! launch — which is what reserves that prefix — but the name is not provisioned
 //! yet while the environment is still `Launching`, so this response reports
@@ -221,6 +223,16 @@ impl From<CreateEnvironmentErrorModeled> for CreateEnvironmentError {
     }
 }
 
+/// The sentence a launch that names NONE of the three places an environment's
+/// configuration may come from — `TemplateName`, `SolutionStackName` or
+/// `PlatformArn` — is refused with, under the generic query code
+/// `MissingParameter`.
+///
+/// WHOLLY FIXED text: the absence is a statement about the request's SHAPE, so
+/// nothing the request carried is quoted back into it.
+const MISSING_PLATFORM_SELECTOR_MESSAGE: &str =
+    "You must specify either Configuration Template name or Solution Stack name.";
+
 /// The `CreateEnvironment` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -272,6 +284,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         ) {
             return Err(CreateEnvironmentError::access_denied(message));
+        }
+        // A parameter this request needs but did not supply is answered BEFORE any
+        // other member's value is read or resolved: a request that says nothing
+        // about WHAT to launch identifies no launch at all, so the values it
+        // carries on the launch's other members are not examined and cannot be
+        // what the caller is sent to repair.
+        //
+        // An environment's configuration comes from exactly one of three places: a
+        // configuration template ("The name of the Elastic Beanstalk configuration
+        // template to use with the environment"), a solution stack ("Elastic Beanstalk
+        // sets the configuration values to the default values associated with the
+        // specified solution stack") or a custom platform version (`PlatformArn`). A
+        // request that names NONE of them says nothing about what to launch, and is
+        // refused with the code and the sentence the service answers that absence with.
+        if input.template_name.is_none()
+            && input.solution_stack_name.is_none()
+            && input.platform_arn.is_none()
+        {
+            return Err(CreateEnvironmentError::missing_parameter(
+                MISSING_PLATFORM_SELECTOR_MESSAGE,
+            ));
         }
         // "OperationsRole: The ARN of an existing IAM role to be used as the
         // environment's operations role" — the launch may carry one from the
@@ -492,24 +525,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // resource the request names is resolved: an absent input is a statement about
         // the REQUEST, which does not depend on what this account holds, so it cannot
         // be reported as a problem with a resource (and a caller told its application
-        // is at fault would never find the input defect). Both checks below therefore
-        // precede the application lookup.
-
-        // An environment's configuration comes from exactly one of three places: a
-        // configuration template ("The name of the Elastic Beanstalk configuration
-        // template to use with the environment"), a solution stack ("Elastic Beanstalk
-        // sets the configuration values to the default values associated with the
-        // specified solution stack") or a custom platform version (`PlatformArn`). A
-        // request that names NONE of them says nothing about what to launch, and is
-        // refused with the code and the sentence the service answers that absence with.
-        if input.template_name.is_none()
-            && input.solution_stack_name.is_none()
-            && input.platform_arn.is_none()
-        {
-            return Err(CreateEnvironmentError::missing_parameter(
-                "You must specify either Configuration Template name or Solution Stack name.",
-            ));
-        }
+        // is at fault would never find the input defect). The absence of all three
+        // platform selectors is the most basic of those statements, so it is answered
+        // in `handle` before any other member's value is read at all
+        // ([`MISSING_PLATFORM_SELECTOR_MESSAGE`]); the check below therefore precedes
+        // the application lookup.
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEnvironmentError::internal_failure("the Elastic Beanstalk store is unavailable")
