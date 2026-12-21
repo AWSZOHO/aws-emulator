@@ -26,6 +26,11 @@ pub(crate) const TARGET_PREFIX: &str = "CloudApiService";
 /// The region the harness signs for.
 pub(crate) const SIGNING_REGION: &str = "us-east-1";
 
+/// The access key id every call of this harness presents unless a case names another: a key no
+/// IAM record of the account holds, which is the account's OWN published credential — the
+/// position AWS account root credentials are in.
+pub(crate) const AMBIENT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
+
 /// The sigv4 signing name of the CloudWatch Logs service, whose own store holds the log
 /// groups `AWS::Logs::LogGroup` names.
 pub(crate) const LOGS_SIGNING_NAME: &str = "logs";
@@ -785,7 +790,20 @@ impl Emulator {
 
     /// One operation of this service, as a `(status, body)` pair.
     pub(crate) async fn cc(&self, operation: &str, body: Value) -> (u16, Value) {
-        self.post(
+        self.cc_as(AMBIENT_ACCESS_KEY_ID, operation, body).await
+    }
+
+    /// One operation of this service signed with `access_key_id`, as a `(status, body)` pair —
+    /// what a case about WHICH PRINCIPAL a call speaks for needs, since the principal is resolved
+    /// from the credential the request signed with.
+    pub(crate) async fn cc_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        self.post_as(
+            access_key_id,
             SIGNING_NAME,
             "application/x-amz-json-1.0",
             &format!("{TARGET_PREFIX}.{operation}"),
@@ -910,9 +928,24 @@ impl Emulator {
         target: &str,
         body: Value,
     ) -> (u16, Value) {
+        self.post_as(AMBIENT_ACCESS_KEY_ID, signing_name, content_type, target, body)
+            .await
+    }
+
+    /// The same `POST /`, signed with the access key id `access_key_id` rather than the account's
+    /// own published credential — the one place a suite decides WHICH credential a call presents.
+    async fn post_as(
+        &self,
+        access_key_id: &str,
+        signing_name: &str,
+        content_type: &str,
+        target: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{SIGNING_REGION}/{signing_name}/\
-             aws4_request, SignedHeaders=host;x-amz-date;x-amz-target, Signature=00"
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{SIGNING_REGION}/\
+             {signing_name}/aws4_request, SignedHeaders=host;x-amz-date;x-amz-target, \
+             Signature=00"
         );
         let request = http::Request::builder()
             .method("POST")

@@ -216,6 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // IAM decides a signed call AHEAD of the service: the operation's own action on every
+        // Cloud Control resource of the account in the Region it was signed for, and — because
+        // this request hands the service a role to carry the listing out as — the `iam:PassRole`
+        // of that role, both over the principal that signed
+        // ([`crate::state::caller_authorization`]). Taken before anything the request names is
+        // resolved and before the store is locked, so a refused call tells an unauthorized caller
+        // nothing about what the account holds.
+        if let Some(refusal) = crate::state::caller_authorization::request_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            input.role_arn.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         // The one bound of `ResourceModel`'s declared length this service applies, stated
         // before the type is resolved because it is what the boundary walk would have stated
         // ([`crate::state::document_refusal`]); the selector's SIZE is not judged here.

@@ -28,6 +28,7 @@
 //! resources of the types no provider stands behind, which is the only place such a
 //! resource can live.
 
+pub mod caller_authorization;
 mod list_handler_input;
 pub mod native;
 pub mod owning_api;

@@ -146,6 +146,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides a signed call AHEAD of the service: the operation's own action on every
+        // Cloud Control resource of the account in the Region it was signed for, taken over the
+        // principal that signed ([`crate::state::caller_authorization`]). This operation names no
+        // role to hand over and carries none to authorize. Taken before anything is read, so a
+        // refused call tells an unauthorized caller nothing about what the account holds.
+        if let Some(refusal) = crate::state::caller_authorization::request_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            None,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         // This operation REPORTS the requests the store holds and models no failure at
         // all. A store that is not mounted holds no request, so that is an empty page
         // rather than some other answer.
