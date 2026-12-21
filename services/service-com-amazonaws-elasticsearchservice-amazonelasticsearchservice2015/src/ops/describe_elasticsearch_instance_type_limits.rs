@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // It is READ APART and not resolved against a release list, which is where this read
         // differs from the 2021-01-01 surface's: the only release inventory THIS surface holds
-        // is its upgrade matrix (`crate::state::ENGINE_RELEASES`, the releases an upgrade can
+        // is its upgrade matrix (`crate::state::engine_releases`, the releases an upgrade can
         // move a domain off and onto), and that is not a statement of the releases the limits
         // catalog is published for — the catalog's own scopes reach back to releases the
         // matrix no longer carries, so a published type offered only up to such a release

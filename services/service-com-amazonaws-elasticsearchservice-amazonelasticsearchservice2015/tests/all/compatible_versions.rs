@@ -147,15 +147,15 @@ const OFFERED_6_LINE: [&str; 5] = ["6.3", "6.4", "6.5", "6.7", "6.8"];
 /// whether the inventory CARRIES it (and so lists it as a source of the
 /// account-wide matrix), and the versions the upgrade-path rule reaches from it.
 /// The inventory these are drawn from is the service's own list of engine
-/// releases, named once in `state::ENGINE_RELEASES`; `7.10` is one row of it,
-/// not the rule.
+/// releases, read from the one place both of its API surfaces publish it
+/// (`state::engine_releases`); `7.10` is one row of it, not the rule.
 struct UpgradePath {
     version: &'static str,
     in_inventory: bool,
     targets: &'static [&'static str],
 }
 
-const UPGRADE_PATHS: [UpgradePath; 15] = [
+const UPGRADE_PATHS: [UpgradePath; 16] = [
     // Older than every line the inventory carries, which a domain created in
     // the service's first years can still be running: the boundary to cross is
     // into the first line offered after it, whose only destination is its last
@@ -277,6 +277,7 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     },
     // A release the inventory does not carry, inside a line it does: placed in
@@ -289,16 +290,24 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     },
     UpgradePath {
         version: "OpenSearch_3.5",
         in_inventory: true,
-        targets: &["OpenSearch_3.7"],
+        targets: &["OpenSearch_3.7", "OpenSearch_3.9"],
+    },
+    // The release before the newest one: the upgrade path out of it ends on the
+    // release the service currently runs.
+    UpgradePath {
+        version: "OpenSearch_3.7",
+        in_inventory: true,
+        targets: &["OpenSearch_3.9"],
     },
     // The newest release of all: nothing to upgrade to.
     UpgradePath {
-        version: "OpenSearch_3.7",
+        version: "OpenSearch_3.9",
         in_inventory: true,
         targets: &[],
     },
@@ -510,7 +519,7 @@ async fn a_retired_minor_is_a_source_but_never_a_target() {
     // Rows: one early minor from each legacy line, plus the last minor of the
     // older line and the release the newer line is entered at, which ARE
     // destinations. The two sets are the service's own
-    // (`state::ENGINE_RELEASES`), not this operation's input.
+    // (`state::engine_releases`), not this operation's input.
     for (version, is_target) in [
         ("5.1", false),
         ("5.3", false),

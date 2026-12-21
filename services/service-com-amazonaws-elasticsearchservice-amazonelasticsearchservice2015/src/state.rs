@@ -40,6 +40,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+// The 2021-01-01 OpenSearch surface of this SAME service, which is where the releases
+// the service runs are published — one statement of them for both surfaces, reached the
+// way this crate's other shared catalogs are ([`instance_type_limits`],
+// [`published_package_catalog`]).
+use ::service_com_amazonaws_opensearch_amazonopensearchservice::state as opensearch;
+
 // The service's modelled shapes. They are the stored representation as well as
 // the wire one: a second, parallel set of structs here would let a describe and
 // an update drift apart.
@@ -356,54 +362,45 @@ pub struct EngineRelease {
 ///
 /// The model constrains only the FORM of a version string
 /// (`ElasticsearchVersionString`'s pattern — `X.Y`, `OpenSearch_X.Y`, `OS_X.Y`),
-/// never which releases exist, so the inventory is named here ONCE and every
-/// version answer is derived from it rather than from a per-operation list. It
-/// covers the whole span a domain can be sitting on — the legacy Elasticsearch
-/// 5.x and 6.x lines a long-lived domain may never have moved off, the 7.x line,
-/// and the OpenSearch 1.x/2.x/3.x line — because the upgrade matrix is what such
-/// a domain's owner reads to plan the move, and a line missing from it reads as
-/// "this domain cannot be upgraded at all".
+/// never which releases exist, so which releases the service RUNS is a statement
+/// the service makes, not one the model carries. A domain is ONE resource
+/// published through two API versions, so that statement is made ONCE — in the
+/// shared published catalog ([`opensearch::SUPPORTED_ENGINE_VERSIONS`], the set
+/// the 2021-01-01 surface lists and builds its own upgrade table from) — and
+/// read here in this surface's spelling of a release
+/// ([`opensearch::legacy_engine_version`]: a bare `X.Y` for the Elasticsearch
+/// line, `OpenSearch_X.Y` for the OpenSearch one). A release the service adds to
+/// the line it currently runs is therefore published by both surfaces from that
+/// one row, and this surface cannot answer over a catalog the other has moved
+/// past.
 ///
-/// `upgrade_target` is false for the early minors of the two legacy lines, which
-/// the service no longer accepts as the destination of an upgrade: inside the
-/// 5.x line only its last minor is still a destination, and the 6.x line is
-/// entered at 6.3. Everything the service currently offers is both.
-pub const ENGINE_RELEASES: [EngineRelease; 34] = [
-    EngineRelease { version: "5.1", upgrade_target: false },
-    EngineRelease { version: "5.3", upgrade_target: false },
-    EngineRelease { version: "5.5", upgrade_target: false },
-    EngineRelease { version: "5.6", upgrade_target: true },
-    EngineRelease { version: "6.0", upgrade_target: false },
-    EngineRelease { version: "6.2", upgrade_target: false },
-    EngineRelease { version: "6.3", upgrade_target: true },
-    EngineRelease { version: "6.4", upgrade_target: true },
-    EngineRelease { version: "6.5", upgrade_target: true },
-    EngineRelease { version: "6.7", upgrade_target: true },
-    EngineRelease { version: "6.8", upgrade_target: true },
-    EngineRelease { version: "7.1", upgrade_target: true },
-    EngineRelease { version: "7.4", upgrade_target: true },
-    EngineRelease { version: "7.7", upgrade_target: true },
-    EngineRelease { version: "7.8", upgrade_target: true },
-    EngineRelease { version: "7.9", upgrade_target: true },
-    EngineRelease { version: "7.10", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_1.0", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_1.1", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_1.2", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_1.3", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.3", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.5", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.7", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.9", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.11", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.13", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.15", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.17", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_2.19", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_3.1", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_3.3", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_3.5", upgrade_target: true },
-    EngineRelease { version: "OpenSearch_3.7", upgrade_target: true },
-];
+/// Two further statements of the shared catalog shape the rows:
+///
+/// * the floor the service offers an upgrade FROM
+///   ([`opensearch::UPGRADE_OFFERED_FROM`]) — a release older than it is still
+///   one a domain can be RUNNING, but the service publishes no upgrade path out
+///   of it, so the inventory has no row for it;
+/// * whether the service offers an upgrade TO a release
+///   ([`opensearch::offers_upgrade_to`]), which is what `upgrade_target`
+///   records: inside the 5.x line only its last minor is still a destination and
+///   the 6.x line is entered at 6.3, so those early minors keep their own rows —
+///   a domain may still be running one — while appearing in nobody's
+///   `TargetVersions`.
+///
+/// The order is the shared catalog's own, oldest first: the order the published
+/// upgrade table states its rows in, which nothing here re-sorts.
+pub fn engine_releases() -> Vec<EngineRelease> {
+    let floor = opensearch::upgrade_rank(opensearch::UPGRADE_OFFERED_FROM);
+    opensearch::SUPPORTED_ENGINE_VERSIONS
+        .iter()
+        .copied()
+        .filter(|version| opensearch::upgrade_rank(version) >= floor)
+        .map(|version| EngineRelease {
+            version: opensearch::legacy_engine_version(version),
+            upgrade_target: opensearch::offers_upgrade_to(version),
+        })
+        .collect()
+}
 
 /// The oldest Elasticsearch release the migration onto the OpenSearch line may
 /// start from, as its order key ([`version_order`]) — Elasticsearch 6.8.
@@ -433,9 +430,9 @@ pub fn version_order(version: &str) -> Option<(u8, u32, u32)> {
 
 /// The inventory in upgrade order, each release with its order key.
 fn ordered_versions() -> Vec<((u8, u32, u32), EngineRelease)> {
-    let mut catalog: Vec<((u8, u32, u32), EngineRelease)> = ENGINE_RELEASES
-        .iter()
-        .filter_map(|release| version_order(release.version).map(|order| (order, *release)))
+    let mut catalog: Vec<((u8, u32, u32), EngineRelease)> = engine_releases()
+        .into_iter()
+        .filter_map(|release| version_order(release.version).map(|order| (order, release)))
         .collect();
     catalog.sort_unstable_by_key(|(order, _)| *order);
     catalog
@@ -531,7 +528,7 @@ pub fn compatible_versions_map(version: &str) -> CompatibleVersionsMap {
 /// domain may still be running one of them; a release nothing is reachable from
 /// (the newest one) carries no entry, since it is the source of no upgrade.
 pub fn compatible_versions_catalog() -> Vec<CompatibleVersionsMap> {
-    ENGINE_RELEASES
+    engine_releases()
         .iter()
         .map(|release| compatible_versions_map(release.version))
         .filter(|map| {

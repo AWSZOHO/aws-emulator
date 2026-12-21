@@ -9,7 +9,8 @@
 //! upgrade can start from, the legacy Elasticsearch lines a long-lived domain
 //! may still be running included. Nothing here writes: the versions a domain can
 //! move onto are computed from what is stored plus
-//! [`crate::state::ENGINE_RELEASES`].
+//! [`crate::state::engine_releases`], which reads the releases the service runs
+//! from the one place both of its API surfaces publish them.
 //!
 //! ## Shape of an operation
 //!
