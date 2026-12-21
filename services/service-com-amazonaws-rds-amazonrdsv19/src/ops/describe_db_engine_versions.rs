@@ -1903,6 +1903,20 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_15,
     ),
+    // A build of the 17 line between the two around it, the same reason the 16.8 row above
+    // is carried: an Aurora PostgreSQL family packages the community PostgreSQL releases of
+    // its line, so the line's rows are the releases it was offered in — a build the engine
+    // offers that this catalogue skips can be discovered by no client, and a create that
+    // names it is refused for a version the engine really publishes.
+    row(
+        "aurora-postgresql",
+        "17.7",
+        "17",
+        "aurora-postgresql17",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_15,
+    ),
     row(
         "aurora-postgresql",
         "17.9",
