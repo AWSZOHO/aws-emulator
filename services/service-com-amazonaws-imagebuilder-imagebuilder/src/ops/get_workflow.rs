@@ -11,6 +11,12 @@
 //! reports it missing (`ResourceNotFoundException`, widened in through `extra_errors`
 //! below).
 //!
+//! The `data` this reports is the workflow's document, and a workflow created under a
+//! customer managed key holds that document ENCRYPTED under a data key of that key's — so
+//! serving it opens that data key again, as the caller ([`crate::state::open`]). Once the
+//! authority in force over the key no longer reaches that decrypt the document cannot be
+//! served at all, which is refused as the value of the member naming the key.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -103,16 +109,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuild
 // reference to a resource this service may not hold, and this model declares the shape for
 // exactly that case (`com.amazonaws.imagebuilder#ResourceNotFoundException`, HTTP 404, "At
 // least one of the resources referenced by your request does not exist.") — it is simply
-// not listed on this operation.
+// not listed on this operation. `InvalidParameterValueException` (HTTP 400, "The value that
+// you provided for the specified parameter is invalid.") is widened in for the same reason:
+// serving this workflow's document takes opening the data key it is encrypted under, and a
+// read the workflow's own key will not perform that decrypt for is answered as the value of
+// `kmsKeyId` — RECORDED BEHAVIOUR, which the operation's modelled errors do not name.
 #[smithy_macros::operation_error(
     "com.amazonaws.imagebuilder#GetWorkflow",
-    extra_errors = ["ResourceNotFoundException"]
+    extra_errors = ["ResourceNotFoundException", "InvalidParameterValueException"]
 )]
 #[derive(Debug)]
 pub enum GetWorkflowErrorModeled {
     CallRateLimitExceededException(CallRateLimitExceededException),
     ClientException(ClientException),
     ForbiddenException(ForbiddenException),
+    InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
@@ -180,12 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: the guard is taken, the build version the reference reaches is
         // copied out as the modelled view, and nothing is written.
-        let view = state
-            .lock()
-            .resolve_workflow(&input.workflow_build_version_arn, &region)
-            .map(crate::state::WorkflowRecord::view);
+        let found = state.lock().resolve_workflow(&input.workflow_build_version_arn, &region).map(
+            |record| {
+                (
+                    crate::state::WorkflowRecord::view(record),
+                    record.sealed_document_key.clone(),
+                )
+            },
+        );
 
-        let Some(workflow) = view else {
+        let Some((workflow, sealed_document_key)) = found else {
             return Err(GetWorkflowErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::required_resource_not_found_message(
@@ -195,6 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The document this read reports is held ENCRYPTED under the key the workflow names,
+        // so serving it takes opening its data key again — a cryptographic operation on that
+        // key, made as the caller. Once the authority in force over the key no longer reaches
+        // that decrypt the document cannot be served at all, which is refused as the value of
+        // the member naming the key rather than reported as a workflow without a document.
+        if let Some(sealed) = sealed_document_key.as_ref() {
+            if crate::state::open(&*self.engine, ctx, sealed).await.is_err() {
+                return Err(GetWorkflowErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::unable_to_decrypt_message()),
+                    },
+                )
+                .into());
+            }
+        }
 
         Ok(GetWorkflowOutput {
             // "A set of wildcard version ARNs that always reference the latest version of

@@ -22,6 +22,13 @@
 //! still free for the real request. A request that would have been refused reports that
 //! refusal instead, since the dry run reports the outcome the real create would have had.
 //!
+//! `kmsKeyId` names the customer managed key the document is held ENCRYPTED under, so a
+//! create that names one draws the data key it is encrypted under from that key, as the
+//! caller and under an encryption context naming the build version being created
+//! ([`crate::state::seal`]). A key the caller's authority does not reach for that draw leaves
+//! no workflow behind: the document could not have been encrypted, so the create is refused
+//! as the value of `kmsKeyId` rather than stored in the clear.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -384,133 +391,216 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the very bytes a `uri` create fetched is the same one.
         let configuration = configuration_fingerprint(&input, &document_text);
         let normalized = crate::state::normalized_name(&input.name);
+        let client_token = input.client_token.clone();
+        let prefix = crate::state::workflow_arn_prefix(&input.r#type);
+        // The customer managed key this workflow's document is to be encrypted under, when
+        // the request named one at all.
+        let named_key = crate::state::named_key(input.kms_key_id.as_deref()).map(str::to_string);
 
         // The idempotency check, the configuration check, the build numbering and the insert
         // happen under ONE lock, so two creates of the same name+version are serialized and
-        // each gets its own build number.
-        let mut store = state.lock();
+        // each gets its own build number — but the data key the document is encrypted under
+        // is drawn from the key service BETWEEN the numbering and the insert, because the
+        // encryption context of that draw is the build version's own ARN and the guard
+        // cannot be held across the call. So each attempt judges the request, reads the
+        // build number this create would take, releases the guard to draw the data key for
+        // that ARN, and takes the guard again to insert it. A create whose build number was
+        // taken by another create of the same stage, name and version while the draw was in
+        // flight draws again for the number it then gets; the attempts are bounded, since
+        // every number lost that way is another create that did land.
+        for _ in 0..DATA_KEY_ATTEMPTS {
+            let build_version = {
+                let store = state.lock();
 
-        if let Some(answered) = answered_before(
-            &store,
-            &region,
-            &input.r#type,
-            &input.client_token,
-            &fingerprint,
-        ) {
-            return answered;
-        }
+                if let Some(answered) = answered_before(
+                    &store,
+                    &region,
+                    &input.r#type,
+                    &input.client_token,
+                    &fingerprint,
+                ) {
+                    return answered;
+                }
 
-        // A repeat of one name+version pair creates the NEXT build version — unless its
-        // configuration is identical to the latest build version, in which case "the request
-        // fails because that workflow configuration already exists". The comparison runs over
-        // the CONFIGURATION — the creation members plus the resolved document — so what
-        // "identical" means does not depend on which member named the document. Such a create
-        // is refused as the create-collision it is, naming the build version that holds that
-        // configuration — the identity a caller needs in order to take the already-exists
-        // path.
-        if let Some(latest) = store.latest_workflow_build(
-            &region,
-            &input.r#type,
-            &normalized,
-            &input.semantic_version,
-        ) {
-            if stored_configuration_fingerprint(latest) == configuration {
-                return Err(
-                    CreateWorkflowErrorModeled::ResourceAlreadyExistsException(
-                        ResourceAlreadyExistsException {
-                            message: Some(crate::state::resource_already_exists_message(
-                                &latest.arn,
-                            )),
+                // A repeat of one name+version pair creates the NEXT build version — unless
+                // its configuration is identical to the latest build version, in which case
+                // "the request fails because that workflow configuration already exists".
+                // The comparison runs over the CONFIGURATION — the creation members plus the
+                // resolved document — so what "identical" means does not depend on which
+                // member named the document. Such a create is refused as the create-collision
+                // it is, naming the build version that holds that configuration — the
+                // identity a caller needs in order to take the already-exists path.
+                if let Some(latest) = store.latest_workflow_build(
+                    &region,
+                    &input.r#type,
+                    &normalized,
+                    &input.semantic_version,
+                ) {
+                    if stored_configuration_fingerprint(latest) == configuration {
+                        return Err(
+                            CreateWorkflowErrorModeled::ResourceAlreadyExistsException(
+                                ResourceAlreadyExistsException {
+                                    message: Some(crate::state::resource_already_exists_message(
+                                        &latest.arn,
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                }
+
+                // The store is finite: a create that would take it past this emulator's own
+                // cap is refused rather than growing it. Checked BEFORE the dry-run branch,
+                // so a dry run reports the same outcome the real create would have.
+                if store.workflow_store_is_full() {
+                    return Err(
+                        CreateWorkflowErrorModeled::ServiceQuotaExceededException(
+                            ServiceQuotaExceededException {
+                                message: Some(crate::state::workflow_store_full_message()),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+
+                // `dryRun`: "Validates the required permissions and request parameters
+                // without performing the operation. If validation succeeds, the operation
+                // returns a DryRunOperationException error response." Nothing has been
+                // written by here — including the request's receipt, so a dry run leaves the
+                // token free for the real request.
+                if input.dry_run {
+                    return Err(CreateWorkflowErrorModeled::DryRunOperationException(
+                        DryRunOperationException {
+                            message: Some(crate::state::dry_run_message()),
                         },
                     )
-                    .into(),
-                );
-            }
-        }
+                    .into());
+                }
 
-        // The store is finite: a create that would take it past this emulator's own cap is
-        // refused rather than growing it. Checked BEFORE the dry-run branch, so a dry run
-        // reports the same outcome the real create would have.
-        if store.workflow_store_is_full() {
-            return Err(
-                CreateWorkflowErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: Some(crate::state::workflow_store_full_message()),
-                    },
+                store.next_workflow_build_version(
+                    &region,
+                    &input.r#type,
+                    &normalized,
+                    &input.semantic_version,
                 )
-                .into(),
-            );
-        }
-
-        // `dryRun`: "Validates the required permissions and request parameters without
-        // performing the operation. If validation succeeds, the operation returns a
-        // DryRunOperationException error response." Nothing has been written by here —
-        // including the request's receipt, so a dry run leaves the token free for the real
-        // request.
-        if input.dry_run {
-            return Err(
-                CreateWorkflowErrorModeled::DryRunOperationException(DryRunOperationException {
-                    message: Some(crate::state::dry_run_message()),
-                })
-                .into(),
-            );
-        }
-
-        let build_version = store.next_workflow_build_version(
-            &region,
-            &input.r#type,
-            &normalized,
-            &input.semantic_version,
-        );
-        let arn = crate::state::workflow_build_version_arn(
-            &region,
-            &input.r#type,
-            &input.name,
-            &input.semantic_version,
-            build_version,
-        );
-        let request_id = crate::state::new_request_id();
-        let client_token = input.client_token.clone();
-        let prefix = crate::state::workflow_arn_prefix(&input.r#type);
-
-        store.insert_workflow(
-            crate::state::WorkflowRecord {
-                arn: arn.clone(),
-                region,
-                name: input.name,
-                version: input.semantic_version,
+            };
+            let arn = crate::state::workflow_build_version_arn(
+                &region,
+                &input.r#type,
+                &input.name,
+                &input.semantic_version,
                 build_version,
-                workflow_type: input.r#type,
-                description: input.description,
-                change_description: input.change_description,
-                owner: ::engine::EMULATOR_ACCOUNT_ID.to_string(),
-                // The document this workflow carries, whichever member named it: the inline
-                // text, or the snapshot the fetch above read from the object store.
-                data: Some(document_text),
-                uri: input.uri,
-                kms_key_id: input.kms_key_id,
-                parameters,
-                date_created: crate::state::iso8601(::std::time::SystemTime::now()),
-                tags: input.tags.map(crate::state::into_ordered_tags),
-                // The opaque identifier the service assigns the build version it is
-                // creating: minted once, here, so every later read of this build version
-                // reports the same one.
-                internal_id: crate::state::new_uuid(),
-            },
-            &client_token,
-            fingerprint,
-            request_id,
-        );
+            );
 
-        Ok(CreateWorkflowOutput {
-            client_token: Some(client_token),
-            workflow_build_version_arn: Some(arn.clone()),
-            // "A set of wildcard version ARNs that always reference the latest version of
-            // the resource", derived from the ARN this create minted.
-            latest_version_references: crate::state::latest_version_references(&arn, &prefix),
-        })
+            // The document is stored ENCRYPTED under the key the request named, so the data
+            // key it is held under is drawn from that key — as the caller, under this build
+            // version's own ARN — before anything is written. A key whose authority does not
+            // reach that draw leaves no workflow behind: the document could not have been
+            // encrypted, so there is nothing to store.
+            let sealed_document_key = match named_key.as_deref() {
+                Some(identifier) => Some(
+                    crate::state::seal(&*self.engine, ctx, &region, identifier, &arn)
+                        .await
+                        .map_err(|_| {
+                            invalid_value(crate::state::unable_to_generate_data_key_message(
+                                identifier,
+                            ))
+                        })?,
+                ),
+                None => None,
+            };
+
+            let mut store = state.lock();
+
+            // The guard was released for the call on the key, so what this token has already
+            // been answered is read once more.
+            if let Some(answered) = answered_before(
+                &store,
+                &region,
+                &input.r#type,
+                &input.client_token,
+                &fingerprint,
+            ) {
+                return answered;
+            }
+            if store.next_workflow_build_version(
+                &region,
+                &input.r#type,
+                &normalized,
+                &input.semantic_version,
+            ) != build_version
+            {
+                // Another create of this stage, name and version took that build number
+                // while the data key was in flight, so the key drawn names a build version
+                // this create no longer gets: the next attempt draws for the one it does.
+                continue;
+            }
+            let request_id = crate::state::new_request_id();
+
+            store.insert_workflow(
+                crate::state::WorkflowRecord {
+                    arn: arn.clone(),
+                    region: region.clone(),
+                    name: input.name.clone(),
+                    version: input.semantic_version.clone(),
+                    build_version,
+                    workflow_type: input.r#type.clone(),
+                    description: input.description.clone(),
+                    change_description: input.change_description.clone(),
+                    owner: ::engine::EMULATOR_ACCOUNT_ID.to_string(),
+                    // The document this workflow carries, whichever member named it: the
+                    // inline text, or the snapshot the fetch above read from the object
+                    // store.
+                    data: Some(document_text.clone()),
+                    uri: input.uri.clone(),
+                    kms_key_id: input.kms_key_id.clone(),
+                    // The data key the document is held under, kept only as the key that
+                    // drew it wrapped it.
+                    sealed_document_key,
+                    parameters: parameters.clone(),
+                    date_created: crate::state::iso8601(::std::time::SystemTime::now()),
+                    tags: input.tags.clone().map(crate::state::into_ordered_tags),
+                    // The opaque identifier the service assigns the build version it is
+                    // creating: minted once, here, so every later read of this build version
+                    // reports the same one.
+                    internal_id: crate::state::new_uuid(),
+                },
+                &client_token,
+                fingerprint.clone(),
+                request_id,
+            );
+
+            return Ok(CreateWorkflowOutput {
+                client_token: Some(client_token),
+                workflow_build_version_arn: Some(arn.clone()),
+                // "A set of wildcard version ARNs that always reference the latest version
+                // of the resource", derived from the ARN this create minted.
+                latest_version_references: crate::state::latest_version_references(&arn, &prefix),
+            });
+        }
+
+        // Every attempt lost its build number to another create of the same stage, name and
+        // version, so this request reached no build version of its own to encrypt a document
+        // for: "An internal server error occurred while Image Builder processed the request.
+        // Retrying the request may succeed."
+        Err(
+            CreateWorkflowErrorModeled::ServiceException(ServiceException {
+                message: Some(crate::state::internal_server_error_message()),
+            })
+            .into(),
+        )
     }
 }
+
+/// How many times a create draws the data key for the build version it is about to mint
+/// before reporting that it could not get one of its own.
+///
+/// Each lost attempt is another create of the same stage, name and version that landed while
+/// this one's data key was in flight, which is what gives the next attempt a different build
+/// number — so a small bound is what keeps a create from drawing keys without end while
+/// leaving room for the contention a few concurrent creates of one triple produce.
+const DATA_KEY_ATTEMPTS: u8 = 4;
 
 /// Which of the two documented methods named this workflow's document.
 enum DocumentSource<'request> {

@@ -29,7 +29,8 @@ use crate::ops::types::{CreateWorkflowInput, Filter, Workflow, WorkflowParameter
 
 use super::{
     normalized_name, reported_tags, version_admits, ComAmazonawsImagebuilderImagebuilderState,
-    VersionNode, VersionedReference, ARN_SERVICE, ASSIGNED_VERSION_NODES, FIRST_BUILD_VERSION,
+    SealedDocumentKey, VersionNode, VersionedReference, ARN_SERVICE, ASSIGNED_VERSION_NODES,
+    FIRST_BUILD_VERSION,
 };
 
 /// The resource field prefix every workflow ARN carries, ahead of its stage.
@@ -240,6 +241,11 @@ pub struct WorkflowRecord {
     /// one. The document itself was fetched from it at create time and lives in `data`.
     pub uri: Option<String>,
     pub kms_key_id: Option<String>,
+    /// The data key this workflow's document is encrypted under, drawn at create time from
+    /// the key `kms_key_id` names and kept only in its wrapped form
+    /// ([`SealedDocumentKey`]); `None` for a workflow created under no customer managed key,
+    /// whose document Image Builder encrypts with a key it owns.
+    pub sealed_document_key: Option<SealedDocumentKey>,
     /// The parameters the document declared, derived from it at create time.
     pub parameters: Option<Vec<WorkflowParameterDetail>>,
     /// When it was created, as the modelled string `DateTime` carries an instant.
@@ -1020,6 +1026,7 @@ mod tests {
             data: Some("name: w\n".to_string()),
             uri: None,
             kms_key_id: None,
+            sealed_document_key: None,
             parameters: None,
             date_created: "2024-01-01T00:00:00.000Z".to_string(),
             tags: None,

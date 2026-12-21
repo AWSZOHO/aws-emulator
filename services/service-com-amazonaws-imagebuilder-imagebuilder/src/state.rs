@@ -153,6 +153,11 @@ pub use container_recipe_listing::*;
 mod recorded_refusals;
 pub use recorded_refusals::*;
 
+/// The data key a resource's document is encrypted under, and the cryptographic calls this
+/// service makes on the customer managed key a request named.
+mod document_key;
+pub use document_key::*;
+
 /// The workflow resources this store holds, and the versioned reference that reaches one.
 mod workflows;
 pub use workflows::*;

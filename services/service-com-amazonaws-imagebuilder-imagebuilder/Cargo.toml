@@ -59,6 +59,15 @@ aws-sdk-sns = { version = "1", default-features = false }
 # `parentImage` are resolved against the Parameter Store before anything is written. Only the
 # generated client is needed — the emulator supplies the transport.
 aws-sdk-ssm = { version = "1", default-features = false }
+# The key store a workflow's `kmsKeyId` is resolved and AUTHORIZED against: whether the
+# caller may have Image Builder draw the data key its document is encrypted under, and open
+# it again, is that service's own decision (`state::document_key`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
+# The SDK the cryptographic calls on a resource's key are made with, driven over the same
+# in-process callback: `GenerateDataKey` when a document is encrypted, `Decrypt` when one is
+# served (`state::document_key`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-kms = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -90,6 +99,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # distribution output and an `ssm:` parent image are resolved against is the one a
 # `PutParameter` really wrote — and a name nothing wrote resolves to nothing.
 service-com-amazonaws-ssm-amazonssm = { workspace = true }
+# The key service, mounted beside imagebuilder on one engine so the key policy deciding the
+# cryptographic calls on a workflow's key is a document that service itself holds, written
+# through its own wire.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true
