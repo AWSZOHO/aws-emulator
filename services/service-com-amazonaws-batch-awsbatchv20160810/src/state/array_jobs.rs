@@ -360,3 +360,108 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The job `id` in `status`, created at `created_at` — the handful of members these rules
+    /// are about, and the defaults for the rest ([`Job`]).
+    fn job(id: &str, status: &str, created_at: i64) -> Job {
+        Job {
+            job_id: id.to_string(),
+            job_arn: ::engine::emulator_arn(ARN_SERVICE, DEFAULT_REGION, &format!("job/{id}")),
+            job_name: format!("a-job-{id}"),
+            status: status.to_string(),
+            status_since: created_at,
+            created_at,
+            ..Job::default()
+        }
+    }
+
+    /// One row: when the job a chain's next link waits on ENDED, against when that link was
+    /// created.
+    struct Row {
+        case: &'static str,
+        /// When both jobs of the row were created.
+        created_at: i64,
+        /// When the job the next link waits on reached its terminal status.
+        ended_at: i64,
+    }
+
+    /// The rows differ along what the rule generalises over: WHEN the job a link waits on ended
+    /// relative to that link's own creation — well after it (the shape every link of an array
+    /// ordered by a `SEQUENTIAL` dependency takes), at the same instant, and BEFORE the waiting
+    /// job existed at all (a submit naming a job that had already finished).
+    const ROWS: &[Row] = &[
+        Row {
+            case: "a predecessor that ended long after the waiting job was created",
+            created_at: 1_000,
+            ended_at: 9_000,
+        },
+        Row {
+            case: "a predecessor that ended at the instant the waiting job was created",
+            created_at: 1_000,
+            ended_at: 1_000,
+        },
+        Row {
+            case: "a predecessor that had already ended before the waiting job existed",
+            created_at: 5_000,
+            ended_at: 1_000,
+        },
+    ];
+
+    /// RULE: `PENDING` is where a job waits on the jobs it depends on and `RUNNABLE` is where
+    /// the scheduler may place it, so a job stops being held at the instant the last job it
+    /// waits on reached its terminal status — no span of this service's clock stands between
+    /// those two facts, and the span the released job then pays is the PLACEMENT's.
+    ///
+    /// That is what a chain of jobs released one by one pays per link: an array ordered by a
+    /// `SEQUENTIAL` dependency releases child `i` the moment child `i - 1` ended, so a client
+    /// waiting on the whole chain pays one span per link rather than two.
+    #[test]
+    fn a_job_is_released_at_the_instant_the_job_it_waits_on_ended() {
+        for row in ROWS {
+            let case = row.case;
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            let mut ahead = job("ahead", JOB_SUCCEEDED, row.created_at);
+            ahead.status_since = row.ended_at;
+            ahead.ended_at = Some(row.ended_at);
+            store
+                .insert_job(ahead)
+                .unwrap_or_else(|message| panic!("case {case:?}: {message}"));
+            let mut behind = job("behind", JOB_PENDING, row.created_at);
+            behind.depends_on = Some(vec![JobDependency {
+                job_id: Some("ahead".to_string()),
+                r#type: Some(ARRAY_DEPENDENCY_SEQUENTIAL.to_string()),
+            }]);
+            // The wake-up the end of a dependency leaves on the job it released.
+            behind.next_phase_due_at = Some(row.ended_at);
+            store
+                .insert_job(behind)
+                .unwrap_or_else(|message| panic!("case {case:?}: {message}"));
+
+            // Looked at well after both instants, so what is asserted is where the CLOCK put the
+            // release and not when this test happened to look.
+            store.materialize_due(row.created_at.max(row.ended_at) + 60_000);
+
+            let released = store
+                .jobs
+                .get("behind")
+                .unwrap_or_else(|| panic!("case {case:?}: the released job is held"));
+            assert_eq!(
+                released.status, JOB_RUNNABLE,
+                "case {case:?}: a job whose dependency has succeeded is one the scheduler may \
+                 place, got {released:?}"
+            );
+            // Never before the job itself existed: it cannot have been runnable while it was not
+            // there, which is the instant `dependency_outcome` floors the release at.
+            let owed = row.ended_at.max(row.created_at);
+            assert_eq!(
+                released.status_since, owed,
+                "case {case:?}: expected the release at {owed}, the instant it stopped waiting, \
+                 got {released:?}"
+            );
+        }
+    }
+}

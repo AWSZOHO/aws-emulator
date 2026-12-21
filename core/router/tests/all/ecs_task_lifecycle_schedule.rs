@@ -339,12 +339,17 @@ impl Row {
         self.network_mode == "awsvpc"
     }
 
-    /// How many steps the clock owes before the interface is IN PLACE: one per status of
-    /// `state::INTERFACE_ATTACH_LIFECYCLE` after the one the attachment is created at, and
-    /// none at all for a task allocated no interface.
+    /// How many SPANS the clock owes before the interface is IN PLACE: ONE for a task
+    /// allocated an interface of its own, and none at all for a task allocated none. Creating
+    /// and attaching the interface is part of the task's own LAUNCH, and the interface is one
+    /// resource that launch waits for — every documented status of
+    /// `state::INTERFACE_ATTACH_LIFECYCLE` after the one the attachment is created at is owed
+    /// inside that one span (`state::INTERFACE_STEP_SPAN`) — so a task of its own interface is
+    /// on the network one span after a task that holds none has started, which is the same
+    /// reading [`Self::stop_steps`] makes of the release.
     fn attach_steps(&self) -> u32 {
         if self.holds_interface() {
-            ecs_state::INTERFACE_ATTACH_LIFECYCLE.len() as u32 - 1
+            1
         } else {
             0
         }
@@ -433,9 +438,9 @@ fn assert_spans(case: &str, what: &str, earlier: i64, later: i64, spans: u32, ta
     );
 }
 
-/// RULE: every step the clock owes on a task's lifecycle is one transition span — the steps
-/// that create and attach the interface an `awsvpc` task is allocated, and the steps that
-/// detach and delete it, included — so the instants the task reports for its own launch and
+/// RULE: every step the clock owes on a task's lifecycle is one transition span — the creation
+/// and attach of the interface an `awsvpc` task is allocated being ONE such step together, as
+/// the detach and delete of it are — so the instants the task reports for its own launch and
 /// stop are exactly those spans apart.
 #[tokio::test]
 async fn every_clock_owed_step_of_a_tasks_lifecycle_is_one_transition_span() {
@@ -565,7 +570,7 @@ async fn every_clock_owed_step_of_a_tasks_lifecycle_is_one_transition_span() {
         let stopped = instant_of(&task, "stoppedAt", case);
 
         // THE LAUNCH. A task of its own interface is on the network the instant that
-        // interface is in place, one span per documented step of the attach; one that shares
+        // interface is in place, which is one span the launch waits for; one that shares
         // its host's networking is on it once it has started there. Either way its own
         // `PENDING` -> `RUNNING` is one more span.
         if row.holds_interface() {

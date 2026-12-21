@@ -3376,9 +3376,17 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     Some(Advanced::Terminal)
                 }
                 DependencyOutcome::Satisfied(at) => {
-                    // The job may be placed one span after the last dependency stopped,
-                    // and then waits for the scheduler like every other released job.
-                    let released = at + JOB_PHASE_MILLIS;
+                    // `PENDING` is where a job waits on the jobs it depends on and `RUNNABLE`
+                    // is where the scheduler may place it, so what divides them is whether a
+                    // dependency is still outstanding: the instant the last of them ended is
+                    // the instant this job stops waiting, and no span of this service's clock
+                    // stands between those two facts. What the released job then waits for is
+                    // the SCHEDULER, which is the span the placement takes
+                    // ([`Self::arm_placement`]) — so a client still reads the job in
+                    // `RUNNABLE`, and a chain of jobs released one by one (the children of an
+                    // array ordered by a `SEQUENTIAL` dependency) pays one span per link
+                    // rather than two.
+                    let released = at;
                     if released <= now {
                         self.set_job_status(id, JOB_RUNNABLE, released);
                         self.arm_placement(id, released);

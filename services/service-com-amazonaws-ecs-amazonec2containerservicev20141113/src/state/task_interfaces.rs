@@ -109,23 +109,40 @@ pub const INTERFACE_RELEASE_STEP_SPAN: Duration = Duration::from_nanos(
 /// How long Amazon ECS takes over ONE step of [`INTERFACE_ATTACH_LIFECYCLE`].
 ///
 /// EMULATOR-CHOSEN — AWS publishes no duration for creating and attaching a task's
-/// interface — and one task transition ([`TRANSITION_SPAN`]), the span a step of the RELEASE
-/// already takes ([`INTERFACE_RELEASE_STEP_SPAN`]): creating and attaching the interface is
+/// interface — and a SHARE of one task transition ([`TRANSITION_SPAN`]), exactly as a step of
+/// the RELEASE is ([`INTERFACE_RELEASE_STEP_SPAN`]): creating and attaching the interface is
 /// part of the task's own LAUNCH — it is what `PROVISIONING` reports and what the task's
-/// `PENDING` waits for ([`placement_schedule`]) — so a step of the attach is a step of that
-/// launch and the launch as a whole is the sum of them, exactly as the stop is the sum of the
-/// release's.
+/// `PENDING` waits for ([`placement_schedule`]) — so the attach as a WHOLE is that one
+/// transition and each documented step of it takes an equal share, which leaves the launch of a
+/// task holding an interface one transition longer than the launch of a task carrying none,
+/// rather than one transition per status it reports on the way. The interface is one resource
+/// the launch waits for, not one wait per status, which is the reading the STOP already takes.
 ///
-/// One transition span is a span a reader really observes each status across: it is the span
-/// every other step of the task's own lifecycle takes, including the `PENDING` an agent
-/// acknowledges with `SubmitTaskStateChange` and the `ATTACHED` it acknowledges with
-/// `SubmitAttachmentStateChanges` ("Sent to acknowledge that an attachment changed states").
-/// It is also short enough that the whole lifecycle of a task — placed, started, its work
-/// done, its interface released, stopped — is a handful of spans, which is what lets a client
-/// run SEVERAL tasks one after another, each waiting out the one before it (the shape a
-/// scenario that hands data from one task to the next over a shared volume takes), and get its
-/// answer inside an ordinary poll budget.
-pub const INTERFACE_STEP_SPAN: Duration = TRANSITION_SPAN;
+/// Non-zero either way, and long enough to observe: a caller reading straight after the
+/// placement finds the attachment still [`ATTACHMENT_STATUS_PRECREATED`], and each status in
+/// between stands for a share of the span rather than for an instant — including the `ATTACHED`
+/// an agent acknowledges with `SubmitAttachmentStateChanges` ("Sent to acknowledge that an
+/// attachment changed states").
+///
+/// Keeping the whole attach inside one transition is also what lets a client run SEVERAL tasks
+/// one after another, each waiting out the one before it — the shape a scenario that hands data
+/// from one task to the next over a shared volume takes, and the shape the children of an AWS
+/// Batch array ordered by a `SEQUENTIAL` dependency take — and still get its answer inside an
+/// ordinary poll budget: such a client pays the whole launch once per link of its chain.
+pub const INTERFACE_STEP_SPAN: Duration = Duration::from_nanos(
+    (TRANSITION_SPAN.as_nanos() / (INTERFACE_ATTACH_LIFECYCLE.len() as u128 - 1)) as u64,
+);
+
+/// The relation the span above exists to keep, checked here rather than left to the prose: the
+/// whole attach of a task's interface takes ONE task transition, with every step of it long
+/// enough to observe — the same relation [`INTERFACE_RELEASE_STEP_SPAN`] keeps for the release.
+const _: () = assert!(
+    INTERFACE_STEP_SPAN.as_nanos() * (INTERFACE_ATTACH_LIFECYCLE.len() as u128 - 1)
+        <= TRANSITION_SPAN.as_nanos()
+        && !INTERFACE_STEP_SPAN.is_zero(),
+    "the attach of a task's interface takes one task transition in total, with every step of it \
+     long enough to observe"
+);
 
 /// How often a client reads a TASK back to see where its launch has got to.
 ///

@@ -1,3 +1,37 @@
+Issue-Resolution: PARTIAL
+Issue-Resolution-Note: Every FACT this check grades is served and is now pinned end to end,
+ including the one read path no suite covered — the group SEARCH the check reads the children's
+ output through. The new suite
+ services/service-com-amazonaws-batch-awsbatchv20160810/tests/all/sequential_array_output_is_searchable.rs
+ submits size-2 and size-3 arrays with dependsOn=[{"type":"SEQUENTIAL"}], waits for the parent to
+ settle SUCCEEDED, and then walks FilterLogEvents over the array's log group to the end of its
+ pagination: the group holds exactly one stream per child with exactly that child's own BEGIN=i /
+ END=i lines, each event served once and in one timestamp order, the per-child searches add up to
+ the whole group's, and child i's first event never predates child i-1's last. The same suite
+ asserts the CHAIN's cost off the children's own startedAt/stoppedAt windows: strictly less than
+ the seconds the programs named together and never less than the work each link really did.
+ The wall clock a client waiting on such a chain pays was also cut, by two spans per link: a job
+ held PENDING on a dependency is now RUNNABLE at the instant that dependency reached its terminal
+ status rather than a span later (PENDING is where a job waits on what it depends on and RUNNABLE
+ where the scheduler may place it, so nothing of this service's clock stands between those two
+ facts; the released job still pays the placement's own span), and the attach of an awsvpc task's
+ interface now takes ONE task transition in total with each documented step a share of it, exactly
+ as that crate already reads the RELEASE of the same interface. A measured three-child chain of
+ `sleep 15` children went from 20.34 s to 17.84 s.
+ The replay key above still times out, and that half is OPEN — but it is NOT the array's cost, which
+ is what 20261130T122116Z-batch-logs-a-sequential-array-job-s-index.md and
+ 20261207T114511Z-batch-logs-the-sequential-array-job-ordering-scenario.md assumed. Measured here:
+ with every span this chain pays collapsed to 100 ms (the Amazon ECS transition span, this service's
+ phase span, the reading of a named wait and the span an attempt's declared work runs for), the array
+ settles in about 1.5 s end to end and the crate's own array suites still pass — and the check is
+ STILL killed at its 60 s budget. Forcing the parent terminal-but-FAILED showed the check does reach
+ `run#6` ("every child exits 0, so the array parent must end SUCCEEDED") with
+ arrayProperties.statusSummary.SUCCEEDED == 3 inside the budget, so what outlives the budget is the
+ work the check does AFTER the array has settled (its own convergence gate over the log group, three
+ identical reads 10 s apart) plus its own setup polling, neither of which any emulator-side change
+ reaches. No further array-side speed-up is available without cutting this project's 2-5 s transient
+ spans, which would make a running job unobservable to a client polling at AWS's own cadence and
+ regress 20261127T172359Z-batch-logs-a-container-job-s-running-window.md.
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
