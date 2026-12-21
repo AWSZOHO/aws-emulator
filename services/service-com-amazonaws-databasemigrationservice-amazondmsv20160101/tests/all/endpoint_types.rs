@@ -9,7 +9,9 @@
 //!    direction DMS migrates data in, carrying that engine's name and expanded name, the
 //!    direction as `ReplicationEndpointTypeValue` models it, whether change data capture works
 //!    for the pair, and the DMS engine version the engine's support was released in — reported
-//!    only for an engine released late enough for DMS to publish one.
+//!    only for an engine released late enough for DMS to publish one. The entries are
+//!    published by the engine's expanded name, an engine's source entry before its target
+//!    entry.
 //! 2. Each published filter name narrows the report by the matching attribute
 //!    (`engine-name`, `endpoint-type`), filters combine, and a value matching no entry is an
 //!    empty answer rather than a failure: the operation models no error.
@@ -79,8 +81,9 @@ async fn the_report_lists_an_entry_per_engine_and_direction_the_service_runs() {
 
     // The rows are engines the model's own `EngineName` docs publish, spanning the directions
     // DMS runs an engine in and whether it can keep replicating changes there: an engine DMS
-    // migrates both ways, one it only reads, one it only writes, and one it supports for a
-    // full load only (Azure SQL Database as a source).
+    // migrates both ways, one it only reads, one it only writes, one it supports for a full
+    // load only (Azure SQL Database as a source), and the engines whose published entry
+    // carries a minimum replication engine version.
     for (engine_name, directions, display_name, supports_cdc, minimum_version) in [
         (
             "mysql",
@@ -116,15 +119,36 @@ async fn the_report_lists_an_entry_per_engine_and_direction_the_service_runs() {
             "neptune",
             &["target"][..],
             "Amazon Neptune",
-            true,
+            false,
             Some("3.3.2"),
         ),
         (
-            "timestream",
-            &["target"][..],
-            "Amazon Timestream",
+            "docdb",
+            &["source", "target"][..],
+            "Amazon DocumentDB (with MongoDB compatibility)",
             true,
-            Some("3.5.2"),
+            Some("3.1.1"),
+        ),
+        (
+            "elasticsearch",
+            &["target"][..],
+            "Amazon Elasticsearch Service (Deprecated. Please use Amazon OpenSearch Service)",
+            true,
+            Some("3.1.1"),
+        ),
+        (
+            "kinesis",
+            &["target"][..],
+            "Amazon Kinesis",
+            true,
+            Some("3.1.3"),
+        ),
+        (
+            "db2-zos",
+            &["source"][..],
+            "IBM Db2 for z/OS",
+            false,
+            Some("3.4.7"),
         ),
     ] {
         let entries = of_engine(&all, engine_name);
@@ -174,6 +198,25 @@ async fn the_report_lists_an_entry_per_engine_and_direction_the_service_runs() {
             "case {engine_name:?}: expected the {endpoint_type:?} entry once, got {listed:?}"
         );
     }
+
+    // The entries are PUBLISHED by the engine's expanded name, an engine's source entry
+    // before its target entry: the order a caller walking the report reads it in.
+    let published: Vec<(String, String)> = all
+        .iter()
+        .map(|entry| {
+            (
+                text(entry, "/EngineDisplayName").to_lowercase(),
+                text(entry, "/EndpointType"),
+            )
+        })
+        .collect();
+    let mut expected_order = published.clone();
+    expected_order.sort();
+    assert_eq!(
+        published, expected_order,
+        "case \"the published order\": expected the entries by expanded name with source \
+         before target, got {published:?}"
+    );
 }
 
 #[tokio::test]

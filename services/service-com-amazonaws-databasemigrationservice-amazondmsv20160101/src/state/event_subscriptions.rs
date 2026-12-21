@@ -123,23 +123,26 @@ pub fn check_event_source_type<E>(
 ///
 /// Written out here because the model types `EventCategoriesList`'s member as a plain
 /// `String`: the catalog is the one the DMS event-category tables publish per resource type —
-/// a replication instance's events are grouped under low storage, configuration change,
-/// maintenance, deletion, creation, failover, failure, availability and security patch, and a
-/// replication task's under configuration change, state change, deletion, creation and
-/// failure.
+/// a replication instance's events are grouped under deletion, low storage, failure,
+/// configuration change, creation, maintenance and failover, and a replication task's under
+/// configuration change, state change, deletion, creation and failure.
+///
+/// Each group holds exactly the categories DMS publishes for that source type, in the order
+/// DMS publishes them: the report hands the list back as the service announces it rather than
+/// sorted or widened, because a caller builds an `EventCategories` list out of what it reads
+/// here and a category this catalog carries for a source type is one a subscription of that
+/// type can be created for.
 pub const EVENT_CATEGORY_GROUPS: &[(&str, &[&str])] = &[
     (
         "replication-instance",
         &[
-            "availability",
+            "deletion",
+            "low storage",
+            "failure",
             "configuration change",
             "creation",
-            "deletion",
-            "failover",
-            "failure",
-            "low storage",
             "maintenance",
-            "security patch",
+            "failover",
         ],
     ),
     (

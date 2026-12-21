@@ -6,12 +6,15 @@
 //! The rules under test:
 //!
 //! 1. The report publishes the catalog of replication instances that can be ORDERED: one
-//!    entry per replication engine version this service offers and replication instance
-//!    class it offers that version on, each carrying the storage that class is offered with
-//!    and the Availability Zones of the Region the request was signed for.
-//! 2. What the report publishes is orderable, and only what it publishes is: every pair it
-//!    lists is one `CreateReplicationInstance` accepts — with the storage the entry offers,
-//!    read back off the created instance — and a class it does not list is refused.
+//!    entry per replication engine version this service offers, replication instance class
+//!    it offers that version on and storage type, each carrying the storage the offer gives
+//!    and the Availability Zones of the Region the request was signed for. A release status
+//!    is published only for a version in Beta or test mode, so a generally available offer
+//!    carries none.
+//! 2. What the report publishes is orderable: every pair it lists is one
+//!    `CreateReplicationInstance` accepts — with the storage the entry offers, read back off
+//!    the created instance — and a value that names no replication instance class at all is
+//!    refused.
 //! 3. The Availability Zones an entry offers are the zones of the REQUEST's Region, read
 //!    from the service that owns the account's network, so the same entry offers different
 //!    zones in a different Region.
@@ -35,10 +38,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::state::{
-    replication_instance_classes, DEFAULT_ALLOCATED_STORAGE, DEFAULT_ENGINE_VERSION,
-    ENGINE_VERSIONS, INCLUDED_STORAGE_BURSTABLE, INCLUDED_STORAGE_OPTIMIZED, MAX_ORDERABLE_STORAGE,
-    MAX_RECORDS_MAX, MAX_RECORDS_MIN, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPE,
-    RELEASE_STATUS_PROD,
+    orderable_replication_instance_classes, DEFAULT_ALLOCATED_STORAGE, DEFAULT_ENGINE_VERSION,
+    DEFAULT_ORDERABLE_STORAGE, ENGINE_VERSIONS, MAX_ORDERABLE_STORAGE, MAX_RECORDS_MAX,
+    MAX_RECORDS_MIN, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES,
 };
 
 use crate::migration_task_slice::{error_code, text, Emulator, REGION};
@@ -78,6 +80,12 @@ fn pair(entry: &Value) -> (String, String) {
         text(entry, "/EngineVersion"),
         text(entry, "/ReplicationInstanceClass"),
     )
+}
+
+/// The `(EngineVersion, ReplicationInstanceClass, StorageType)` offer an entry publishes.
+fn offer(entry: &Value) -> (String, String, String) {
+    let (version, class) = pair(entry);
+    (version, class, text(entry, "/StorageType"))
 }
 
 /// Every entry of the whole catalog, in the order the report serves it, walked page by
@@ -151,20 +159,28 @@ async fn the_report_publishes_every_offered_version_and_class_with_that_classs_s
     let zones = zones_of(&ec2, REGION).await;
     let catalog = whole_catalog(&emulator, REGION, Some(MAX_RECORDS_MAX)).await;
 
-    // Rule 1: one entry per offered version and class, and nothing else.
-    let reported: BTreeSet<(String, String)> = catalog.iter().map(pair).collect();
-    let expected: BTreeSet<(String, String)> = ENGINE_VERSIONS
+    // Rule 1: one entry per offered version, class and storage type, and nothing else.
+    let reported: BTreeSet<(String, String, String)> = catalog.iter().map(offer).collect();
+    let expected: BTreeSet<(String, String, String)> = ENGINE_VERSIONS
         .iter()
         .flat_map(|version| {
-            replication_instance_classes()
+            orderable_replication_instance_classes()
                 .into_iter()
-                .map(move |class| ((*version).to_string(), class))
+                .flat_map(move |class| {
+                    ORDERABLE_STORAGE_TYPES.iter().map(move |storage_type| {
+                        (
+                            version.version.to_string(),
+                            class.clone(),
+                            (*storage_type).to_string(),
+                        )
+                    })
+                })
         })
         .collect();
     assert_eq!(
         reported, expected,
-        "case \"the whole catalog\": expected one entry per offered version and class, got \
-         {} entries",
+        "case \"the whole catalog\": expected one entry per offered version, class and \
+         storage type, got {} entries",
         catalog.len()
     );
     assert_eq!(
@@ -181,64 +197,73 @@ async fn the_report_publishes_every_offered_version_and_class_with_that_classs_s
     // family is offered in, and the oldest and the newest version offered. None of these
     // pairs is the one the report was filed about.
     let oldest = ENGINE_VERSIONS
-        .first()
+        .last()
         .expect("the service offers an engine version");
-    for (case, version, class, included) in [
+    for (case, version, class, storage_type) in [
         (
             "the smallest burstable class, oldest version",
-            *oldest,
-            "dms.t2.micro",
-            INCLUDED_STORAGE_BURSTABLE,
+            oldest.version,
+            "dms.t3.micro",
+            "gp2",
         ),
         (
             "the largest burstable class, newest version",
             DEFAULT_ENGINE_VERSION,
             "dms.t3.large",
-            INCLUDED_STORAGE_BURSTABLE,
+            "gp3",
         ),
         (
             "a compute-optimized class",
             DEFAULT_ENGINE_VERSION,
             "dms.c5.9xlarge",
-            INCLUDED_STORAGE_OPTIMIZED,
+            "gp2",
         ),
         (
             "the largest compute-optimized class",
-            *oldest,
-            "dms.c6i.32xlarge",
-            INCLUDED_STORAGE_OPTIMIZED,
+            oldest.version,
+            "dms.c5.24xlarge",
+            "gp3",
         ),
         (
             "a memory-optimized class",
             DEFAULT_ENGINE_VERSION,
             "dms.r5.2xlarge",
-            INCLUDED_STORAGE_OPTIMIZED,
+            "gp2",
         ),
     ] {
         let entry = catalog
             .iter()
-            .find(|entry| pair(entry) == (version.to_string(), class.to_string()))
+            .find(|entry| {
+                offer(entry)
+                    == (
+                        version.to_string(),
+                        class.to_string(),
+                        storage_type.to_string(),
+                    )
+            })
             .unwrap_or_else(|| {
-                panic!("case {case:?}: expected the catalog to offer {class} on {version}")
+                panic!(
+                    "case {case:?}: expected the catalog to offer {class} on {version} with \
+                     {storage_type}"
+                )
             });
         assert_eq!(
             (
-                text(entry, "/StorageType"),
                 number(entry, "MinAllocatedStorage"),
                 number(entry, "MaxAllocatedStorage"),
                 number(entry, "DefaultAllocatedStorage"),
                 number(entry, "IncludedAllocatedStorage"),
-                text(entry, "/ReleaseStatus"),
+                entry.get("ReleaseStatus").cloned(),
             ),
             (
-                ORDERABLE_STORAGE_TYPE.to_string(),
                 i64::from(MIN_ORDERABLE_STORAGE),
                 i64::from(MAX_ORDERABLE_STORAGE),
                 i64::from(DEFAULT_ALLOCATED_STORAGE),
-                i64::from(included),
-                RELEASE_STATUS_PROD.to_string(),
+                i64::from(DEFAULT_ORDERABLE_STORAGE),
+                None,
             ),
-            "case {case:?}: expected the storage this class is offered with, got {entry}"
+            "case {case:?}: expected the storage this offer carries and no release status, \
+             got {entry}"
         );
         assert_eq!(
             entry.pointer("/AvailabilityZones"),
@@ -257,25 +282,25 @@ async fn every_published_entry_is_orderable_and_an_unpublished_class_is_not() {
     // reports back what it was ordered with. The rows span the families, the ends of the
     // offered storage range and the offered versions.
     let oldest = ENGINE_VERSIONS
-        .first()
+        .last()
         .expect("the service offers an engine version");
     for (index, (case, version, class, storage)) in [
         (
             "the entry's minimum storage",
-            *oldest,
-            "dms.t2.small",
+            oldest.version,
+            "dms.t3.small",
             Some(MIN_ORDERABLE_STORAGE),
         ),
         (
             "the entry's maximum storage",
             DEFAULT_ENGINE_VERSION,
-            "dms.r6i.4xlarge",
+            "dms.r5.4xlarge",
             Some(MAX_ORDERABLE_STORAGE),
         ),
         (
             "storage the order does not ask for",
             DEFAULT_ENGINE_VERSION,
-            "dms.c4.large",
+            "dms.c5.large",
             None,
         ),
     ]
@@ -332,10 +357,10 @@ async fn every_published_entry_is_orderable_and_an_unpublished_class_is_not() {
         );
     }
 
-    // The other half of rule 2: a class the report does not publish cannot be ordered.
-    // The rows span how a value misses the catalog — a family DMS does not run, a size a
-    // published family is not offered in, a class of another service, and text that is not
-    // written as a class at all.
+    // The other half of rule 2: a value that names no replication instance class at all
+    // cannot be ordered. The rows span how a value misses the class catalog — a family DMS
+    // does not run, a size a family in it is not offered in, a class of another service, and
+    // text that is not written as a class at all.
     let published: BTreeSet<String> = catalog
         .iter()
         .map(|entry| text(entry, "/ReplicationInstanceClass"))
@@ -488,16 +513,19 @@ async fn a_max_records_or_marker_the_report_does_not_accept_is_refused() {
     }
 
     // Each published bound itself is accepted, so the refusals above are about the values
-    // outside the range rather than about naming `MaxRecords` at all.
+    // outside the range rather than about naming `MaxRecords` at all. A window wider than
+    // the catalog is answered with the whole catalog.
+    let whole = whole_catalog(&emulator, REGION, None).await;
     for bound in [MAX_RECORDS_MIN, MAX_RECORDS_MAX] {
         let response = emulator
             .ok("a published bound", OPERATION, &json!({ "MaxRecords": bound }))
             .await;
+        let expected = usize::try_from(bound).unwrap_or(usize::MAX).min(whole.len());
         assert_eq!(
-            i32::try_from(entries(&response).len()).unwrap_or(i32::MAX),
-            bound,
-            "case \"a published bound\": expected {bound} entries on the first page, got \
-             {response}"
+            entries(&response).len(),
+            expected,
+            "case \"a published bound\": expected {expected} entries on the first page for a \
+             window of {bound}, got {response}"
         );
     }
 

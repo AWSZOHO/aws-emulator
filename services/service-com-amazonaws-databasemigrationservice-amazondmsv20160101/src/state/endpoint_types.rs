@@ -14,7 +14,13 @@
 //!
 //! An engine is listed once per DIRECTION DMS runs it in — `SupportedEndpointType` carries
 //! one `EndpointType` — so an engine DMS both migrates from and migrates to is two entries,
-//! and an engine it only writes to is one.
+//! and an engine it only writes to is one. Each entry carries the direction's OWN
+//! change-data-capture support and its own minimum replication engine version, since DMS
+//! released an engine's two directions in different versions.
+//!
+//! The report publishes the catalog in the order a console lists the engines: by the
+//! engine's expanded name, an engine's source entry before its target entry
+//! ([`endpoint_type_catalog`]).
 
 use crate::ops::types::{Filter, SupportedEndpointType};
 
@@ -32,23 +38,24 @@ pub const ENDPOINT_TYPE_TARGET: &str = "target";
 /// engine-name | endpoint-type".
 pub const ENDPOINT_TYPE_FILTERS: &[&str] = &["engine-name", "endpoint-type"];
 
-/// One direction DMS runs an engine in: the endpoint type, and whether change data capture
-/// is supported for it.
+/// One entry of the catalog: a (engine, endpoint type) pair DMS runs an endpoint for.
 ///
-/// A direction DMS does not run an engine in is ABSENT rather than carried with a false
-/// flag: `SupportsCDC` says whether ongoing replication works for a pair the service
-/// supports, and the report lists no entry at all for a pair it does not.
-pub type EngineDirection = (&'static str, bool);
-
-/// One engine of the endpoint catalog.
+/// A pair DMS does not run is ABSENT rather than carried with a false flag: `SupportsCDC`
+/// says whether ongoing replication works for a pair the service supports, and the report
+/// lists no entry at all for a pair it does not. Every member is per PAIR, because DMS
+/// publishes a direction's own change-data-capture support and its own minimum engine
+/// version: an engine whose two directions were released in different DMS versions carries
+/// a different version on each of its two entries.
 #[derive(Debug, Clone)]
 pub struct EndpointEngine {
     /// The engine name, as `CreateEndpoint$EngineName` publishes it.
     pub engine_name: &'static str,
-    /// Every direction DMS runs this engine in, source before target.
-    pub directions: &'static [EngineDirection],
-    /// The DMS replication engine version this engine's support was released in, or `None`
-    /// for an engine DMS has carried since before the version the member starts reporting
+    /// `source` or `target`, as `ReplicationEndpointTypeValue` models them.
+    pub endpoint_type: &'static str,
+    /// Whether change data capture works for this engine in this direction.
+    pub supports_cdc: bool,
+    /// The DMS replication engine version this pair's support was released in, or `None`
+    /// for a pair DMS has carried since before the version the member starts reporting
     /// from: "the earliest DMS engine version that supports this endpoint engine. Note that
     /// endpoint engines released with DMS versions earlier than 3.1.1 do not return a value
     /// for this parameter" (`SupportedEndpointType$ReplicationInstanceEngineMinimumVersion`).
@@ -63,80 +70,97 @@ const WITH_CDC: bool = true;
 /// that is there when the task runs and nothing after it.
 const FULL_LOAD_ONLY: bool = false;
 
-/// An engine DMS both reads changes from and applies changes to.
-const SOURCE_AND_TARGET_CDC: &[EngineDirection] = &[
-    (ENDPOINT_TYPE_SOURCE, WITH_CDC),
-    (ENDPOINT_TYPE_TARGET, WITH_CDC),
-];
-
-/// An engine DMS reads changes from.
-const SOURCE_CDC: &[EngineDirection] = &[(ENDPOINT_TYPE_SOURCE, WITH_CDC)];
-
-/// An engine DMS reads, but cannot capture changes from.
-const SOURCE_FULL_LOAD: &[EngineDirection] = &[(ENDPOINT_TYPE_SOURCE, FULL_LOAD_ONLY)];
-
-/// An engine DMS applies changes to.
-const TARGET_CDC: &[EngineDirection] = &[(ENDPOINT_TYPE_TARGET, WITH_CDC)];
-
-/// Every engine DMS runs an endpoint for, in engine-name order.
+/// Every (engine, endpoint type) pair DMS runs an endpoint for, written in engine-name
+/// order; the ORDER the report publishes them in is a reading of the catalog rather than of
+/// this table ([`endpoint_type_catalog`]).
 ///
-/// The engine names are the ones `CreateEndpoint$EngineName` and
-/// `SupportedEndpointType$EngineName` publish — both spellings DMS publishes for one data
-/// store (`docdb` and `documentdb`, `elasticsearch` and `opensearch`) get an entry, so a
-/// report narrowed by `engine-name` matches whichever of the two an endpoint was created
-/// with. The directions and the change-data-capture flag are the DMS user guide's source and
-/// target engine tables: an engine listed there as a source DMS can keep replicating from
-/// carries [`WITH_CDC`] for its source entry, and one the guide supports for a full load only
-/// carries [`FULL_LOAD_ONLY`]. The versions are the DMS release each engine's support was
-/// added in, left `None` for the engines DMS has run since before it reported the member at
-/// all.
+/// The engines are the ones `CreateEndpoint$EngineName` publishes, one entry per direction
+/// DMS runs each in, so every engine a caller can create an endpoint for is published here
+/// exactly once per direction. A second SPELLING of an engine already in the list is not a
+/// second entry: `documentdb` is `docdb`'s other spelling, and DMS publishes the data store
+/// once.
+///
+/// The change-data-capture flag is the DMS user guide's source and target engine tables: a
+/// direction the guide supports ongoing replication for carries [`WITH_CDC`], and one it
+/// supports a full load only for carries [`FULL_LOAD_ONLY`]. The versions are the DMS release
+/// each pair's support was added in, left `None` for the pairs DMS has run since before it
+/// reported the member at all ("endpoint engines released with DMS versions earlier than
+/// 3.1.1 do not return a value for this parameter").
 pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
-    engine("aurora", SOURCE_AND_TARGET_CDC, None),
-    engine("aurora-postgresql", SOURCE_AND_TARGET_CDC, None),
-    engine("aurora-postgresql-serverless", TARGET_CDC, None),
-    engine("aurora-serverless", TARGET_CDC, None),
-    engine("azure-sql-managed-instance", SOURCE_CDC, Some("3.4.7")),
+    source("aurora", WITH_CDC, None),
+    target("aurora", WITH_CDC, None),
+    source("aurora-postgresql", WITH_CDC, None),
+    target("aurora-postgresql", WITH_CDC, None),
+    target("aurora-postgresql-serverless", WITH_CDC, None),
+    target("aurora-serverless", WITH_CDC, None),
+    source("azure-sql-managed-instance", WITH_CDC, Some("3.4.7")),
     // "AWS DMS supports a full load migration only" for Azure SQL Database as a source:
     // the guide publishes no ongoing replication for it.
-    engine("azuredb", SOURCE_FULL_LOAD, None),
-    engine("babelfish", TARGET_CDC, Some("3.4.6")),
-    engine("db2", SOURCE_CDC, None),
-    engine("db2-zos", SOURCE_CDC, Some("3.4.7")),
-    // The DMS transfer endpoint moves files DMS has been pointed at; there is no change
+    source("azuredb", FULL_LOAD_ONLY, None),
+    target("babelfish", WITH_CDC, Some("3.4.6")),
+    source("db2", WITH_CDC, None),
+    // "AWS DMS doesn't support change data capture (CDC) with IBM Db2 for z/OS databases":
+    // the guide publishes a full load only for it.
+    source("db2-zos", FULL_LOAD_ONLY, Some("3.4.7")),
+    // The DMS transfer endpoint moves the files DMS has been pointed at; there is no change
     // stream behind it to keep replicating.
-    engine("dms-transfer", SOURCE_FULL_LOAD, None),
-    engine("docdb", SOURCE_AND_TARGET_CDC, Some("3.1.3")),
-    engine("documentdb", SOURCE_AND_TARGET_CDC, Some("3.1.3")),
-    engine("dynamodb", TARGET_CDC, None),
-    engine("elasticsearch", TARGET_CDC, Some("3.1.3")),
-    engine("gcp-mysql", SOURCE_CDC, Some("3.4.6")),
-    engine("kafka", TARGET_CDC, Some("3.3.0")),
-    engine("kinesis", TARGET_CDC, Some("3.1.3")),
-    engine("mariadb", SOURCE_AND_TARGET_CDC, None),
-    engine("mongodb", SOURCE_CDC, None),
-    engine("mysql", SOURCE_AND_TARGET_CDC, None),
-    engine("neptune", TARGET_CDC, Some("3.3.2")),
-    engine("opensearch", TARGET_CDC, Some("3.1.3")),
-    engine("oracle", SOURCE_AND_TARGET_CDC, None),
-    engine("postgres", SOURCE_AND_TARGET_CDC, None),
-    engine("redis", TARGET_CDC, Some("3.4.6")),
-    engine("redshift", TARGET_CDC, None),
-    engine("redshift-serverless", TARGET_CDC, Some("3.4.7")),
-    engine("s3", SOURCE_AND_TARGET_CDC, None),
-    engine("sqlserver", SOURCE_AND_TARGET_CDC, None),
-    engine("sybase", SOURCE_AND_TARGET_CDC, None),
-    engine("timestream", TARGET_CDC, Some("3.5.2")),
+    source("dms-transfer", FULL_LOAD_ONLY, None),
+    source("docdb", WITH_CDC, Some("3.1.1")),
+    target("docdb", WITH_CDC, Some("3.1.1")),
+    target("dynamodb", WITH_CDC, None),
+    target("elasticsearch", WITH_CDC, Some("3.1.1")),
+    source("gcp-mysql", WITH_CDC, Some("3.4.6")),
+    target("kafka", WITH_CDC, Some("3.3.0")),
+    target("kinesis", WITH_CDC, Some("3.1.3")),
+    source("mariadb", WITH_CDC, None),
+    target("mariadb", WITH_CDC, None),
+    source("mongodb", WITH_CDC, None),
+    source("mysql", WITH_CDC, None),
+    target("mysql", WITH_CDC, None),
+    // Neptune is loaded from the data a task reads; DMS publishes no ongoing replication
+    // into it.
+    target("neptune", FULL_LOAD_ONLY, Some("3.3.2")),
+    target("opensearch", WITH_CDC, Some("3.4.6")),
+    source("oracle", WITH_CDC, None),
+    target("oracle", WITH_CDC, None),
+    source("postgres", WITH_CDC, None),
+    target("postgres", WITH_CDC, None),
+    target("redis", WITH_CDC, Some("3.4.6")),
+    target("redshift", WITH_CDC, None),
+    target("redshift-serverless", WITH_CDC, Some("3.5.1")),
+    source("s3", WITH_CDC, None),
+    target("s3", WITH_CDC, None),
+    source("sqlserver", WITH_CDC, None),
+    target("sqlserver", WITH_CDC, None),
+    source("sybase", WITH_CDC, None),
+    target("sybase", WITH_CDC, None),
 ];
 
-/// One row of [`ENDPOINT_ENGINES`], written as a function so the table reads as a table.
-const fn engine(
+/// The entry for an engine DMS migrates data OUT of, written as a function so the table
+/// above reads as a table.
+const fn source(
     engine_name: &'static str,
-    directions: &'static [EngineDirection],
+    supports_cdc: bool,
     minimum_engine_version: Option<&'static str>,
 ) -> EndpointEngine {
     EndpointEngine {
         engine_name,
-        directions,
+        endpoint_type: ENDPOINT_TYPE_SOURCE,
+        supports_cdc,
+        minimum_engine_version,
+    }
+}
+
+/// The entry for an engine DMS migrates data INTO.
+const fn target(
+    engine_name: &'static str,
+    supports_cdc: bool,
+    minimum_engine_version: Option<&'static str>,
+) -> EndpointEngine {
+    EndpointEngine {
+        engine_name,
+        endpoint_type: ENDPOINT_TYPE_TARGET,
+        supports_cdc,
         minimum_engine_version,
     }
 }
@@ -178,27 +202,32 @@ impl SupportedEndpointTypeRecord {
     }
 }
 
-/// Every endpoint type DMS supports, one per (engine, endpoint type) pair, in the catalog's
-/// own order: engine name, then source before target.
+/// Every endpoint type DMS supports, one per (engine, endpoint type) pair, in the order the
+/// report publishes them: by the engine's expanded name
+/// ([`super::engine_display_name`] — the name a console shows the engine under), and an
+/// engine's source entry before its target entry.
 ///
 /// The order is fixed, which is what lets the report be paged: a `Marker` minted for one page
 /// resumes the next at the same entry however many times the catalog is read.
 pub fn endpoint_type_catalog() -> Vec<SupportedEndpointTypeRecord> {
-    ENDPOINT_ENGINES
+    let mut catalog: Vec<SupportedEndpointTypeRecord> = ENDPOINT_ENGINES
         .iter()
-        .flat_map(|engine| {
-            engine
-                .directions
-                .iter()
-                .map(move |(endpoint_type, supports_cdc)| SupportedEndpointTypeRecord {
-                    key: format!("{}/{endpoint_type}", engine.engine_name),
-                    engine_name: engine.engine_name,
-                    endpoint_type,
-                    supports_cdc: *supports_cdc,
-                    minimum_engine_version: engine.minimum_engine_version,
-                })
+        .map(|entry| SupportedEndpointTypeRecord {
+            key: format!("{}/{}", entry.engine_name, entry.endpoint_type),
+            engine_name: entry.engine_name,
+            endpoint_type: entry.endpoint_type,
+            supports_cdc: entry.supports_cdc,
+            minimum_engine_version: entry.minimum_engine_version,
         })
-        .collect()
+        .collect();
+    catalog.sort_by(|left, right| {
+        engine_display_name(left.engine_name)
+            .to_lowercase()
+            .cmp(&engine_display_name(right.engine_name).to_lowercase())
+            .then_with(|| left.endpoint_type.cmp(right.endpoint_type))
+            .then_with(|| left.engine_name.cmp(right.engine_name))
+    });
+    catalog
 }
 
 /// Whether `record` satisfies every filter the request carries: each filter narrows the
@@ -229,29 +258,105 @@ pub fn matches_endpoint_type_filters(
 mod tests {
     use super::*;
 
+    /// Every engine `CreateEndpoint$EngineName` publishes, in the order that member's doc
+    /// lists them: "Valid values, depending on the EndpointType value, include "mysql",
+    /// "oracle", "postgres", "mariadb", "aurora", "aurora-postgresql", "opensearch",
+    /// "redshift", "s3", "db2", "db2-zos", "azuredb", "sybase", "dynamodb", "mongodb",
+    /// "kinesis", "kafka", "elasticsearch", "docdb", "sqlserver", "neptune", "babelfish",
+    /// redshift-serverless, aurora-serverless, aurora-postgresql-serverless, gcp-mysql,
+    /// azure-sql-managed-instance, redis, dms-transfer".
+    const PUBLISHED_ENGINES: &[&str] = &[
+        "mysql",
+        "oracle",
+        "postgres",
+        "mariadb",
+        "aurora",
+        "aurora-postgresql",
+        "opensearch",
+        "redshift",
+        "s3",
+        "db2",
+        "db2-zos",
+        "azuredb",
+        "sybase",
+        "dynamodb",
+        "mongodb",
+        "kinesis",
+        "kafka",
+        "elasticsearch",
+        "docdb",
+        "sqlserver",
+        "neptune",
+        "babelfish",
+        "redshift-serverless",
+        "aurora-serverless",
+        "aurora-postgresql-serverless",
+        "gcp-mysql",
+        "azure-sql-managed-instance",
+        "redis",
+        "dms-transfer",
+    ];
+
     #[test]
-    fn every_engine_the_service_publishes_is_in_the_catalog() {
+    fn the_catalog_publishes_the_engines_the_create_publishes_and_no_others() {
         let catalog = endpoint_type_catalog();
-        for (engine_name, display_name) in super::super::ENGINE_DISPLAY_NAMES {
-            let entries: Vec<&SupportedEndpointTypeRecord> = catalog
+        for engine_name in PUBLISHED_ENGINES {
+            let entries = catalog
                 .iter()
                 .filter(|record| record.engine_name == *engine_name)
-                .collect();
+                .count();
             assert!(
-                !entries.is_empty(),
+                (1..=2).contains(&entries),
                 "case {engine_name:?}: expected the engine an endpoint can be created for to \
-                 be listed, got {catalog:?}"
+                 be listed once per direction DMS runs it in, got {entries} entries"
             );
-            for entry in entries {
-                let shape = entry.to_shape();
-                assert_eq!(
-                    shape.engine_display_name.as_deref(),
-                    Some(*display_name),
-                    "case {engine_name:?}: expected the entry to carry the engine's expanded \
-                     name, got {shape:?}"
-                );
-            }
         }
+        for record in &catalog {
+            assert!(
+                PUBLISHED_ENGINES.contains(&record.engine_name),
+                "case {:?}: expected the report to publish only engines the create publishes, \
+                 got {:?}",
+                record.key,
+                record.engine_name
+            );
+        }
+    }
+
+    #[test]
+    fn every_entry_carries_the_engines_expanded_name() {
+        for record in endpoint_type_catalog() {
+            let shape = record.to_shape();
+            assert_eq!(
+                shape.engine_display_name,
+                Some(engine_display_name(record.engine_name)),
+                "case {:?}: expected the entry to carry the engine's expanded name, got \
+                 {shape:?}",
+                record.key
+            );
+        }
+    }
+
+    /// The published order: by expanded name, an engine's source entry before its target
+    /// entry — the order a caller walking the report with a `Marker` reads it in.
+    #[test]
+    fn the_catalog_is_published_by_expanded_name_with_source_before_target() {
+        let catalog = endpoint_type_catalog();
+        let published: Vec<(String, &str)> = catalog
+            .iter()
+            .map(|record| {
+                (
+                    engine_display_name(record.engine_name).to_lowercase(),
+                    record.endpoint_type,
+                )
+            })
+            .collect();
+        let mut sorted = published.clone();
+        sorted.sort();
+        assert_eq!(
+            published, sorted,
+            "case \"the published order\": expected the entries by expanded name with source \
+             before target, got {published:?}"
+        );
     }
 
     #[test]

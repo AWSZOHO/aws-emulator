@@ -153,6 +153,98 @@ async fn the_report_lists_one_group_per_source_type_and_narrows_to_the_one_asked
 }
 
 #[tokio::test]
+async fn each_source_type_publishes_exactly_the_categories_dms_announces_in_its_order() {
+    let emulator = Emulator::new();
+    let all = groups(&emulator, "the published catalog", &json!({})).await;
+
+    // The categories DMS publishes per resource type, in the order it publishes them, from
+    // the DMS event-category tables. The rows span both published source types.
+    for (source_type, published) in [
+        (
+            "replication-instance",
+            vec![
+                "deletion",
+                "low storage",
+                "failure",
+                "configuration change",
+                "creation",
+                "maintenance",
+                "failover",
+            ],
+        ),
+        (
+            "replication-task",
+            vec![
+                "configuration change",
+                "creation",
+                "deletion",
+                "failure",
+                "state change",
+            ],
+        ),
+    ] {
+        let listed = categories_of(&all, source_type);
+        assert_eq!(
+            listed, published,
+            "case {source_type:?}: expected exactly the categories DMS publishes for the \
+             type, in its order, got {listed:?}"
+        );
+    }
+
+    // The same catalog is what a subscription is read against, so a category the type does
+    // not publish cannot be subscribed to. The rows span the categories a sorted superset
+    // would have added for a replication instance and one that belongs to the other type.
+    for (case, source_type, category) in [
+        (
+            "a category of no DMS resource type",
+            "replication-instance",
+            "availability",
+        ),
+        (
+            "a second category of no DMS resource type",
+            "replication-instance",
+            "security patch",
+        ),
+        (
+            "a category of the other source type",
+            "replication-instance",
+            "state change",
+        ),
+        (
+            "an instance category asked for a task",
+            "replication-task",
+            "low storage",
+        ),
+    ] {
+        assert!(
+            !categories_of(&all, source_type).contains(&category.to_string()),
+            "case {case:?}: expected {category:?} not to be published for {source_type:?}"
+        );
+        let (status, response) = emulator
+            .call(
+                "CreateEventSubscription",
+                &json!({
+                    "SubscriptionName": format!("es-{}", category.replace(' ', "-")),
+                    "SnsTopicArn": topic_arn("es-topic"),
+                    "SourceType": source_type,
+                    "EventCategories": [category],
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response), text(&response, "/message")),
+            (
+                400,
+                "ResourceNotFoundFault".to_string(),
+                format!("Category : {category} not found for source type {source_type}")
+            ),
+            "case {case:?}: expected the unpublished category to be refused, got {status} \
+             {response}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_category_the_report_lists_is_one_the_create_accepts_for_that_type() {
     let emulator = Emulator::new();
     let all = groups(&emulator, "the catalog under test", &json!({})).await;

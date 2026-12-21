@@ -2,17 +2,17 @@
 
 //! The replication instances a caller can ORDER in a Region, which is what
 //! `DescribeOrderableReplicationInstances` reports: one entry per replication engine
-//! version and replication instance class this service offers, carrying the storage that
-//! class is offered with.
+//! version, replication instance class and storage type this service offers, carrying the
+//! storage an instance ordered from it is given.
 //!
-//! An entry describes something that can be ORDERED, so the catalog is built from the two
-//! lists this service already resolves a `CreateReplicationInstance` against — the engine
-//! versions it offers ([`ENGINE_VERSIONS`], whose newest is the version a create that names
-//! none runs) and the instance classes it offers
-//! ([`super::replication_instance_classes`], which is the same catalog
-//! [`super::is_known_replication_instance_class`] refuses a create against) — rather than
-//! from a second list beside them: a pair the report publishes is therefore a pair a create
-//! accepts, and a class the report omits is one a create refuses.
+//! An entry describes something that can be ORDERED NOW, so it is built from what this
+//! service currently offers: the engine versions it runs ([`ENGINE_VERSIONS`], whose newest
+//! is the version a create that names none runs) and the instance classes those versions are
+//! offered on ([`orderable_replication_instance_classes`], the CURRENT generations of the
+//! class catalog [`super::replication_instance_classes`]). A previous generation class is
+//! still a value a create accepts — the `ReplicationInstanceClass` doc's own example,
+//! `dms.c4.large`, is one — but it is no longer offered for a new instance, so the report
+//! does not publish it.
 //!
 //! The AVAILABILITY ZONES an entry offers are not part of this catalog: the zones of a
 //! Region are a fact of the account's network, read from the service that owns them
@@ -21,20 +21,58 @@
 
 use crate::ops::types::OrderableReplicationInstance;
 
-/// The replication engine versions this service offers, oldest first.
+/// The release status of an engine version that is still in test: "The value returned when
+/// the specified `EngineVersion` of the replication instance is in Beta or test mode. This
+/// indicates some features might not work as expected" (`ReleaseStatus`, whose
+/// `ReleaseStatusValues` enum publishes `beta | prod`).
+pub const RELEASE_STATUS_BETA: &str = "beta";
+
+/// The release status of a generally available engine version: NONE. DMS publishes the
+/// member only for a version "in Beta or test mode" (`ReleaseStatus`), so a row offering a
+/// released version carries no release status at all.
+pub const GENERALLY_AVAILABLE: Option<&str> = None;
+
+/// One replication engine version this service offers, and the release status DMS publishes
+/// for it.
+#[derive(Debug, Clone)]
+pub struct OfferedEngineVersion {
+    /// The version, as `OrderableReplicationInstance$EngineVersion` reports it.
+    pub version: &'static str,
+    /// `Some(`[`RELEASE_STATUS_BETA`]`)` while the version is in test, and
+    /// [`GENERALLY_AVAILABLE`] once it is released.
+    pub release_status: Option<&'static str>,
+}
+
+/// One row of [`ENGINE_VERSIONS`], written as a function so the table reads as a table.
+const fn offered(
+    version: &'static str,
+    release_status: Option<&'static str>,
+) -> OfferedEngineVersion {
+    OfferedEngineVersion {
+        version,
+        release_status,
+    }
+}
+
+/// The replication engine versions this service offers, NEWEST first — the order the report
+/// publishes them in.
 ///
 /// `ReplicationInstanceClass` has a published catalog but `EngineVersion` is a plain
 /// string in the model with no catalog at all, so these are the versions THIS emulator
-/// offers, taken from the versions AWS DMS publishes release notes for. The NEWEST is
-/// last, which is what a create that names no version runs
+/// offers for a new replication instance: the releases DMS currently runs them on. The
+/// NEWEST is first, which is what a create that names no version runs
 /// ([`super::DEFAULT_ENGINE_VERSION`]: "if an engine version number is not specified when a
 /// replication instance is created, the default is the latest engine version available").
-pub const ENGINE_VERSIONS: &[&str] = &["3.4.7", "3.5.1", "3.5.2", "3.5.3", "3.5.4"];
+pub const ENGINE_VERSIONS: &[OfferedEngineVersion] = &[
+    offered("3.6.1", GENERALLY_AVAILABLE),
+    offered("3.5.4", GENERALLY_AVAILABLE),
+];
 
-/// The storage a replication instance's data is held on, which is what
-/// `OrderableReplicationInstance$StorageType` reports: General Purpose SSD, as the DMS
-/// user guide's replication-instance storage section publishes it.
-pub const ORDERABLE_STORAGE_TYPE: &str = "gp2";
+/// The storage types a replication instance's data is held on, which is what
+/// `OrderableReplicationInstance$StorageType` reports, in the order the report publishes
+/// them: an offered class is published once per General Purpose SSD type DMS runs a
+/// replication instance on, `gp2` before `gp3`.
+pub const ORDERABLE_STORAGE_TYPES: &[&str] = &["gp2", "gp3"];
 
 /// The least storage a replication instance can be ordered with, in gigabytes
 /// (`MinAllocatedStorage`), from the storage range the DMS user guide publishes for a
@@ -45,30 +83,16 @@ pub const MIN_ORDERABLE_STORAGE: i32 = 5;
 /// (`MaxAllocatedStorage`) — the top of that same published range, 6 TiB.
 pub const MAX_ORDERABLE_STORAGE: i32 = 6144;
 
-/// The storage included with a replication instance of a BURSTABLE class, in gigabytes
-/// (`IncludedAllocatedStorage`), as the DMS pricing page publishes it for the T2 and T3
-/// classes.
-pub const INCLUDED_STORAGE_BURSTABLE: i32 = 50;
+/// The storage an order that asks for none is given, and the storage included with the
+/// instance, in gigabytes (`DefaultAllocatedStorage` and `IncludedAllocatedStorage`).
+///
+/// Recorded behaviour for the figure: an offered class carries the same allowance as its
+/// default, 100 GB, whichever family it belongs to — DMS no longer publishes the smaller
+/// allowance it offered previous-generation classes with.
+pub const DEFAULT_ORDERABLE_STORAGE: i32 = 100;
 
-/// The storage included with a replication instance of a compute- or memory-optimized
-/// class, in gigabytes — the larger allowance the same page publishes for every class
-/// outside [`BURSTABLE_CLASS_FAMILIES`].
-pub const INCLUDED_STORAGE_OPTIMIZED: i32 = 100;
-
-/// The instance-class families that are BURSTABLE, which is what the included storage
-/// above differs by. The names are the family field of a `dms.<family>.<size>` class, as
-/// [`super::replication_instance_class_family`] reads it.
-pub const BURSTABLE_CLASS_FAMILIES: &[&str] = &["t2", "t3"];
-
-/// The release status of an engine version that is generally available. One of the two
-/// values `ReleaseStatusValues` publishes (`beta | prod`); the other, `beta`, is what an
-/// entry would carry for a version "in Beta or test mode"
-/// (`OrderableReplicationInstance$ReleaseStatus`), and every version this service offers is
-/// released.
-pub const RELEASE_STATUS_PROD: &str = "prod";
-
-/// One replication instance a caller can order: an engine version on an instance class,
-/// with the storage that class is offered with.
+/// One replication instance a caller can order: an engine version on an instance class with
+/// a storage type, and the storage that offer carries.
 #[derive(Debug, Clone)]
 pub struct OrderableInstanceRecord {
     /// This entry's place in the catalog, which is what a `Marker` resumes a paged report
@@ -89,8 +113,9 @@ pub struct OrderableInstanceRecord {
     pub default_allocated_storage: i32,
     /// The storage included with an instance of this class, in gigabytes.
     pub included_allocated_storage: i32,
-    /// The release status of this entry's engine version.
-    pub release_status: String,
+    /// The release status of this entry's engine version, carried only while that version is
+    /// in test ([`RELEASE_STATUS_BETA`]) and absent for a released one.
+    pub release_status: Option<&'static str>,
 }
 
 impl OrderableInstanceRecord {
@@ -107,44 +132,58 @@ impl OrderableInstanceRecord {
             default_allocated_storage: self.default_allocated_storage,
             included_allocated_storage: self.included_allocated_storage,
             availability_zones: Some(availability_zones.to_vec()),
-            release_status: Some(self.release_status.clone()),
+            // Only a version in test carries one, so a generally available offer leaves the
+            // member off rather than reporting a status for it.
+            release_status: self.release_status.map(str::to_string),
         }
     }
 }
 
-/// The storage included with an instance of `class`: the burstable allowance for a class
-/// of a [`BURSTABLE_CLASS_FAMILIES`] family, the optimized one for every other class.
-pub fn included_storage_for(class: &str) -> i32 {
-    match super::replication_instance_class_family(class) {
-        Some(family) if BURSTABLE_CLASS_FAMILIES.contains(&family) => INCLUDED_STORAGE_BURSTABLE,
-        _ => INCLUDED_STORAGE_OPTIMIZED,
-    }
+/// The replication instance classes the report publishes, in the order it publishes them:
+/// the classes of the CURRENT generations, by class name.
+///
+/// A class of a previous generation stays in [`super::replication_instance_classes`], the
+/// catalog a create is resolved against, because DMS still accepts it for an instance; it is
+/// simply not one a new instance is offered on any more.
+pub fn orderable_replication_instance_classes() -> Vec<String> {
+    let mut classes: Vec<String> = super::replication_instance_classes()
+        .into_iter()
+        .filter(|class| {
+            super::replication_instance_class_family(class)
+                .is_some_and(|family| super::CURRENT_CLASS_FAMILIES.contains(&family))
+        })
+        .collect();
+    classes.sort();
+    classes
 }
 
 /// The whole orderable catalog, in the one order every page of it is served in: engine
-/// version as [`ENGINE_VERSIONS`] publishes them, and within a version, instance class as
-/// the class catalog publishes them.
+/// version as [`ENGINE_VERSIONS`] publishes them (newest first), then instance class as
+/// [`orderable_replication_instance_classes`] publishes them, then storage type as
+/// [`ORDERABLE_STORAGE_TYPES`] publishes them.
 ///
-/// Reference data, computed from the two lists a create is resolved against, so two calls
-/// answer the same thing and reporting it writes nothing.
+/// Reference data, computed from what this service offers, so two calls answer the same
+/// thing and reporting it writes nothing.
 pub fn orderable_replication_instances() -> Vec<OrderableInstanceRecord> {
     let mut catalog = Vec::new();
     for engine_version in ENGINE_VERSIONS {
-        for class in super::replication_instance_classes() {
-            catalog.push(OrderableInstanceRecord {
-                key: format!("{engine_version}|{class}|{ORDERABLE_STORAGE_TYPE}"),
-                engine_version: (*engine_version).to_string(),
-                storage_type: ORDERABLE_STORAGE_TYPE.to_string(),
-                min_allocated_storage: MIN_ORDERABLE_STORAGE,
-                max_allocated_storage: MAX_ORDERABLE_STORAGE,
-                // The one value a create that names no `AllocatedStorage` allocates, so
-                // the catalog and the create cannot disagree about what ordering an
-                // instance without asking for storage gives.
-                default_allocated_storage: super::DEFAULT_ALLOCATED_STORAGE,
-                included_allocated_storage: included_storage_for(&class),
-                release_status: RELEASE_STATUS_PROD.to_string(),
-                replication_instance_class: class,
-            });
+        for class in orderable_replication_instance_classes() {
+            for storage_type in ORDERABLE_STORAGE_TYPES {
+                catalog.push(OrderableInstanceRecord {
+                    key: format!("{}|{class}|{storage_type}", engine_version.version),
+                    engine_version: engine_version.version.to_string(),
+                    storage_type: (*storage_type).to_string(),
+                    min_allocated_storage: MIN_ORDERABLE_STORAGE,
+                    max_allocated_storage: MAX_ORDERABLE_STORAGE,
+                    // The one value a create that names no `AllocatedStorage` allocates, so
+                    // the catalog and the create cannot disagree about what ordering an
+                    // instance without asking for storage gives.
+                    default_allocated_storage: super::DEFAULT_ALLOCATED_STORAGE,
+                    included_allocated_storage: DEFAULT_ORDERABLE_STORAGE,
+                    release_status: engine_version.release_status,
+                    replication_instance_class: class.clone(),
+                });
+            }
         }
     }
     catalog
@@ -159,12 +198,12 @@ mod tests {
     #[test]
     fn the_newest_offered_engine_version_is_the_one_a_create_defaults_to() {
         let newest = ENGINE_VERSIONS
-            .last()
+            .first()
             .expect("the service offers at least one engine version");
         assert_eq!(
-            *newest,
+            newest.version,
             crate::state::DEFAULT_ENGINE_VERSION,
-            "case \"newest offered version\": expected the catalog's last entry to be the \
+            "case \"newest offered version\": expected the catalog's first entry to be the \
              version a create defaults to, got {newest:?}"
         );
     }
@@ -175,8 +214,11 @@ mod tests {
         let catalog = orderable_replication_instances();
         assert_eq!(
             catalog.len(),
-            ENGINE_VERSIONS.len() * crate::state::replication_instance_classes().len(),
-            "case \"catalog size\": expected one entry per version and class, got {}",
+            ENGINE_VERSIONS.len()
+                * orderable_replication_instance_classes().len()
+                * ORDERABLE_STORAGE_TYPES.len(),
+            "case \"catalog size\": expected one entry per version, class and storage type, \
+             got {}",
             catalog.len()
         );
         for entry in &catalog {
@@ -205,21 +247,65 @@ mod tests {
         }
     }
 
-    /// The included storage follows the class FAMILY, over a row per family the catalog
-    /// publishes — a burstable one and an optimized one from each shape of family name.
+    /// A release status is published for a version in test and for no other: every version
+    /// this service offers is released, so no row of the report carries one, and a row for a
+    /// version still in test carries `beta`.
     #[test]
-    fn the_included_storage_follows_the_class_family() {
-        for (class, expected) in [
-            ("dms.t2.micro", INCLUDED_STORAGE_BURSTABLE),
-            ("dms.t3.large", INCLUDED_STORAGE_BURSTABLE),
-            ("dms.c4.xlarge", INCLUDED_STORAGE_OPTIMIZED),
-            ("dms.c6i.32xlarge", INCLUDED_STORAGE_OPTIMIZED),
-            ("dms.r5.8xlarge", INCLUDED_STORAGE_OPTIMIZED),
-        ] {
-            let included = included_storage_for(class);
+    fn a_release_status_is_published_only_for_a_version_in_test() {
+        let zones = vec!["us-east-1a".to_string()];
+        for entry in orderable_replication_instances() {
+            let shape = entry.to_shape(&zones);
             assert_eq!(
-                included, expected,
-                "case {class:?}: expected {expected} GB included, got {included}"
+                shape.release_status, None,
+                "case {:?}: expected a generally available offer to publish no release \
+                 status, got {:?}",
+                entry.key, shape.release_status
+            );
+        }
+
+        let mut in_test = orderable_replication_instances()
+            .into_iter()
+            .next()
+            .expect("the catalog offers an entry");
+        in_test.release_status = Some(RELEASE_STATUS_BETA);
+        assert_eq!(
+            in_test.to_shape(&zones).release_status.as_deref(),
+            Some(RELEASE_STATUS_BETA),
+            "case \"a version in test\": expected the offer to publish the beta release \
+             status, got {in_test:?}"
+        );
+    }
+
+    /// The report publishes the current generations and not the previous ones, and each
+    /// class it publishes is one a create accepts.
+    #[test]
+    fn the_report_publishes_the_classes_currently_offered() {
+        let offered = orderable_replication_instance_classes();
+        for (case, class, published) in [
+            ("a current burstable class", "dms.t3.medium", true),
+            ("a current compute-optimized class", "dms.c5.12xlarge", true),
+            ("a current memory-optimized class", "dms.r5.24xlarge", true),
+            ("a previous generation burstable class", "dms.t2.micro", false),
+            (
+                "a previous generation compute-optimized class",
+                "dms.c4.large",
+                false,
+            ),
+            (
+                "a previous generation memory-optimized class",
+                "dms.r4.8xlarge",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                offered.iter().any(|offer| offer == class),
+                published,
+                "case {case:?}: expected {class:?} to be published: {published}, got \
+                 {offered:?}"
+            );
+            assert!(
+                crate::state::is_known_replication_instance_class(class),
+                "case {case:?}: expected {class:?} to stay a class a create accepts"
             );
         }
     }

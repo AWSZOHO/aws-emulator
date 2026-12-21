@@ -176,10 +176,10 @@ pub use migration_projects::{
     NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
 };
 pub use orderable_instances::{
-    included_storage_for, orderable_replication_instances, OrderableInstanceRecord,
-    BURSTABLE_CLASS_FAMILIES, ENGINE_VERSIONS, INCLUDED_STORAGE_BURSTABLE,
-    INCLUDED_STORAGE_OPTIMIZED, MAX_ORDERABLE_STORAGE, MIN_ORDERABLE_STORAGE,
-    ORDERABLE_STORAGE_TYPE, RELEASE_STATUS_PROD,
+    orderable_replication_instance_classes, orderable_replication_instances,
+    OfferedEngineVersion, OrderableInstanceRecord, DEFAULT_ORDERABLE_STORAGE, ENGINE_VERSIONS,
+    GENERALLY_AVAILABLE, MAX_ORDERABLE_STORAGE, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES,
+    RELEASE_STATUS_BETA,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
@@ -276,16 +276,18 @@ pub const TRANSITION_DELAY: Duration = Duration::from_millis(400);
 pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// The storage a replication instance gets when the request names no
-/// `AllocatedStorage`. The emulator's own default: the model publishes no default for
-/// the member.
-pub const DEFAULT_ALLOCATED_STORAGE: i32 = 50;
+/// `AllocatedStorage`: the storage the orderable catalog publishes as an entry's
+/// `DefaultAllocatedStorage`, so what the catalog says an order without storage allocates
+/// is what a create without storage allocates.
+pub const DEFAULT_ALLOCATED_STORAGE: i32 = DEFAULT_ORDERABLE_STORAGE;
 
 /// The engine version a replication instance gets when the request names none.
 /// `CreateReplicationInstance`'s `EngineVersion` doc says "If an engine version
 /// number is not specified when a replication instance is created, the default is the
 /// latest engine version available", and the model publishes no version catalog, so
-/// this is the version THIS emulator presents as its latest.
-pub const DEFAULT_ENGINE_VERSION: &str = "3.5.4";
+/// this is the version THIS emulator presents as its latest — the newest of the versions
+/// the orderable catalog offers ([`ENGINE_VERSIONS`]).
+pub const DEFAULT_ENGINE_VERSION: &str = "3.6.1";
 
 /// The SSL mode an endpoint gets when the request names none: the `Endpoint$SslMode`
 /// doc says "The default value is none."
@@ -324,13 +326,16 @@ const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("db2", "IBM Db2 LUW"),
     ("db2-zos", "IBM Db2 for z/OS"),
     ("dms-transfer", "DMS Transfer"),
-    ("docdb", "Amazon DocumentDB"),
-    ("documentdb", "Amazon DocumentDB"),
+    ("docdb", "Amazon DocumentDB (with MongoDB compatibility)"),
+    ("documentdb", "Amazon DocumentDB (with MongoDB compatibility)"),
     ("dynamodb", "Amazon DynamoDB"),
-    ("elasticsearch", "Amazon OpenSearch Service"),
+    (
+        "elasticsearch",
+        "Amazon Elasticsearch Service (Deprecated. Please use Amazon OpenSearch Service)",
+    ),
     ("gcp-mysql", "Google Cloud SQL for MySQL"),
     ("kafka", "Apache Kafka"),
-    ("kinesis", "Amazon Kinesis Data Streams"),
+    ("kinesis", "Amazon Kinesis"),
     ("mariadb", "MariaDB"),
     ("mongodb", "MongoDB"),
     ("mysql", "MySQL"),
@@ -493,6 +498,16 @@ const REPLICATION_INSTANCE_CLASS_FAMILIES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The instance class families DMS currently OFFERS, which is what the orderable report
+/// publishes a class of ([`orderable_replication_instance_classes`]).
+///
+/// The families [`REPLICATION_INSTANCE_CLASS_FAMILIES`] holds that are not listed here are
+/// previous generations: DMS still accepts a class of one for an instance — the
+/// `ReplicationInstanceClass` doc's own example, `dms.c4.large`, is one — but no longer
+/// offers it for a new replication instance, so the catalog of what can be ordered leaves it
+/// out.
+pub const CURRENT_CLASS_FAMILIES: &[&str] = &["t3", "c5", "c6i", "r5", "r6i"];
+
 /// Whether `class` names a replication instance class DMS offers.
 ///
 /// The value is `dms.<family>.<size>` with both parts drawn from
@@ -528,8 +543,8 @@ pub fn replication_instance_class_family(class: &str) -> Option<&str> {
 /// first.
 ///
 /// The one expansion of that catalog, so the report of what can be ORDERED
-/// ([`orderable_replication_instances`]) lists exactly the classes a create accepts
-/// ([`is_known_replication_instance_class`]).
+/// ([`orderable_replication_instances`]) lists classes drawn from exactly the ones a create
+/// accepts ([`is_known_replication_instance_class`]).
 pub fn replication_instance_classes() -> Vec<String> {
     REPLICATION_INSTANCE_CLASS_FAMILIES
         .iter()
