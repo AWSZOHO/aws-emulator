@@ -84,18 +84,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // Claim a request whose resolved route key is this service's signing
-        // name. Edit this for anything the model does not express — a signing
-        // name shared by several services, or access-key-id-based routing.
+        // This signing name is SHARED with the control plane of the same API, whose own
+        // `sigv4Name` is this one too, so the routing key alone cannot tell the two apart and
+        // both would claim every request. The models can: each binds its operations to URIs of
+        // its own, so a request is this plane's only when its first path segment is one this
+        // model declares (`crate::ROUTE_PATH_SEGMENTS`, matched by exact segment equality).
         //
         // Every request this service serves is a call of a modelled operation, authenticated
         // by the framework's own walk: the consent address it publishes in
         // `authorizationUrl` ([`consent_page`]) names a step performed wherever the end user's
         // identity provider performs it, and this emulator answers nothing there.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
-        }
+        ::service_common::claims_request(
+            parts,
+            self.entry.identity().signing_name(),
+            crate::ROUTE_PATH_SEGMENTS,
+            None,
+        )
     }
 
     fn override_operation(

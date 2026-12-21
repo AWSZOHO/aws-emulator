@@ -119,3 +119,27 @@ pub struct SecretReference {
     pub secret_id: String,
     pub json_key: String,
 }
+
+#[smithy_macros::smithy(shape = "com.amazonaws.credentialbrokercontrol#UpdateCredentialProviderRequest")]
+#[derive(Debug, Clone)]
+pub struct UpdateCredentialProviderInput {
+    pub credential_provider_pool_identifier: String,
+    pub credential_provider_identifier: String,
+    pub name: Option<String>,
+    pub provider_configuration_input: Option<CredentialProviderConfigurationInput>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.credentialbrokercontrol#UpdateCredentialProviderResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCredentialProviderOutput {
+    pub credential_provider_arn: String,
+    pub credential_provider_id: String,
+    pub credential_provider_pool_id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub status: String,
+    pub provider_configuration: Option<CredentialProviderConfigurationOutput>,
+    pub status_reason: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+}

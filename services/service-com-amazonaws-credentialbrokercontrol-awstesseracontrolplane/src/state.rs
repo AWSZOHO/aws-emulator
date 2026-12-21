@@ -22,18 +22,21 @@
 //!   created rather than creating a second one;
 //! * the wording of every refusal the operations share.
 
+pub mod declared_bounds;
 pub mod managed_secrets;
+pub mod pool_encryption;
 pub mod provider_configuration;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    ConflictException, CredentialProviderConfigurationOutput, CredentialProviderSummary,
-    CreateCredentialProviderOutput, CreateCredentialProviderPoolOutput,
+    ConflictException, CredentialProviderConfigurationOutput, CredentialProviderPoolSummary,
+    CredentialProviderSummary, CreateCredentialProviderOutput, CreateCredentialProviderPoolOutput,
     DeleteCredentialProviderOutput, DeleteCredentialProviderPoolOutput, EncryptionConfiguration,
     GetCredentialProviderOutput, GetCredentialProviderPoolOutput, IdentityCenterConfiguration,
-    ResourceNotFoundException, ServiceQuotaExceededException, ValidationException,
+    ResourceNotFoundException, ServiceQuotaExceededException, UpdateCredentialProviderOutput,
+    UpdateCredentialProviderPoolOutput, ValidationException,
 };
 
 /// The Region a request that named none is served in, which is the Region an
@@ -65,6 +68,10 @@ pub const STATUS_READY: &str = "READY";
 /// The status a delete answers with: "Deletion is asynchronous; the pool
 /// transitions to DELETING."
 pub const STATUS_DELETING: &str = "DELETING";
+/// The `Status`/`ProviderStatus` value an accepted update answers with: "The update
+/// is applied asynchronously … The operation returns the pool with a transitional
+/// `status`."
+pub const STATUS_UPDATING: &str = "UPDATING";
 
 /// `ProviderType` for a provider created with `oauthConfiguration`.
 pub const PROVIDER_TYPE_OAUTH: &str = "OAUTH";
@@ -84,6 +91,12 @@ pub const REASON_MISSING_REQUIRED_FIELD: &str = "MISSING_REQUIRED_FIELD";
 pub const REASON_INVALID_FIELD_VALUE: &str = "INVALID_FIELD_VALUE";
 /// `ValidationExceptionReason` for a reference to a secret that cannot be read.
 pub const REASON_INVALID_SECRET_REFERENCE: &str = "INVALID_SECRET_REFERENCE";
+/// `ValidationExceptionReason` for "a field that is fixed once the resource is
+/// created, such as its vendor or its provider type".
+pub const REASON_IMMUTABLE_FIELD_CHANGE: &str = "IMMUTABLE_FIELD_CHANGE";
+/// `ValidationExceptionReason` for a customer-managed KMS key identifier that names
+/// no key this account and Region hold.
+pub const REASON_KMS_KEY_NOT_FOUND: &str = "KMS_KEY_NOT_FOUND";
 
 /// `EncryptionSource` for a provider that uses whatever its pool uses.
 pub const ENCRYPTION_SOURCE_INHERITED: &str = "INHERITED";
@@ -321,6 +334,22 @@ impl Provider {
         }
     }
 
+    /// This provider as `UpdateCredentialProvider`'s response envelope.
+    pub fn update_output(&self) -> UpdateCredentialProviderOutput {
+        UpdateCredentialProviderOutput {
+            credential_provider_arn: self.arn.clone(),
+            credential_provider_id: self.id.clone(),
+            credential_provider_pool_id: self.pool_id.clone(),
+            name: self.name.clone(),
+            provider_type: self.provider_type.clone(),
+            status: self.status.clone(),
+            provider_configuration: Some(self.provider_configuration.clone()),
+            status_reason: self.status_reason.clone(),
+            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+        }
+    }
+
     /// This provider as `DeleteCredentialProvider`'s response envelope.
     pub fn delete_output(&self) -> DeleteCredentialProviderOutput {
         DeleteCredentialProviderOutput {
@@ -462,6 +491,34 @@ impl Pool {
         }
     }
 
+    /// This pool as one `ListCredentialProviderPools` item: a summary that omits the
+    /// pool's configurations, which a read of the pool itself reports.
+    pub fn summary(&self) -> CredentialProviderPoolSummary {
+        CredentialProviderPoolSummary {
+            credential_provider_pool_arn: self.arn.clone(),
+            credential_provider_pool_id: self.id.clone(),
+            name: self.name.clone(),
+            status: self.status.clone(),
+            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+        }
+    }
+
+    /// This pool as `UpdateCredentialProviderPool`'s response envelope.
+    pub fn update_output(&self) -> UpdateCredentialProviderPoolOutput {
+        UpdateCredentialProviderPoolOutput {
+            credential_provider_pool_arn: self.arn.clone(),
+            credential_provider_pool_id: self.id.clone(),
+            name: self.name.clone(),
+            status: self.status.clone(),
+            encryption_configuration: self.encryption_configuration.clone(),
+            identity_center_configuration: self.identity_center_configuration.clone(),
+            identity_center_application_arn: self.identity_center_application_arn.clone(),
+            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+        }
+    }
+
     /// This pool as `DeleteCredentialProviderPool`'s response envelope.
     pub fn delete_output(&self) -> DeleteCredentialProviderPoolOutput {
         DeleteCredentialProviderPoolOutput {
@@ -525,6 +582,52 @@ pub enum DeletionRefusal {
     /// The resource still holds resources of its own, which it has to be empty of
     /// before it can go: the modelled 409.
     ChildrenHeld,
+}
+
+/// What an update supplies for a pool: "Partial update, only provided fields are
+/// modified; omitted fields are left unchanged", so a member left `None` here is a
+/// member the request did not carry.
+#[derive(Debug, Clone, Default)]
+pub struct PoolUpdate {
+    /// The pool's new name, which must not be one ANOTHER pool of the account holds.
+    pub name: Option<String>,
+    /// The pool's new encryption configuration, already resolved to the key it names
+    /// ([`pool_encryption`]).
+    pub encryption_configuration: Option<EncryptionConfiguration>,
+    /// What the request's `identityCenterUpdate` asked for: `None` to "preserve the
+    /// existing binding (no-op)", `Some(Some(configuration))` to associate that
+    /// instance, and `Some(None)` to disassociate — the two members of
+    /// `IdentityCenterUpdate`.
+    pub identity_center: Option<Option<IdentityCenterConfiguration>>,
+}
+
+/// What an update supplies for a provider. The configuration is the one the update
+/// resolved, with its type as the configuration member fixed it.
+#[derive(Debug, Clone, Default)]
+pub struct ProviderUpdate {
+    /// The provider's new name, which must not be one ANOTHER provider of the same
+    /// pool holds.
+    pub name: Option<String>,
+    /// The provider's new configuration and the type that configuration carries,
+    /// when the request carried one at all.
+    pub provider_configuration: Option<(String, CredentialProviderConfigurationOutput)>,
+}
+
+/// Why an update cannot be served. Each maps to one modelled failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateRefusal {
+    /// The identifier names no resource this account holds: the modelled 404.
+    Missing,
+    /// The new name is one a sibling resource already holds: the modelled 409.
+    NameTaken { name: String, resource_id: String },
+    /// The resource's current status cannot serve the request: the modelled 409.
+    /// `resource_type` says WHICH resource the conflict is about, so a provider's
+    /// own conflict is never reported as its pool's.
+    StateConflict {
+        resource_type: String,
+        resource_id: String,
+        status: String,
+    },
 }
 
 /// Per-service state for com-amazonaws-credentialbrokercontrol-awstesseracontrolplane. A handler reaches it through [`service_state`].
@@ -876,6 +979,145 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         Ok(provider)
     }
 
+    /// Apply `update` to the pool `pool_id`, which carries `UPDATING` from now on and
+    /// is owed its `READY` [`LIFECYCLE_TRANSITION`] later.
+    ///
+    /// "Partial update, only provided fields are modified; omitted fields are left
+    /// unchanged", so only the members `update` carries are written. A new name a
+    /// SIBLING pool already holds is refused with nothing written — a pool name "must
+    /// be unique among the pools that currently exist in your account" — while the
+    /// pool's OWN name is not a conflict with itself, which is what makes repeating
+    /// the same update answer the same way.
+    pub fn update_pool(
+        &mut self,
+        pool_id: &str,
+        now: SystemTime,
+        update: PoolUpdate,
+    ) -> Result<Pool, UpdateRefusal> {
+        if !self.pools.contains_key(pool_id) {
+            return Err(UpdateRefusal::Missing);
+        }
+        if let Some(name) = update.name.as_deref() {
+            if let Some(held) = self
+                .pools
+                .values()
+                .find(|pool| pool.name == name && pool.id != pool_id)
+            {
+                return Err(UpdateRefusal::NameTaken {
+                    name: name.to_string(),
+                    resource_id: held.id.clone(),
+                });
+            }
+        }
+        let pool = self.pools.get_mut(pool_id).ok_or(UpdateRefusal::Missing)?;
+        // A pool on its way out cannot take an update: the request conflicts with the
+        // state the pool is in, and nothing is written.
+        if pool.status == STATUS_DELETING {
+            return Err(UpdateRefusal::StateConflict {
+                resource_type: POOL_ARN_TYPE.to_string(),
+                resource_id: pool.id.clone(),
+                status: pool.status.clone(),
+            });
+        }
+        if let Some(name) = update.name {
+            pool.name = name;
+        }
+        if let Some(encryption_configuration) = update.encryption_configuration {
+            pool.encryption_configuration = Some(encryption_configuration);
+        }
+        if let Some(identity_center) = update.identity_center {
+            // "Disassociate Identity Center from the pool. The existing application is
+            // deleted" — and this emulator creates none, so there is none to report
+            // either way.
+            pool.identity_center_configuration = identity_center;
+            pool.identity_center_application_arn = None;
+        }
+        pool.status = STATUS_UPDATING.to_string();
+        pool.updated_at = now;
+        pool.pending = Some(PendingTransition::owed_from(
+            now,
+            OwedChange::Status(STATUS_READY.to_string()),
+        ));
+        Ok(pool.clone())
+    }
+
+    /// Apply `update` to the provider `provider_id` of the pool `pool_id`, which
+    /// carries `UPDATING` from now on and is owed its `READY`
+    /// [`LIFECYCLE_TRANSITION`] later.
+    ///
+    /// Only the members `update` carries are written, and the provider's TYPE is not
+    /// among them: "an update cannot change the provider type", so a configuration
+    /// carrying another type's member is refused with nothing written. A new name a
+    /// sibling provider of the same pool already holds is refused the same way.
+    pub fn update_provider(
+        &mut self,
+        pool_id: &str,
+        provider_id: &str,
+        now: SystemTime,
+        update: ProviderUpdate,
+    ) -> Result<Provider, UpdateRefusal> {
+        let pool = self.pools.get_mut(pool_id).ok_or(UpdateRefusal::Missing)?;
+        if pool.status == STATUS_DELETING {
+            return Err(UpdateRefusal::StateConflict {
+                resource_type: POOL_ARN_TYPE.to_string(),
+                resource_id: pool.id.clone(),
+                status: pool.status.clone(),
+            });
+        }
+        let held_type = pool
+            .providers
+            .get(provider_id)
+            .ok_or(UpdateRefusal::Missing)?
+            .provider_type
+            .clone();
+        // The provider's TYPE is not among the fields an update writes: "an update
+        // cannot change the provider type", which the caller refuses before it
+        // resolves any configuration, so what arrives here already matches.
+        debug_assert!(
+            update
+                .provider_configuration
+                .as_ref()
+                .is_none_or(|(requested, _)| *requested == held_type),
+            "a configuration of another provider type is refused before it is stored"
+        );
+        if let Some(name) = update.name.as_deref() {
+            if let Some(sibling) = pool
+                .providers
+                .values()
+                .find(|provider| provider.name == name && provider.id != provider_id)
+            {
+                return Err(UpdateRefusal::NameTaken {
+                    name: name.to_string(),
+                    resource_id: sibling.id.clone(),
+                });
+            }
+        }
+        let provider = pool
+            .providers
+            .get_mut(provider_id)
+            .ok_or(UpdateRefusal::Missing)?;
+        if provider.status == STATUS_DELETING {
+            return Err(UpdateRefusal::StateConflict {
+                resource_type: PROVIDER_ARN_TYPE.to_string(),
+                resource_id: provider.id.clone(),
+                status: provider.status.clone(),
+            });
+        }
+        if let Some(name) = update.name {
+            provider.name = name;
+        }
+        if let Some((_, provider_configuration)) = update.provider_configuration {
+            provider.provider_configuration = provider_configuration;
+        }
+        provider.status = STATUS_UPDATING.to_string();
+        provider.updated_at = now;
+        provider.pending = Some(PendingTransition::owed_from(
+            now,
+            OwedChange::Status(STATUS_READY.to_string()),
+        ));
+        Ok(provider.clone())
+    }
+
     /// Accept the deletion of the pool `pool_id`: it carries `DELETING` from now
     /// on, and its own removal falls due [`LIFECYCLE_TRANSITION`] later.
     ///
@@ -923,6 +1165,42 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             provider.pending = Some(PendingTransition::owed_from(now, OwedChange::Removal));
         }
         Some(provider.clone())
+    }
+
+    /// One page of the pools of this account that match the name filter, and the
+    /// `nextToken` a further page is asked for with.
+    ///
+    /// The filter is the modelled one: `nameContains` ("Return only pools whose name
+    /// contains this substring. Matching is case-sensitive"). The page is taken from
+    /// the store's own stable order over the ids it minted, and the token is the pool
+    /// to resume AFTER, so a pool created between two pages cannot displace the page
+    /// boundary.
+    pub fn pool_page(
+        &self,
+        name_contains: Option<&str>,
+        page_size: usize,
+        after: Option<&str>,
+    ) -> (Vec<CredentialProviderPoolSummary>, Option<String>) {
+        let mut matching = self
+            .pools
+            .values()
+            .filter(|pool| {
+                name_contains.is_none_or(|substring| pool.name.contains(substring))
+            })
+            .skip_while(|pool| after.is_some_and(|resume| pool.id.as_str() <= resume))
+            .peekable();
+        let items: Vec<CredentialProviderPoolSummary> = matching
+            .by_ref()
+            .take(page_size)
+            .map(Pool::summary)
+            .collect();
+        // A token is emitted only when a further page really exists, so a caller that
+        // pages until the token is absent is never handed an empty page.
+        let next_token = match (matching.peek().is_some(), items.last()) {
+            (true, Some(last)) => Some(encode_page_token(&last.credential_provider_pool_id)),
+            _ => None,
+        };
+        (items, next_token)
     }
 
     /// One page of the providers of the pool `pool_id` that match the filters, and
@@ -1034,10 +1312,7 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// never created, or one whose deletion has finished.
 pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!(
-            "No credential provider pool with identifier {identifier} exists in account {}.",
-            ::engine::emulator_account_id()
-        ),
+        message: format!("CredentialProviderPool [{identifier}] not found"),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(POOL_ARN_TYPE.to_string()),
     }
@@ -1121,10 +1396,7 @@ pub fn invalid_resource_arn(resource_arn: &str) -> Option<ValidationException> {
 /// "may require different input (for example a name that is not already taken)".
 pub fn pool_name_taken(name: &str, pool_id: &str) -> ConflictException {
     ConflictException {
-        message: format!(
-            "A credential provider pool named {name} already exists in account {}.",
-            ::engine::emulator_account_id()
-        ),
+        message: format!("CredentialProviderPool with name [{name}] already exists"),
         resource_id: Some(pool_id.to_string()),
         resource_type: Some(POOL_ARN_TYPE.to_string()),
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
@@ -1134,27 +1406,38 @@ pub fn pool_name_taken(name: &str, pool_id: &str) -> ConflictException {
 /// The `ConflictException` for a provider name the pool already holds.
 pub fn provider_name_taken(name: &str, pool_id: &str, provider_id: &str) -> ConflictException {
     ConflictException {
-        message: format!(
-            "A credential provider named {name} already exists in credential provider pool \
-             {pool_id}."
-        ),
+        message: format!("Credential provider [{name}] in pool [{pool_id}] already exists"),
         resource_id: Some(provider_id.to_string()),
         resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
     }
 }
 
+/// The `ConflictException` for a resource whose current status cannot serve the
+/// request, whichever of this service's two resources it is.
+///
+/// `resource_type` is the ARN resource type of the resource the conflict is about
+/// ([`POOL_ARN_TYPE`] or [`PROVIDER_ARN_TYPE`]), which is what the refusal reports and
+/// what decides how it names it — so a conflict with a provider is never reported as
+/// one with a pool.
+pub fn state_conflict(resource_type: &str, resource_id: &str, status: &str) -> ConflictException {
+    let resource = if resource_type == PROVIDER_ARN_TYPE {
+        "Credential provider"
+    } else {
+        "Credential provider pool"
+    };
+    ConflictException {
+        message: format!("{resource} {resource_id} is {status} and cannot accept this request."),
+        resource_id: Some(resource_id.to_string()),
+        resource_type: Some(resource_type.to_string()),
+        reason: REASON_RESOURCE_STATE_CONFLICT.to_string(),
+    }
+}
+
 /// The `ConflictException` for a pool whose current status cannot serve the
 /// request.
 pub fn pool_state_conflict(pool_id: &str, status: &str) -> ConflictException {
-    ConflictException {
-        message: format!(
-            "Credential provider pool {pool_id} is {status} and cannot accept this request."
-        ),
-        resource_id: Some(pool_id.to_string()),
-        resource_type: Some(POOL_ARN_TYPE.to_string()),
-        reason: REASON_RESOURCE_STATE_CONFLICT.to_string(),
-    }
+    state_conflict(POOL_ARN_TYPE, pool_id, status)
 }
 
 /// The `ConflictException` for the delete of a pool that still holds credential
@@ -1176,12 +1459,13 @@ pub fn pool_holds_providers(pool_identifier: &str) -> ConflictException {
 }
 
 /// The `ValidationException` for a `clientToken` replayed with other parameters.
-pub fn idempotent_parameter_mismatch(client_token: &str) -> ValidationException {
+///
+/// `operation` is the operation the token was spent on, which is the only variable
+/// part of the sentence: the token VALUE is not in it, because the refusal is about
+/// which request the token already stands for and not about the token's text.
+pub fn idempotent_parameter_mismatch(operation: &str) -> ValidationException {
     ValidationException {
-        message: format!(
-            "The clientToken {client_token} was used for a different request. Retry with the same \
-             parameters, or use a different clientToken."
-        ),
+        message: format!("clientToken was already used for a different {operation} request"),
         reason: REASON_IDEMPOTENT_PARAMETER_MISMATCH.to_string(),
     }
 }
@@ -1199,6 +1483,33 @@ pub fn invalid_field_value(field: &str, detail: &str) -> ValidationException {
     ValidationException {
         message: format!("{field} is not valid: {detail}"),
         reason: REASON_INVALID_FIELD_VALUE.to_string(),
+    }
+}
+
+/// The `ValidationException` for a customer-managed KMS key identifier that names no
+/// key this account and Region hold, as KMS itself answered.
+pub fn kms_key_not_found(identifier: &str) -> ValidationException {
+    ValidationException {
+        message: format!("KMS key [{identifier}] not found"),
+        reason: REASON_KMS_KEY_NOT_FOUND.to_string(),
+    }
+}
+
+/// The `ValidationException` for an update whose configuration carries the member of
+/// a provider type other than the one the provider was created with.
+///
+/// The sentence is the operation's OWN documented rule, not wording of this
+/// emulator's: `UpdateCredentialProvider` states "the configuration member you set
+/// must match the provider's existing type — an update cannot change the provider
+/// type", and `ValidationExceptionReason`'s `IMMUTABLE_FIELD_CHANGE` is declared for
+/// "a field that is fixed once the resource is created, such as its vendor or its
+/// provider type". The rule has no variable part: it holds for every provider and
+/// every configuration member, so the refusal states the rule and nothing of the one
+/// request that broke it.
+pub fn immutable_provider_type() -> ValidationException {
+    ValidationException {
+        message: "An update cannot change the provider type".to_string(),
+        reason: REASON_IMMUTABLE_FIELD_CHANGE.to_string(),
     }
 }
 
@@ -1240,8 +1551,9 @@ pub enum RefusedCreate {
 
 impl CreateRefusal {
     /// This refusal as the modelled failure it is answered with. `resource_type`
-    /// says which resource's name was taken.
-    pub fn modelled(self, pool_id: Option<&str>) -> RefusedCreate {
+    /// says which resource's name was taken, and `operation` is the operation whose
+    /// `clientToken` an idempotency mismatch is about.
+    pub fn modelled(self, pool_id: Option<&str>, operation: &str) -> RefusedCreate {
         let resource_type = match pool_id {
             Some(_) => PROVIDER_ARN_TYPE,
             None => POOL_ARN_TYPE,
@@ -1256,8 +1568,8 @@ impl CreateRefusal {
                 }
                 None => RefusedCreate::Conflict(pool_name_taken(&name, &resource_id)),
             },
-            Self::IdempotentParameterMismatch { client_token } => {
-                RefusedCreate::Validation(idempotent_parameter_mismatch(&client_token))
+            Self::IdempotentParameterMismatch { .. } => {
+                RefusedCreate::Validation(idempotent_parameter_mismatch(operation))
             }
             Self::PoolNotReady { pool_id, status } => {
                 RefusedCreate::Conflict(pool_state_conflict(&pool_id, &status))

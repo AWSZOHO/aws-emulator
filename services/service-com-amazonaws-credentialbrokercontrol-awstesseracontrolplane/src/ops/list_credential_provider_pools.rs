@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCredentialProviderPools
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCredentialProviderPools`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCredentialProviderPools::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +161,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCredentialProviderPools` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCredentialProviderPoolsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCredentialProviderPools"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+        let page_size = crate::state::page_size(input.max_results);
+        // "There is no dedicated error for a token that is invalid or no longer
+        // current, so one is rejected as ValidationException."
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(next_token) => match crate::state::decode_page_token(next_token) {
+                Some(pool_id) => Some((next_token.to_string(), pool_id)),
+                None => {
+                    return Err(ListCredentialProviderPoolsErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(next_token),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        let mut store = state.lock();
+        // `@readonly`: the only write is materialising what the CLOCK already made
+        // due, so the statuses this page reports are the ones a read of each pool
+        // would report at this instant.
+        store.settle(::std::time::SystemTime::now());
+        // A token this service issued for a pool the account no longer holds is no
+        // longer current, which is the same refusal as a token it never issued.
+        if let Some((next_token, pool_id)) = resume_after.as_ref() {
+            if store.pool(pool_id).is_none() {
+                return Err(ListCredentialProviderPoolsErrorModeled::ValidationException(
+                    crate::state::invalid_next_token(next_token),
+                )
+                .into());
+            }
+        }
+        let (items, next_token) = store.pool_page(
+            input.name_contains.as_deref(),
+            page_size,
+            resume_after.as_ref().map(|(_, pool_id)| pool_id.as_str()),
+        );
+        Ok(ListCredentialProviderPoolsOutput { items, next_token })
     }
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+fn internal_server_error(detail: &str) -> ListCredentialProviderPoolsError {
+    ::tracing::error!(
+        operation = "ListCredentialProviderPools",
+        detail = %detail,
+        "failed to serve a credential provider pool listing"
+    );
+    ListCredentialProviderPoolsErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

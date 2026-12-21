@@ -82,13 +82,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // Claim a request whose resolved route key is this service's signing
-        // name. Edit this for anything the model does not express — a signing
-        // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
-        }
+        // This service's `sigv4Name` is the one the CredentialBroker DATA plane signs with
+        // too, so the resolved routing key alone cannot tell the two apart and both would
+        // claim every request — which is answered by neither. The models can tell them apart:
+        // each binds its operations to URIs of its own, so a request is this plane's only when
+        // its first path segment is one this model declares (`crate::ROUTE_PATH_SEGMENTS`,
+        // matched by exact segment equality), and a request naming no operation of this plane
+        // is answered in this service's own envelope rather than as an unattributable one.
+        ::service_common::claims_request(
+            parts,
+            self.entry.identity().signing_name(),
+            crate::ROUTE_PATH_SEGMENTS,
+            None,
+        )
     }
 
     fn override_operation(
@@ -105,16 +111,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) so this service can
+        // state it the way its API states one: the envelope AWS answers a boundary
+        // refusal in, over clauses that name the member and the requirement and state
+        // NO value — neither the bytes the request carried nor the `null` the walk
+        // writes for an absent member — and that quote a `@pattern` requirement as the
+        // expression itself, without the anchors a whole-value pattern wraps it in.
+        //
+        // The envelope, the member paths, the clause count and every requirement stay
+        // the framework's shared wording, so a constraint class it gains later cannot
+        // arrive here with a sentence of this crate's own.
+        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+            refusal,
+            |_| true,
+        )
     }
 
     fn override_routing_error(

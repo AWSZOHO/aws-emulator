@@ -53,8 +53,26 @@ use super::managed_secrets::{
 use super::{
     invalid_field_value, missing_required_field, ENCRYPTION_SOURCE_INHERITED,
     ENCRYPTION_SOURCE_PROVIDER_OVERRIDE, PROVIDER_TYPE_API_KEY, PROVIDER_TYPE_OAUTH,
-    REASON_INVALID_SECRET_REFERENCE,
+    REASON_INVALID_FIELD_VALUE, REASON_INVALID_SECRET_REFERENCE,
 };
+
+/// `ApiKeySecretInput$apiKey`'s declared `@length` (`smithy_query(query="shape",
+/// shape="ApiKey")`). It sits inside a union, so the framework's walk cannot apply it
+/// and the code reading that union does ([`super::declared_bounds`]).
+const API_KEY_LENGTH: (usize, usize) = (1, 65536);
+
+/// The member path `ApiKeySecretInput$apiKey` sits at in a
+/// `CreateCredentialProvider`/`UpdateCredentialProvider` request.
+const API_KEY_PATH: &str = "providerConfigurationInput.apiKeyConfiguration.apiKeySecretInput.apiKey";
+
+/// `ClientSecretInput$clientSecret`'s declared `@length` (`smithy_query(query="shape",
+/// shape="ClientSecret")`), which sits inside a union for the same reason.
+const CLIENT_SECRET_LENGTH: (usize, usize) = (1, 2048);
+
+/// The member the client secret sits at, as every refusal in this module names that
+/// member: the vendor branch above it is the caller's choice of vendor, not part of
+/// which member was at fault.
+const CLIENT_SECRET_PATH: &str = "clientAuthenticationConfiguration.clientSecret";
 
 /// The grant whose consent flow ends at one of the provider's session-binding
 /// URLs, which is why that list is required with it (`GrantType`'s own values).
@@ -225,6 +243,15 @@ async fn resolve_api_key_secret(
 ) -> Result<ApiKeySecretOutput, ConfigurationRefusal> {
     match secret_input {
         ApiKeySecretInput::apiKey(material) => {
+            // The bound the model declares for this member, applied here because it
+            // sits inside a union and so is one the framework's walk cannot see.
+            super::declared_bounds::within_declared_length(
+                API_KEY_PATH,
+                &material,
+                API_KEY_LENGTH.0,
+                API_KEY_LENGTH.1,
+            )
+            .map_err(ConfigurationRefusal::Validation)?;
             let name = managed_secret_name(&pool.pool_id, provider_name, MANAGED_SECRET_API_KEY);
             let arn =
                 store_managed_secret(ctx, region, &name, MANAGED_API_KEY_JSON_KEY, &material)
@@ -491,6 +518,15 @@ async fn resolve_client_authentication(
     {
         None => (None, None, None),
         Some(ClientSecretInput::clientSecret(material)) => {
+            // The bound the model declares for this member, applied here for the
+            // reason the API key's is.
+            super::declared_bounds::within_declared_length(
+                CLIENT_SECRET_PATH,
+                &material,
+                CLIENT_SECRET_LENGTH.0,
+                CLIENT_SECRET_LENGTH.1,
+            )
+            .map_err(ConfigurationRefusal::Validation)?;
             let name = managed_secret_name(&pool.pool_id, provider_name, purpose);
             let arn = store_managed_secret(
                 ctx,
@@ -598,6 +634,16 @@ fn refused(field: &str) -> impl Fn(SecretProblem) -> ConfigurationRefusal + '_ {
                      use the AWS KMS key the secret is encrypted with."
                 ),
                 reason: Some(SECRET_ACCESS_DENIED.to_string()),
+            })
+        }
+        SecretProblem::TooLarge => {
+            // The value is the caller's and its size is a fact about the request, so
+            // this is the modelled 400 and not a failure of the call that would have
+            // stored it.
+            ConfigurationRefusal::Validation(ValidationException {
+                message: "The credential value is too large to store in Secrets Manager"
+                    .to_string(),
+                reason: REASON_INVALID_FIELD_VALUE.to_string(),
             })
         }
         SecretProblem::Unavailable { detail } => ConfigurationRefusal::Unavailable(detail),

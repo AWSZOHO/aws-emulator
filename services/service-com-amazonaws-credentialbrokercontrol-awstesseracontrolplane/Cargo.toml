@@ -21,6 +21,12 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `claims_request`: the shared claim rule that separates this plane from the
+# CredentialBroker data plane by the path space each model declares, since both sign under
+# one name; `validation_message`: this tree's ONE statement of the envelope AWS answers a
+# boundary constraint refusal in; `kms_key`: its ONE reading of a caller-supplied KMS key
+# identifier, which a pool's customer-managed encryption configuration is resolved through.
+service-common = { path = "../common" }
 # Encodes the opaque `nextToken` ListCredentialProviders pages with (src/state.rs).
 hex = { workspace = true }
 # Stores a credential provider's API key and client secrets in — and resolves a
@@ -38,6 +44,10 @@ hex = { workspace = true }
 # Mounted beside this service in the provider suite, so the secret a create stores an
 # API key or a client secret in is one the emulator's Secrets Manager really holds.
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
+# Mounted beside this service so the KMS key a pool's customer-managed encryption
+# configuration names, and the alias that configuration may name it by, are ones the
+# emulator's own KMS really holds.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

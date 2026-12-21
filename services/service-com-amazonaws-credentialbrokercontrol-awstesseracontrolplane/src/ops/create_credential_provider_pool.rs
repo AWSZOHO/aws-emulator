@@ -108,6 +108,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The key a customer-managed configuration names is resolved BEFORE the store
+        // is touched: only the key ARN is persisted, and resolving it is a call to KMS,
+        // which awaits, so no guard may be held across it.
+        let encryption_configuration = crate::state::pool_encryption::resolved(
+            ctx,
+            &region,
+            input.encryption_configuration,
+        )
+        .await
+        .map_err(|validation| {
+            CreateCredentialProviderPoolError::from(
+                CreateCredentialProviderPoolErrorModeled::ValidationException(validation),
+            )
+        })?;
 
         let mut store = state.lock();
         // Whatever the clock owed before this call is materialised first, so a name
@@ -119,7 +133,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::NewPool {
                 name: input.name,
                 client_token: input.client_token,
-                encryption_configuration: input.encryption_configuration,
+                encryption_configuration,
                 identity_center_configuration: input.identity_center_configuration,
                 tags: input.tags.unwrap_or_default(),
             },
@@ -128,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         match created {
             Ok(pool) => Ok(pool.create_output()),
-            Err(refusal) => Err(match refusal.modelled(None) {
+            Err(refusal) => Err(match refusal.modelled(None, Self::NAME) {
                 crate::state::RefusedCreate::Conflict(conflict) => {
                     CreateCredentialProviderPoolErrorModeled::ConflictException(conflict).into()
                 }

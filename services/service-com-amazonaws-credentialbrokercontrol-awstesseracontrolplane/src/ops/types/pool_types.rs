@@ -70,3 +70,26 @@ pub struct IdentityCenterConfiguration {
 pub struct CustomerManagedEncryption {
     pub kms_key_identifier: String,
 }
+
+#[smithy_macros::smithy(shape = "com.amazonaws.credentialbrokercontrol#UpdateCredentialProviderPoolRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCredentialProviderPoolInput {
+    pub credential_provider_pool_identifier: String,
+    pub name: Option<String>,
+    pub encryption_configuration: Option<EncryptionConfiguration>,
+    pub identity_center_update: Option<IdentityCenterUpdate>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.credentialbrokercontrol#UpdateCredentialProviderPoolResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCredentialProviderPoolOutput {
+    pub credential_provider_pool_arn: String,
+    pub credential_provider_pool_id: String,
+    pub name: String,
+    pub status: String,
+    pub encryption_configuration: Option<EncryptionConfiguration>,
+    pub identity_center_configuration: Option<IdentityCenterConfiguration>,
+    pub identity_center_application_arn: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+}

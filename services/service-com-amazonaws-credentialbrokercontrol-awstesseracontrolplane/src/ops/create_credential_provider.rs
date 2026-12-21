@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         Ok(held.create_output())
                     } else {
                         Err(CreateCredentialProviderErrorModeled::ValidationException(
-                            crate::state::idempotent_parameter_mismatch(client_token),
+                            crate::state::idempotent_parameter_mismatch(Self::NAME),
                         )
                         .into())
                     };
@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         match created {
             Ok(provider) => Ok(provider.create_output()),
-            Err(refusal) => Err(match refusal.modelled(Some(&pool_context.pool_id)) {
+            Err(refusal) => Err(match refusal.modelled(Some(&pool_context.pool_id), Self::NAME) {
                 crate::state::RefusedCreate::Conflict(conflict) => {
                     CreateCredentialProviderErrorModeled::ConflictException(conflict).into()
                 }

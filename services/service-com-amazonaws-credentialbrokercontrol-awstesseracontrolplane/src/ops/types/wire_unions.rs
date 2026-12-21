@@ -224,6 +224,12 @@ unit_member! {
     pub struct NoTokenExchangeRequesterClientOutput;
 }
 
+unit_member! {
+    /// `IdentityCenterUpdate$disassociate`: "Disassociate Identity Center from the
+    /// pool. The existing application is deleted."
+    pub struct IdentityCenterDisassociation;
+}
+
 smithy_union! {
     /// How a pool's cached tokens are encrypted at rest: with a customer managed
     /// KMS key, or with a key the service manages.
@@ -247,6 +253,17 @@ smithy_union! {
             as structure(CustomerManagedEncryption),
         InheritFromPool => M_INHERIT_FROM_POOL: "inheritFromPool" @ 1
             as structure(InheritPoolEncryption),
+    }
+}
+
+smithy_union! {
+    /// What `UpdateCredentialProviderPool` asks of the pool's Identity Center
+    /// binding: "Omit the field entirely to preserve the existing binding (no-op)."
+    pub enum IdentityCenterUpdate = "IdentityCenterUpdate" {
+        Associate => M_ASSOCIATE: "associate" @ 0
+            as structure(IdentityCenterConfiguration),
+        Disassociate => M_DISASSOCIATE: "disassociate" @ 1
+            as structure(IdentityCenterDisassociation),
     }
 }
 

@@ -50,6 +50,12 @@ pub const SECRET_SOURCE_MANAGED: &str = "MANAGED";
 /// `SecretSource`/`ClientSecretSource` for a secret the caller owns.
 pub const SECRET_SOURCE_EXTERNAL: &str = "EXTERNAL";
 
+/// The largest secret value AWS Secrets Manager stores, as its own model declares it
+/// (`SecretStringType`, `@length` max 65536). The material a provider supplies goes
+/// into a secret as one member of a JSON document, so the DOCUMENT is what has to fit
+/// inside this bound, not the material alone.
+pub const SECRET_VALUE_MAX: usize = 65536;
+
 /// Why the secret material a create named cannot be put where it belongs, or read
 /// from where the caller keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +64,9 @@ pub enum SecretProblem {
     Absent { secret_id: String },
     /// The secret exists but will not decrypt, so its value cannot be read.
     Undecryptable { secret_id: String },
+    /// The document holding the caller's material is larger than a secret value may
+    /// be, so Secrets Manager has nowhere to put it.
+    TooLarge,
     /// Secrets Manager did not answer. `detail` is for the trace, never the caller.
     Unavailable { detail: String },
 }
@@ -102,6 +111,13 @@ pub async fn store_managed_secret(
 ) -> Result<String, SecretProblem> {
     let client = secrets_manager_client(ctx, region);
     let value = managed_secret_value(json_key, material);
+    // A document larger than a secret value may be has nowhere to go: asking Secrets
+    // Manager to store it would be refused at ITS boundary, which is a fact about the
+    // caller's value rather than about this service, so it is answered as the refusal
+    // it is instead of as a failure of the call.
+    if value.chars().count() > SECRET_VALUE_MAX {
+        return Err(SecretProblem::TooLarge);
+    }
     let created = client.create_secret().name(name).secret_string(&value).send().await;
     match created {
         Ok(answer) => reported_arn(answer.arn, "CreateSecret"),

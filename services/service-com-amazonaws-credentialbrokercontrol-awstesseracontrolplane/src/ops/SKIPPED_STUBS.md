@@ -18,13 +18,10 @@ union can be declared as `{Op}Output`. A `@required` union member and a
 `@required`-member reference cycle are NOT decline reasons — a scaffolded
 handler returns an error, so it never has to construct a value.
 
-// SKIPPED: UpdateCredentialProviderPool — shape missing from model: smithy.api#Unit
-// SKIPPED: UpdateCredentialProvider — shape missing from model: smithy.api#Unit
-
-The four creates and reads this list also carried —
-`CreateCredentialProviderPool`, `GetCredentialProviderPool`,
-`CreateCredentialProvider` and `GetCredentialProvider` — have since been
-hand-authored in `ops/<op>.rs`, so they are routed and in the service's
-`operations(...)` allow-list. The `Unit`-valued union members that stopped the
-generator typing them are written out in `ops/types/wire_unions.rs`; the two
-updates above can be hand-authored the same way.
+Every operation this list once carried — `CreateCredentialProviderPool`,
+`GetCredentialProviderPool`, `CreateCredentialProvider`,
+`GetCredentialProvider`, `UpdateCredentialProviderPool` and
+`UpdateCredentialProvider` — has since been hand-authored in `ops/<op>.rs`, so
+each is routed and in the service's `operations(...)` allow-list. The
+`Unit`-valued union members that stopped the generator typing them are written
+out in `ops/types/wire_unions.rs`; nothing is left modeled-but-unwired here.
