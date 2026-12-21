@@ -1,0 +1,83 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: lambda.deep-lambda-3-url-auth-without-invoke-function-grant-denied lambda.deep-lambda-3-url-cors-disallowed-preflight-rejected lambda.deep-lambda-3-url-cors-not-enforced-server-side lambda.deep-lambda-3-url-cors-preflight-answered-without-invoking-handler lambda.function-url-cors-expose-header-over-1024-characters-rejected lambda.function-url-cors-max-age-above-one-day-rejected lambda.function-url-missing-permission-not-invoked lambda.function-url-response-stream-mode-chunks-over-https lambda.function-url-updated-to-response-stream-answers-chunked lambda.function-url-without-invoke-mode-serves-a-buffered-response lambda.stream-url-error-after-first-write-truncates-the-200-body lambda.stream-url-http-response-stream-metadata-sets-status-headers-and-cookies lambda.url-aws-iam-signature-scoped-to-another-service-rejected lambda.url-aws-iam-signed-get-passes-sec-fetch-headers-to-handler-without-origin lambda.url-aws-iam-signed-request-429-when-reserved-concurrency-zero lambda.url-aws-iam-tampered-body-rejected-with-invalid-signature lambda.url-aws-iam-unsigned-request-forbidden-signed-request-served-with-caller-identity lambda.url-binary-request-body-reaches-handler-base64-encoded lambda.url-cookie-header-split-into-event-cookies-array lambda.url-deleted-config-stops-serving-the-url lambda.url-form-urlencoded-body-is-base64-encoded-while-text-plain-is-not lambda.url-function-timeout-rejected-with-502 lambda.url-get-event-v2-carries-raw-path-query-and-lowercased-headers lambda.url-invalid-status-code-result-rejected-with-502 lambda.url-none-auth-grants-to-a-named-principal-do-not-admit-anonymous-callers lambda.url-on-alias-qualifier-routes-to-the-alias-version-and-follows-alias-updates lambda.url-plain-string-result-served-as-bare-text-unlike-invoke lambda.url-response-base64-body-decoded-to-raw-bytes lambda.url-response-cookies-emitted-as-set-cookie-headers lambda.url-response-over-6mb-rejected-with-502 lambda.url-response-status-headers-and-body-mapped-from-handler-result lambda.url-result-without-content-type-or-body-gets-json-default-and-empty-body lambda.url-result-without-status-code-inferred-as-200-json lambda.url-text-request-body-reaches-handler-verbatim-not-base64 lambda.url-unhandled-function-error-rejected-with-502-without-leaking-the-error lambda.url-without-invoke-mode-buffers-the-invoke-result
+Issue-Shape-Id: com.amazonaws.lambda#AWSGirApiService
+Issue-Key: lambda.deep-lambda-3-url-auth-without-invoke-function-grant-denied|_open_url#10|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.deep-lambda-3-url-cors-disallowed-preflight-rejected|_open_url#8|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.deep-lambda-3-url-cors-not-enforced-server-side|_open_url#8|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.deep-lambda-3-url-cors-preflight-answered-without-invoking-handler|_open_url#8|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.function-url-cors-expose-header-over-1024-characters-rejected|run#13|AssertionError|assert not (bad := ctx.published_url_mismatch(url)), bad
+Issue-Key: lambda.function-url-cors-max-age-above-one-day-rejected|run#13|AssertionError|assert not (bad := ctx.published_url_mismatch(url)), bad
+Issue-Key: lambda.function-url-missing-permission-not-invoked|run#12|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.function-url-response-stream-mode-chunks-over-https|run#11|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Key: lambda.function-url-updated-to-response-stream-answers-chunked|run#14|AssertionError|assert not (problem := ctx.published_url_mismatch(url)), problem
+Issue-Key: lambda.function-url-without-invoke-mode-serves-a-buffered-response|run#17|PublishedUrlRejected|base = ctx.endpoint_url(created["FunctionUrl"])
+Issue-Key: lambda.stream-url-error-after-first-write-truncates-the-200-body|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.stream-url-http-response-stream-metadata-sets-status-headers-and-cookies|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-aws-iam-signature-scoped-to-another-service-rejected|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-aws-iam-signed-get-passes-sec-fetch-headers-to-handler-without-origin|_signed_get#21|PublishedUrlRejected|target, route = ctx.endpoint_route(url)
+Issue-Key: lambda.url-aws-iam-signed-request-429-when-reserved-concurrency-zero|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-aws-iam-tampered-body-rejected-with-invalid-signature|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-aws-iam-unsigned-request-forbidden-signed-request-served-with-caller-identity|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-binary-request-body-reaches-handler-base64-encoded|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-cookie-header-split-into-event-cookies-array|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-deleted-config-stops-serving-the-url|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-form-urlencoded-body-is-base64-encoded-while-text-plain-is-not|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-function-timeout-rejected-with-502|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-get-event-v2-carries-raw-path-query-and-lowercased-headers|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-invalid-status-code-result-rejected-with-502|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-none-auth-grants-to-a-named-principal-do-not-admit-anonymous-callers|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-on-alias-qualifier-routes-to-the-alias-version-and-follows-alias-updates|_create_url#10|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-plain-string-result-served-as-bare-text-unlike-invoke|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-response-base64-body-decoded-to-raw-bytes|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-response-cookies-emitted-as-set-cookie-headers|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-response-over-6mb-rejected-with-502|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-response-status-headers-and-body-mapped-from-handler-result|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-result-without-content-type-or-body-gets-json-default-and-empty-body|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-result-without-status-code-inferred-as-200-json|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-text-request-body-reaches-handler-verbatim-not-base64|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-unhandled-function-error-rejected-with-502-without-leaking-the-error|_create_url#4|AssertionError|assert not (p := ctx.published_url_mismatch(cfg["FunctionUrl"])), p
+Issue-Key: lambda.url-without-invoke-mode-buffers-the-invoke-result|run#13|AssertionError|assert not (p := ctx.published_url_mismatch(url)), p
+Issue-Finder-Service: com.amazonaws.lambda#AWSGirApiService
+Issue-Trace-Services: com.amazonaws.lambda#AWSGirApiService
+Issue-Commit: 854e795800d59204974f83fe0339ca1339833c9d
+
+# lambda: REOPENS — CreateFunctionUrlConfig again publishes FunctionUrl on an unserved <url-id>.lambda-url.<region>.localhost:<port> authority, so the whole function-URL data plane is unreachable
+
+> _Note: this issue was identified against the code base at commit `854e795800d59204974f83fe0339ca1339833c9d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateFunctionUrlConfig
+
+## Description
+REOPENS 20261205T191423Z-lambda-the-functionurl-published-by-createfunctionurlconfig-names-a.md: its fix left the call refused. That issue claimed this exact cause for this exact service and is marked fixed, yet 36 lambda checks abort again at the same gate — the announced function-URL authority is not an address the emulator is reached on. This is not a new defect; it is the same announcement defect. The sibling open issue 20261221T182558Z-cloudfront-lambda-reopens-the-published-lambda-functionurl-again.md carries the cloudfront__lambda replay keys for the same cause and does NOT carry any of the keys below.
+
+Cause 1 of 1: the FunctionUrl published by CreateFunctionUrlConfig (and read back by GetFunctionUrlConfig) names an authority the emulator neither binds nor resolves, so no function URL can ever be requested.
+AWS: Smithy (com.amazonaws.lambda#AWSGirApiService) documents CreateFunctionUrlConfigResponse$FunctionUrl as "The HTTP URL endpoint for your function." — i.e. the address the caller then requests, with path and query appended unchanged; GetFunctionUrlConfigResponse$FunctionUrl repeats the same value. On AWS the form is https://<url-id>.lambda-url.<region>.on.aws/, the url id being the FIRST host label and `lambda-url` the second. The requirement is that the published endpoint be an address that actually answers invocations of that function; the concrete host, port and url id are per-environment values and are not part of the contract.
+Emulator: FunctionUrl is published as https://<32-hex url id>.lambda-url.<region>.localhost:<port>/ — an AWS-shaped vanity host under .localhost that the emulator does not listen on, on a port that is not even the port it serves (the harness names a different loopback port in the same message). Every caller is refused before a request leaves it: `AssertionError: the emulator published https://<url-id>.lambda-url.us-west-2.localhost:<port>/: its host is not one of the emulator's own hosts; a customer of the emulator needs http(s)://127.0.0.1:<served port>/<resource path>, or http(s)://<own host>:<port>/<path> on a per-resource listener`, and where the check hands the value to the SDK as an endpoint it is `simparity.published.PublishedUrlRejected: endpoint_url was given https://<url-id>.lambda-url.us-west-2.localhost:<port>/ (published by the emulator or built by the check): its host is not one of the emulator's own hosts; ...`. The hex url ids and the ports in the recorded messages are per-run values; the fixed part is the announced authority shape and the fact that nothing serves it.
+Why: a client that does what the contract says — read FunctionUrl and request it — has no reachable target at all. Consequently the ENTIRE function-URL data plane is unobservable: AWS_IAM signing (unsigned forbidden, tampered body, wrong service scope, caller identity in the event), NONE auth with named-principal grants, request shaping (raw path, lowercased headers, cookies array, text vs base64 bodies), response shaping (status/headers/body mapping, Set-Cookie, base64 decode, bare-text string result, JSON defaults), refusal mapping (502 on timeout, invalid status, >6MB, unhandled error), alias-qualifier routing, deletion of the config, CORS enforcement and preflight, RESPONSE_STREAM chunking, and the 429 under zero reserved concurrency. No amount of correctness behind the URL is observable while the announced address is dead.
+Fix: the function-URL published-address construction behind CreateFunctionUrlConfig/UpdateFunctionUrlConfig/GetFunctionUrlConfig in the lambda handler and its state, together with the listener/Host admission for the announced per-resource host and the function-URL request router that must resolve the url id from the first host label. Both requirements hold at once and must not oscillate: the url id must be the first host label (a path-form URL was itself filed and fixed as 20261217T032104Z-cloudfront-lambda-logs-createfunctionurlconfig-returns-a-path-based.md), AND the announced host:port must be an interface the emulator binds and admits (a per-resource listener is explicitly allowed by the published-URL contract).
+Traces: all 36 check ids listed in trace_ids; representative lines from the replay report are lambda.url-get-event-v2-carries-raw-path-query-and-lowercased-headers, lambda.url-aws-iam-unsigned-request-forbidden-signed-request-served-with-caller-identity and lambda.function-url-without-invoke-mode-serves-a-buffered-response.
+
+## Evidence
+Expected (AWS): CreateFunctionUrlConfig/GetFunctionUrlConfig return a FunctionUrl whose first host label is the url id and whose second label is `lambda-url`, on an authority that actually answers that function's invocations (on this emulator: its own serving authority or a per-resource listener it binds), with path and query appended unchanged. A GET of that URL then runs the handler and returns its mapped status/headers/body.
+
+Actual (emulator), same diagnosis on all 36 checks:
+  lambda.url-get-event-v2-carries-raw-path-query-and-lowercased-headers ->
+    AssertionError: the emulator published https://2803e08745884a49bfa3dcb581df1e80.lambda-url.us-west-2.localhost:41423/: its host is not one of the emulator's own hosts; a customer of the emulator needs http(s)://127.0.0.1:39455/<resource path>, or http(s)://<own host>:<port>/<path> on a per-resource listener
+  lambda.url-aws-iam-signed-get-passes-sec-fetch-headers-to-handler-without-origin ->
+    simparity.published.PublishedUrlRejected: endpoint_url was given https://734118dcb8b64791b5bb03f18a94f5a7.lambda-url.us-west-2.localhost:35761/ (published by the emulator or built by the check): its host is not one of the emulator's own hosts; a customer of the emulator needs http(s)://127.0.0.1:43649/<resource path>, or http(s)://<own host>:<port>/<path> on a per-resource listener
+  lambda.function-url-without-invoke-mode-serves-a-buffered-response ->
+    simparity.published.PublishedUrlRejected: endpoint_url was given https://1df96fc9bedc44439a3b2f66d311354d.lambda-url.us-west-2.localhost:35831/ ... its host is not one of the emulator's own hosts ...
+  lambda.deep-lambda-3-url-cors-preflight-answered-without-invoking-handler ->
+    AssertionError: the emulator published https://0b774136711b4570bc192007312db733.lambda-url.us-west-2.localhost:41077/: its host is not one of the emulator's own hosts; ...
+
+The hex url ids and the ports are per-run values and are not the requirement. The divergence is that the announced authority (<url-id>.lambda-url.<region>.localhost:<port>) is neither resolvable nor an interface the emulator admits, and names a port other than the one it serves. Note that CreateFunctionUrlConfig itself answers 201 with this value — the defect is the value, not the status.
+
+## Steps to Reproduce
+1. Create an execution role and a Lambda function (e.g. a python3.12 handler echoing the event); wait for State=Active.
+2. CreateFunctionUrlConfig on the function (AuthType=NONE or AWS_IAM; optionally Cors and InvokeMode=RESPONSE_STREAM).
+3. Read FunctionUrl from the 201 response (GetFunctionUrlConfig returns the same value).
+4. Request that URL, or hand it to an SDK client as endpoint_url.
+5. Observe the announced authority is <32-hex url id>.lambda-url.<region>.localhost:<port> — a host nothing resolves and the emulator does not bind, on a port other than its served port — so the request has no target and the published endpoint is refused before any invocation.
