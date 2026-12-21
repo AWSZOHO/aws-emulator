@@ -264,7 +264,15 @@ impl ComAmazonawsBillingAwsbillingState {
         // first charge opens, applied to every charge that grows one. The pass is
         // convergent, so what a previous charge's pass already applied is not
         // applied twice.
-        self.apply_credits_to_bills(charge.charged_at);
+        //
+        // It runs at the CLOCK, as it does for the bill a month's first charge
+        // opens and as every read and write of this store that triggers it does:
+        // the pass places the bills it walks against the instant it runs at, so
+        // handing it `charge.charged_at` — which places the billing month the
+        // charge falls in, nothing else — would make a charge dated inside an
+        // already-closed month judge that month's final bill still open and
+        // re-open an application that pass had already finalized.
+        self.apply_credits_to_bills(SystemTime::now());
         true
     }
 }
