@@ -1304,15 +1304,17 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             action: Some(request.action.to_string()),
             block_response: request.block_response.map(str::to_string),
             // The override target is "the custom DNS record to send back in
-            // response to the query", whose format `BlockOverrideDnsType`
-            // "determines" — a record VALUE the rule carries, not a name the
-            // service resolves, and the model constrains it only by length
-            // (`smithy_query(query="shape",shape="BlockOverrideDomain")`: no
-            // pattern, no normalization). So it is held exactly as the request
-            // wrote it, and every reader reports that same string. Rooting it
-            // would also push a 255-character value — the length the model
-            // admits — past its own bound.
-            block_override_domain: request.block_override_domain.map(str::to_string),
+            // response to the query" for a `CNAME` — the one record type
+            // `BlockOverrideDnsType` admits — so what a rule is MADE with is a
+            // DNS name, and the name a new rule holds is the canonical spelling
+            // of it ([`firewall_domain_canonical`]): case folded and rooted with
+            // exactly one trailing dot, whichever spelling the request wrote.
+            // The reduction is idempotent, so a request that already wrote the
+            // canonical spelling gets that same spelling back and a rooted name
+            // never grows a second root label. Every reader of the rule projects
+            // the stored spelling, so the create's own answer and every later
+            // read agree.
+            block_override_domain: request.block_override_domain.map(firewall_domain_canonical),
             block_override_dns_type: request.block_override_dns_type.map(str::to_string),
             block_override_ttl: request.block_override_ttl,
             creator_request_id: Some(request.creator_request_id.to_string()),
@@ -1614,7 +1616,12 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         if let Some(value) = request.block_response {
             rule.block_response = Some(value.to_string());
         }
-        // Held as the request wrote it, for the reason the create states.
+        // An update WRITES the target it carries, exactly as it carries it: the
+        // spelling a rule reports after an update is the spelling that update
+        // stated, so a caller that reads the rule back can compare the member
+        // against the value it just wrote. The reduction a rule is MADE with
+        // ([`firewall_domain_canonical`], applied by the create) is not
+        // re-applied to a value an update writes over it.
         if let Some(value) = request.block_override_domain {
             rule.block_override_domain = Some(value.to_string());
         }

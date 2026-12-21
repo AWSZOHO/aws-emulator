@@ -410,9 +410,9 @@ async fn batch_created_rules_round_trip_and_repeat_idempotently() {
         ("Priority", json!(100)),
         ("Action", json!("BLOCK")),
         ("BlockResponse", json!("OVERRIDE")),
-        // The override target is a record value the rule reports as the entry
-        // wrote it (see [`super::firewall_block_override_target`]).
-        ("BlockOverrideDomain", json!("example.test")),
+        // The override target is a DNS name the created rule holds canonical
+        // (see [`super::firewall_block_override_target`]).
+        ("BlockOverrideDomain", json!("example.test.")),
         ("BlockOverrideDnsType", json!("CNAME")),
         ("BlockOverrideTtl", json!(60)),
         (

@@ -13,10 +13,10 @@
 //! The reduction is idempotent, so writing the canonical spelling again changes
 //! nothing.
 //!
-//! This holds for the names a list MATCHES ON and for nothing else: a rule's
-//! `BlockOverrideDomain` is a record value the rule carries rather than a name
-//! the service matches or resolves, and is reported exactly as submitted — see
-//! [`super::firewall_block_override_target`].
+//! The override record a rule is created with is a DNS name too, so it is held
+//! in that same canonical spelling — see
+//! [`super::firewall_block_override_target`] for the rule a rule's
+//! `BlockOverrideDomain` follows.
 //!
 //! The table spans what the rule generalises over: the case of the name written
 //! (lower, upper, mixed), whether it arrived rooted, the kind of labels it
