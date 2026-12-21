@@ -178,21 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The modelled range of `Limit` is 0..100, so a value past the published limit
-        // maximum clears boundary validation and is refused here.
-        if input.limit > crate::state::LIST_TAGS_MAX_LIMIT {
-            return Err(ListTagsForResourceErrorModeled::InvalidLimitException(
-                InvalidLimitException {
-                    message: Some(format!(
-                        "Limit {} is outside the allowable range of 0 to {}.",
-                        input.limit,
-                        crate::state::LIST_TAGS_MAX_LIMIT,
-                    )),
-                },
-            )
-            .into());
-        }
-
+        // `Limit` is bounded by the RANGE the model puts on it
+        // ([`crate::state::LIST_TAGS_MAX_LIMIT`]), which the request boundary holds the
+        // caller to: a value past it never reaches this handler, and is refused there as
+        // the constraint it failed rather than as a limit this operation decides. So
+        // every `Limit` that arrives here is one this read serves.
 
         // A token this service did not mint names no page to resume at.
         let resume_at = match input.next_token.as_deref() {
@@ -220,8 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             input.limit
         };
-        // In 1..=LIST_TAGS_MAX_LIMIT by the branch above and the limit check, so it is
-        // a `usize`.
+        // Positive by the branch above, so it is a `usize`.
         let page_size = usize::try_from(page_size).expect("the page size is positive");
 
         let store = state.lock();

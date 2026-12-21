@@ -1159,19 +1159,24 @@ pub const DESCRIBE_COMPLIANCE_BY_RESOURCE_PAGE_SIZE: usize = GET_COMPLIANCE_DETA
 /// one request either.
 pub const TAGS_PER_RESOURCE_QUOTA: usize = 50;
 
-/// The largest `Limit` `ListTagsForResource` accepts
-/// (`ListTagsForResourceRequest$Limit`: "The limit maximum is 50. You cannot specify a
-/// number greater than 50"), past which it answers `InvalidLimitException`. The
-/// MODELLED range of `Limit` is 0..100, so a value in 51..=100 clears boundary
-/// validation and this limit is what refuses it.
-pub const LIST_TAGS_MAX_LIMIT: i32 = 50;
+/// The largest `Limit` `ListTagsForResource` accepts: the maximum of the range the
+/// model puts on the member (`ListTagsForResourceRequest$Limit` targets `Limit`,
+/// `@range(min: 0, max: 100)`), which is the bound the REQUEST BOUNDARY holds a caller
+/// to — a value past it is refused there as the constraint it failed, so this operation
+/// serves every `Limit` that reaches it.
+///
+/// The member's own documentation states a smaller maximum ("The limit maximum is 50.
+/// You cannot specify a number greater than 50"), which RECORDED behaviour contradicts:
+/// `ListTagsForResource` with `Limit` 100 is served, so the modelled range is the
+/// requirement and the sentence is stale.
+pub const LIST_TAGS_MAX_LIMIT: i32 = 100;
 
 /// How many tags one `ListTagsForResource` page carries when the request leaves
 /// `Limit` at its modelled default of 0 (`ListTagsForResourceRequest$Limit`: "If you
 /// specify 0, Config uses the default").
 ///
-/// The default itself is not published, so it is this emulator's: the limit maximum
-/// the same member documents, [`LIST_TAGS_MAX_LIMIT`].
+/// The default itself is not published, so it is this emulator's: the largest `Limit`
+/// the member accepts, [`LIST_TAGS_MAX_LIMIT`].
 pub const LIST_TAGS_DEFAULT_LIMIT: i32 = LIST_TAGS_MAX_LIMIT;
 
 /// The most retention configurations this account and Region can hold
@@ -1528,6 +1533,13 @@ pub struct RemediationConfigurationEntry {
     pub execution_controls: Option<ExecutionControls>,
     pub maximum_automatic_attempts: Option<i32>,
     pub retry_attempt_seconds: Option<i64>,
+    /// The Amazon Web Services service that created this remediation configuration
+    /// (`RemediationConfiguration$CreatedByService`: "Name of the service that owns the
+    /// service-linked rule, if applicable"), absent for one the ACCOUNT created
+    /// through `PutRemediationConfigurations`. A configuration a service created is
+    /// SERVICE-LINKED: it is maintained by that service rather than by the account
+    /// ([`RemediationConfigurationEntry::is_service_linked`]).
+    pub created_by_service: Option<String>,
 }
 
 impl RemediationConfigurationEntry {
@@ -1570,12 +1582,37 @@ impl RemediationConfigurationEntry {
             .or_else(|| requested.automatic.then_some(DEFAULT_RETRY_ATTEMPT_SECONDS));
     }
 
+    /// The remediation configuration `requested` creates FOR the service
+    /// `service_principal`, which is the service that then owns it: a conformance pack's
+    /// deployment creates the remediation its template declares through Config's own
+    /// service-linked role, so the configuration it leaves behind is that service's
+    /// rather than the account's.
+    pub fn deployed_by_service(
+        id: String,
+        arn: String,
+        requested: &RemediationConfiguration,
+        service_principal: &str,
+    ) -> Self {
+        Self {
+            created_by_service: Some(service_principal.to_string()),
+            ..Self::new(id, arn, requested)
+        }
+    }
+
+    /// Whether this remediation configuration is SERVICE-LINKED: a service created it, so
+    /// that service maintains it and the account does not place remediation exceptions
+    /// against it ([`SERVICE_LINKED_REMEDIATION_EXCEPTION_DENIED_MESSAGE`]).
+    pub fn is_service_linked(&self) -> bool {
+        self.created_by_service.is_some()
+    }
+
     /// The modelled `RemediationConfiguration`, read back out of state.
     ///
-    /// `CreatedByService` is reported ABSENT: it names the service that owns a
-    /// service-linked rule, and `PutRemediationConfigurations` "does not support
-    /// adding remediation configurations for service-linked Config Rules", so a
-    /// configuration created through that API belongs to the account, not a service.
+    /// `CreatedByService` names the service that owns a service-linked rule's
+    /// configuration, so it is reported for a configuration a service created and ABSENT
+    /// for one the account created itself: `PutRemediationConfigurations` "does not
+    /// support adding remediation configurations for service-linked Config Rules", so a
+    /// configuration created through that API belongs to the account.
     pub fn to_shape(&self) -> RemediationConfiguration {
         RemediationConfiguration {
             config_rule_name: self.config_rule_name.clone(),
@@ -1599,7 +1636,7 @@ impl RemediationConfigurationEntry {
             maximum_automatic_attempts: self.maximum_automatic_attempts,
             retry_attempt_seconds: self.retry_attempt_seconds,
             arn: Some(self.arn.clone()),
-            created_by_service: None,
+            created_by_service: self.created_by_service.clone(),
         }
     }
 }
@@ -1924,6 +1961,26 @@ impl ResourceEvaluationEntry {
             resource_evaluation_id: Some(self.id.clone()),
             evaluation_mode: None,
             evaluation_start_timestamp: Some(timestamp(self.started_at)),
+        }
+    }
+
+    /// The `ResourceDetails` a SUMMARY of this evaluation reports: the resource its
+    /// execution was handed — the id and type that identify it and the configuration the
+    /// execution evaluates.
+    ///
+    /// `ResourceConfigurationSchemaType` is NOT reported. It states the schema the
+    /// submitted configuration is READ UNDER rather than anything about the resource, and
+    /// RECORDED behaviour of `GetResourceEvaluationSummary` carries the three members
+    /// above alone — for an evaluation started with a schema type and for one started
+    /// without — so the summary of the execution neither echoes the value a caller sent
+    /// nor asserts the one a caller never chose. The schema type the execution was started
+    /// under is persisted all the same ([`ResourceEvaluationEntry::resource_details`]),
+    /// which is what a retry carrying the same `ClientToken` is judged against
+    /// ([`ResourceEvaluationEntry::started_with`]).
+    pub fn summarised_resource_details(&self) -> ResourceDetails {
+        ResourceDetails {
+            resource_configuration_schema_type: None,
+            ..self.resource_details.clone()
         }
     }
 

@@ -13,6 +13,10 @@
 //! request asked for has passed, and fails for that wait afterwards — see
 //! [`crate::state::execution_outcome`].
 //!
+//! The resource details it reports are the resource the execution was handed — its id,
+//! its type and the configuration evaluated — and not the schema type that configuration
+//! was submitted under ([`crate::state::ResourceEvaluationEntry::summarised_resource_details`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -196,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     evaluation_context_identifier: Some(identifier.clone()),
                 },
             ),
-            resource_details: Some(evaluation.resource_details.clone()),
+            resource_details: Some(evaluation.summarised_resource_details()),
         })
     }
 }

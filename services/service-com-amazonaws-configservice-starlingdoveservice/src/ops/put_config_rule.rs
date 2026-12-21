@@ -24,6 +24,12 @@
 //! report what the caller asked about
 //! ([`crate::state::undeclared_input_parameters`]).
 //!
+//! A rule owned by Amazon Web Services is also evaluated in the modes the MANAGED rule it
+//! is an instance of is evaluated in, so enabling it in another mode asks for an
+//! evaluation Config never runs; the write is refused rather than creating — or widening —
+//! a rule in a mode nothing evaluates it in
+//! ([`crate::state::unsupported_evaluation_modes`]).
+//!
 //! A rule owned by CUSTOM_LAMBDA is evaluated by the function its `SourceIdentifier` names
 //! rather than by Config, so the write is refused `InsufficientPermissionsException` where
 //! Config could not invoke that function — the ARN names none, or its own resource-based
@@ -361,6 +367,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(modes) if !modes.is_empty() => modes.to_vec(),
             _ => crate::state::default_evaluation_modes(),
         };
+
+        // A rule owned by Amazon Web Services is an instance of one of Config's own managed
+        // rules, and the modes it can be ENABLED in are the ones that managed rule's check
+        // is evaluated in: a rule enabled in another mode is one Config would never
+        // evaluate in it, so no rule is created or updated to carry it
+        // ([`crate::state::unsupported_evaluation_modes`]). Judged before anything is
+        // written, so a refused request leaves the rule the account holds — or does not
+        // hold — exactly as it was, with the modes it was already enabled in.
+        if !crate::state::unsupported_evaluation_modes(&requested.source, &evaluation_modes)
+            .is_empty()
+        {
+            return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(
+                        crate::state::UNSUPPORTED_EVALUATION_MODES_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();

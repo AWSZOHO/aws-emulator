@@ -1729,10 +1729,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 requested.config_rule_name = rule_name.clone();
                 store.remediation_configurations.insert(
                     rule_name,
-                    crate::state::RemediationConfigurationEntry::new(
+                    // The pack's deployment created this remediation through Config's own
+                    // service-linked role, so the configuration it leaves behind is that
+                    // service's rather than the account's, which is what
+                    // `CreatedByService` reports and what keeps a remediation exception
+                    // off it.
+                    crate::state::RemediationConfigurationEntry::deployed_by_service(
                         remediation_id,
                         remediation_arn,
                         &requested,
+                        crate::state::CONFORMANCE_PACK_SERVICE_PRINCIPAL,
                     ),
                 );
             }

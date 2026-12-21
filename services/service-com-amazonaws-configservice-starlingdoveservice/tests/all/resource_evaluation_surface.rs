@@ -132,7 +132,10 @@ async fn start(case: &str, emulator: &Emulator, body: &Value) -> String {
 async fn put_rule(emulator: &Emulator, rule: &RuleRow) {
     let mut config_rule = json!({
         "ConfigRuleName": rule.name,
-        "Source": { "Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED" },
+        // A managed rule Config does not state as evaluated detectively alone, so one row
+        // can enable it in either mode: a detective-only managed rule cannot be put in the
+        // proactive mode at all.
+        "Source": { "Owner": "AWS", "SourceIdentifier": "REQUIRED_TAGS" },
         "EvaluationModes": [{ "Mode": rule.mode }],
     });
     if let Some(resource_type) = rule.scoped_to_type {

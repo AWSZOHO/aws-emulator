@@ -233,8 +233,9 @@ async fn a_summary_reports_what_the_start_persisted() {
             Some(PROACTIVE),
             "case {name:?}: the execution's mode must be reported, got {reported}"
         );
-        // The service materialises the schema type its definition was read as, so
-        // the details are compared against the request's values plus that one.
+        // The summary reports the resource the execution was handed, and no schema type:
+        // the type the definition was read under is not part of what the summary carries,
+        // whether the start named one or left it out.
         let details = &reported["ResourceDetails"];
         for member in ["ResourceId", "ResourceType", "ResourceConfiguration"] {
             assert_eq!(
@@ -244,9 +245,14 @@ async fn a_summary_reports_what_the_start_persisted() {
             );
         }
         assert_eq!(
-            details["ResourceConfigurationSchemaType"].as_str(),
-            Some(case.schema_type.unwrap_or(CFN_RESOURCE_SCHEMA)),
-            "case {name:?}: the schema type the definition was read as must be \
+            details.as_object().map(|members| members.len()),
+            Some(3),
+            "case {name:?}: the summary's ResourceDetails carries those three members \
+             alone, got {reported}"
+        );
+        assert!(
+            details.get("ResourceConfigurationSchemaType").is_none(),
+            "case {name:?}: the schema type the definition was read under is not \
              reported, got {reported}"
         );
         assert_eq!(
@@ -338,10 +344,15 @@ struct OutcomeCase {
 #[tokio::test]
 async fn the_terminal_status_follows_the_proactive_rules_the_account_holds() {
     /// A rule named `name` with `extra` members folded into it.
+    ///
+    /// Every row names the same managed rule, one Config does not state as evaluated
+    /// detectively alone, so the rows differ only in the modes and the scope they enable
+    /// it in: a managed rule evaluated detectively alone cannot be put in the proactive
+    /// mode at all.
     fn rule(name: &'static str, extra: Value) -> Value {
         let mut config_rule = json!({
             "ConfigRuleName": name,
-            "Source": { "Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED" },
+            "Source": { "Owner": "AWS", "SourceIdentifier": "REQUIRED_TAGS" },
         });
         for (member, value) in extra.as_object().expect("the extra members are an object") {
             config_rule[member] = value.clone();

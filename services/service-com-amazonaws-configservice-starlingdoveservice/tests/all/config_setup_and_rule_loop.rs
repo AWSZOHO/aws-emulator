@@ -749,7 +749,9 @@ async fn a_rule_is_read_back_exactly_as_it_was_put() {
         "explicit proactive and detective evaluation modes".to_string(),
         json!({
             "ConfigRuleName": "both-modes",
-            "Source": { "Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED" },
+            // A managed rule Config does not state as evaluated detectively alone: a
+            // detective-only managed rule cannot be enabled in the proactive mode.
+            "Source": { "Owner": "AWS", "SourceIdentifier": "REQUIRED_TAGS" },
             "EvaluationModes": [{ "Mode": "PROACTIVE" }, { "Mode": "DETECTIVE" }],
         }),
     ));
@@ -1051,7 +1053,9 @@ async fn filters_select_rules_by_evaluation_mode() {
             &json!({
                 "ConfigRule": {
                     "ConfigRuleName": "proactive-only",
-                    "Source": { "Owner": "AWS", "SourceIdentifier": "IAM_PASSWORD_POLICY" },
+                    // Enabled in the proactive mode, so it names a managed rule Config
+                    // does not state as evaluated detectively alone.
+                    "Source": { "Owner": "AWS", "SourceIdentifier": "REQUIRED_TAGS" },
                     "EvaluationModes": [{ "Mode": "PROACTIVE" }],
                 }
             }),

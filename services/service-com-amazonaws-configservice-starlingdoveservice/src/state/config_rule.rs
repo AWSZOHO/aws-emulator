@@ -12,6 +12,13 @@ use super::*;
 mod managed_rule_parameter;
 pub use managed_rule_parameter::*;
 
+// The evaluation modes each AWS MANAGED Config rule can be evaluated in, and which of the
+// modes a rule is written with that managed rule does not support — the reading beside the
+// ones below that a rule's `Source` decides, in a file of its own because it is a
+// CATALOGUE of managed rules.
+mod evaluation_mode;
+pub use evaluation_mode::*;
+
 // The characters a rule NAME is written with, and how a member carrying one refuses a
 // value written with anything else — the rule applied before any rule is looked up, in a
 // file of its own because it belongs to the name rather than to the stored rule.

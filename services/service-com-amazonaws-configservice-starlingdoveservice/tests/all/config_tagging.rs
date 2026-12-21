@@ -42,12 +42,12 @@ use crate::config_setup_and_rule_loop::{
 /// (`smithy_query(query="shape", shape="TagList")`).
 const TAGS_PER_RESOURCE: usize = 50;
 
-/// The largest `Limit` `ListTagsForResource` accepts
-/// (`ListTagsForResourceRequest$Limit`: "The limit maximum is 50. You cannot specify a
-/// number greater than 50"). The MODELLED range is 0..100.
-const LIMIT_MAXIMUM: i64 = 50;
-/// See [`LIMIT_MAXIMUM`]: the top of the modelled `Limit` range.
-const LIMIT_MODELLED_MAXIMUM: i64 = 100;
+/// The largest `Limit` `ListTagsForResource` accepts: the maximum of the range the model
+/// puts on the member (`smithy_query(query="operation",
+/// operation="ListTagsForResource")` gives `Limit` `@range(min: 0, max: 100)`). The
+/// member's own documentation states a smaller maximum ("The limit maximum is 50"), which
+/// the service contradicts: a `Limit` of 100 is served.
+const LIMIT_MAXIMUM: i64 = 100;
 
 /// `Tag$Key` length is 1..128 and `Tag$Value` length is 0..256
 /// (`smithy_query(query="shape", shape="Tag")`).
@@ -688,7 +688,7 @@ async fn a_resource_arn_that_names_no_resource_is_refused_by_every_tagging_opera
 }
 
 #[tokio::test]
-async fn list_tags_pages_at_the_requested_limit_and_refuses_one_past_the_published_maximum() {
+async fn list_tags_pages_at_the_requested_limit_and_refuses_one_past_the_modelled_maximum() {
     let (emulator, resources) = taggable_resources().await;
     let written = tags(0, TAGS_PER_RESOURCE);
 
@@ -698,7 +698,7 @@ async fn list_tags_pages_at_the_requested_limit_and_refuses_one_past_the_publish
         // Rows differ along the page size asked for: the default (0), each end of the
         // accepted range, and sizes in between. Whatever the page size, the pages add
         // up to the whole tag set with no key served twice.
-        for limit in [0i64, 1, 2, 7, 25, LIMIT_MAXIMUM] {
+        for limit in [0i64, 1, 2, 7, 25, 50, LIMIT_MAXIMUM] {
             let case = format!("limit {limit} on a {}", target.kind);
             let (listed, pages) = listed_tags(&emulator, &case, &target.arn, limit).await;
             assert_eq!(
@@ -717,20 +717,26 @@ async fn list_tags_pages_at_the_requested_limit_and_refuses_one_past_the_publish
             );
         }
 
-        // One past the published limit maximum still clears the modelled range of
-        // `Limit` (0..100), so the operation itself refuses it.
-        for limit in [LIMIT_MAXIMUM + 1, 77, LIMIT_MODELLED_MAXIMUM] {
+        // A `Limit` past the top of the modelled range is outside what the member may
+        // carry at all, so the REQUEST BOUNDARY refuses it as the constraint it failed,
+        // quoting the value sent and the bound it is past.
+        for limit in [LIMIT_MAXIMUM + 1, 777, i64::from(i32::MAX)] {
             let case = format!("limit {limit} on a {}", target.kind);
-            let (status, code) = emulator
-                .refused(
-                    "ListTagsForResource",
-                    &json!({ "ResourceArn": target.arn, "Limit": limit }),
-                )
-                .await;
+            let (status, code, message) = refusal(
+                &emulator,
+                "ListTagsForResource",
+                &json!({ "ResourceArn": target.arn, "Limit": limit }),
+            )
+            .await;
+            let expected = format!(
+                "1 validation error detected: Value '{limit}' at 'limit' failed to satisfy \
+                 constraint: Member must have value less than or equal to {LIMIT_MAXIMUM}"
+            );
             assert_eq!(
-                (status, code.as_str()),
-                (400, "InvalidLimitException"),
-                "case {case:?}: expected HTTP 400 InvalidLimitException, got {status} {code}"
+                (status, code.as_str(), message.as_str()),
+                (400, VALIDATION_EXCEPTION, expected.as_str()),
+                "case {case:?}: expected HTTP 400 {VALIDATION_EXCEPTION} {expected:?}, got \
+                 {status} {code} {message:?}"
             );
         }
 

@@ -9,7 +9,11 @@
 //!
 //! The rules this handler applies: a rule the account holds no remediation
 //! configuration for has no remediation to except a resource from, so the whole request
-//! is refused 400 `InvalidParameterValueException`; a resource key that resolves to no
+//! is refused 400 `InvalidParameterValueException`; a remediation configuration an AWS
+//! SERVICE created is maintained by that service rather than by the account, so the whole
+//! request is refused 400 `InsufficientPermissionsException` and nothing is stored
+//! ([`crate::state::SERVICE_LINKED_REMEDIATION_EXCEPTION_DENIED_MESSAGE`]); a resource key
+//! that resolves to no
 //! resource the rule has EVALUATED cannot be excepted from that rule's remediation, so
 //! the whole request is refused 400 `InvalidParameterValueException` naming the keys
 //! that could not be found; one exception per rule and resource, so a second write for
@@ -269,16 +273,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // remediation to exempt a resource from: the whole request is refused, because
         // nothing about any one key could have made it succeed. This covers a rule the
         // account does not hold at all — it holds no remediation configuration either.
-        if !store
+        let Some(remediation) = store
             .remediation_configurations
-            .contains_key(&input.config_rule_name)
-        {
+            .get(&input.config_rule_name)
+        else {
             return Err(
                 PutRemediationExceptionsErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         message: Some(no_remediation_configuration_message(
                             &input.config_rule_name,
                         )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A remediation configuration an AWS SERVICE created is maintained by that
+        // service, which goes on running it, so the account has no exception to place
+        // against it: the request is refused for want of the permissions to act on
+        // another service's resource, and NOTHING is stored — judged before any key is
+        // written, so the rule's exceptions stay exactly as that service left them.
+        if remediation.is_service_linked() {
+            return Err(
+                PutRemediationExceptionsErrorModeled::InsufficientPermissionsException(
+                    InsufficientPermissionsException {
+                        message: Some(
+                            crate::state::SERVICE_LINKED_REMEDIATION_EXCEPTION_DENIED_MESSAGE
+                                .to_string(),
+                        ),
                     },
                 )
                 .into(),

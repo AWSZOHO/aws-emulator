@@ -12,6 +12,12 @@
 //! which call and which resource each one is about. The sentences live together here
 //! because they are one rule worded per class, and because the operations that answer
 //! them must not drift apart.
+//!
+//! A rule a service created carries the service's remediation with it: the remediation
+//! configuration that service created for the rule
+//! (`RemediationConfiguration$CreatedByService`) is SERVICE-LINKED too, so the
+//! remediation the service maintains is not the account's to exempt a resource from
+//! either ([`SERVICE_LINKED_REMEDIATION_EXCEPTION_DENIED_MESSAGE`]).
 
 use super::*;
 
@@ -96,3 +102,18 @@ impl ConfigRuleEntry {
         self.created_by.as_deref()
     }
 }
+
+/// How Config refuses a remediation exception asked for against a remediation
+/// configuration an AWS SERVICE created.
+///
+/// An exception exempts a resource from the remediation ONE rule's remediation
+/// configuration runs; a configuration a service created is maintained by that service
+/// (`RemediationConfiguration$CreatedByService`), which goes on running it, so the account
+/// has no exception to place against it.
+///
+/// RECORDED behaviour: FIXED text naming the CLASS of configuration the call was refused
+/// on — a service-linked remediation configuration — and carrying no part of the request,
+/// the missing space before `RemediationConfigurations` included.
+pub const SERVICE_LINKED_REMEDIATION_EXCEPTION_DENIED_MESSAGE: &str =
+    "RemediationExceptions are not allowed to be put for \
+     service-linkedRemediationConfigurations";
