@@ -5,14 +5,15 @@
 //!
 //! The rules under test:
 //!
-//! 1. **the value a load balancer publishes as its `DNSName` is a DNS HOST NAME of its own, and
-//!    the load balancer answers for it.** `DNSName` is the name a client RESOLVES and carries as
-//!    the `Host` of its traffic, so a `host:port` is no such name — a colon breaks a resolver, a
-//!    Route 53 alias target and any URL built from it — and neither is a host in Elastic Load
-//!    Balancing's own DNS zone, which resolves to nothing on the machine this emulator runs on
-//!    or, worse, at genuine AWS infrastructure: what is published is the name minted for this
-//!    load balancer, which is the value `CanonicalHostedZoneName` reports too wherever that
-//!    member is reported at all.
+//! 1. **the value a load balancer publishes as its `DNSName` is the address this emulator serves
+//!    that load balancer at, and the load balancer answers there.** `DNSName` is the value a
+//!    client opens a connection to and carries as the `Host` of its traffic, so what is published
+//!    is the `host:port` of the socket opened for this load balancer — never a host in Elastic
+//!    Load Balancing's own DNS zone, which resolves to nothing on the machine this emulator runs
+//!    on or, worse, at genuine AWS infrastructure, and never a name nothing outside this process
+//!    resolves. The NAME minted beside it is what `CanonicalHostedZoneName` reports wherever that
+//!    member is reported at all, because a Route 53 alias target is a name rather than an
+//!    address.
 //! 2. **a request is answered only by a registered instance the load balancer may send it
 //!    to**: one its own health checks report `InService` and — while
 //!    `CrossZoneLoadBalancing` is off — one in the zone of the node that took the request.
@@ -63,7 +64,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::wire::{
     age_registrations, assert_published_address, call, dialled_authority, emulator_with_ec2,
     emulator_with_ec2_served_at, kid_text, launch_backend, members, move_instance, param, parse,
-    serving_user_data, settle_ec2_transition, SERVED_BODY,
+    published_name, serving_user_data, settle_ec2_transition, SERVED_BODY,
 };
 
 /// The region every call below is signed for, unless a row names another.
@@ -475,7 +476,7 @@ async fn fixture(name: &'static str, cross_zone: bool) -> (Fixture, Arc<engine::
 /// address.
 #[tokio::test]
 async fn the_published_address_is_one_the_emulator_answers_on() {
-    let (router, _engine) = emulator_with_ec2();
+    let (router, engine) = emulator_with_ec2();
     // The rows span what the rule generalises over: the region (so the zone name a
     // hosted-zone name carries varies), the scheme — an `internal` load balancer publishes
     // an address too, because the client of one is inside this emulator — and the listener
@@ -519,13 +520,15 @@ async fn the_published_address_is_one_the_emulator_answers_on() {
             "case {case:?}: a describe must report the address the create published, got {}",
             described.body
         );
-        // The alias target a Route 53 record points at is the same address, and is reported
-        // only for a load balancer that HAS one: an `internal` load balancer reports none.
+        // The alias target a Route 53 record points at is the NAME minted beside that address
+        // — a name is what a zone can hold — and it is reported only for a load balancer that
+        // HAS one: an `internal` load balancer reports none.
         let hosted_zone_name = kid_text(description, "CanonicalHostedZoneName");
-        let expected = (*scheme != Some("internal")).then(|| dns.clone());
+        let internal = *scheme == Some("internal");
+        let expected = (!internal).then(|| published_name(&engine, region, name));
         assert_eq!(
             hosted_zone_name, expected,
-            "case {case:?}: CanonicalHostedZoneName must carry the published address of an \
+            "case {case:?}: CanonicalHostedZoneName must carry the name minted for an \
              internet-facing load balancer and nothing for an internal one, got \
              {hosted_zone_name:?}"
         );
@@ -575,13 +578,13 @@ async fn the_published_address_is_one_the_emulator_answers_on() {
     }
 }
 
-/// RULE 1, the ADDRESSING half: the name a load balancer publishes is a host name of its own
-/// — WHATEVER address this emulator's own API is served at — the load balancer answers for it,
-/// and a describe reads it back unchanged.
+/// RULE 1, the ADDRESSING half: the address a load balancer publishes is the socket it was
+/// given — WHATEVER address this emulator's own API is served at — the load balancer answers
+/// there, and a describe reads it back unchanged.
 ///
 /// `DNSName` is the one handle a Classic client is ever given, and what a client does with it is
-/// resolve it and carry it as the `Host` of its traffic, so the value is a port-less host name
-/// rather than an address of this emulator: a `host:port` is no host name at all, and a host in
+/// open a connection to it and carry it as the `Host` of its traffic, so the value is an address
+/// this emulator answers on rather than a name nothing outside this process resolves: a host in
 /// a zone AWS serves resolves nowhere near this process or, worse, at genuine AWS
 /// infrastructure.
 ///
@@ -622,13 +625,12 @@ async fn the_published_address_is_this_load_balancers_own_socket_however_the_api
         let dns =
             create_load_balancer(&router, REGION, NAME, None, "HTTP", &[NODE_ZONE]).await;
         assert_published_address(case, &dns);
-        // The socket this load balancer was given is a SECOND way to reach it and is not what
-        // the published name carries: the core says where that socket is dialable, and a
-        // `host:port` is no DNS name.
+        // The socket this load balancer was given is the very address it published: the core
+        // says where that socket is dialable, and that is what a client is handed.
         let socket = dialled_authority(&engine, REGION, NAME);
-        assert_ne!(
+        assert_eq!(
             dns, socket,
-            "case {case:?}: the published name must not be the socket's own authority"
+            "case {case:?}: the published address must be this load balancer's own socket"
         );
         // And it is served: a request carrying it as its host is answered out of that load
         // balancer's own state — nothing is registered yet, so what it answers is its own "no
@@ -636,12 +638,12 @@ async fn the_published_address_is_this_load_balancers_own_socket_however_the_api
         let answered = send(&router, &dns, "/", None).await;
         assert_eq!(
             answered.status, NO_INSTANCE,
-            "case {case:?}: the published name {dns:?} must be served by the load \
+            "case {case:?}: the published address {dns:?} must be served by the load \
              balancer, got {}",
             answered.status
         );
-        // A real connection to that load balancer's own socket, carrying the published name as
-        // its `Host`, is served by the same load balancer.
+        // A real connection to that load balancer's own socket, carrying the published address
+        // as its `Host`, is served by the same load balancer.
         let dialled = dial(&socket, &dns, "/", None).await;
         assert_eq!(
             dialled.status, NO_INSTANCE,

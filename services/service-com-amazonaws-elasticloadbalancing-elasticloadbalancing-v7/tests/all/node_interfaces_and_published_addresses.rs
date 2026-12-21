@@ -8,7 +8,9 @@
 //! each subnet it is attached to, taking a private address of that subnet for it; those
 //! interfaces are the account's own EC2 records, so `DescribeNetworkInterfaces` reports them —
 //! marked as created and managed by the service, described by the load balancer they carry the
-//! traffic of — and the name the load balancer publishes stands for exactly their addresses:
+//! traffic of — and the NAME minted for the load balancer, the one kept beside the address it
+//! publishes and reported as its `CanonicalHostedZoneName` where its scheme gives it an alias
+//! target, stands for exactly their addresses:
 //! "an Internet-facing load balancer with a DNS name that resolves to public IP addresses" and an
 //! `internal` one "with a DNS name that resolves to private IP addresses"
 //! (`CreateLoadBalancer$Scheme`). The interfaces carry that load balancer's traffic, so they do
@@ -34,7 +36,9 @@ use service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::state::s
 use service_common::published_resource_names::PublishedResourceNameRegister;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::wire::{call, ec2_call, emulator_with_ec2, find, kid_text, param, parse, Element, Wire};
+use super::wire::{
+    call, ec2_call, emulator_with_ec2, find, kid_text, param, parse, published_name, Element, Wire,
+};
 
 /// The region every request below is signed for.
 const REGION: &str = "us-west-2";
@@ -123,9 +127,11 @@ async fn reported_interfaces(
 }
 
 /// Create the load balancer `name` with one HTTP 80 listener, the scheme `scheme` and the
-/// placement `placement` names, and answer the `DNSName` it published.
+/// placement `placement` names, and answer the NAME minted for it — the value kept beside the
+/// address it publishes, which is what the resolvers of this emulator answer with its nodes.
 async fn create(
     router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
     case: &str,
     name: &str,
     scheme: &str,
@@ -147,7 +153,8 @@ async fn create(
     );
     let document = parse(&created.body);
     kid_text(created.result(&document), "DNSName")
-        .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", created.body))
+        .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", created.body));
+    published_name(engine, REGION, name)
 }
 
 /// Whether `address` lies inside the `/24` block `cidr` names — the subnet an interface took its
@@ -247,7 +254,7 @@ async fn each_subnet_of_a_load_balancer_holds_one_node_interface() {
                 param(&format!("Subnets.member.{}", slot + 1), &subnets[*index])
             })
             .collect();
-        let dns = create(&router, row.case, row.name, row.scheme, &placement).await;
+        let dns = create(&router, &engine, row.case, row.name, row.scheme, &placement).await;
         let reported = reported_interfaces(&router, row.case, row.name).await;
         assert_eq!(
             reported.len(),
@@ -349,6 +356,7 @@ async fn a_load_balancer_placed_by_zone_alone_holds_no_node_interface() {
         PublishedResourceNameRegister::of(&*engine).expect("the engine vends the register");
     let dns = create(
         &router,
+        &engine,
         CASE,
         NAME,
         "internal",
@@ -406,6 +414,7 @@ async fn node_interfaces_do_not_outlive_their_load_balancer() {
     }
     let dns = create(
         &router,
+        &engine,
         CASE,
         NAME,
         "internal",

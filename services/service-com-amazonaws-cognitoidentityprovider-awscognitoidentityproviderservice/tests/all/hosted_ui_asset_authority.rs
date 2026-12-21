@@ -14,21 +14,18 @@
 //! the bytes each one serves), this suite asserts what holds BETWEEN them:
 //!
 //! > Each locator of one answer (`UICustomizationType.ImageUrl` and the `CSSUrl`
-//! > beside it) carries the authority that serves THAT asset — the style sheet
-//! > under the pool's own hosted UI asset distribution held in service state, the
-//! > value `DescribeUserPoolDomain` reports as
-//! > `DomainDescriptionType.CloudFrontDistribution`; the uploaded logo at the
-//! > endpoint of this emulator the request reached — the write's answer and every
-//! > later read of the same level publish that same authority per member to the
-//! > same caller, and a caller that reaches no endpoint of this emulator is never
-//! > published the hostname it addressed, but that distribution for both.
+//! > beside it) carries the authority that serves THAT asset — and this emulator
+//! > is the process holding both the uploaded logo and the stored style sheet, so
+//! > each names the endpoint of this emulator the request reached — the write's
+//! > answer and every later read of the same level publish that same authority per
+//! > member to the same caller, and a caller that reaches no endpoint of this
+//! > emulator is never published the hostname it addressed, but the pool's own
+//! > hosted UI asset distribution held in service state, the value
+//! > `DescribeUserPoolDomain` reports as
+//! > `DomainDescriptionType.CloudFrontDistribution`, for both.
 //!
-//! For the caller that DID reach an endpoint of this emulator the rows assert the
-//! style sheet's own authority — the pool's distribution, which is a property of
-//! the pool rather than of the call — and of the logo only the invariants: the
-//! write and the read-back agreeing, and the bytes served. Which host such an
-//! answer names for the LOGO is the subject of `hosted_ui_asset_endpoint`, and
-//! the recorded host of one is a per-run value of the recording's own account.
+//! Beside the authority the rows assert the invariants of the answer: the write
+//! and the read-back agreeing, and the bytes each locator serves.
 //!
 //! The rows span what the rule generalises over: WHICH endpoint the branding call
 //! reached (an address this emulator answers on, and a host AWS publishes this
@@ -152,17 +149,16 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
         let distribution =
             hosted_domain_distribution(&router, &user_pool_id, &format!("asset-authority-{index}"))
                 .await;
-        // The authority each member is owed: the style sheet is published under
-        // the pool's own asset distribution from state for EVERY caller, and the
-        // uploaded logo at the endpoint the call reached — which, for a caller
-        // that reached no endpoint of this emulator, is that distribution too. A
-        // caller that DID reach an endpoint of this emulator is owed a logo
-        // authority that serves the blob, which the rows below assert as the
-        // invariants of the answer rather than as one expected host — the
-        // recorded host of such an answer is a per-run value of the recording's
-        // own account (see this issue's Resolution section).
-        let expected_authority = |member: &str| -> Option<String> {
-            (member == "CSSUrl" || !row.own_endpoint).then(|| distribution.clone())
+        // The authority each member is owed: this emulator holds both the stored
+        // style sheet and the uploaded logo, so each locator names the endpoint
+        // the call reached — and, for a caller that reached no endpoint of this
+        // emulator, the pool's own asset distribution from state.
+        let expected_authority = |_member: &str| -> String {
+            if row.own_endpoint {
+                row.endpoint.to_string()
+            } else {
+                distribution.clone()
+            }
         };
         let level = if row.client_level {
             app_client.clone()
@@ -225,16 +221,16 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
                 panic!("case {case:?}: {answered_by} reports the CSS version, got {rendered}")
             });
             for (member, carried_authority, url) in carried {
-                if let Some(expected) = expected_authority(member) {
-                    // The style sheet names the pool's own asset distribution from
-                    // state, and so does every locator answered to a caller that
-                    // reaches no endpoint of this emulator — never the hostname it
-                    // addressed.
-                    assert_eq!(
-                        carried_authority, expected,
-                        "case {case:?}: {answered_by} must publish {member} at {expected:?}, got \
-                         {url}"
-                    );
+                // Every locator names an address that serves the asset: the
+                // endpoint the call reached, and the pool's own asset
+                // distribution for a caller that reached none of this emulator's
+                // addresses — never the hostname such a caller addressed.
+                let expected = expected_authority(member);
+                assert_eq!(
+                    carried_authority, expected,
+                    "case {case:?}: {answered_by} must publish {member} at {expected:?}, got {url}"
+                );
+                if !row.own_endpoint {
                     assert_ne!(
                         carried_authority, row.endpoint,
                         "case {case:?}: {answered_by} must not publish {member} at the host the \

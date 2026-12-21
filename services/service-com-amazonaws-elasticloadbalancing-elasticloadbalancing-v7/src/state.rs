@@ -830,10 +830,17 @@ impl Default for AttributeConfig {
 #[derive(Debug, Clone)]
 pub struct LoadBalancer {
     pub name: String,
-    /// The name this load balancer PUBLISHES, composed once at create and kept for the
-    /// record's lifetime: the port-less host name minted for it, which every reader
-    /// reports as its `DNSName` ([`LoadBalancerEndpoint`]).
+    /// The value this load balancer PUBLISHES as its `DNSName`, composed once at create and
+    /// kept for the record's lifetime: the `host:port` of the socket opened for it, which is
+    /// the one address a client handed it can reach it at, and the name minted for it where
+    /// this emulator could open it no socket ([`LoadBalancerEndpoint`]).
     pub dns_name: String,
+    /// The NAME Elastic Load Balancing's own form gives this load balancer
+    /// ([`published_dns_name`]), kept beside the published address: what the resolvers of this
+    /// emulator answer with its nodes ([`published_names`]), what a request carrying it as its
+    /// host is served by ([`crate::service::data_plane`]) and what `CanonicalHostedZoneName`
+    /// reports ([`LoadBalancer::canonical_hosted_zone_name`]).
+    pub published_host: String,
     pub canonical_hosted_zone_name_id: String,
     pub scheme: String,
     pub created_time: SystemTime,
@@ -922,14 +929,16 @@ impl LoadBalancer {
     /// what `CanonicalHostedZoneName` reports — or `None` for a load balancer that has no
     /// such alias target.
     ///
-    /// It is "the DNS name of the load balancer", the SAME value `DNSName` publishes, so an
-    /// alias pointed at it reaches the load balancer exactly as a client handed the published
-    /// value does. Only a load balancer whose scheme gives it a public alias target
+    /// It is "the DNS name of the load balancer", a NAME a Route 53 alias record is pointed
+    /// at, so it carries the name minted for this load balancer
+    /// ([`LoadBalancer::published_host`]) and never the `host:port` its own socket answers at:
+    /// an alias target carrying a colon is no name a zone can hold. Only a load balancer whose
+    /// scheme gives it a public alias target
     /// — an internet-facing one — reports the member at all: for an `internal` load balancer
     /// Elastic Load Balancing reports no `CanonicalHostedZoneName`, and the member is left
     /// out rather than filled with a value no alias may be pointed at.
     pub fn canonical_hosted_zone_name(&self) -> Option<&str> {
-        (self.scheme != SCHEME_INTERNAL).then_some(self.dns_name.as_str())
+        (self.scheme != SCHEME_INTERNAL).then_some(self.published_host.as_str())
     }
 
     /// Every Availability Zone this load balancer is in, deduplicated: the zones a request
@@ -1139,7 +1148,7 @@ pub struct ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
     /// Held here rather than on [`LoadBalancer`] because it holds a LIVE socket: the
     /// record is cloned by every read, and a socket is not a value that may be copied —
     /// dropping a handle closes the port. The load balancer's own record keeps the published
-    /// NAME, as its `dns_name`, which is what every reader reports.
+    /// ADDRESS, as its `dns_name`, and the name beside it, as its `published_host`.
     pub endpoints: BTreeMap<(String, String), LoadBalancerEndpoint>,
 }
 
@@ -1176,26 +1185,29 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         Some(self.regions.entry(region.to_string()).or_default())
     }
 
-    /// Remember one load balancer's published name and own socket, answering the value the
-    /// load balancer then publishes as its `DNSName`.
+    /// Remember one load balancer's published address and own socket, answering the value the
+    /// load balancer then publishes as its `DNSName` and the name kept beside it.
     ///
     /// A load balancer that already holds a record keeps it: the record already held is
-    /// the one every published name comes from, and the one handed here is dropped — with
+    /// the one every published value comes from, and the one handed here is dropped — with
     /// any port it kept open.
     pub fn remember_endpoint(
         &mut self,
         region: &str,
         load_balancer_name: &str,
         endpoint: LoadBalancerEndpoint,
-    ) -> String {
-        self.endpoints
+    ) -> (String, String) {
+        let held = self
+            .endpoints
             .entry((region.to_string(), load_balancer_name.to_string()))
-            .or_insert(endpoint)
-            .published_address()
-            .to_string()
+            .or_insert(endpoint);
+        (
+            held.published_address().to_string(),
+            held.published_name().to_string(),
+        )
     }
 
-    /// Forget one load balancer's published name and socket: dropping the record closes the
+    /// Forget one load balancer's published address and socket: dropping the record closes the
     /// port it kept open, severing every connection in flight on it, which is what a deleted
     /// load balancer's address does.
     pub fn forget_endpoint(&mut self, region: &str, load_balancer_name: &str) {

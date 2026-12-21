@@ -5,10 +5,11 @@
 //!
 //! Each one is paired with the route that serves it (`crate::service`), so a
 //! locator this service hands out and the request a client then makes with it
-//! cannot drift. The logo locator leads back to THIS emulator, which is the only
-//! process holding the uploaded blob; the style sheet is published under the
-//! content-delivery distribution that fronts the pool's hosted UI assets, the
-//! authority the pool's own domain announces for them. The pre-signed upload
+//! cannot drift. Both lead back to THIS emulator, which is the only process
+//! holding the uploaded blob and the stored stylesheet; only a caller that
+//! reached no endpoint of this emulator at all is published the content-delivery
+//! distribution that fronts the pool's hosted UI assets, the authority the pool's
+//! own domain announces for them. The pre-signed upload
 //! address of a user import job's CSV file is a locator of the OBJECT STORE
 //! rather than of this endpoint, so it lives beside the file it addresses
 //! (`crate::state::user_import_upload`).
@@ -31,7 +32,8 @@ pub const HOSTED_LOGO_FILE: &str = "assets/login_logo.png";
 /// CloudFront distribution that fronts the POOL's hosted UI assets
 /// ([`UserPool::hosted_ui_asset_distribution`]) instead, which is the authority
 /// AWS itself publishes there
-/// ([`UserPool::to_ui_customization_type`] chooses between the two).
+/// ([`UserPool::to_ui_customization_type`] chooses between the two for both
+/// locators alike).
 ///
 /// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
 /// is published with an empty or invented authority.
@@ -73,13 +75,15 @@ pub enum CssLocator {
 /// customization reports beside the `CSSVersion` it is published under.
 ///
 /// The stylesheet is published per pool, per app client and per CSS version,
-/// under the content-delivery distribution that fronts the POOL's hosted UI
-/// assets — the authority the pool's own domain announces, which is what
-/// `asset_host` carries here, and which the logo locator takes only for the
-/// caller that reached no endpoint of this emulator ([`hosted_logo_url`]). The
+/// rooted at the endpoint of this emulator the request being served reached —
+/// which is what `asset_host` carries here, exactly as the logo locator beside it
+/// takes it ([`hosted_logo_url`]) — because this emulator is the only process
+/// holding the stored document and serves it on that same path itself (see
+/// `crate::service`). Only the caller that reached no endpoint of this emulator
+/// is published the distribution that fronts the pool's hosted UI assets
+/// instead. The
 /// version it names is the one the document being answered is stored under, so a
-/// read locates the very document it just rendered, and this emulator serves
-/// that document on the same path itself (see `crate::service`).
+/// read locates the very document it just rendered.
 ///
 /// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
 /// is published with an empty or invented authority, and `css_version` only when

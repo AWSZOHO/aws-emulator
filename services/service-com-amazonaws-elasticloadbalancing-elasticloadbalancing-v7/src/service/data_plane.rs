@@ -251,12 +251,15 @@ fn prefixed_addressing(path: &str) -> Option<(&str, &str, &str)> {
     (!region.is_empty() && !named.is_empty()).then_some((region, named, rest))
 }
 
-/// Whether a published `DNSName` is the address `addressed` names.
+/// Whether a value this load balancer publishes is the address `addressed` names.
 ///
-/// A published name that carries a PORT is the address of one socket, so the port is part of
+/// A published value that carries a PORT is the address of one socket, so the port is part of
 /// it; one that carries none is a host, and the port a client addressed it on is not. A DNS
 /// name is case-insensitive either way.
 fn addresses_published_name(dns_name: &str, addressed: &str) -> bool {
+    if dns_name.is_empty() {
+        return false;
+    }
     if addressed_port(Some(dns_name)).is_some() {
         return dns_name.eq_ignore_ascii_case(addressed);
     }
@@ -292,7 +295,9 @@ fn resolve<Eng: Send + Sync + 'static>(
     if first_segment(addressed.path).is_some_and(|(first, _)| first == EMULATOR_PATH_NAMESPACE) {
         return None;
     }
-    // HOST-STYLE: the published `DNSName` itself, for a client that dialled it.
+    // HOST-STYLE: the published `DNSName` itself for a client that dialled it, and the NAME
+    // kept beside it for a client that resolved that name and carries it as its host \u2014 both are
+    // values this load balancer published, so both reach it.
     if addressed.signed {
         return None;
     }
@@ -300,7 +305,10 @@ fn resolve<Eng: Send + Sync + 'static>(
     let (region, load_balancer_name) = store.regions.iter().find_map(|(region, records)| {
         records
             .values()
-            .find(|record| addresses_published_name(&record.dns_name, host))
+            .find(|record| {
+                addresses_published_name(&record.dns_name, host)
+                    || addresses_published_name(&record.published_host, host)
+            })
             .map(|record| (region.clone(), record.name.clone()))
     })?;
     Some(Resolved {

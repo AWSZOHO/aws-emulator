@@ -5,19 +5,16 @@
 //! AWSCognitoIdentityProviderService.<Op>`, then an anonymous `GET` of the
 //! published URL at the authority it carries).
 //!
-//! The rule under test: `UICustomizationType.ImageUrl` addresses the logo blob a
-//! `SetUICustomization` uploaded, which only this emulator holds, so it is
-//! rooted at an endpoint this emulator answers on and the browser that follows
-//! it reaches the process that holds the bytes. That endpoint is the one the
-//! request itself reached when the request reached one of this emulator's own
-//! addresses; a caller that addressed a host AWS publishes this service at
-//! reaches no endpoint of this emulator and is published the CloudFront
-//! distribution that fronts the pool's hosted UI assets, which is the authority
-//! AWS itself reports there. The `CSSUrl` beside it addresses the pool's hosted
-//! UI style sheet, which is published under that same asset distribution for
-//! EVERY caller (`hosted_ui_style_sheet_distribution` holds that rule); this
-//! suite asserts of it only that the locator each answer publishes serves the
-//! stored document.
+//! The rule under test: a hosted UI asset locator addresses a document only this
+//! emulator holds — `UICustomizationType.ImageUrl` the logo blob a
+//! `SetUICustomization` uploaded, and the `CSSUrl` beside it the style sheet the
+//! same call stored — so each is rooted at an endpoint this emulator answers on
+//! and the browser that follows it reaches the process that holds the bytes. That
+//! endpoint is the one the request itself reached when the request reached one of
+//! this emulator's own addresses; a caller that addressed a host AWS publishes
+//! this service at reaches no endpoint of this emulator and is published the
+//! CloudFront distribution that fronts the pool's hosted UI assets, which is the
+//! authority AWS itself reports there.
 //!
 //! The rows differ along what the rule generalises over: the FORM of the
 //! endpoint the request reached (loopback by address and by name, with and
@@ -49,17 +46,12 @@ const ALL_CLIENTS: &str = "ALL";
 /// The two members a rendered UI customization publishes a locator in.
 const LOCATOR_MEMBERS: [&str; 2] = ["ImageUrl", "CSSUrl"];
 
-/// The authority `member` is owed for a call that reached `endpoint`: the logo
-/// blob is served by this emulator, so its locator names the endpoint the call
-/// reached, while the style sheet is published under the pool's asset
-/// `distribution` whatever the call reached.
-fn expected_authority(
-    member: &str,
-    own_endpoint: bool,
-    endpoint: &str,
-    distribution: &str,
-) -> String {
-    if member == "ImageUrl" && own_endpoint {
+/// The authority a locator is owed for a call that reached `endpoint`: this
+/// emulator holds the logo blob and the style sheet alike, so each locator names
+/// the endpoint the call reached, and the pool's asset `distribution` for the
+/// caller that reached no endpoint of this emulator at all.
+fn expected_authority(own_endpoint: bool, endpoint: &str, distribution: &str) -> String {
+    if own_endpoint {
         endpoint.to_string()
     } else {
         distribution.to_string()
@@ -363,7 +355,7 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
                     panic!("case {case:?}: {answered_by} publishes {member}, got {rendered}")
                 });
                 let expected =
-                    expected_authority(member, row.own_endpoint, row.endpoint, &distribution);
+                    expected_authority(row.own_endpoint, row.endpoint, &distribution);
                 assert_eq!(
                     authority(case, url),
                     expected,
@@ -391,10 +383,9 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
     }
 }
 
-/// The LOGO's authority follows the endpoint, not the pool: one pool read at two
-/// endpoints publishes the logo locator each caller can reach, while the style
-/// sheet stays under the pool's distribution for both, and the path — the pool,
-/// the level and the stored document's version — is the same in both.
+/// Each locator's authority follows the endpoint, not the pool: one pool read at
+/// two endpoints publishes the locators each caller can reach, while the path —
+/// the pool, the level and the stored document's version — is the same in both.
 #[tokio::test]
 async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
     let case = "two endpoints, one pool";
@@ -428,7 +419,7 @@ async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
             let url = rendered[member].as_str().unwrap_or_else(|| {
                 panic!("case {case:?}: the read at {endpoint} publishes {member}, got {rendered}")
             });
-            let expected = expected_authority(member, own, endpoint, &distribution);
+            let expected = expected_authority(own, endpoint, &distribution);
             assert_eq!(
                 authority(case, url),
                 expected,

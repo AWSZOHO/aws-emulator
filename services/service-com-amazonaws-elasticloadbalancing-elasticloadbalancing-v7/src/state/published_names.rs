@@ -133,7 +133,7 @@ impl PublishedResourceNames for PublishedClassicLoadBalancerNames {
             .regions
             .values()
             .flat_map(|region| region.values())
-            .find(|record| normalized(&record.dns_name) == asked)?;
+            .find(|record| normalized(&record.published_host) == asked)?;
         // "Either no Amazon EC2 instances are healthy or the load balancer itself is unhealthy":
         // the load balancer is serving exactly while one of its registered instances is in
         // service, which is the verdict its own health checks have reached — a READING of what
@@ -153,7 +153,7 @@ impl PublishedClassicLoadBalancerNames {
         let store = self.state.lock();
         for (region, records) in &store.regions {
             for record in records.values() {
-                let published = normalized(&record.dns_name);
+                let published = normalized(&record.published_host);
                 if published.is_empty() || published != asked {
                     continue;
                 }

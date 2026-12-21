@@ -8,23 +8,24 @@
 //! builds for these operations.
 //!
 //! The rule the rows assert, one level above the recorded case (one write and
-//! one read of a pool-level customization whose `CSSUrl` carried the loopback
-//! address and port of the listener the call arrived on):
+//! one read of a pool-level customization whose `CSSUrl` had to be fetched from
+//! the process holding the document):
 //!
-//! > The style sheet of a level is published under the pool's hosted UI asset
-//! > distribution — the host a read of the pool's domain reports as
-//! > `DomainDescriptionType.CloudFrontDistribution` — on the write's own answer
-//! > and on every later read, whatever authority the request that is being
-//! > answered reached. The locator of the uploaded LOGO is a different question:
-//! > those bytes are held by this emulator alone, so `ImageUrl` leads back to
-//! > the endpoint of this emulator the request reached.
+//! > The style sheet of a level is a document only THIS emulator holds, so the
+//! > locator published for it — on the write's own answer and on every later read
+//! > — is rooted at the endpoint of this emulator the request being answered
+//! > reached, exactly as the locator of the uploaded LOGO beside it is. Only a
+//! > caller that reached no endpoint of this emulator at all is published the
+//! > pool's hosted UI asset distribution — the host a read of the pool's domain
+//! > reports as `DomainDescriptionType.CloudFrontDistribution` — since there is
+//! > then no address of this process to name.
 //!
 //! `UICustomizationType` models no `CSSUrl`
 //! (`smithy_query(query="shape",shape="UICustomizationType")`), so what that
-//! member carries is recorded behaviour: the style sheet is served by the managed
-//! login infrastructure that fronts the pool's hosted pages, which is the
-//! distribution the pool's domain announces, and the authority is therefore a
-//! property of the POOL rather than of the call being answered.
+//! member carries is recorded behaviour: an absolute `https` locator of the
+//! stored document, which for this emulator is an address it answers on — a
+//! client that follows the locator has to reach the process that holds the bytes
+//! rather than leave the endpoint it is talking to.
 //!
 //! The rows span what the rule generalises over: WHICH address the call reached
 //! (the served data port, the loopback name, a bracketed IPv6 literal, and a host
@@ -56,7 +57,7 @@ struct Row {
     case: &'static str,
     endpoint: &'static str,
     /// Whether the endpoint is one of this emulator's own addresses, which is
-    /// what decides the authority of the LOGO locator beside the style sheet.
+    /// what decides the authority of both asset locators.
     own_endpoint: bool,
     client_level: bool,
 }
@@ -103,7 +104,7 @@ async fn ok_on(case: &str, router: &smithy_server_runtime::MultiServiceRouter, e
 }
 
 #[tokio::test]
-async fn a_style_sheet_is_published_under_the_pools_asset_distribution() {
+async fn a_style_sheet_is_published_at_the_endpoint_the_call_reached() {
     for (index, row) in rows().into_iter().enumerate() {
         let case = row.case;
         let router = router();
@@ -150,6 +151,15 @@ async fn a_style_sheet_is_published_under_the_pools_asset_distribution() {
         .await;
         let read = read["UICustomization"].clone();
 
+        // The authority both locators are owed: the address this call reached,
+        // and the pool's distribution for the caller that reached none of this
+        // emulator's addresses.
+        let expected_authority = if row.own_endpoint {
+            row.endpoint.to_string()
+        } else {
+            distribution.clone()
+        };
+
         for (answered_by, rendered) in [
             ("SetUICustomization", &written),
             ("GetUICustomization", &read),
@@ -164,39 +174,33 @@ async fn a_style_sheet_is_published_under_the_pools_asset_distribution() {
                 panic!("case {case:?}: {answered_by} publishes CSSUrl, got {rendered}")
             });
 
-            // The style sheet's authority is the pool's distribution, whatever
-            // the call reached, and never the host the call addressed when that
-            // host is not the distribution.
+            // The style sheet's authority is the address the call reached, so the
+            // client handed it reaches the process that holds the document.
             assert_eq!(
                 authority(case, css_url),
-                distribution,
-                "case {case:?}: {answered_by} must publish the style sheet under the pool's \
-                 asset distribution {distribution:?}, got {css_url}"
+                expected_authority,
+                "case {case:?}: {answered_by} must publish the style sheet at \
+                 {expected_authority:?}, got {css_url}"
             );
-            assert_ne!(
-                authority(case, css_url),
-                row.endpoint,
-                "case {case:?}: {answered_by} must not publish the style sheet at the host the \
-                 call addressed, got {css_url}"
-            );
+            if !row.own_endpoint {
+                assert_ne!(
+                    authority(case, css_url),
+                    row.endpoint,
+                    "case {case:?}: {answered_by} must not publish the style sheet at the host \
+                     the call addressed, got {css_url}"
+                );
+            }
 
-            // The uploaded logo is a different resource: it is held by this
-            // emulator alone, so its locator names the endpoint the call reached
-            // and falls back to the distribution for the caller that reached
-            // none of this emulator's addresses.
+            // The uploaded logo is held by the same process, so its locator names
+            // the same authority as the style sheet's.
             let image_url = rendered["ImageUrl"].as_str().unwrap_or_else(|| {
                 panic!("case {case:?}: {answered_by} publishes ImageUrl, got {rendered}")
             });
-            let expected_logo_authority = if row.own_endpoint {
-                row.endpoint
-            } else {
-                distribution.as_str()
-            };
             assert_eq!(
                 authority(case, image_url),
-                expected_logo_authority,
+                expected_authority,
                 "case {case:?}: {answered_by} must publish the logo at \
-                 {expected_logo_authority:?}, got {image_url}"
+                 {expected_authority:?}, got {image_url}"
             );
 
             // The path names this level's document: the write states where it is
@@ -229,12 +233,13 @@ async fn a_style_sheet_is_published_under_the_pools_asset_distribution() {
 }
 
 #[tokio::test]
-async fn two_callers_of_one_level_are_published_one_style_sheet_authority() {
+async fn two_callers_of_one_level_are_each_published_the_address_they_reached() {
     let case = "one level, two callers";
     let router = router();
     let user_pool_id = pool(&router, "css-distribution-shared").await;
     let distribution =
         hosted_domain_distribution(&router, &user_pool_id, "css-distribution-shared").await;
+    let own_endpoint = "127.0.0.1:9297";
     ok_on(
         case,
         &router,
@@ -249,10 +254,14 @@ async fn two_callers_of_one_level_are_published_one_style_sheet_authority() {
     )
     .await;
 
-    // The style sheet is a resource of the POOL, so two callers that reached two
-    // different endpoints are published the same locator for it.
+    // The document is one level's, but the address it is fetched at is the
+    // caller's: the caller that reached this emulator is published that address,
+    // and the one that reached none of them the pool's own distribution.
     let mut published: Vec<(String, String)> = Vec::new();
-    for endpoint in [AWS_ENDPOINT, "127.0.0.1:9297"] {
+    for (endpoint, expected_authority) in [
+        (AWS_ENDPOINT, distribution.as_str()),
+        (own_endpoint, own_endpoint),
+    ] {
         let read = ok_on(
             case,
             &router,
@@ -267,14 +276,17 @@ async fn two_callers_of_one_level_are_published_one_style_sheet_authority() {
             .to_string();
         assert_eq!(
             authority(case, &url),
-            distribution,
-            "case {case:?}: the read at {endpoint} must publish the style sheet under \
-             {distribution:?}, got {url}"
+            expected_authority,
+            "case {case:?}: the read at {endpoint} must publish the style sheet at \
+             {expected_authority:?}, got {url}"
         );
         published.push((endpoint.to_string(), url));
     }
+    // The authority alone follows the caller: both are published one and the same
+    // document, at one path.
     assert_eq!(
-        published[0].1, published[1].1,
-        "case {case:?}: one level's style sheet has one published locator, got {published:?}"
+        path(case, &published[0].1),
+        path(case, &published[1].1),
+        "case {case:?}: one level's style sheet has one path, got {published:?}"
     );
 }
