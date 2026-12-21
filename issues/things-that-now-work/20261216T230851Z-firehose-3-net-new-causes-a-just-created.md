@@ -86,3 +86,37 @@ Shared emulator-side shape: in all five cases a just-created resource is answere
 2. Cause 1: create an S3 bucket and a role Firehose may assume, then CreateDeliveryStream(DeliveryStreamName=<name>, DeliveryStreamType="DirectPut", ExtendedS3DestinationConfiguration={RoleARN, BucketARN, Prefix:"flat/", BufferingHints:{SizeInMBs:1,IntervalInSeconds:60}}). Poll DescribeDeliveryStream and observe DeliveryStreamStatus stays "CREATING" (never ACTIVE, never CREATING_FAILED) for the whole client window, so UpdateDestination is never reached. Repeat with an IcebergDestinationConfiguration over a Glue Iceberg table for the same result. Replay: firehose.update-destination-expression-prefix-without-error-prefix-rejected, firehose.update-destination-gzip-applies-to-records-delivered-after-it, firehose.update-destination-append-only-on-iceberg-stream-rejected.
 3. Cause 2: CreateDeliveryStream for a DirectPut/ExtendedS3 stream with server-side encryption requested, then poll DescribeDeliveryStream for DeliveryStreamEncryptionConfiguration.Status. Observe it reported as "ENABLING" and never "ENABLED" (and the stream status never ACTIVE), so PutRecordBatch on an encrypted stream is never exercised. Replay: firehose.put-record-batch-reports-encrypted-on-an-sse-stream-and-delivers-plaintext.
 4. Cause 3: CreateDomain(DomainName=<name>, EngineVersion=OpenSearch_2.11, t3.small.search x1, EBS gp3/10, public access policy allowing the Firehose delivery role) and poll DescribeDomain for DomainStatus.Endpoint with Processing not true. Observe no Endpoint is ever published, so the follow-on CreateDeliveryStream with an AmazonopensearchserviceDestinationConfiguration naming neither DomainARN nor ClusterEndpoint is never attempted. Replay: firehose.opensearch-destination-without-domain-or-endpoint-rejected.
+
+## Resolution: all three causes are DECLINED as a per-run wall clock, and the rule behind them is now pinned over the wire
+
+The state each cause waits for IS served, and it is served on the reads the client itself takes:
+
+* A stream `CreateDeliveryStream` accepts is answered `CREATING` (and the SSE a create asks for
+  `ENABLING`) and is owed `ACTIVE` (with `ENABLED`) one `state::TRANSITION_DELAY` — three seconds —
+  later, stored as a due instant on the record and applied by `materialise_due`, which every one of
+  this crate's handlers calls first. Nothing sleeps and no other call is needed: a client whose only
+  further call is `DescribeDeliveryStream` converges.
+* The OpenSearch domain of cause 3 is the same shape in its own crate: `DOMAIN_PROVISIONING` is the
+  same three seconds, `Domain::settle` applies it on the read, and the descriptors publish
+  `Endpoint` from the first read in which the cluster is up.
+
+The only remaining difference is the wall clock, which this report itself records as a per-run value
+(the readiness wait of cause 3 is entered with `-360 s` left, i.e. with no window to poll in, and the
+other checks take a single read inside the span a creating stream is owed). A span that is
+deliberately NOT zero is what makes the transient status — and the refusals that go with it, such as
+a put to a stream that is not `ACTIVE` — observable at all.
+
+Pinned, over the `awsJson1_1` wire, by
+`services/service-com-amazonaws-firehose-firehose-20150804/tests/all/created_stream_readiness_convergence.rs`:
+seven just-created streams (plain and extended Amazon S3 destinations, a prefix with and without an
+error output prefix, an uncompressed and a GZIP one, a Redshift destination, SSE under a
+service-owned and under a customer managed CMK) are each answered in the transient state, each
+converges to `ACTIVE`/`ENABLED` through `DescribeDeliveryStream` reads ALONE, the settled description
+carries the `VersionId` and `Destinations[0].DestinationId` a readiness wait reads next, and a
+further read changes none of it. The span itself stays pinned by
+`tests/all/clock_owed_transition_span.rs`, and the domain side of cause 3 by the opensearch crate's
+`tests/all/clock_owed_readiness.rs` and `tests/all/ready_domain_serves_the_next_call.rs`.
+
+The legs behind these waits (the `UpdateDestination` refusal wording, the GZIP switch and the
+encrypted-put delivery) stay with the open issues this report names for them; no claim is made about
+them here.
