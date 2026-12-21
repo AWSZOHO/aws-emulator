@@ -113,10 +113,15 @@ pub(crate) const TAG_WRITE_FAILED: &str = "Failed to tag resource";
 /// rules, and carries no message.
 pub(crate) const SHAPE_BOUND_ERROR: &str = "ValidationException";
 
-/// The sentence the surface answers a request that would leave one resource carrying
-/// `total` tags, more than it may hold.
-fn too_many_tags(total: usize) -> String {
-    format!("A resource can have as many as {MAX_TAGS_PER_RESOURCE} tags, got {total}.")
+/// The sentence the surface answers a request that would leave one resource carrying more
+/// tags than it may hold — wholly fixed text, with nothing of the request in it. Spelled
+/// out here rather than read from the crate, so a change to the handler's wording fails
+/// these rows.
+fn too_many_tags() -> String {
+    format!(
+        "Maximum of {MAX_TAGS_PER_RESOURCE} user tags are allowed per resource, consider \
+         reducing the number of tags in the request"
+    )
 }
 
 /// One answered request: the status, the error shape when there was one, and the parsed
@@ -1225,7 +1230,7 @@ async fn tag_resource_refuses_an_arn_it_cannot_resolve_and_a_tag_no_caller_may_d
             tags: generated_tags(MAX_TAGS_PER_RESOURCE),
             status: 400,
             error_code: "BadRequestException",
-            message: too_many_tags(MAX_TAGS_PER_RESOURCE + 1),
+            message: too_many_tags(),
         },
         WriteRefusalCase {
             case: "more tags in one request than any resource may carry",
@@ -1235,7 +1240,7 @@ async fn tag_resource_refuses_an_arn_it_cannot_resolve_and_a_tag_no_caller_may_d
             tags: generated_tags(MAX_TAGS_PER_RESOURCE + 10),
             status: 400,
             error_code: "BadRequestException",
-            message: too_many_tags(MAX_TAGS_PER_RESOURCE + 10),
+            message: too_many_tags(),
         },
         WriteRefusalCase {
             case: "a request whose first tag is acceptable and whose second is not",

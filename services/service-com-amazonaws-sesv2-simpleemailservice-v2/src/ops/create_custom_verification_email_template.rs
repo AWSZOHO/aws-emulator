@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused in this service's one wording for that condition
         // (`crate::state::too_many_tags`).
         if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(bad_request(crate::state::too_many_tags(tags.len())));
+            return Err(bad_request(crate::state::too_many_tags()));
         }
         // The inner layer, as every other write of a tag set of this service applies it
         // (`tag_resource.rs`): a tag the shapes accept but this service will not store —

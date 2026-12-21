@@ -153,9 +153,11 @@ pub fn custom_verification_sender_is_verified(
 /// name the account already holds one under.
 ///
 /// `AlreadyExistsException` is "The resource specified in your request already exists", and
-/// the sentence names the template the request asked for — the one variable part of it.
+/// the sentence names the template the request asked for — the one variable part of it,
+/// quoted in the angle brackets this surface quotes such a name in — and ends without a
+/// full stop.
 pub fn custom_verification_email_template_already_exists(template_name: &str) -> String {
-    format!("Custom verification email template <{template_name}> already exists.")
+    format!("Custom verification email template <{template_name}> already exists")
 }
 
 /// How this service words the refusal of content past the size the model documents for one

@@ -622,15 +622,19 @@ pub fn tag_charset_refusal() -> String {
 }
 
 /// How this service words `BadRequestException` for a request that would leave one
-/// resource carrying `total` tags, more than [`MAX_TAGS_PER_RESOURCE`].
+/// resource carrying more tags than [`MAX_TAGS_PER_RESOURCE`].
 ///
-/// Neither the model nor a recording of this surface states the sentence, so it is the
-/// one `CreateDedicatedIpPool` already answers a create carrying more tags than a
-/// resource may hold with — the model's own "A resource can have as many as 50 tags",
-/// with the count the request would leave behind as its only variable part — so the
-/// service words the one condition the same way whichever operation reads it.
-pub fn too_many_tags(total: usize) -> String {
-    format!("A resource can have as many as {MAX_TAGS_PER_RESOURCE} tags, got {total}.")
+/// WHOLLY fixed text, with nothing of the request in it: the sentence states the ceiling
+/// a resource may hold and what to do about it, and names neither the tag, nor the
+/// resource, nor how many tags the request would have left behind. The ceiling itself is
+/// read from [`MAX_TAGS_PER_RESOURCE`], so the sentence and the count the handlers enforce
+/// cannot drift apart. One wording for the one condition, so the service answers it the
+/// same way whichever operation reads it.
+pub fn too_many_tags() -> String {
+    format!(
+        "Maximum of {MAX_TAGS_PER_RESOURCE} user tags are allowed per resource, consider \
+         reducing the number of tags in the request"
+    )
 }
 
 /// The resource TYPE the ARN `resource_arn` names and the id it addresses within that

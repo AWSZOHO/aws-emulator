@@ -187,12 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
             // "The name of the IP pool that the dedicated IP address is associated
             // with" narrows the listing to that pool; a pool the account does not hold
-            // is a resource that does not exist, not an empty listing.
+            // is a resource that does not exist, not an empty listing — stated in this
+            // listing's own sentence for it
+            // (`crate::state::listed_dedicated_ip_pool_not_found`).
             if let Some(pool_name) = input.pool_name.as_deref() {
                 if !store.dedicated_ip_pools.contains_key(pool_name) {
                     return Err(GetDedicatedIpsErrorModeled::NotFoundException(
                         NotFoundException {
-                            message: Some(crate::state::dedicated_ip_pool_not_found(pool_name)),
+                            message: Some(crate::state::listed_dedicated_ip_pool_not_found(
+                                pool_name,
+                            )),
                         },
                     )
                     .into());

@@ -172,8 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same shared projection the create of a set reads it through, so the two cannot
         // accept different values. The whole member is the state this operation owns, so
         // the set afterwards is configured as this request describes and not as an
-        // earlier one did — and a request that describes no delivery configuration at all
-        // leaves the set carrying none, which is what the projection answers.
+        // earlier one did — a request that states no member RESETS the ones an earlier
+        // write stored, leaving the set carrying nothing of its own, which is what the
+        // projection answers.
         let options = crate::state::configuration_set_delivery_options(DeliveryOptions {
             tls_policy: input.tls_policy,
             sending_pool_name: input.sending_pool_name,

@@ -103,13 +103,11 @@ fn collection_member(path: &str) -> Option<&str> {
 /// The message this service answers a refusal the constraint walk made at the request
 /// boundary with: one clause per violation, in the envelope AWS counts them in.
 ///
-/// Every clause is the framework's own, with ONE difference: a value refused for its
-/// FORM — outside a modelled enum's value set, or outside a modelled `@pattern` — or for
-/// being LONGER than a modelled `@length` maximum is stated WITHOUT the value. SES names
-/// the member and the value set, the pattern or the maximum that member had to satisfy
-/// and withholds what was sent. A too-SHORT value, a range violation and an absent member
-/// quote the value the way the framework renders it, which is how AWS's own validation
-/// renders those.
+/// Every clause is the framework's own, with ONE difference: the subject withholds the
+/// value that was refused ([`states_the_value`]). SES names the member and the value set,
+/// the pattern, the bound or the requirement that member had to satisfy and withholds what
+/// was sent; a value shorter than a modelled `@length` minimum is the one clause that
+/// quotes the value, the way the framework renders it.
 ///
 /// `None` when there is nothing to state, which keeps the framework's own wording.
 pub fn boundary_refusal_message(violations: &[Violation]) -> Option<String> {
@@ -131,6 +129,18 @@ pub fn boundary_refusal_message(violations: &[Violation]) -> Option<String> {
     }
 }
 
+/// Whether the SUBJECT of a clause about `kind` quotes the value that was refused.
+///
+/// A constraint refusal of this service states WHICH member failed WHICH requirement and
+/// withholds what the request carried: the subject is the bare `Value at '<path>'`,
+/// whether the member was outside an enum's value set or a modelled `@pattern`, past a
+/// length or a range bound, or absent where the shape requires it. The one clause that
+/// quotes the value is a value SHORTER than a modelled `@length` minimum, which keeps the
+/// framework's own rendering.
+fn states_the_value(kind: &ViolationKind) -> bool {
+    matches!(kind, ViolationKind::MinLength(_))
+}
+
 /// One clause of [`boundary_refusal_message`].
 ///
 /// The requirement half is the framework's own words — the clause is cut at the
@@ -144,13 +154,10 @@ pub fn boundary_refusal_message(violations: &[Violation]) -> Option<String> {
 ///   an element is reported at its own position, element and all
 ///   ([`collection_member`] is what separates the two). The violation is RESTATED at that
 ///   member and then rendered, so the clause stays the walk's own words.
-/// * Whether the SUBJECT states the value. A value refused for its FORM — outside a
-///   modelled enum's value set, or outside a modelled `@pattern` — or for being LONGER
-///   than a modelled `@length` maximum is stated WITHOUT the value: SES names the member
-///   and the value set, the pattern or the maximum that member had to satisfy and
-///   withholds what was sent. A too-SHORT value, a range violation and an absent member
-///   quote the value the way the framework renders it, which is how AWS's own validation
-///   renders those.
+/// * Whether the SUBJECT states the value ([`states_the_value`]). A clause names the
+///   member and the requirement it broke and WITHHOLDS what was sent, so the subject is
+///   the bare `Value at '<path>'`; a value that falls SHORT of a modelled `@length`
+///   minimum is the one clause that quotes the value, the way the framework renders it.
 ///
 /// The one other thing the walk does not decide is the ORDER a value set is listed in,
 /// which belongs to the enum rather than to the walk that read the model's members
@@ -171,13 +178,10 @@ fn boundary_clause(violation: &Violation) -> String {
     let Some((subject, requirement)) = rendered.split_once(CONSTRAINT_SEPARATOR) else {
         return rendered;
     };
-    let subject = if matches!(
-        violation.kind,
-        ViolationKind::EnumValue(_) | ViolationKind::Pattern(_) | ViolationKind::MaxLength(_)
-    ) {
-        format!("Value at '{}'", violation.path)
-    } else {
+    let subject = if states_the_value(&violation.kind) {
         subject.to_string()
+    } else {
+        format!("Value at '{}'", violation.path)
     };
     let requirement = match element_of {
         Some(_) => format!("Member must satisfy constraint: [{requirement}]"),

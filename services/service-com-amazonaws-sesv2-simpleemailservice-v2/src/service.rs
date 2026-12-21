@@ -595,10 +595,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // client branches on for a malformed or incomplete request. The framework's
         // own structured wording is kept: it names the member and the rule it
         // broke, which is what the caller has to fix. The one difference SES makes
-        // to it — a clause about a value's FORM (its enum value set or its pattern)
-        // states the member and the requirement without the value that violated
-        // them — is single-homed in `crate::state`, so a refusal made at the
-        // boundary and one a handler makes itself read alike.
+        // to it — a clause states the member and the requirement without the value
+        // that violated them — is single-homed in `crate::state`, so a refusal made
+        // at the boundary and one a handler makes itself read alike.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "BadRequestException".to_string(),

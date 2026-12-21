@@ -309,9 +309,10 @@ struct ConfigurationSetCase {
     case: &'static str,
     name: String,
     body: Value,
-    /// `DeliveryOptions` as the read must report it: `Value::Null` where the request
-    /// configured no delivery options at all, so the set carries none of its own, and
-    /// otherwise exactly the members the request carried.
+    /// `DeliveryOptions` as the read must report it: an EMPTY object where the request
+    /// configured no delivery options at all, since every set has delivery options and the
+    /// ones a set carries are the ones a write configured, and otherwise exactly the
+    /// members the request carried.
     delivery_options: Value,
     /// `ReputationOptions$ReputationMetricsEnabled`.
     /// What the request configured, or the state a set nobody configured starts in,
@@ -356,7 +357,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, one-character name",
             name: "a".to_string(),
             body: json!({"ConfigurationSetName": "a"}),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -368,7 +369,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, longest allowed name",
             name: longest_name.clone(),
             body: json!({"ConfigurationSetName": longest_name}),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -383,7 +384,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tracking-only-set",
                 "TrackingOptions": {"CustomRedirectDomain": "click.example.com"},
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({"CustomRedirectDomain": "click.example.com"}),
@@ -403,7 +404,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "HttpsPolicy": "REQUIRE_OPEN_ONLY",
                 },
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({
@@ -455,7 +456,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ReputationOptions": {"ReputationMetricsEnabled": true},
                 "SendingOptions": {"SendingEnabled": false},
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: false,
             tracking_options: Value::Null,
@@ -470,7 +471,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "reputation-off",
                 "ReputationOptions": {"ReputationMetricsEnabled": false},
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: false,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -491,7 +492,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "ACCOUNT",
                 },
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -512,7 +513,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "TENANT",
                 },
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -535,7 +536,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "GuardianOptions": {"OptimizedSharedDelivery": "DISABLED"},
                 },
             }),
-            delivery_options: Value::Null,
+            delivery_options: json!({}),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,

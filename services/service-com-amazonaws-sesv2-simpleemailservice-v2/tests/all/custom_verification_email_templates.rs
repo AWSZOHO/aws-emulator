@@ -879,7 +879,7 @@ async fn a_second_create_under_one_name_is_refused_already_exists() {
         assert_eq!(
             refused.message(),
             format!(
-                "Custom verification email template <{}> already exists.",
+                "Custom verification email template <{}> already exists",
                 row.name
             ),
             "case {case:?}: expected the refusal to name the template, got {:?}",

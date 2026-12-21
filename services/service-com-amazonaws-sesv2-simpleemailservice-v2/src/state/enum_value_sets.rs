@@ -27,10 +27,16 @@ use smithy_server_runtime::{Violation, ViolationKind};
 /// * `PricingPlan` (`smithy_query(query="shape",shape="PricingPlan")` declares
 ///   `NONE, ESSENTIALS, PRO, ENTERPRISE`) — published as `ENTERPRISE, ESSENTIALS, PRO,
 ///   NONE`, the list SES states when it refuses a plan outside the set.
+/// * `TlsPolicy` (`smithy_query(query="shape",shape="TlsPolicy")` declares
+///   `REQUIRE, OPTIONAL`) — published as `OPTIONAL, REQUIRE`, the list SES states when it
+///   refuses a policy outside the set.
 ///
 /// Every other enum of this service is stated in the order its model shape declares,
 /// which is what an absent row means.
-const PUBLISHED_ENUM_VALUE_ORDER: [&[&str]; 1] = [&["ENTERPRISE", "ESSENTIALS", "PRO", "NONE"]];
+const PUBLISHED_ENUM_VALUE_ORDER: [&[&str]; 2] = [
+    &["ENTERPRISE", "ESSENTIALS", "PRO", "NONE"],
+    &["OPTIONAL", "REQUIRE"],
+];
 
 /// The order this service states the value set `allowed` in, or `None` when that is
 /// the order `allowed` already carries — the model's own, which is what every enum

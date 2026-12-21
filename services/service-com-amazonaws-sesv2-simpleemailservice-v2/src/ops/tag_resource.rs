@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // loop below, and the merge, to the ceiling rather than to a count the caller
         // chooses.
         if requested.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(bad_request(crate::state::too_many_tags(requested.len())));
+            return Err(bad_request(crate::state::too_many_tags()));
         }
         // The inner layer: a tag the shapes accept but this service will not store — one
         // outside the character set, or one carrying the prefix reserved for Amazon Web
@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ends up carrying, so re-tagging keys it already carries is accepted even on a
         // fully tagged resource — that merge adds nothing.
         if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(bad_request(crate::state::too_many_tags(merged.len())));
+            return Err(bad_request(crate::state::too_many_tags()));
         }
         *stored = merged;
 

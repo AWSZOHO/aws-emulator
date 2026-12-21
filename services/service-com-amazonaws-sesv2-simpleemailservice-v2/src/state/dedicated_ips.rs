@@ -80,10 +80,12 @@ pub fn dedicated_ip_pool_already_exists(pool_name: &str) -> String {
 
 /// How this service words `NotFoundException` for a dedicated IP pool it does not hold.
 ///
-/// One wording for every operation that takes a `PoolName`, so a client sees the same
-/// sentence whichever call first tells it the pool is not there — the form
-/// [`super::configuration_set_not_found`] states for the resource it names: the pool SES
-/// interpolated, delimited with angle brackets, in a sentence that is otherwise fixed.
+/// One wording for every operation that ADDRESSES a pool — the read of one, its delete, the
+/// writes of its attributes — so a client sees the same sentence whichever of those calls
+/// first tells it the pool is not there; the form [`super::configuration_set_not_found`]
+/// states for the resource it names: the pool SES interpolated, delimited with angle
+/// brackets, in a sentence that is otherwise fixed. The dedicated-IP listing narrowed by a
+/// `PoolName` answers its own ([`listed_dedicated_ip_pool_not_found`]).
 ///
 /// The fixed text, including the angle brackets around the interpolated pool name, is
 /// the sentence a recorded response of the real service answers a missing dedicated IP
@@ -92,6 +94,17 @@ pub fn dedicated_ip_pool_already_exists(pool_name: &str) -> String {
 /// the only variable part, the pool name, comes from the request.
 pub fn dedicated_ip_pool_not_found(pool_name: &str) -> String {
     format!("The requested pool <{pool_name}> does not exist.")
+}
+
+/// How the dedicated-IP LISTING words `NotFoundException` for a `PoolName` that narrows the
+/// listing to a pool the account does not hold.
+///
+/// `GetDedicatedIps` carries its own sentence rather than the one every call that addresses
+/// the POOL itself answers ([`dedicated_ip_pool_not_found`]): each operation states the
+/// wording the service words for it. Fixed text — `Dedicated pool <` … `> not found.` — with
+/// the requested pool name, as the request spelled it, between the angle brackets.
+pub fn listed_dedicated_ip_pool_not_found(pool_name: &str) -> String {
+    format!("Dedicated pool <{pool_name}> not found.")
 }
 
 /// How this service words `BadRequestException` for a `SendingPoolName` that names no

@@ -180,17 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
+        // "A resource can have as many as 50 tags" (the model's `Tag` documentation),
+        // refused in this service's one wording for that condition
+        // (`crate::state::too_many_tags`).
         if record.tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(CreateDedicatedIpPoolErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(format!(
-                        "A resource can have as many as {} tags, got {}.",
-                        crate::state::MAX_TAGS_PER_RESOURCE,
-                        record.tags.len()
-                    )),
-                },
-            )
-            .into());
+            return Err(bad_request(crate::state::too_many_tags()));
         }
 
         let mut store = state.lock();

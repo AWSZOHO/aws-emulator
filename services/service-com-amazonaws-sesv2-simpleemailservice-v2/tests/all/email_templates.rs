@@ -618,8 +618,11 @@ async fn a_template_may_carry_the_documented_number_of_tags_and_no_more() {
             );
             assert_eq!(
                 created.message(),
-                format!("A resource may have no more than {ceiling} tags, but {count} were provided."),
-                "case {case:?}: expected the refusal to state the ceiling and the count, got {:?}",
+                format!(
+                    "Maximum of {ceiling} user tags are allowed per resource, consider reducing \
+                     the number of tags in the request"
+                ),
+                "case {case:?}: expected the refusal to state the ceiling, got {:?}",
                 created.message()
             );
             let read = ses.get_template(name).await;

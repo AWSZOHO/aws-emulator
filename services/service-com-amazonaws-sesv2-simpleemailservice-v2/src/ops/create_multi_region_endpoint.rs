@@ -192,13 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
-        // "A resource can have as many as 50 tags" (the model's `Tag` documentation).
+        // "A resource can have as many as 50 tags" (the model's `Tag` documentation),
+        // refused in this service's one wording for that condition
+        // (`crate::state::too_many_tags`).
         if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(bad_request(format!(
-                "A resource may have no more than {} tags, but {} were provided.",
-                crate::state::MAX_TAGS_PER_RESOURCE,
-                tags.len()
-            )));
+            return Err(bad_request(crate::state::too_many_tags()));
         }
 
         let name = input.endpoint_name;

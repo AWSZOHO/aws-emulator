@@ -233,8 +233,8 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let before = ses.get_set(&alone).await.member("DeliveryOptions");
         assert_eq!(
             before,
-            Value::Null,
-            "case {alone:?}: a set nobody configured delivery for must report no \
+            json!({}),
+            "case {alone:?}: a set nobody configured delivery for must report an empty \
              DeliveryOptions, got {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
@@ -305,8 +305,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
              got {reported:?}"
         );
 
-        // A later write states no member at all, which leaves the set carrying no
-        // delivery configuration — the mode included.
+        // A later write states no member at all, which resets the members an earlier
+        // write stored — the mode included — and leaves the set carrying the delivery
+        // options that write gave it, with nothing configured in them.
         let cleared = put_set_delivery(&ses, &created, json!({})).await;
         assert_eq!(
             cleared.status,
@@ -318,9 +319,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let reported = ses.get_set(&created).await.member("DeliveryOptions");
         assert_eq!(
             reported,
-            Value::Null,
-            "case {created:?}: expected a write carrying no members to leave the set with no \
-             DeliveryOptions, got {reported:?}"
+            json!({}),
+            "case {created:?}: expected a write carrying no members to reset every member and \
+             keep the DeliveryOptions, got {reported:?}"
         );
     }
 }

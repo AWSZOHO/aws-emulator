@@ -217,8 +217,10 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             }),
             // The account's set has no TLS policy. This surface's own members of the
             // structure are not the shared one, so they stay — and a structure left with no
-            // member at all is reported absent, exactly as a write that stated none leaves
-            // it ([`configuration_set_delivery_options`]).
+            // member at all carries nothing of the set's own, exactly as a write that
+            // stated none leaves it ([`configuration_set_delivery_options`]); a read of the
+            // set still reports the structure, empty
+            // ([`ConfigurationSetRecord::reported_delivery_options`]).
             (None, Some(held)) => {
                 let cleared = crate::ops::types::DeliveryOptions {
                     tls_policy: None,
@@ -341,12 +343,13 @@ pub fn configuration_set_sending_paused(configuration_set_name: &str) -> String 
 /// One configuration set: the rules a send that names it is subject to.
 ///
 /// A member a caller configured is held as supplied, and one no caller has configured
-/// is held ABSENT rather than as the documented default: a read reports the
-/// configuration the set carries and nothing it never took. A send through a set that
-/// holds no `DeliveryOptions` is delivered under SES's own policy, which `TlsPolicy`
-/// documents as the opportunistic one ("if the value is Optional, messages can be
-/// delivered in plain text if a TLS connection can't be established"); that fall-back is
-/// the policy itself, never a value this record stores.
+/// is held ABSENT rather than as the documented default: what the record carries — and
+/// what a read of the set reports inside its `DeliveryOptions` — is the configuration the
+/// set took and nothing it never took. A send through a set that holds no `TlsPolicy` is
+/// delivered under SES's own policy, which `TlsPolicy` documents as the opportunistic one
+/// ("if the value is Optional, messages can be delivered in plain text if a TLS connection
+/// can't be established"); that fall-back is the policy itself, never a value this record
+/// stores or a read reports.
 #[derive(Debug, Clone)]
 pub struct ConfigurationSetRecord {
     /// The `ConfigurationSetName` this record is keyed by, as the request spelled it.
@@ -467,6 +470,28 @@ impl ConfigurationSetRecord {
         crate::ops::types::SendingOptions {
             sending_enabled: self.sending_enabled,
         }
+    }
+
+    /// The modelled `DeliveryOptions` view of this record: the delivery configuration email
+    /// sent through this set is delivered under.
+    ///
+    /// EVERY set has one, so every read of a set reports the structure — a set that
+    /// configured nothing reports an EMPTY one rather than no member at all. What is INSIDE
+    /// it is exactly what a write configured: a member the set does not carry is not
+    /// reported as the policy a send would fall back to, since what a caller configured and
+    /// what the service does in the absence of configuration are two different answers.
+    ///
+    /// One projection shared by every operation that reports a set's delivery options, so a
+    /// write and the read after it cannot disagree.
+    pub fn reported_delivery_options(&self) -> crate::ops::types::DeliveryOptions {
+        self.delivery_options
+            .clone()
+            .unwrap_or(crate::ops::types::DeliveryOptions {
+                tls_policy: None,
+                sending_pool_name: None,
+                max_delivery_seconds: None,
+                shared_pool_delivery_mode: None,
+            })
     }
 
     /// The modelled `ArchivingOptions` view of this record, reported only where the set names
@@ -759,11 +784,13 @@ pub fn event_destination_does_not_exist(
 ///
 /// Shared by every operation that writes a set's delivery configuration, so the
 /// configuration a set ends up with does not depend on which one wrote it. A member the
-/// request does not state is stored ABSENT rather than defaulted, so a read reports what
-/// the caller configured and a send through a set that configured nothing is delivered
-/// under SES's own opportunistic policy; a request that states NO member at all leaves the
-/// set carrying no delivery configuration — `Ok(None)` — so a read reports no member
-/// rather than an object a caller configured nothing in. Each enum-valued member —
+/// request does not state is stored ABSENT rather than defaulted, so what a read reports
+/// inside the set's delivery options is what a caller configured; the policy a send is
+/// delivered under where a set configured none is the service's own, and no value of the
+/// set's. A request that states NO member at all leaves the set carrying nothing of its
+/// own — `Ok(None)` — which is what RESETS the members an earlier write stored, and a read
+/// of such a set reports an EMPTY structure
+/// ([`ConfigurationSetRecord::reported_delivery_options`]). Each enum-valued member —
 /// `TlsPolicy` and `SharedPoolDeliveryMode` — carries its value as a plain string, so its
 /// value set is enforced here with the service's shared wording
 /// ([`modelled_enum_value`]).
