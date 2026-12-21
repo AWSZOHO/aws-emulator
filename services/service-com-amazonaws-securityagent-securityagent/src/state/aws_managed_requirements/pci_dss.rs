@@ -13,12 +13,16 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the account-data classification, anti-malware, anti-phishing,
-//! application-and-system-account, audit-log-protection, automated-audit-log-review and
-//! cardholder-data-encryption-scope requirements below).
+//! application-and-system-account, audit-log-protection, automated-audit-log-review,
+//! cardholder-data-encryption-scope and CDE-segmentation-scope-minimization requirements
+//! below), and where the corpus quotes only part of a statement, that part is written
+//! verbatim in place (the CDE-segmentation-traffic-control requirement opens on its
+//! recorded words).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! should-statement about what the workload, its components or its accounts have to do,
-//! opening "Workloads that ... should ...", "Workload system components should ..." or "The
-//! workload should ...", the enumerated specifics it includes, and the clauses stating what
+//! opening "Workloads that ... should ...", "Workload system components should ...", "The
+//! workload should ..." or "The workload architecture should ...", the enumerated specifics
+//! it includes, and the clauses stating what
 //! the architecture and the design should enforce, ensure or show — because that is the form
 //! every quoted statement of this pack is published in, rather than the standard's own
 //! control language. The `domain`, `evaluation` and `remediation` beside each statement are
@@ -194,31 +198,39 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cde-network-segmentation-and-scope-minimization",
-        description: "Workloads that operate a cardholder data environment should segment \
-                      it from the rest of the network so that its assessment scope is as \
-                      small as it can be. The architecture should document the \
-                      segmentation controls, the systems inside the resulting boundary, \
-                      and the systems that connect to it. The design should ensure that \
-                      validation confirms systems outside the boundary cannot reach the \
-                      environment.",
+        description: "Workloads that store, process, or transmit cardholder data (CHD) or \
+                      sensitive authentication data (SAD) should implement network \
+                      segmentation to isolate the cardholder data environment (CDE) from \
+                      other system components. The architecture should clearly identify \
+                      all locations and flows of account data, minimize the number of \
+                      components with access to CHD/SAD, and ensure that out-of-scope \
+                      components cannot impact the security of cardholder data even if \
+                      compromised.",
         domain: "BuildAndMaintainSecureNetworks",
-        evaluation: "Check that the segmentation controls and the systems inside and \
-                     connected to the boundary are documented, and that the isolation of \
-                     out-of-scope systems is validated.",
+        evaluation: "Check that network segmentation isolates the cardholder data \
+                     environment from the other system components, that every location and \
+                     flow of account data is identified, that the components with access \
+                     to cardholder or sensitive authentication data are kept to a minimum, \
+                     and that a compromised out-of-scope component cannot affect the \
+                     security of cardholder data.",
         remediation: Some(
-            "Segment the cardholder data environment, document what is inside and \
-             connected to it, and validate that out-of-scope systems cannot reach it.",
+            "Segment the cardholder data environment away from the other system \
+             components, record every location and flow of account data, cut the \
+             components that can reach cardholder or sensitive authentication data down to \
+             the ones that need it, and keep the out-of-scope components off every path \
+             into it.",
         ),
     },
     AwsManagedRequirement {
         name: "cde-network-segmentation-and-traffic-control",
-        description: "Workloads that operate a cardholder data environment should control \
-                      the traffic crossing its boundary explicitly in both directions. The \
-                      architecture should document the permitted flows with their business \
-                      justification and show that inbound and outbound traffic is \
-                      restricted to those flows and denied by default. The design should \
-                      ensure that the rule sets are reviewed and kept in line with the \
-                      documented flows.",
+        description: "The workload architecture should enforce strict network segmentation \
+                      around the cardholder data environment (CDE), implementing \
+                      deny-by-default traffic controls for both inbound and outbound \
+                      flows. The architecture should document the permitted flows with \
+                      their business justification and show that inbound and outbound \
+                      traffic is restricted to those flows. The design should ensure that \
+                      the rule sets are reviewed and kept in line with the documented \
+                      flows.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that inbound and outbound traffic at the boundary is limited to \
                      documented, justified flows, that the default is deny, and that the \

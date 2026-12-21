@@ -14,12 +14,10 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the authenticated-network, automated-certificate-management,
-//! credential-governance, automated-data-classification and
-//! automated-remediation-with-oversight requirements below), and where it quotes a
-//! statement's opening and its closing sentences only, both are verbatim and nothing is
-//! written between them in this pack's voice (the automated-security-testing requirement
-//! below, whose recorded opening and recorded close are quoted but whose middle, if it has
-//! one, is not).
+//! credential-governance, automated-data-classification, automated-remediation-with-
+//! oversight and automated-security-testing requirements below — the last of which the
+//! corpus now quotes whole, including the sentence stating the validation approach that
+//! earlier quotations of its opening and its close left between them).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ...", followed by what the design must specify, what the architecture must demonstrate
@@ -173,7 +171,9 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     AwsManagedRequirement {
         name: "automated-security-testing-architecture",
         description: "Architecture documents must define how security requirements are \
-                      validated and verified before deployment to production. The \
+                      validated and verified before deployment to production. The design \
+                      must specify the validation approach used to confirm security \
+                      controls are correctly implemented and functioning as intended. The \
                       architecture must demonstrate testing or verification mechanisms that \
                       identify security issues before release, whether through automated \
                       testing, security reviews, compliance validation, or other \
@@ -182,11 +182,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
                       early detection of security issues, reducing the risk of deploying \
                       systems with security vulnerabilities or misconfigurations.",
         domain: "ApplicationSecurity",
-        evaluation: "Check that the workload's security requirements are validated before \
-                     a release reaches production — by automated testing, security review, \
-                     compliance validation or another verification method — and that the \
-                     validation is integrated into the development or deployment process \
-                     so security issues are detected early.",
+        evaluation: "Check that the design states the validation approach confirming the \
+                     workload's security controls are correctly implemented and working as \
+                     intended, that the workload's security requirements are validated \
+                     before a release reaches production — by automated testing, security \
+                     review, compliance validation or another verification method — and \
+                     that the validation is integrated into the development or deployment \
+                     process so security issues are detected early.",
         remediation: Some(
             "Integrate the verification of the workload's security requirements into its \
              development or deployment process, whether as automated tests, security \

@@ -14,11 +14,14 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the adverse-event, AI-component, compliance-driven, comprehensive-logging,
-//! continuous-risk-management and forensic-readiness requirements below). The statements
-//! the corpus has not quoted are
+//! continuous-risk-management, forensic-readiness and holistic-coverage requirements
+//! below), and where the corpus quotes only part of a statement, that part is written
+//! verbatim in place (the incident-response communication requirement opens on its recorded
+//! words). The statements the corpus has not quoted are
 //! written in this pack's published voice — a workload-design statement opening "Workloads
-//! should be designed to ...", "Workloads that ... should ..." or "Workload architectures
-//! should ...", the enumerated specifics it includes, and a closing clause stating what the
+//! should be designed to ...", "Workloads that ... should ...", "Workload architectures
+//! should ..." or "A workload's ... is expected to ...", the enumerated specifics it
+//! includes, and a closing clause stating what the
 //! design should ensure — because that is the form every quoted statement of this pack is
 //! published in. The `domain`, `evaluation` and `remediation` beside each statement are
 //! written to the structure of the framework function the requirement belongs to, not
@@ -191,38 +194,55 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
     },
     AwsManagedRequirement {
         name: "holistic-cybersecurity-coverage-across-all-risk-functions",
-        description: "Workloads should be designed to address the whole cybersecurity \
-                      risk lifecycle — governing, identifying, protecting, detecting, \
-                      responding to, and recovering from risk — rather than a subset of \
-                      it. This includes demonstrating coverage of each function and naming \
-                      the mechanisms that serve it. The design should ensure that no \
-                      function is left to an assumption about another team or another \
-                      system.",
+        description: "A workload's security architecture is expected to address \
+                      cybersecurity risk management holistically, spanning all major \
+                      functional domains: governance, asset identification, protection, \
+                      detection, response, and recovery. These functions are not \
+                      sequential phases but concurrent, continuous concerns — preventive \
+                      and preparatory controls (govern, identify, protect) should operate \
+                      continuously alongside detection capabilities, while response and \
+                      recovery capabilities should be designed and ready before incidents \
+                      occur. Treating security as a single-dimension concern (e.g., only \
+                      perimeter protection) leaves critical gaps in the workload's overall \
+                      risk posture.",
         domain: "Govern",
-        evaluation: "Check that the design names the mechanisms covering each risk \
-                     function and that no function is covered only by an assumption about \
-                     another team or system.",
+        evaluation: "Check that the security architecture spans every major functional \
+                     domain — governance, asset identification, protection, detection, \
+                     response and recovery — that its preventive and preparatory controls \
+                     run continuously beside its detection capabilities, and that its \
+                     response and recovery capabilities are designed and ready before an \
+                     incident rather than assembled during one.",
         remediation: Some(
-            "Map the workload's mechanisms onto every risk function and close the \
-             functions covered only by assumption with a named owner and control.",
+            "Extend the architecture to the functional domains it leaves out, run the \
+             govern, identify and protect controls continuously alongside detection, and \
+             design and ready the response and recovery capabilities ahead of an \
+             incident.",
         ),
     },
     AwsManagedRequirement {
         name: "incident-response-recovery-communication-planning",
-        description: "Workloads should be designed so that recovery from an incident is \
-                      planned and communicated rather than improvised. This includes \
-                      stating who is informed of recovery progress, through which channel, \
-                      and at which points — internal stakeholders, customers, and any \
-                      regulator or partner with a notification right. The design should \
-                      ensure that the information those recipients need is obtainable from \
-                      the workload while the recovery is in progress.",
+        description: "Workloads should incorporate a structured communication strategy as \
+                      part of their incident response and recovery design. This includes \
+                      pre-identifying internal and external stakeholders (such as \
+                      customers, regulators, partners, and supply chain contacts), \
+                      defining notification timelines and escalation paths, and \
+                      establishing approved channels and messaging templates for both \
+                      incident response and recovery updates. The design should ensure \
+                      that the information each of those recipients is owed can be \
+                      produced from the workload while the response and the recovery are \
+                      still in progress.",
         domain: "Recover",
-        evaluation: "Check that the recovery communication plan names its recipients, \
-                     channels and trigger points, and that the workload can produce the \
-                     information each recipient is owed during a recovery.",
+        evaluation: "Check that the internal and external stakeholders the workload \
+                     notifies are identified in advance, that notification timelines, \
+                     escalation paths, approved channels and messaging templates are \
+                     defined for both response and recovery updates, and that the workload \
+                     can produce the information each recipient is owed while a recovery \
+                     is in progress.",
         remediation: Some(
-            "Write the recovery communication plan with its recipients, channels and \
-             trigger points, and make the status it reports observable from the workload.",
+            "Identify the internal and external stakeholders ahead of an incident, define \
+             the notification timelines, escalation paths, approved channels and messaging \
+             templates for response and recovery updates, and make the status they report \
+             observable from the workload.",
         ),
     },
     AwsManagedRequirement {

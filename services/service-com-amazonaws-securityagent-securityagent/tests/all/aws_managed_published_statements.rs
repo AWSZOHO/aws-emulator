@@ -12,10 +12,10 @@
 //!
 //! * the statements whose published wording is on record are asserted WHOLE, byte for
 //!   byte, through both readers of a stored requirement and on two independent boots;
-//! * a statement whose record quotes its opening and its close but not everything between
-//!   them is asserted to OPEN and to CLOSE on those published words, byte for byte, so the
-//!   recorded parts are pinned without claiming a wording for the part that is not
-//!   recorded, and the obligations the record quotes out of the middle or the end of a
+//! * a statement whose record quotes the words it opens on but not everything after them is
+//!   asserted to OPEN on those published words, byte for byte, so the recorded part is
+//!   pinned without claiming a wording for the part that is not recorded, and the
+//!   obligations the record quotes out of the middle or the end of a
 //!   statement — its enumerations, its parenthetical examples, its framework vocabulary —
 //!   are asserted to appear in it word for word;
 //! * every other statement of those packs is asserted to carry its pack's published form,
@@ -94,7 +94,7 @@ async fn batch_get_one(
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with, and along the subject the statement is written about — the
 /// workload, its components, its accounts or its architecture document.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 18] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 21] = [
     (
         "srp-am-nist-csf",
         "continuous-workload-cybersecurity-risk-management",
@@ -327,44 +327,88 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 18] = [
          encryption, key management, and applicable security controls should be clearly \
          defined and documented.",
     ),
+    (
+        "srp-am-nist-csf",
+        "holistic-cybersecurity-coverage-across-all-risk-functions",
+        "A workload's security architecture is expected to address cybersecurity risk \
+         management holistically, spanning all major functional domains: governance, asset \
+         identification, protection, detection, response, and recovery. These functions \
+         are not sequential phases but concurrent, continuous concerns — preventive and \
+         preparatory controls (govern, identify, protect) should operate continuously \
+         alongside detection capabilities, while response and recovery capabilities should \
+         be designed and ready before incidents occur. Treating security as a \
+         single-dimension concern (e.g., only perimeter protection) leaves critical gaps \
+         in the workload's overall risk posture.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "cde-network-segmentation-and-scope-minimization",
+        "Workloads that store, process, or transmit cardholder data (CHD) or sensitive \
+         authentication data (SAD) should implement network segmentation to isolate the \
+         cardholder data environment (CDE) from other system components. The architecture \
+         should clearly identify all locations and flows of account data, minimize the \
+         number of components with access to CHD/SAD, and ensure that out-of-scope \
+         components cannot impact the security of cardholder data even if compromised.",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-security-testing-architecture",
+        "Architecture documents must define how security requirements are validated and \
+         verified before deployment to production. The design must specify the validation \
+         approach used to confirm security controls are correctly implemented and \
+         functioning as intended. The architecture must demonstrate testing or \
+         verification mechanisms that identify security issues before release, whether \
+         through automated testing, security reviews, compliance validation, or other \
+         verification methods. The design must show how validation is integrated into the \
+         development or deployment process to provide early detection of security issues, \
+         reducing the risk of deploying systems with security vulnerabilities or \
+         misconfigurations.",
+    ),
 ];
 
-/// The published `description` of a managed requirement whose record quotes its OPENING and
-/// its CLOSING words but not everything in between: the pack, the requirement, the opening
-/// word for word and the closing word for word.
+/// The published `description` of a managed requirement whose record quotes the words it
+/// OPENS on but not the whole of it: the pack, the requirement and that opening, word for
+/// word.
 ///
-/// Source: the recorded `description` of this requirement on step `task#4` of the
+/// Source: the recorded `description` of each of these requirements on its step of the
 /// `securityagent-catalog-list-security-requirements` fixture, as the reports that filed the
-/// paraphrase quote it — one report quotes where the statement opens, the next quotes the
-/// two sentences it closes on. Like the whole statements above, both halves are fixed
-/// catalog content: no id, region, limit or timestamp from a request or from state. They are
-/// asserted as an opening and an ending rather than as one string because the record does
-/// not say what, if anything, the statement says between them.
-const RECORDED_STATEMENT_EDGES: [(&str, &str, &str, &str); 1] = [(
-    "srp-am-well-architected",
-    "automated-security-testing-architecture",
-    "Architecture documents must define how security requirements are validated and \
-     verified before deployment to production.",
-    "The architecture must demonstrate testing or verification mechanisms that identify \
-     security issues before release, whether through automated testing, security reviews, \
-     compliance validation, or other verification methods. The design must show how \
-     validation is integrated into the development or deployment process to provide early \
-     detection of security issues, reducing the risk of deploying systems with security \
-     vulnerabilities or misconfigurations.",
-)];
+/// paraphrases quote it — each quotes where the statement opens and breaks off before its
+/// end. Like the whole statements above, every opening is fixed catalog content: no id,
+/// region, limit or timestamp from a request or from state. It is asserted as an opening
+/// rather than as one string because the record does not say what the statement says after
+/// it, and the rows span the two packs whose statements are quoted this way.
+const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 2] = [
+    (
+        "srp-am-nist-csf",
+        "incident-response-recovery-communication-planning",
+        "Workloads should incorporate a structured communication strategy as part of their \
+         incident response and recovery design. This includes pre-identifying internal and \
+         external stakeholders (such as customers, regulators, partners, and supply chain \
+         contacts), defining notification timelines and escalation paths, and establishing \
+         approved channels and messaging templates for both incident response and recovery \
+         updates.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "cde-network-segmentation-and-traffic-control",
+        "The workload architecture should enforce strict network segmentation around the \
+         cardholder data environment (CDE), implementing deny-by-default traffic controls \
+         for both inbound and outbound flows.",
+    ),
+];
 
-/// RULE: where the record quotes a managed requirement's published statement at its opening
-/// and at its close, the emulator reproduces both in place — the statement opens on the
-/// published words and closes on the published words — so the catalog says what the
-/// requirement published rather than what a restatement of it is about.
+/// RULE: where the record quotes the words a managed requirement's published statement opens
+/// on, the emulator reproduces them in place — the statement opens on the published words —
+/// so the catalog says what the requirement published rather than what a restatement of it
+/// is about.
 ///
 /// The rows are every statement recorded that way, crossed with the two readers that project
 /// a stored requirement, because catalog content does not vary with the reader.
 #[tokio::test]
-async fn a_recorded_statement_opens_and_closes_on_its_published_words() {
+async fn a_recorded_statement_opens_on_its_published_words() {
     let router = emulator();
 
-    for (pack_id, name, opening, ending) in RECORDED_STATEMENT_EDGES {
+    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
         let case = format!("{pack_id} / {name}");
         let summaries = list_all(&router, pack_id, &case).await;
         let summary = summaries
@@ -380,11 +424,6 @@ async fn a_recorded_statement_opens_and_closes_on_its_published_words() {
                 description.starts_with(opening),
                 "case {case:?} through {reader}: expected the statement to open on the \
                  published words {opening:?}, got {description:?}"
-            );
-            assert!(
-                description.ends_with(ending),
-                "case {case:?} through {reader}: expected the statement to close on the \
-                 published words {ending:?}, got {description:?}"
             );
         }
     }
@@ -425,16 +464,17 @@ async fn a_recorded_managed_statement_is_reproduced_word_for_word() {
     }
 }
 
-/// The form a pack publishes its requirement statements in: the opening every statement of
-/// that pack carries (empty where the pack's recorded statements open on several different
-/// subjects), the phrases each one states — matched in lower case, so the position of a
-/// phrase in a sentence does not decide the case — and whether the statement is a single
+/// The form a pack publishes its requirement statements in: the openings a statement of that
+/// pack carries, any one of them (empty where the pack's recorded statements open on several
+/// different subjects), the phrases each one states — matched in lower case, so the position
+/// of a phrase in a sentence does not decide the case — and whether the statement is a single
 /// sentence.
 ///
 /// Source: the recorded statements in [`RECORDED_STATEMENTS`] for the three framework
 /// packs — the workload-design
 /// voice of the NIST CSF pack ("Workloads should be designed to ...", "Workloads that
-/// ... should ...", "Workload architectures should ..."), the should-statement voice of the
+/// ... should ...", "Workload architectures should ...", "A workload's security architecture
+/// is expected to ..."), the should-statement voice of the
 /// PCI DSS pack, whose subject is the workload, its components or its accounts ("Workloads
 /// that store, process, or transmit payment account data should ...", "Workload system
 /// components should ...", "The workload should ...", "Application and system accounts
@@ -443,13 +483,18 @@ async fn a_recorded_managed_statement_is_reproduced_word_for_word() {
 /// define ... The design must ...") — and, for the base pack, the statements recorded on
 /// step `task#1` of the same fixture ("Ensure the system supports security monitoring."),
 /// which are published as one sentence in a voice of their own.
-const PUBLISHED_STATEMENT_FORM: [(&str, &str, &[&str], bool); 4] = [
-    ("srp-am-base", "", &[], true),
-    ("srp-am-nist-csf", "Workload", &["workload", " should "], false),
-    ("srp-am-pci-dss", "", &[" should "], false),
+const PUBLISHED_STATEMENT_FORM: [(&str, &[&str], &[&str], bool); 4] = [
+    ("srp-am-base", &[], &[], true),
+    (
+        "srp-am-nist-csf",
+        &["Workload", "A workload"],
+        &["workload", " should "],
+        false,
+    ),
+    ("srp-am-pci-dss", &[], &[" should "], false),
     (
         "srp-am-well-architected",
-        "Architecture documents must define ",
+        &["Architecture documents must define "],
         &["the design must "],
         false,
     ),
@@ -486,7 +531,7 @@ fn sentences(statement: &str) -> usize {
 async fn every_managed_statement_carries_its_packs_published_form() {
     let router = emulator();
 
-    for (pack_id, opening, phrases, single_statement) in PUBLISHED_STATEMENT_FORM {
+    for (pack_id, openings, phrases, single_statement) in PUBLISHED_STATEMENT_FORM {
         let listed = list_all(&router, pack_id, pack_id).await;
         assert!(
             !listed.is_empty(),
@@ -529,9 +574,12 @@ async fn every_managed_statement_carries_its_packs_published_form() {
                 description.len()
             );
             assert!(
-                description.starts_with(opening),
-                "case {case:?}: this pack publishes its statements opening {opening:?}, \
-                 got {description:?}"
+                openings.is_empty()
+                    || openings
+                        .iter()
+                        .any(|opening| description.starts_with(opening)),
+                "case {case:?}: this pack publishes its statements opening on one of \
+                 {openings:?}, got {description:?}"
             );
             let lowered = description.to_lowercase();
             for phrase in phrases {
@@ -559,7 +607,7 @@ async fn every_managed_statement_carries_its_packs_published_form() {
 /// its voice, so they are asserted separately from the whole statements above: they hold
 /// both for a statement whose whole wording is on record and for one whose record quotes
 /// only its edges, and they span the three framework packs.
-const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 4] = [
+const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 7] = [
     (
         "srp-am-nist-csf",
         "forensic-readiness-and-evidence-integrity-for-workloads",
@@ -592,6 +640,33 @@ const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 4] = [
              enforcing security policies",
             "validation before execution, monitoring of correction outcomes, and \
              safeguards against unintended impacts",
+        ],
+    ),
+    (
+        "srp-am-nist-csf",
+        "incident-response-recovery-communication-planning",
+        &[
+            "pre-identifying internal and external stakeholders (such as customers, \
+             regulators, partners, and supply chain contacts)",
+            "defining notification timelines and escalation paths",
+            "approved channels and messaging templates for both incident response and \
+             recovery updates",
+        ],
+    ),
+    (
+        "srp-am-pci-dss",
+        "cde-network-segmentation-and-traffic-control",
+        &[
+            "strict network segmentation around the cardholder data environment (CDE)",
+            "deny-by-default traffic controls for both inbound and outbound flows",
+        ],
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-security-testing-architecture",
+        &[
+            "The design must specify the validation approach used to confirm security \
+             controls are correctly implemented and functioning as intended.",
         ],
     ),
 ];
