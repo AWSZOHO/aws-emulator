@@ -333,6 +333,11 @@ pub fn reconcile_cloud_map_instances<Eng: Send + Sync + 'static>(
                     created_by_account: ::service_com_amazonaws_servicediscovery_route53autonaming_v20170314::state::owning_account(),
                     health_status: health_status.to_string(),
                     pending_health_status: None,
+                    // The Route 53 health check of an instance is created by the Cloud Map
+                    // registration path, together with the record sets that name it; this
+                    // registration writes the instance into that service's own store, so it
+                    // holds no check of its own.
+                    health_check_id: None,
                 },
             );
             changed = true;

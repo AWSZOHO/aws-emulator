@@ -76,6 +76,11 @@ pub mod signing_key;
 pub mod linked_service;
 pub mod managed_zone;
 
+/// The record sets a managing service keeps in a zone it created, and the health checks it
+/// creates and reports the status of for its own resources.
+pub mod managed_health_check;
+pub mod managed_records;
+
 /// The DNS query logging configuration a hosted zone publishes its queries under,
 /// and the CloudWatch Logs log group it publishes them to.
 pub mod query_logging;

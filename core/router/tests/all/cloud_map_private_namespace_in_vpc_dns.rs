@@ -246,9 +246,10 @@ struct Row {
 /// The `SRV` record data `DnsRecord$Type` fixes for one instance: "priority weight port
 /// service-hostname", with "the values of `priority` and `weight` … both set to `1`" and the
 /// service-hostname "a concatenation of … `InstanceId` …, the name of the service [and] the name
-/// of the namespace".
+/// of the namespace" — fully qualified, so the target names the record set inside the zone that
+/// resolves it.
 fn srv_value(instance_id: &str, service: &str, port: &str) -> String {
-    format!("1 1 {port} {instance_id}.{service}.{NAMESPACE}")
+    format!("1 1 {port} {instance_id}.{service}.{NAMESPACE}.")
 }
 
 /// The fully qualified name a Cloud Map service answers at, as a zone holds a name.

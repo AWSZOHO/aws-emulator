@@ -214,9 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = std::time::SystemTime::now();
         let store = state;
-        // ONE critical section, and the guard is released with the block: nothing of
-        // this service's state is held while the hop into Route 53 below runs.
-        let (operation_id, publication) = {
+        // The FIRST critical section, and the guard is released with the block: nothing of
+        // this service's state is held while the hops into Route 53 below run.
+        let (operation_id, service_id, instance_id, health_check_work) = {
             let mut state = store.lock();
 
             let Some(service_id) = state.resolve_service_id(&input.service_id) else {
@@ -330,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     due_at: now + crate::state::ROUTE53_HEALTH_CHECK_SPAN,
                 });
 
-            let namespace_id = {
+            let (namespace_id, health_check_work) = {
                 // The id was resolved from the record map under this same lock; the record
                 // is still reached with a graceful branch so no request-derived reference
                 // can panic a handler, answering the same `ServiceNotFound` the resolution
@@ -360,26 +360,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // here rather than stored and reported back.
                 let mut attributes = input.attributes;
                 attributes.remove(INIT_HEALTH_STATUS_ATTRIBUTE);
-                service.instances.insert(
-                    input.instance_id.clone(),
-                    crate::state::InstanceRecord {
-                        instance_id: input.instance_id.clone(),
-                        attributes,
-                        creator_request_id: input.creator_request_id.clone(),
-                        // The account that registered the instance, which is what a later
-                        // read reports as `CreatedByAccount`.
-                        created_by_account: crate::state::owning_account(),
-                        health_status: health_status.to_string(),
-                        // Re-registering an instance replaces it, so a status a previous
-                        // `UpdateInstanceCustomHealthStatus` call still owed is dropped
-                        // with the record it was owed to; a Route 53 health check starts
-                        // over, exactly as `RegisterInstanceRequest$InstanceId` documents
-                        // ("Cloud Map deletes the old health check and creates a new one").
-                        pending_health_status,
-                    },
-                );
+                let registered = crate::state::InstanceRecord {
+                    instance_id: input.instance_id.clone(),
+                    attributes,
+                    creator_request_id: input.creator_request_id.clone(),
+                    // The account that registered the instance, which is what a later
+                    // read reports as `CreatedByAccount`.
+                    created_by_account: crate::state::owning_account(),
+                    health_status: health_status.to_string(),
+                    // Re-registering an instance replaces it, so a status a previous
+                    // `UpdateInstanceCustomHealthStatus` call still owed is dropped
+                    // with the record it was owed to; a Route 53 health check starts
+                    // over, exactly as `RegisterInstanceRequest$InstanceId` documents
+                    // ("Cloud Map deletes the old health check and creates a new one").
+                    pending_health_status,
+                    // Filled in below, once Route 53 has minted the check: this
+                    // registration's own health check, for a service that health-checks
+                    // its instances.
+                    health_check_id: None,
+                };
+                // What the health check of this registration is, and what became of the
+                // one the registration it REPLACES held: "If there's also an existing
+                // health check, Cloud Map deletes the old health check and creates a new
+                // one" (`RegisterInstanceRequest$InstanceId`).
+                let wanted = service
+                    .health_checked()
+                    .then(|| crate::state::route53_zone::instance_answers(&registered));
+                let service_arn = service.arn.clone();
+                let replaced = service
+                    .instances
+                    .insert(input.instance_id.clone(), registered);
+                let health_check_work = HealthCheckWork {
+                    wanted,
+                    service_arn,
+                    replaced: replaced.and_then(|instance| instance.health_check_id),
+                };
                 service.instances_revision += 1;
-                service.namespace_id.clone()
+                (service.namespace_id.clone(), health_check_work)
             };
 
             let operation_id = state.record_operation(
@@ -388,7 +405,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 [
                     ("NAMESPACE".to_string(), namespace_id),
                     ("SERVICE".to_string(), service_id.clone()),
-                    ("INSTANCE".to_string(), input.instance_id),
+                    ("INSTANCE".to_string(), input.instance_id.clone()),
                 ],
             );
             if let Some(token) = input.creator_request_id.as_deref() {
@@ -400,22 +417,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            // "When you register an instance, Cloud Map creates the records in the hosted
-            // zone of the service's namespace": the record sets of this service are
-            // recomputed from the instances it now holds, and published into that zone
-            // once this lock is released.
-            let publication = state
+            (
+                operation_id,
+                service_id,
+                input.instance_id,
+                health_check_work,
+            )
+        };
+
+        // The health check this registration's record sets name, created BEFORE they are
+        // published so each of them carries it ("the health check, if any, is associated
+        // with each of the new or updated records"). The one a replaced registration held
+        // goes with that registration, whether or not this one gets a check of its own.
+        let HealthCheckWork {
+            wanted,
+            service_arn,
+            replaced,
+        } = health_check_work;
+        if let Some(replaced) = replaced {
+            crate::state::route53_zone::delete_instance_health_check(&*self.engine, &replaced);
+        }
+        let health_check_id = wanted.and_then(|healthy| {
+            crate::state::route53_zone::create_instance_health_check(
+                &*self.engine,
+                &service_id,
+                &service_arn,
+                &instance_id,
+                healthy,
+            )
+        });
+
+        // The SECOND critical section: the minted health check is recorded on the instance
+        // it was created for, and the record sets of this service are then recomputed from
+        // the instances it now holds — "when you register an instance, Cloud Map creates the
+        // records in the hosted zone of the service's namespace" — and published into that
+        // zone once this lock is released.
+        let mut orphaned_health_check: Option<String> = None;
+        let publication = {
+            let mut state = store.lock();
+            if let Some(health_check_id) = health_check_id.as_deref() {
+                match state
+                    .services
+                    .get_mut(&service_id)
+                    .and_then(|service| service.instances.get_mut(&instance_id))
+                {
+                    Some(instance) => {
+                        instance.health_check_id = Some(health_check_id.to_string());
+                    }
+                    // The instance is no longer there to carry it — a concurrent
+                    // deregistration took it, or its service went with a delete — so the
+                    // check belongs to no registration and is removed below rather than
+                    // left behind counting against the account's quota.
+                    None => orphaned_health_check = Some(health_check_id.to_string()),
+                }
+            }
+            state
                 .services
                 .get(&service_id)
-                .and_then(|service| crate::state::route53_zone::publication(&state, service));
-            (operation_id, publication)
+                .and_then(|service| crate::state::route53_zone::publication(&state, service))
         };
+        if let Some(orphaned) = orphaned_health_check {
+            crate::state::route53_zone::delete_instance_health_check(&*self.engine, &orphaned);
+        }
         if let Some(publication) = publication {
-            crate::state::route53_zone::publish(ctx.callback(), &publication).await;
+            crate::state::route53_zone::publish(&*self.engine, &publication);
         }
 
         Ok(RegisterInstanceOutput {
             operation_id: Some(operation_id),
         })
     }
+}
+
+/// What a registration asks Route 53 for in the way of a health check.
+struct HealthCheckWork {
+    /// `Some(healthy)` when this registration gets a health check of its own, with the status
+    /// it starts at; `None` for a service that configures no health checking — such a
+    /// service's answers are withheld by nothing, so there is no check to create.
+    wanted: Option<bool>,
+    /// The service's own ARN, which is the resource Route 53 reports the check as created
+    /// for (`LinkedService$Description`).
+    service_arn: String,
+    /// The health check the registration this one REPLACES held, which goes with that
+    /// registration.
+    replaced: Option<String>,
 }

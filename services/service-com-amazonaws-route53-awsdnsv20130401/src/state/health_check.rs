@@ -56,6 +56,17 @@ pub struct StoredHealthCheck {
     /// also the observation the aggregate assessment beside it was folded from,
     /// so the two planes of the API describe one endpoint rather than two.
     pub last_probe: Option<endpoint_probe::ProbeReport>,
+    /// The other Amazon Web Services service that created this health check, when another
+    /// service did: `HealthCheck$LinkedService` is "if the health check was created by
+    /// another service, the service that created the health check", naming that service's
+    /// principal and the resource it created the check for. Recorded by that service on the
+    /// check this store minted the id of (see [`managed_health_check`]); a health check a
+    /// client created for itself has none.
+    pub linked_service: Option<crate::ops::types::LinkedService>,
+    /// The status the managing service last REPORTED for this health check, for a check
+    /// another service created and reports on rather than one Route 53's own checkers
+    /// assess. `None` for every check this service assesses itself.
+    pub service_reported_healthy: Option<bool>,
     /// The COPY of its CloudWatch alarm's settings this health check carries, or
     /// `None` for a check that monitors no alarm this emulator can describe.
     ///
@@ -85,8 +96,9 @@ impl StoredHealthCheck {
             // `LinkedService` is "If the health check was created by another
             // service, the service that created the health check": a health
             // check this API created for the account was created by no other
-            // service, so the member is absent.
-            linked_service: None,
+            // service, so the member is absent for it and names the managing
+            // service for one another service created ([`managed_health_check`]).
+            linked_service: self.linked_service.clone(),
             health_check_config: self.config.clone(),
             health_check_version: self.version,
             // The alarm's settings were COPIED onto this health check when it was
@@ -118,6 +130,12 @@ impl StoredHealthCheck {
     /// the `Disabled` documentation implies when it tells a caller to "change the
     /// value of Inverted" to stop traffic reaching a disabled check's resource.
     pub fn reported_healthy(&self) -> Option<bool> {
+        // A health check another service created is one THAT service reports on: Route 53
+        // assesses nothing for it, so the status it last reported is the status, and the
+        // two overriding members below have nothing of this service's to override.
+        if let Some(reported) = self.service_reported_healthy {
+            return Some(reported);
+        }
         let assessed = self.evaluation.as_ref()?.is_healthy();
         let base = self.config.disabled == Some(true) || assessed;
         Some(if self.config.inverted == Some(true) {

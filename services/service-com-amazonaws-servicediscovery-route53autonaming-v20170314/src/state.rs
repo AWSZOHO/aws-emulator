@@ -292,6 +292,11 @@ pub fn described(description: Option<String>) -> Option<String> {
 /// `WEIGHTED`, is what a creator asks for explicitly).
 pub const DEFAULT_ROUTING_POLICY: &str = "MULTIVALUE";
 
+/// The `NamespaceType` of an API-ONLY namespace: the one namespace kind that is backed by no
+/// hosted zone, "a namespace that you can use only for service discovery with API calls"
+/// (`CreateHttpNamespace`), so no record is ever published for a service of it.
+pub const NAMESPACE_TYPE_HTTP: &str = "HTTP";
+
 /// The `Properties.DnsProperties.SOA.TTL` a namespace reports when nothing ever set one
 /// for it.
 ///
@@ -472,6 +477,16 @@ fn invalid_filter_conditions_message(clauses: &[String]) -> Option<String> {
 /// class of conflict and names neither the service nor the namespace the caller asked
 /// for, so no request value reaches the body.
 pub const SERVICE_ALREADY_EXISTS_MESSAGE: &str = "Service already exists.";
+
+/// The `ServiceAlreadyExists` message for a name that is free as it was WRITTEN but is the
+/// name of an existing service once the letter case is set aside — the conflict only a DNS
+/// namespace has, where the service's name is a DNS name.
+///
+/// A CONSTANT for the same reason as the sentence above, and a DIFFERENT one: it reports a
+/// different class of conflict, so a caller reads back which of the two names it collided
+/// with.
+pub const SERVICE_NAME_CASE_COLLISION_MESSAGE: &str =
+    "Service with the same case-insensitive name already exists.";
 
 /// The `NamespaceAlreadyExists` message: the namespace conflict of this service, worded
 /// as its service conflict is ([`SERVICE_ALREADY_EXISTS_MESSAGE`]).
@@ -687,6 +702,13 @@ pub struct InstanceRecord {
     /// health check. `None` once it has been applied, and for an instance of a service
     /// that configures no health checking at all.
     pub pending_health_status: Option<PendingHealthStatus>,
+    /// The id of the Route 53 health check this service created for this instance, for an
+    /// instance of a health-checked service: "a health check is created based on the
+    /// settings in the health check configuration. The health check, if any, is associated
+    /// with each of the new or updated records" (`RegisterInstance`). `None` for an instance
+    /// of a service that configures no health checking, and for one whose registration
+    /// Route 53 created no health check for.
+    pub health_check_id: Option<String>,
 }
 
 impl InstanceRecord {
@@ -1133,6 +1155,34 @@ impl ComAmazonawsServicediscoveryRoute53autonamingV20170314State {
             .filter(|service| service.namespace_id == namespace_id)
             .count();
         i32::try_from(count).unwrap_or(i32::MAX)
+    }
+
+    /// The service of `namespace_id` whose name a service named `name` would COLLIDE with,
+    /// or `None` when the name is free.
+    ///
+    /// Two services of one namespace cannot share a name, and what counts as sharing one
+    /// depends on what the namespace names its services IN. A DNS namespace IS a hosted zone
+    /// and a service of it is a DNS name in that zone, and a DNS name is case-insensitive —
+    /// "Route 53 treats www.example.com (without a trailing dot) and www.example.com. (with
+    /// a trailing dot) as identical", folding the letters it is written with to one case —
+    /// so two service names differing only in case are ONE DNS name and the second cannot be
+    /// created. An API-only namespace publishes no DNS name at all: its services are reached
+    /// only through `DiscoverInstances`, by the name as it was written, so there such a pair
+    /// is two services.
+    pub fn colliding_service(&self, namespace_id: &str, name: &str) -> Option<&ServiceRecord> {
+        if let Some(existing) = self
+            .service_ids_by_namespace_and_name
+            .get(&(namespace_id.to_string(), name.to_string()))
+            .and_then(|service_id| self.services.get(service_id))
+        {
+            return Some(existing);
+        }
+        if self.namespace_type(namespace_id) == NAMESPACE_TYPE_HTTP {
+            return None;
+        }
+        self.services.values().find(|service| {
+            service.namespace_id == namespace_id && service.name.eq_ignore_ascii_case(name)
+        })
     }
 
     /// Resolve a namespace reference — the members that name one are modelled as

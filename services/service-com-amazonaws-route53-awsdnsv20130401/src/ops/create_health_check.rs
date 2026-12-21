@@ -370,6 +370,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // drives below is the first probe, and what it observes is what
                 // the checkers then report.
                 last_probe: None,
+                // This health check was created through Route 53's own API, for the
+                // account itself: no other service created it and no other service
+                // reports its status.
+                linked_service: None,
+                service_reported_healthy: None,
                 // The copy taken above, of the alarm this configuration names.
                 monitored_alarm,
             };

@@ -459,7 +459,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (operation_id, publication)
         };
         if let Some(publication) = publication {
-            crate::state::route53_zone::publish(ctx.callback(), &publication).await;
+            crate::state::route53_zone::publish(&*self.engine, &publication);
         }
 
         Ok(UpdateServiceOutput {

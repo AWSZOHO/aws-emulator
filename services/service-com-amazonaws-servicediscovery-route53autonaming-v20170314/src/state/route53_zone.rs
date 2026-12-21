@@ -19,10 +19,18 @@
 //!   when an instance is registered, rewritten when the service's TTLs change and removed
 //!   when the instance is deregistered.
 //!
-//! Route 53 is reached the way any emulated service reaches another: the AWS SDK driven
-//! over the emulator's OWN in-process transport, through the operation callback
-//! ([`smithy_server_runtime::OperationContext::callback`]), so no socket is opened, no name
-//! is resolved and nothing outside this process is reachable from it.
+//! The zone's LIFECYCLE is asked for the way any emulated service asks another for a
+//! resource: the AWS SDK driven over the emulator's OWN in-process transport, through the
+//! operation callback ([`smithy_server_runtime::OperationContext::callback`]), so no socket
+//! is opened, no name is resolved and nothing outside this process is reachable from it.
+//!
+//! Its RECORD SETS are not, because the zone is Cloud Map's own: Route 53 refuses a caller's
+//! direct `ChangeResourceRecordSets` against a zone another service created and manages, and
+//! points that caller at the service that owns it. So the record sets are written where that
+//! service's own records live — through Route 53's state door for a managing service
+//! (`managed_records`), the way this service records itself on the zone it created
+//! (`managed_zone`) — and one copy of each record is what `ListResourceRecordSets` reports
+//! and what the zone's name servers answer with.
 //!
 //! A hop that resolves NOTHING fails open, for the reason the other cross-service
 //! pre-flights in this workspace fail open: an emulator that mounts no Route 53 at all must
@@ -36,6 +44,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use smithy_server_runtime::EmbeddedEmulator;
+
+use ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_records::ManagedRecord;
 
 use super::{ComAmazonawsServicediscoveryRoute53autonamingV20170314State, ServiceRecord};
 
@@ -61,21 +71,6 @@ const SRV_PRIORITY_AND_WEIGHT: &str = "1 1";
 /// states it: "Currently, all records have the same weight, so you can't route more or less
 /// traffic to any instances" — and the API has no per-instance weight to vary it by.
 const WEIGHTED_RECORD_WEIGHT: i64 = 1;
-
-/// How many record sets one page of a zone's listing asks for. The top of Route 53's own
-/// `maxitems` for `ListResourceRecordSets`, so a zone is read in as few round trips as it
-/// can be.
-const RECORD_PAGE_SIZE: i32 = 300;
-
-/// How many pages one reconciliation reads before it stops. The listing is bounded by the
-/// zone, which is bounded by Route 53's own per-zone record-set quota; this is the backstop
-/// that keeps one Cloud Map call's work finite whatever the zone holds.
-const MAX_RECORD_PAGES: usize = 64;
-
-/// How many changes one `ChangeResourceRecordSets` request carries. A reconciliation of a
-/// service with many instances is split into batches of this size, so no request grows
-/// without bound.
-const MAX_CHANGES_PER_BATCH: usize = 100;
 
 /// How many record sets one service publishes at once.
 ///
@@ -110,6 +105,10 @@ pub struct PublishedRecord {
     pub multi_value_answer: bool,
     /// `Weight`, for a service whose routing policy is `WEIGHTED`.
     pub weight: Option<i64>,
+    /// The `HealthCheckId` of the Route 53 health check this instance's answer is
+    /// conditional on, for an instance of a health-checked service; `None` for an instance
+    /// whose service configures no health checking, whose answer nothing withholds.
+    pub health_check_id: Option<String>,
 }
 
 /// What identifies a record set in a zone: its name, its type and its set identifier —
@@ -133,6 +132,12 @@ pub struct ZonePublication {
     pub sibling_record_names: BTreeSet<String>,
     /// Every record set this service's state asks the zone to hold.
     pub desired: Vec<PublishedRecord>,
+    /// The status this service REPORTS for each health check it created for an instance of
+    /// this service, keyed by health check id: `true` while the instance's answer may be
+    /// given, `false` once it may not. The whole set is reported with every publication,
+    /// because what a health check says is recomputed from this service's own state rather
+    /// than from the call that changed it.
+    pub health_checks: BTreeMap<String, bool>,
 }
 
 /// A DNS name in the one canonical form a zone's record sets are keyed by: lowercase, with
@@ -161,16 +166,22 @@ pub fn service_record_name(service_name: &str, namespace_name: &str) -> String {
 /// gets the `A`/`AAAA` record at that service-hostname the same documentation describes.
 /// A record whose attribute the registration did not carry contributes nothing: there is no
 /// address to answer with, and nothing is invented for it.
+///
+/// Every record set of the instance names the health check this service created for it, when
+/// it created one: "the health check, if any, is associated with each of the new or updated
+/// records" (`RegisterInstance`).
 #[must_use]
 pub fn instance_records(
     service: &ServiceRecord,
     namespace_name: &str,
-    instance_id: &str,
-    attributes: &std::collections::HashMap<String, String>,
+    instance: &super::InstanceRecord,
 ) -> Vec<PublishedRecord> {
     let Some(dns_config) = service.dns_config.as_ref() else {
         return Vec::new();
     };
+    let instance_id = instance.instance_id.as_str();
+    let attributes = &instance.attributes;
+    let health_check_id = instance.health_check_id.clone();
     let multi_value_answer = dns_config
         .routing_policy
         .as_deref()
@@ -180,9 +191,12 @@ pub fn instance_records(
     let record_name = service_record_name(&service.name, namespace_name);
     // The `service-hostname` of an `SRV` record's data: "a concatenation of … the value
     // that you specify for `InstanceId` …, the name of the service [and] the name of the
-    // namespace", as that documentation spells it.
-    let instance_host = format!("{instance_id}.{}.{namespace_name}", service.name);
-    let instance_record_name = canonical_name(&instance_host);
+    // namespace", as that documentation spells it — in the one canonical form every name of
+    // a record set is spelled in, since that is the name the `SRV` target has to resolve.
+    let instance_record_name = canonical_name(&format!(
+        "{instance_id}.{}.{namespace_name}",
+        service.name
+    ));
     let attribute = |key: &str| attributes.get(key).filter(|value| !value.is_empty());
 
     let mut records = Vec::new();
@@ -199,6 +213,7 @@ pub fn instance_records(
                         value: address.clone(),
                         multi_value_answer,
                         weight,
+                        health_check_id: health_check_id.clone(),
                     });
                 }
             }
@@ -212,6 +227,7 @@ pub fn instance_records(
                         value: address.clone(),
                         multi_value_answer,
                         weight,
+                        health_check_id: health_check_id.clone(),
                     });
                 }
             }
@@ -228,6 +244,7 @@ pub fn instance_records(
                         value: target.clone(),
                         multi_value_answer,
                         weight,
+                        health_check_id: health_check_id.clone(),
                     });
                 }
             }
@@ -238,27 +255,36 @@ pub fn instance_records(
                         record_type: "SRV".to_string(),
                         ttl,
                         set_identifier: Some(instance_id.to_string()),
-                        value: format!("{SRV_PRIORITY_AND_WEIGHT} {port} {instance_host}"),
+                        // The target is the FULLY QUALIFIED service-hostname — the name of
+                        // the record set below that resolves it, which is a name inside the
+                        // zone rather than one relative to whatever a resolver appends.
+                        value: format!(
+                            "{SRV_PRIORITY_AND_WEIGHT} {port} {instance_record_name}"
+                        ),
                         multi_value_answer,
                         weight,
+                        health_check_id: health_check_id.clone(),
                     });
                 }
                 // "If you specify values for AWS_INSTANCE_IPV4, AWS_INSTANCE_IPV6, or
                 // both in the RegisterInstance request, Cloud Map automatically creates
                 // A and/or AAAA records that have the same name as the value of
-                // service-hostname in the SRV record." That name holds one instance's
-                // address alone, so each is the single record set at its own name and
-                // carries no routing policy.
+                // service-hostname in the SRV record." They are record sets of the same
+                // instance as the `SRV` record whose target they resolve, so each carries
+                // that instance's identifier, the service's routing policy and the
+                // instance's health check, exactly as the record sets at the service's own
+                // name do.
                 for (key, record_type) in [(ATTRIBUTE_IPV4, "A"), (ATTRIBUTE_IPV6, "AAAA")] {
                     if let Some(address) = attribute(key) {
                         records.push(PublishedRecord {
                             name: instance_record_name.clone(),
                             record_type: record_type.to_string(),
                             ttl,
-                            set_identifier: None,
+                            set_identifier: Some(instance_id.to_string()),
                             value: address.clone(),
-                            multi_value_answer: false,
-                            weight: None,
+                            multi_value_answer,
+                            weight,
+                            health_check_id: health_check_id.clone(),
                         });
                     }
                 }
@@ -298,12 +324,7 @@ pub fn publication(
     // records a request declared cannot size this allocation.
     let mut desired: BTreeMap<RecordKey, PublishedRecord> = BTreeMap::new();
     for instance in service.instances.values() {
-        for record in instance_records(
-            service,
-            &namespace.name,
-            &instance.instance_id,
-            &instance.attributes,
-        ) {
+        for record in instance_records(service, &namespace.name, instance) {
             if desired.len() >= MAX_PUBLISHED_RECORDS_PER_SERVICE
                 && !desired.contains_key(&desired_key(&record))
             {
@@ -313,11 +334,25 @@ pub fn publication(
         }
     }
     let desired = desired.into_values().collect();
+    // What this service reports about each instance it created a health check for: the
+    // status it is HEADING FOR, which is the one the most recent relay asked for — Cloud
+    // Map "just keeps a record of the status specified in the most recent
+    // UpdateInstanceCustomHealthStatus request", and that record is what it reports to the
+    // health check, whatever its own `HealthStatus` still reads while the span runs.
+    let health_checks = service
+        .instances
+        .values()
+        .filter_map(|instance| {
+            let id = instance.health_check_id.clone()?;
+            Some((id, instance_answers(instance)))
+        })
+        .collect();
     Some(ZonePublication {
         zone_id,
         record_name,
         sibling_record_names,
         desired,
+        health_checks,
     })
 }
 
@@ -513,134 +548,129 @@ pub async fn delete_namespace_zone<Eng: Send + Sync + 'static>(
 
 /// Make the zone hold exactly the record sets `publication` asks for: write the ones it is
 /// missing or holds differently, and remove the ones of this service it should no longer
-/// hold.
+/// hold — and report to each health check this service created for an instance what this
+/// service now says about that instance.
 ///
 /// This ONE reconciliation serves every write path — a registration adds record sets, a
 /// deregistration leaves them out, a TTL change rewrites them, a record type the service no
 /// longer declares disappears — because what is published is always recomputed from this
 /// service's own state rather than from the call that changed it.
-pub async fn publish(callback: &EmbeddedEmulator, publication: &ZonePublication) {
-    let client = route53_client(callback);
-    let Some(held) = owned_record_sets(&client, publication).await else {
-        return;
-    };
-
-    let mut changes = Vec::new();
-    for record in &publication.desired {
-        let key = desired_key(record);
-        if held.get(&key).is_some_and(|current| holds(current, record)) {
-            continue;
-        }
-        if let Some(change) = upsert_change(record) {
-            changes.push(change);
-        }
-    }
-    let desired: BTreeSet<RecordKey> = publication.desired.iter().map(desired_key).collect();
-    for (key, current) in &held {
-        if desired.contains(key) {
-            continue;
-        }
-        if let Some(change) = delete_change(current) {
-            changes.push(change);
-        }
-    }
-    if changes.is_empty() {
-        return;
-    }
-
-    for batch in changes.chunks(MAX_CHANGES_PER_BATCH) {
-        let batch = match ::aws_sdk_route53::types::ChangeBatch::builder()
-            .set_changes(Some(batch.to_vec()))
-            .build()
-        {
-            Ok(batch) => batch,
-            Err(error) => {
-                tracing::debug!(error = %error, "the record-set changes did not form a batch");
-                return;
-            }
-        };
-        if let Err(error) = client
-            .change_resource_record_sets()
-            .hosted_zone_id(&publication.zone_id)
-            .change_batch(batch)
-            .send()
-            .await
-        {
-            tracing::debug!(
-                zone = publication.zone_id,
-                record_name = publication.record_name,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "Route 53 did not apply the record sets of this service"
-            );
-            return;
-        }
+///
+/// The zone is this service's own (see the module docs), so its records are written through
+/// Route 53's state door for the service that MANAGES a zone rather than through the
+/// `ChangeResourceRecordSets` Route 53 refuses a caller for such a zone. An emulator that
+/// mounts no Route 53, and a namespace whose zone Route 53 no longer holds, write nothing.
+pub fn publish<Eng: Send + Sync + 'static>(engine: &Eng, publication: &ZonePublication) {
+    let desired: Vec<ManagedRecord> = publication.desired.iter().map(managed_record).collect();
+    ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_records::reconcile_managed_records(
+        engine,
+        &publication.zone_id,
+        SERVICE_PRINCIPAL,
+        &|name| owns(publication, name),
+        &desired,
+    );
+    for (health_check_id, healthy) in &publication.health_checks {
+        report_instance_health(engine, health_check_id, *healthy);
     }
 }
 
-/// The record sets the zone currently holds FOR THIS SERVICE, keyed as Route 53 keys them.
-///
-/// A record set belongs to the service when it answers for the service's own name, or for a
-/// single further label under it — the service-hostname an `SRV` record's `A`/`AAAA` record
-/// carries. A name another service of the same namespace owns is never claimed, so a
-/// service whose name ends with a sibling's name reconciles only its own records.
-///
-/// `None` when the zone could not be read at all, which is also the answer when no Route 53
-/// is mounted: nothing is then written either, since the state to reconcile against is
-/// unknown.
-async fn owned_record_sets(
-    client: &::aws_sdk_route53::Client,
-    publication: &ZonePublication,
-) -> Option<BTreeMap<RecordKey, ::aws_sdk_route53::types::ResourceRecordSet>> {
-    let mut held = BTreeMap::new();
-    let mut start: Option<(String, ::aws_sdk_route53::types::RrType, Option<String>)> = None;
-    for _ in 0..MAX_RECORD_PAGES {
-        let mut request = client
-            .list_resource_record_sets()
-            .hosted_zone_id(&publication.zone_id)
-            .max_items(RECORD_PAGE_SIZE);
-        if let Some((name, record_type, identifier)) = start.clone() {
-            request = request
-                .start_record_name(name)
-                .start_record_type(record_type)
-                .set_start_record_identifier(identifier);
-        }
-        let page = match request.send().await {
-            Ok(page) => page,
-            Err(error) => {
-                tracing::debug!(
-                    zone = publication.zone_id,
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    "the hosted zone of this namespace could not be read"
-                );
-                return None;
-            }
-        };
-        for record in page.resource_record_sets() {
-            if !owns(publication, record.name()) {
-                continue;
-            }
-            held.insert(
-                (
-                    canonical_name(record.name()),
-                    record.r#type().as_str().to_string(),
-                    record.set_identifier().map(str::to_string),
-                ),
-                record.clone(),
-            );
-        }
-        let next = page.next_record_name().map(str::to_string);
-        match (page.is_truncated(), next, page.next_record_type()) {
-            (true, Some(name), Some(record_type)) => {
-                start = Some((
-                    name,
-                    record_type.clone(),
-                    page.next_record_identifier().map(str::to_string),
-                ));
-            }
-            _ => return Some(held),
-        }
+/// One record set of this service as Route 53's state door takes it.
+fn managed_record(record: &PublishedRecord) -> ManagedRecord {
+    ManagedRecord {
+        name: record.name.clone(),
+        rr_type: record.record_type.clone(),
+        ttl: record.ttl,
+        set_identifier: record.set_identifier.clone(),
+        value: record.value.clone(),
+        multi_value_answer: record.multi_value_answer,
+        weight: record.weight,
+        health_check_id: record.health_check_id.clone(),
     }
-    Some(held)
+}
+
+/// Create the Route 53 health check this service holds for ONE instance of `service`, and
+/// answer the id Route 53 minted for it.
+///
+/// `RegisterInstance` is documented to create one: "If the service includes
+/// HealthCheckConfig, a health check is created based on the settings in the health check
+/// configuration. The health check, if any, is associated with each of the new or updated
+/// records." A CUSTOM health check is one nothing of Route 53's probes — "Cloud Map doesn't
+/// monitor the status of the resource, it just keeps a record of the status specified in the
+/// most recent UpdateInstanceCustomHealthStatus request" — so the check Route 53 holds for
+/// it is one this service REPORTS the status of, starting at the status the registration
+/// settled on.
+///
+/// `None` when no health check was created: an emulator that mounts no Route 53, or an
+/// account already holding as many health checks as Route 53 lets it. The instance is
+/// registered either way; what it does not then have is a check to withhold its answer.
+pub fn create_instance_health_check<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    service_id: &str,
+    service_arn: &str,
+    instance_id: &str,
+    healthy: bool,
+) -> Option<String> {
+    ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_health_check::create_managed_health_check(
+        engine,
+        // What the health check is for: this instance of this service, and no other
+        // registration — the pair this service keys an instance by.
+        &format!("servicediscovery-{service_id}-{instance_id}"),
+        SERVICE_PRINCIPAL,
+        service_arn,
+        healthy,
+    )
+}
+
+/// Report `healthy` to the health check `health_check_id` this service holds for an
+/// instance, so the answer Route 53 gives for that instance follows what this service says
+/// about it.
+pub fn report_instance_health<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    health_check_id: &str,
+    healthy: bool,
+) {
+    ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_health_check::report_managed_health_check(
+        engine,
+        health_check_id,
+        SERVICE_PRINCIPAL,
+        healthy,
+    );
+}
+
+/// Delete the health check this service held for an instance, so it goes away with the
+/// registration it belonged to — a deregistration, and the replacement of an instance that
+/// is registered again ("If there's also an existing health check, Cloud Map deletes the old
+/// health check and creates a new one", `RegisterInstanceRequest$InstanceId`).
+pub fn delete_instance_health_check<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    health_check_id: &str,
+) {
+    ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_health_check::delete_managed_health_check(
+        engine,
+        health_check_id,
+        SERVICE_PRINCIPAL,
+    );
+}
+
+/// Whether the answer for `instance` may be given as things stand.
+///
+/// An instance this service reports UNHEALTHY is one it "stops routing traffic to"
+/// (`HealthCheckCustomConfig`), so its answer is withheld; every other status — the HEALTHY
+/// an instance starts at, and the UNKNOWN of a service whose own checker has not reported
+/// yet — leaves the answer in place, which is what `RegisterInstance` documents for a query
+/// it has no unhealthy verdict for ("If you didn't specify a health check configuration:
+/// returns all the records").
+///
+/// The status read is the one the instance is HEADING FOR: Cloud Map "just keeps a record of
+/// the status specified in the most recent UpdateInstanceCustomHealthStatus request", and
+/// that record is what it reports, whatever the instance's own `HealthStatus` still reads
+/// while the span before it is applied runs.
+#[must_use]
+pub fn instance_answers(instance: &super::InstanceRecord) -> bool {
+    instance
+        .owed_health_status()
+        .unwrap_or(instance.health_status.as_str())
+        != super::HEALTH_STATUS_UNHEALTHY
 }
 
 /// Whether a record set the zone holds answers for a name this service owns.
@@ -662,65 +692,4 @@ fn desired_key(record: &PublishedRecord) -> RecordKey {
         record.record_type.clone(),
         record.set_identifier.clone(),
     )
-}
-
-/// Whether the record set the zone holds is already the one this service wants published:
-/// the same record data, the same TTL and the same routing policy. Anything else is
-/// rewritten.
-fn holds(
-    current: &::aws_sdk_route53::types::ResourceRecordSet,
-    wanted: &PublishedRecord,
-) -> bool {
-    let values: Vec<&str> = current
-        .resource_records()
-        .iter()
-        .map(::aws_sdk_route53::types::ResourceRecord::value)
-        .collect();
-    values == [wanted.value.as_str()]
-        && current.ttl() == Some(wanted.ttl)
-        && current.multi_value_answer() == wanted.multi_value_answer.then_some(true)
-        && current.weight() == wanted.weight
-}
-
-/// The `UPSERT` that writes one record set: "If a resource set doesn't exist, Route 53
-/// creates it. If a resource set exists Route 53 updates it with the values in the request."
-fn upsert_change(record: &PublishedRecord) -> Option<::aws_sdk_route53::types::Change> {
-    let value = ::aws_sdk_route53::types::ResourceRecord::builder()
-        .value(&record.value)
-        .build()
-        .ok()?;
-    let mut record_set = ::aws_sdk_route53::types::ResourceRecordSet::builder()
-        .name(&record.name)
-        .r#type(::aws_sdk_route53::types::RrType::from(
-            record.record_type.as_str(),
-        ))
-        .ttl(record.ttl)
-        .resource_records(value);
-    if let Some(identifier) = record.set_identifier.as_deref() {
-        record_set = record_set.set_identifier(identifier);
-    }
-    if record.multi_value_answer {
-        record_set = record_set.multi_value_answer(true);
-    }
-    if let Some(weight) = record.weight {
-        record_set = record_set.weight(weight);
-    }
-    ::aws_sdk_route53::types::Change::builder()
-        .action(::aws_sdk_route53::types::ChangeAction::Upsert)
-        .resource_record_set(record_set.build().ok()?)
-        .build()
-        .ok()
-}
-
-/// The `DELETE` that removes one record set. "To delete a resource record set, you must
-/// specify all the same values that you specified when you created it", so the change
-/// carries the record set the zone itself answered with.
-fn delete_change(
-    current: &::aws_sdk_route53::types::ResourceRecordSet,
-) -> Option<::aws_sdk_route53::types::Change> {
-    ::aws_sdk_route53::types::Change::builder()
-        .action(::aws_sdk_route53::types::ChangeAction::Delete)
-        .resource_record_set(current.clone())
-        .build()
-        .ok()
 }

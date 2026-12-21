@@ -17,7 +17,8 @@
 //! own API with the AWS SDK over the emulator's in-process transport — so what is asserted
 //! is what a DNS-based client would be told, not this crate's own state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
@@ -283,9 +284,11 @@ async fn a_registered_instance_is_published_as_record_sets_of_the_namespace_zone
             // `DnsRecord$Type` on `SRV`: the data is `priority weight port
             // service-hostname`, priority and weight "both set to 1", the port from
             // `AWS_INSTANCE_PORT` and the service-hostname the instance id, the service
-            // name and the namespace name — and "if you specify values for
-            // AWS_INSTANCE_IPV4 … Cloud Map automatically creates A … records that have
-            // the same name as the value of service-hostname".
+            // name and the namespace name, fully qualified so the target resolves inside
+            // the zone — and "if you specify values for AWS_INSTANCE_IPV4 … Cloud Map
+            // automatically creates A … records that have the same name as the value of
+            // service-hostname", which are record sets of the same INSTANCE and so carry
+            // its identifier and the service's routing policy.
             case: "two records at once: A and SRV",
             namespace: "srv-and-a.example.com",
             service: "checkout",
@@ -312,14 +315,14 @@ async fn a_registered_instance_is_published_as_record_sets_of_the_namespace_zone
                     10,
                     Some(true),
                     None,
-                    &["1 1 8080 i-srv.checkout.srv-and-a.example.com"],
+                    &["1 1 8080 i-srv.checkout.srv-and-a.example.com."],
                 ),
                 expected(
                     "i-srv.checkout.srv-and-a.example.com.",
                     "A",
-                    None,
+                    Some("i-srv"),
                     10,
-                    None,
+                    Some(true),
                     None,
                     &["10.0.1.7"],
                 ),
@@ -473,14 +476,14 @@ async fn an_update_of_the_service_rewrites_the_published_record_sets() {
                     30,
                     Some(true),
                     None,
-                    &["1 1 9000 i-1.backend.ttl-rewrite.example.com"],
+                    &["1 1 9000 i-1.backend.ttl-rewrite.example.com."],
                 ),
                 expected(
                     "i-1.backend.ttl-rewrite.example.com.",
                     "A",
-                    None,
+                    Some("i-1"),
                     30,
-                    None,
+                    Some(true),
                     None,
                     &["10.0.0.11"],
                 ),
@@ -868,4 +871,585 @@ async fn an_http_namespace_publishes_no_zone() {
         status, 400,
         "a DnsConfig in an HTTP namespace is refused, got {status}: {json}"
     );
+}
+
+/// One instance of an `SRV` row: its id and the addresses it registers.
+struct SrvInstance {
+    id: &'static str,
+    ipv4: Option<&'static str>,
+    ipv6: Option<&'static str>,
+}
+
+/// One row of the `SRV` publication table.
+struct SrvRow {
+    case: &'static str,
+    /// The namespace the row's service lives in, which is also its zone's name.
+    namespace: &'static str,
+    service: &'static str,
+    /// The `RoutingPolicy` the `DnsConfig` names, or `None` to leave the member out.
+    routing_policy: Option<&'static str>,
+    ttl: i64,
+    /// The `AWS_INSTANCE_PORT` every instance of the row registers.
+    port: &'static str,
+    instances: &'static [SrvInstance],
+}
+
+/// The record sets one `SRV` instance of `row` must be published as: the `SRV` record set at
+/// the service's name whose target is the instance's own fully qualified service-hostname,
+/// and the address record AT that name — stated here from the rule rather than read off the
+/// code under test.
+fn srv_records(row: &SrvRow, instance: &SrvInstance) -> Vec<Observed> {
+    let service_name = format!("{}.{}.", row.service, row.namespace);
+    let host = format!("{}.{}", instance.id, service_name);
+    let weighted = row.routing_policy == Some("WEIGHTED");
+    let multi_value = (!weighted).then_some(true);
+    let weight = weighted.then_some(1);
+    let mut wanted = vec![expected(
+        &service_name,
+        "SRV",
+        Some(instance.id),
+        row.ttl,
+        multi_value,
+        weight,
+        &[&format!("1 1 {} {host}", row.port)],
+    )];
+    for (address, record_type) in [(instance.ipv4, "A"), (instance.ipv6, "AAAA")] {
+        if let Some(address) = address {
+            wanted.push(expected(
+                &host,
+                record_type,
+                Some(instance.id),
+                row.ttl,
+                multi_value,
+                weight,
+                &[address],
+            ));
+        }
+    }
+    wanted
+}
+
+/// What an `SRV` service publishes, and what a registration that names no port publishes.
+///
+/// RULE: each instance of an `SRV` service is published as an `SRV` record set at the
+/// service's own name whose data is `1 1 <port> <service-hostname>.` — priority and weight
+/// "both set to 1", the port from `AWS_INSTANCE_PORT` and the service-hostname "a
+/// concatenation of … the value that you specify for InstanceId …, the name of the service
+/// [and] the name of the namespace", fully qualified so the target resolves inside the zone —
+/// together with the address record AT that service-hostname ("Cloud Map automatically
+/// creates A and/or AAAA records that have the same name as the value of service-hostname in
+/// the SRV record"), both identified by the instance id and carrying the service's routing
+/// policy. A registration with no `AWS_INSTANCE_PORT` is refused with `InvalidInput` and the
+/// zone gets no record set for it, and a deregistration removes every record set of the
+/// instance it names and leaves its sibling's.
+///
+/// The rows differ along what the rule generalises over: the routing policy (defaulted,
+/// `MULTIVALUE` named, `WEIGHTED`), the address family each instance registers (IPv4, IPv6,
+/// both), the port, the TTL and the number of instances.
+#[tokio::test]
+async fn an_srv_services_record_sets_resolve_inside_the_zone() {
+    let rows: &[SrvRow] = &[
+        SrvRow {
+            case: "the defaulted routing policy, two IPv4 instances",
+            namespace: "srv-default.example.com",
+            service: "api",
+            routing_policy: None,
+            ttl: 60,
+            port: "8080",
+            instances: &[
+                SrvInstance {
+                    id: "node-a",
+                    ipv4: Some("10.1.0.11"),
+                    ipv6: None,
+                },
+                SrvInstance {
+                    id: "node-b",
+                    ipv4: Some("10.1.0.12"),
+                    ipv6: None,
+                },
+            ],
+        },
+        SrvRow {
+            case: "MULTIVALUE named, an IPv6 instance beside a dual-stack one, the lowest \
+                   port and a zero TTL",
+            namespace: "srv-multivalue.example.com",
+            service: "_grpc._tcp",
+            routing_policy: Some("MULTIVALUE"),
+            ttl: 0,
+            port: "1",
+            instances: &[
+                SrvInstance {
+                    id: "node-v6",
+                    ipv4: None,
+                    ipv6: Some("2001:0db8:0000:0000:0000:0000:0000:0001"),
+                },
+                SrvInstance {
+                    id: "node-dual",
+                    ipv4: Some("10.2.0.21"),
+                    ipv6: Some("2001:0db8:0000:0000:0000:0000:0000:0002"),
+                },
+            ],
+        },
+        SrvRow {
+            case: "WEIGHTED, one instance, the highest port",
+            namespace: "srv-weighted.example.com",
+            service: "checkout",
+            routing_policy: Some("WEIGHTED"),
+            ttl: 300,
+            port: "65535",
+            instances: &[SrvInstance {
+                id: "node-w",
+                ipv4: Some("10.3.0.31"),
+                ipv6: None,
+            }],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = emulator();
+        let (namespace_id, zone_id) = namespace_with_zone(
+            &router,
+            "CreatePrivateDnsNamespace",
+            json!({ "Name": row.namespace, "Vpc": VPC }),
+        )
+        .await;
+        let mut dns_config = json!({ "DnsRecords": [{ "Type": "SRV", "TTL": row.ttl }] });
+        if let Some(policy) = row.routing_policy {
+            dns_config["RoutingPolicy"] = json!(policy);
+        }
+        let service_id = dns_service(&router, &namespace_id, row.service, dns_config).await;
+
+        for instance in row.instances {
+            let mut attributes = json!({ "AWS_INSTANCE_PORT": row.port });
+            if let Some(address) = instance.ipv4 {
+                attributes["AWS_INSTANCE_IPV4"] = json!(address);
+            }
+            if let Some(address) = instance.ipv6 {
+                attributes["AWS_INSTANCE_IPV6"] = json!(address);
+            }
+            register(&router, &service_id, instance.id, attributes).await;
+        }
+
+        let wanted: BTreeSet<Observed> = row
+            .instances
+            .iter()
+            .flat_map(|instance| srv_records(row, instance))
+            .collect();
+        let holds = published(&router, &zone_id, row.namespace).await;
+        assert_eq!(
+            holds, wanted,
+            "case {case:?}: expected the zone to hold {wanted:#?}, got {holds:#?}"
+        );
+
+        // A registration with no port names no port for the SRV record to publish, so it is
+        // refused and the zone is left exactly as it was.
+        let (status, json) = call(
+            &router,
+            "RegisterInstance",
+            json!({
+                "ServiceId": service_id,
+                "InstanceId": "node-no-port",
+                "Attributes": { "AWS_INSTANCE_IPV4": "10.9.0.9" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, json["__type"].as_str()),
+            (400, Some("InvalidInput")),
+            "case {case:?}: expected the portless registration to be refused, got {json}"
+        );
+        let holds = published(&router, &zone_id, row.namespace).await;
+        assert_eq!(
+            holds, wanted,
+            "case {case:?}: expected the refused registration to write no record set, got \
+             {holds:#?}"
+        );
+
+        // Deregistering one instance removes every record set of THAT instance and leaves
+        // its siblings' where they are.
+        let gone = row.instances[0].id;
+        ok(
+            &router,
+            "DeregisterInstance",
+            json!({ "ServiceId": service_id, "InstanceId": gone }),
+        )
+        .await;
+        let wanted: BTreeSet<Observed> = row
+            .instances
+            .iter()
+            .skip(1)
+            .flat_map(|instance| srv_records(row, instance))
+            .collect();
+        let holds = published(&router, &zone_id, row.namespace).await;
+        assert_eq!(
+            holds, wanted,
+            "case {case:?}: expected only {gone}'s record sets to go, got {holds:#?}"
+        );
+    }
+}
+
+/// The `HealthCheckId` of every record set the zone holds, keyed by (name, type, set
+/// identifier) — the three members Route 53 keys a record set by.
+async fn published_health_checks(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+) -> BTreeMap<(String, String, Option<String>), Option<String>> {
+    let listed = route53(router)
+        .list_resource_record_sets()
+        .hosted_zone_id(zone_id)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the zone {zone_id} must be readable: {error}"));
+    listed
+        .resource_record_sets()
+        .iter()
+        .map(|record| {
+            (
+                (
+                    record.name().to_string(),
+                    record.r#type().as_str().to_string(),
+                    record.set_identifier().map(str::to_string),
+                ),
+                record.health_check_id().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// One row of the per-instance health-check table.
+struct HealthCheckRow {
+    case: &'static str,
+    namespace: &'static str,
+    /// The `DnsRecords` the service declares.
+    dns_records: Value,
+    /// The attributes every instance of the row registers.
+    attributes: Value,
+    /// Whether the service health-checks its instances at all, which is what decides whether
+    /// each of them gets a health check.
+    health_checked: bool,
+    instances: &'static [&'static str],
+}
+
+/// Each instance of a service that health-checks its instances gets its OWN Route 53 health
+/// check, and every record set of that instance names it.
+///
+/// RULE: `RegisterInstance` "creates or updates one or more records and, optionally, creates
+/// a health check based on the settings in a specified service", and "the health check, if
+/// any, is associated with each of the new or updated records" — so one health check per
+/// registered instance of a health-checked service, named by every record set of that
+/// instance and by no other instance's, while a service that configures no health checking
+/// publishes record sets that name none. The check is one Route 53 HOLDS — `GetHealthCheck`
+/// answers with it and reports Cloud Map as the service that created it — and it goes away
+/// with the registration it belonged to.
+///
+/// The rows differ along what the rule generalises over: whether the service health-checks
+/// its instances, how many record sets one instance publishes (one, several) and how many
+/// instances are registered.
+#[tokio::test]
+async fn each_instance_of_a_health_checked_service_carries_its_own_health_check() {
+    let rows: &[HealthCheckRow] = &[
+        HealthCheckRow {
+            case: "a custom-health-checked service with two instances",
+            namespace: "custom-health.example.com",
+            dns_records: json!([{ "Type": "A", "TTL": 60 }]),
+            attributes: json!({ "AWS_INSTANCE_IPV4": "10.4.0.11" }),
+            health_checked: true,
+            instances: &["node-a", "node-b"],
+        },
+        HealthCheckRow {
+            case: "a custom-health-checked SRV service, whose instance publishes two record \
+                   sets",
+            namespace: "custom-health-srv.example.com",
+            dns_records: json!([{ "Type": "SRV", "TTL": 30 }]),
+            attributes: json!({ "AWS_INSTANCE_IPV4": "10.5.0.11", "AWS_INSTANCE_PORT": "9000" }),
+            health_checked: true,
+            instances: &["node-srv"],
+        },
+        HealthCheckRow {
+            case: "a service that health-checks nothing",
+            namespace: "no-health.example.com",
+            dns_records: json!([{ "Type": "A", "TTL": 60 }]),
+            attributes: json!({ "AWS_INSTANCE_IPV4": "10.6.0.11" }),
+            health_checked: false,
+            instances: &["node-plain"],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = emulator();
+        let (namespace_id, zone_id) = namespace_with_zone(
+            &router,
+            "CreatePrivateDnsNamespace",
+            json!({ "Name": row.namespace, "Vpc": VPC }),
+        )
+        .await;
+        let mut create = json!({
+            "Name": "backend",
+            "NamespaceId": namespace_id,
+            "DnsConfig": { "DnsRecords": row.dns_records.clone() },
+        });
+        if row.health_checked {
+            // The CUSTOM health check, whose status a client relays
+            // (`HealthCheckCustomConfig`).
+            create["HealthCheckCustomConfig"] = json!({ "FailureThreshold": 1 });
+        }
+        let created = ok(&router, "CreateService", create).await;
+        let service_id = created["Service"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the service's Id, got {created}"))
+            .to_string();
+        for instance_id in row.instances {
+            register(&router, &service_id, instance_id, row.attributes.clone()).await;
+        }
+
+        // Every record set of one instance names ONE health check, and no two instances name
+        // the same one.
+        let held = published_health_checks(&router, &zone_id).await;
+        let mut per_instance: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+        for ((_, _, set_identifier), health_check_id) in &held {
+            let Some(instance_id) = set_identifier else {
+                continue;
+            };
+            per_instance
+                .entry(instance_id.clone())
+                .or_default()
+                .insert(health_check_id.clone());
+        }
+        assert_eq!(
+            per_instance.len(),
+            row.instances.len(),
+            "case {case:?}: expected a record set per registered instance, got {held:#?}"
+        );
+        let mut ids: Vec<String> = Vec::new();
+        for (instance_id, named) in &per_instance {
+            let named: Vec<&Option<String>> = named.iter().collect();
+            assert_eq!(
+                named.len(),
+                1,
+                "case {case:?}: expected every record set of {instance_id} to name one health \
+                 check, got {named:?}"
+            );
+            match (row.health_checked, named[0].clone()) {
+                (false, named) => assert_eq!(
+                    named, None,
+                    "case {case:?}: a service that health-checks nothing names no health \
+                     check, got {named:?}"
+                ),
+                (true, None) => panic!(
+                    "case {case:?}: expected {instance_id} to carry a health check id, got none"
+                ),
+                (true, Some(id)) => ids.push(id),
+            }
+        }
+        let mut distinct = ids.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "case {case:?}: expected each instance to carry its own health check, got {ids:?}"
+        );
+
+        // Each id names a health check Route 53 holds, created by Cloud Map — and it goes
+        // away with the registration.
+        for (instance_id, id) in row.instances.iter().zip(ids.iter()) {
+            let read = route53(&router)
+                .get_health_check()
+                .health_check_id(id)
+                .send()
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: the health check {id} must be readable: {error}")
+                });
+            let health_check = read
+                .health_check()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a health check for {id}"));
+            assert_eq!(
+                health_check
+                    .linked_service()
+                    .and_then(::aws_sdk_route53::types::LinkedService::service_principal),
+                Some("servicediscovery.amazonaws.com"),
+                "case {case:?}: expected Cloud Map to be the service that created {id}, got \
+                 {health_check:?}"
+            );
+            ok(
+                &router,
+                "DeregisterInstance",
+                json!({ "ServiceId": service_id, "InstanceId": instance_id }),
+            )
+            .await;
+            let gone = route53(&router)
+                .get_health_check()
+                .health_check_id(id)
+                .send()
+                .await;
+            assert!(
+                gone.is_err(),
+                "case {case:?}: expected the health check {id} to go with the registration, \
+                 got {gone:?}"
+            );
+        }
+    }
+}
+
+/// The record data a simulated query of `zone_id` for `name` is answered with — "information
+/// similar to what you would expect from the answer section of the dig command"
+/// (`TestDNSAnswer`), which is the reading the zone's own name servers answer with.
+async fn answered(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    name: &str,
+    record_type: &str,
+) -> Vec<String> {
+    let answer = route53(router)
+        .test_dns_answer()
+        .hosted_zone_id(zone_id)
+        .record_name(name)
+        .record_type(::aws_sdk_route53::types::RrType::from(record_type))
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the zone {zone_id} must answer for {name}: {error}"));
+    let mut data: Vec<String> = answer.record_data().iter().map(String::clone).collect();
+    data.sort();
+    data
+}
+
+/// How long a poll of the zone's answer keeps looking before it gives up — generous, so how
+/// fast the host runs never decides the outcome; the loop waits for the ANSWER to be the one
+/// the relay asked for.
+const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long the poll waits between looks.
+const ANSWER_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Poll the zone's answer for `name` until it carries exactly `wanted`.
+async fn answers_with(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    name: &str,
+    wanted: &[String],
+    case: &str,
+) {
+    let started = Instant::now();
+    loop {
+        let answered = answered(router, zone_id, name, "A").await;
+        if answered == wanted {
+            return;
+        }
+        assert!(
+            started.elapsed() < ANSWER_DEADLINE,
+            "case {case:?}: expected {name} to be answered with {wanted:?}, last answer \
+             {answered:?}"
+        );
+        tokio::time::sleep(ANSWER_INTERVAL).await;
+    }
+}
+
+/// A relayed custom status takes one instance out of the answer for the service's name and
+/// leaves its sibling answered, and relaying the healthy status again brings it back.
+///
+/// RULE: a custom health check is one Cloud Map "just keeps a record of the status specified
+/// in the most recent UpdateInstanceCustomHealthStatus request" for, and once an instance is
+/// reported unhealthy Cloud Map "stops routing traffic to the resource" — so the health check
+/// each instance's record set names follows the relay, and Route 53 answers the service's name
+/// with the record of each instance whose check is healthy ("If the health check is healthy:
+/// returns all the records"), falling back to the whole group when no member of it is healthy
+/// ("If the health check status for all resource record sets in the group is unhealthy, Route
+/// 53 considers all resource record sets in the group healthy",
+/// `ResourceRecordSet$HealthCheckId`).
+///
+/// The rows differ along what the rule generalises over: which of the registered instances is
+/// relayed, and the status it is relayed with.
+#[tokio::test]
+async fn a_relayed_custom_status_decides_whether_the_instance_is_answered() {
+    let router = emulator();
+    let namespace = "relayed-health.example.com";
+    let (namespace_id, zone_id) = namespace_with_zone(
+        &router,
+        // A PUBLIC DNS namespace, so the name is answered by the delegation a simulated
+        // query follows.
+        "CreatePublicDnsNamespace",
+        json!({ "Name": namespace }),
+    )
+    .await;
+    let created = ok(
+        &router,
+        "CreateService",
+        json!({
+            "Name": "web",
+            "NamespaceId": namespace_id,
+            "DnsConfig": { "DnsRecords": [{ "Type": "A", "TTL": 60 }] },
+            "HealthCheckCustomConfig": { "FailureThreshold": 1 },
+        }),
+    )
+    .await;
+    let service_id = created["Service"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected the service's Id, got {created}"))
+        .to_string();
+    let registered = [("node-a", "10.7.0.11"), ("node-b", "10.7.0.12")];
+    for (instance_id, address) in registered {
+        register(
+            &router,
+            &service_id,
+            instance_id,
+            json!({ "AWS_INSTANCE_IPV4": address }),
+        )
+        .await;
+    }
+    let name = format!("web.{namespace}");
+    let everything: Vec<String> = {
+        let mut addresses: Vec<String> = registered
+            .iter()
+            .map(|(_, address)| (*address).to_string())
+            .collect();
+        addresses.sort();
+        addresses
+    };
+
+    // (case, the instance relayed, the status relayed, the answer that must follow)
+    let rows: Vec<(&str, &str, &str, Vec<String>)> = vec![
+        (
+            "the first instance relayed UNHEALTHY leaves the answer",
+            "node-a",
+            "UNHEALTHY",
+            vec![registered[1].1.to_string()],
+        ),
+        (
+            "its sibling relayed UNHEALTHY too, which leaves the group with no healthy \
+             member at all",
+            "node-b",
+            "UNHEALTHY",
+            // "If the health check status for all resource record sets in the group is
+            // unhealthy, Route 53 considers all resource record sets in the group healthy
+            // and responds to DNS queries accordingly" (`ResourceRecordSet$HealthCheckId`).
+            everything.clone(),
+        ),
+        (
+            "the sibling relayed HEALTHY again is answered on its own",
+            "node-b",
+            "HEALTHY",
+            vec![registered[1].1.to_string()],
+        ),
+        (
+            "the first instance relayed HEALTHY again brings both back",
+            "node-a",
+            "HEALTHY",
+            everything.clone(),
+        ),
+    ];
+
+    // Both instances start healthy, so both are answered before anything is relayed.
+    answers_with(&router, &zone_id, &name, &everything, "nothing relayed yet").await;
+    for (case, instance_id, status, wanted) in rows {
+        ok(
+            &router,
+            "UpdateInstanceCustomHealthStatus",
+            json!({ "ServiceId": service_id, "InstanceId": instance_id, "Status": status }),
+        )
+        .await;
+        answers_with(&router, &zone_id, &name, &wanted, case).await;
+    }
 }

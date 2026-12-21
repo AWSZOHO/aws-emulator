@@ -352,14 +352,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (namespace_id.clone(), input.name.clone());
-        if let Some(existing) = state
-            .service_ids_by_namespace_and_name
-            .get(&name_key)
-            .and_then(|service_id| state.services.get(service_id))
-        {
+        // Whether the name is free is the NAMESPACE's question: in a DNS namespace a name
+        // that differs from a stored one only in case is the same DNS name, so it is taken
+        // (`crate::state::colliding_service`, the one home of that rule).
+        if let Some(existing) = state.colliding_service(&namespace_id, &input.name) {
+            // Which of the two conflicts it is: the name as it was written is taken, or it
+            // is taken only once the letter case is set aside.
+            let message = if existing.name == input.name {
+                crate::state::SERVICE_ALREADY_EXISTS_MESSAGE
+            } else {
+                crate::state::SERVICE_NAME_CASE_COLLISION_MESSAGE
+            };
             return Err(CreateServiceErrorModeled::ServiceAlreadyExists(
                 ServiceAlreadyExists {
-                    message: Some(crate::state::SERVICE_ALREADY_EXISTS_MESSAGE.to_string()),
+                    message: Some(message.to_string()),
                     creator_request_id: existing.creator_request_id.clone(),
                     service_id: Some(existing.id.clone()),
                     service_arn: Some(existing.arn.clone()),

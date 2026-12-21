@@ -1954,6 +1954,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // A zone another Amazon Web Services service created and MANAGES holds that
+        // service's records: the zone belongs to a resource of that service, which keeps its
+        // record sets in step with its own state, so a caller's direct change to it is
+        // refused naming that service and the resource the zone belongs to — the same
+        // sentence a direct delete of such a zone earns (`crate::state::managed_zone`, the
+        // one home of it), which is what sends the caller to the API that CAN change these
+        // records. The managing service writes them through
+        // `crate::state::managed_records` instead, so the refusal never stands between a
+        // zone and the service that owns it. Ahead of every rule about the batch itself:
+        // what blocks the change is the ownership, whatever the batch would do.
+        if let Some(message) = crate::state::managed_zone::managed_elsewhere_refusal(&zone_id, zone)
+        {
+            return Err(crate::scaffolded::Scaffolded::access_denied_managed_elsewhere(
+                message,
+            ));
+        }
+
         // A `HealthCheckId` on a record set is a REFERENCE to a health check the
         // account already holds — "include the HealthCheckId element and specify
         // the ID of the applicable health check" — so a change that WRITES one

@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteServiceErrorModeled::InvalidInput(InvalidInput {
@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::route53_zone::publication(&state, &removed)
         };
         if let Some(publication) = publication {
-            crate::state::route53_zone::publish(ctx.callback(), &publication).await;
+            crate::state::route53_zone::publish(&*self.engine, &publication);
         }
 
         Ok(DeleteServiceOutput {})

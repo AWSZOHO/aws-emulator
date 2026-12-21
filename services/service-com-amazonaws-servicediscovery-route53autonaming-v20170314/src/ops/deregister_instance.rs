@@ -161,6 +161,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = std::time::SystemTime::now();
         let store = state;
+        // The health check Cloud Map held for the deregistered instance, deleted once this
+        // service's guard is released.
+        let mut deregistered_health_check_id: Option<String> = None;
         // ONE critical section, and the guard is released with the block: nothing of
         // this service's state is held while the hop into Route 53 below runs.
         let (operation_id, publication) = {
@@ -184,9 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .services
                     .get_mut(&service_id)
                     .expect("the resolved service id is present");
-                if service.instances.remove(&input.instance_id).is_some() {
+                let removed = service.instances.remove(&input.instance_id);
+                if let Some(removed) = &removed {
                     // The instance set changed, which is what the revision reports.
                     service.instances_revision += 1;
+                    // The health check Cloud Map created for the instance goes with the
+                    // registration it belonged to: "deletes the Amazon Route 53 DNS records
+                    // and health check, if any, that Cloud Map created for the specified
+                    // instance" (`DeregisterInstance`).
+                    deregistered_health_check_id.clone_from(&removed.health_check_id);
                 } else if !service.deregistered(&input.instance_id) {
                     return Err(DeregisterInstanceErrorModeled::InstanceNotFound(
                         InstanceNotFound {
@@ -231,8 +240,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|service| crate::state::route53_zone::publication(&state, service));
             (operation_id, publication)
         };
+        if let Some(health_check_id) = deregistered_health_check_id {
+            crate::state::route53_zone::delete_instance_health_check(
+                &*self.engine,
+                &health_check_id,
+            );
+        }
         if let Some(publication) = publication {
-            crate::state::route53_zone::publish(ctx.callback(), &publication).await;
+            crate::state::route53_zone::publish(&*self.engine, &publication);
         }
 
         Ok(DeregisterInstanceOutput {

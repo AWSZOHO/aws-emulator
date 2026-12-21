@@ -293,6 +293,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // The health check this relay is reported to, read off the instance before this
+        // service's guard is released.
+        let health_check_id = instance.health_check_id.clone();
+        // Nothing of this service's state is held while Route 53 is written to below.
+        drop(state);
+
+        // What this service now says about the instance is what it reports to the health
+        // check it created for it, so the Route 53 answer for the instance follows the
+        // relay: an instance reported UNHEALTHY is one Cloud Map "stops routing traffic
+        // to", and reporting HEALTHY again brings its address back into the answer.
+        if let Some(health_check_id) = health_check_id {
+            crate::state::route53_zone::report_instance_health(
+                &*self.engine,
+                &health_check_id,
+                input.status != crate::state::HEALTH_STATUS_UNHEALTHY,
+            );
+        }
+
         // The operation is modelled with no output, and no `OperationType` value names
         // it, so it files no asynchronous operation record either.
         Ok(UpdateInstanceCustomHealthStatusOutput)

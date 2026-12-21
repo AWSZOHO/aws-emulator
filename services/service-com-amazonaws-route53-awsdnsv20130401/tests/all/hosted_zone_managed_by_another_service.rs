@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Deleting a hosted zone whose lifecycle belongs to ANOTHER Amazon Web Services service.
+//! A hosted zone whose lifecycle and records belong to ANOTHER Amazon Web Services service.
 //!
 //! RULE: a hosted zone another service created and manages — the marker every hosted-zone
-//! read reports as `LinkedService` — can be deleted only through that service, so
-//! `DeleteHostedZone` refuses a direct call with the `AccessDenied` code naming the zone's own
-//! resource path and the resource of the managing service the zone belongs to. The operation's
-//! own documentation states the rule ("If the hosted zone was created by another service, such
-//! as Cloud Map, see Deleting Public Hosted Zones That Were Created by Another Service … for
-//! information about how to delete it. (The process is the same for public and private hosted
-//! zones that were created by another service.)"), and the refusal comes BEFORE the zone's
-//! contents are looked at: what blocks the delete is the ownership, not the record count, so
-//! emptying the zone cannot make the delete succeed. A zone no other service manages keeps the
-//! operation's own rules — deleted when it holds only its default records, `HostedZoneNotEmpty`
-//! when it holds more — and the managing service ends the zone's lifecycle by RELEASING its
-//! marker, after which the same delete is carried out.
+//! read reports as `LinkedService` — is that service's to manage, so a caller's direct
+//! `DeleteHostedZone` and its direct `ChangeResourceRecordSets` are both refused with the
+//! `AccessDenied` code naming the zone's own resource path and the resource of the managing
+//! service the zone belongs to, and a refused change leaves the zone's record sets exactly as
+//! they were. The delete's own documentation states the rule ("If the hosted zone was created
+//! by another service, such as Cloud Map, see Deleting Public Hosted Zones That Were Created
+//! by Another Service … for information about how to delete it. (The process is the same for
+//! public and private hosted zones that were created by another service.)"), and the refusal
+//! comes BEFORE the zone's contents are looked at: what blocks the call is the ownership, not
+//! the record count, so emptying the zone cannot make the delete succeed. A zone no other
+//! service manages keeps the operations' own rules — deleted when it holds only its default
+//! records, `HostedZoneNotEmpty` when it holds more, and every record change applied — and the
+//! managing service ends the zone's lifecycle by RELEASING its marker, after which the same
+//! delete is carried out.
 //!
 //! The rows differ along what the rule generalises over: whether a managing service is recorded
 //! at all, WHICH service principal manages the zone, which resource of it the zone belongs to,
@@ -179,14 +181,18 @@ async fn a_zone_another_service_manages_is_deleted_only_through_that_service() {
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
         let zone_id = create_zone(&router, row.name, &format!("managed-{index}")).await;
+        // The caller's own record goes in BEFORE the managing service takes the zone: once a
+        // zone is managed, a caller's record change into it is refused
+        // (`a_record_change_in_a_zone_another_service_manages_is_refused`), so a managed zone
+        // holding records of the caller's is one that held them when it was taken over.
+        if let Some(record) = row.record {
+            write_record(&router, &zone_id, record).await;
+        }
         if let Some((principal, resource)) = row.managed_by {
             assert!(
                 managed_zone::link_zone_to_service(&*engine, &zone_id, principal, resource),
                 "case {case:?}: the managing service must take the zone it created"
             );
-        }
-        if let Some(record) = row.record {
-            write_record(&router, &zone_id, record).await;
         }
 
         let named = match row.resource_form {
@@ -241,6 +247,211 @@ async fn a_zone_another_service_manages_is_deleted_only_through_that_service() {
             read.status, read.body
         );
     }
+}
+
+/// A zone another service manages holds THAT service's records, so a caller's direct record
+/// change into it is refused with the same `AccessDenied` sentence its delete earns — and the
+/// zone keeps exactly the record sets it held. The same change in a zone no other service
+/// manages is applied.
+///
+/// The rows differ along what the rule generalises over: whether a managing service is
+/// recorded at all, which change ACTION the batch carries, whether the record set it names is
+/// one the zone already holds, and how many changes the batch carries.
+#[tokio::test]
+async fn a_record_change_in_a_zone_another_service_manages_is_refused() {
+    /// One change batch: the actions it carries, over which record names, and whether a zone
+    /// that nobody else manages applies it.
+    struct Change {
+        case: &'static str,
+        /// `(action, record name)` per change in the batch.
+        changes: &'static [(&'static str, &'static str)],
+    }
+
+    // Every name below lies inside `zone`, and `held` is written into the zone first — so a
+    // DELETE names a record set that is really there and an UPSERT has one to replace.
+    const ZONE: &str = "recordgate.example.com";
+    const HELD: &str = "held.recordgate.example.com";
+    let batches = [
+        Change {
+            case: "a CREATE of a record set the zone does not hold",
+            changes: &[("CREATE", "new.recordgate.example.com")],
+        },
+        Change {
+            case: "an UPSERT of the record set the zone holds",
+            changes: &[("UPSERT", HELD)],
+        },
+        Change {
+            case: "a DELETE of the record set the zone holds",
+            changes: &[("DELETE", HELD)],
+        },
+        Change {
+            case: "a batch of two changes at once",
+            changes: &[
+                ("CREATE", "first.recordgate.example.com"),
+                ("CREATE", "second.recordgate.example.com"),
+            ],
+        },
+    ];
+
+    /// One owner of the zone a row's change is submitted against.
+    struct Owner {
+        case: &'static str,
+        /// The principal managing the zone and the resource it belongs to; `None` for a zone
+        /// its client created for itself.
+        managed_by: Option<(&'static str, &'static str)>,
+        /// The name the refusal states the managing service by.
+        service_name: &'static str,
+    }
+
+    let owners = [
+        Owner {
+            case: "a zone its client created",
+            managed_by: None,
+            service_name: "",
+        },
+        Owner {
+            case: "a zone Cloud Map manages",
+            managed_by: Some((
+                CLOUD_MAP_PRINCIPAL,
+                "arn:aws:servicediscovery:us-west-2:000000000000:namespace/ns-recordgate",
+            )),
+            service_name: "AWS Cloud Map",
+        },
+        Owner {
+            case: "a zone another service manages",
+            managed_by: Some((
+                UNNAMED_PRINCIPAL,
+                "arn:aws:example-service:us-east-1:000000000000:thing/t-7",
+            )),
+            service_name: UNNAMED_PRINCIPAL,
+        },
+    ];
+
+    let (router, engine) = router_with_engine();
+    for (owner_index, owner) in owners.iter().enumerate() {
+        for (index, batch) in batches.iter().enumerate() {
+            let case = format!("{}: {}", owner.case, batch.case);
+            let zone_id = create_zone(
+                &router,
+                ZONE,
+                &format!("record-gate-{owner_index}-{index}"),
+            )
+            .await;
+            write_record(&router, &zone_id, HELD).await;
+            let before = record_names(&router, &zone_id).await;
+            if let Some((principal, resource)) = owner.managed_by {
+                assert!(
+                    managed_zone::link_zone_to_service(&*engine, &zone_id, principal, resource),
+                    "case {case:?}: the managing service must take the zone it created"
+                );
+            }
+
+            let changes: String = batch
+                .changes
+                .iter()
+                .map(|(action, name)| change_element(action, &user_record(name)))
+                .collect();
+            let reply = call(
+                &router,
+                "POST",
+                &format!("/2013-04-01/hostedzone/{zone_id}/rrset"),
+                &change_batch_body(&changes, None),
+            )
+            .await;
+
+            let Some((_, resource)) = owner.managed_by else {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: expected the change to be applied, got {} with body {}",
+                    reply.status, reply.body
+                );
+                empty_and_delete_zone(&router, &zone_id, HELD, batch.changes).await;
+                continue;
+            };
+            assert_eq!(
+                (reply.status, reply.error_code()),
+                (400, "AccessDenied"),
+                "case {case:?}: expected the ownership refusal, got body {}",
+                reply.body
+            );
+            let stated = reply.first("Error/Message").unwrap_or_default();
+            let expected = format!(
+                "The resource hostedzone/{zone_id} can only be managed through \
+                 {} ({resource})",
+                owner.service_name
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the message {expected:?}, got {stated:?} in body {}",
+                reply.body
+            );
+            // A refused batch changed nothing: the zone keeps exactly what it held.
+            let after = record_names(&router, &zone_id).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: expected the refused change to leave the zone's record sets \
+                 alone, got {after:?}"
+            );
+
+            // The zone goes away with its row, so the next row's create may reuse the name:
+            // the managing service releases it and the delete then goes through.
+            managed_zone::release_zone_from_service(&*engine, &zone_id, CLOUD_MAP_PRINCIPAL);
+            managed_zone::release_zone_from_service(&*engine, &zone_id, UNNAMED_PRINCIPAL);
+            empty_and_delete_zone(&router, &zone_id, HELD, batch.changes).await;
+        }
+    }
+}
+
+/// The names of the record sets the zone holds, which is what a refused change must leave
+/// untouched.
+async fn record_names(router: &MultiServiceRouter, zone_id: &str) -> Vec<String> {
+    let reply = call(
+        router,
+        "GET",
+        &format!("/2013-04-01/hostedzone/{zone_id}/rrset"),
+        "",
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "listing {zone_id}: expected 200, got {} with body {}",
+        reply.status, reply.body
+    );
+    let mut names: Vec<String> = reply
+        .all("ResourceRecordSet/Name")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names
+}
+
+/// Remove every record set of the caller's the row may have left and then the zone itself, so
+/// the next row creates its zone under the same name.
+///
+/// Each record set is removed on its own, since a row's batch may have left any subset of them
+/// behind and a change batch is all-or-nothing.
+async fn empty_and_delete_zone(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    held: &'static str,
+    changed: &[(&'static str, &'static str)],
+) {
+    for name in std::iter::once(held).chain(changed.iter().map(|(_, name)| *name)) {
+        call(
+            router,
+            "POST",
+            &format!("/2013-04-01/hostedzone/{zone_id}/rrset"),
+            &change_batch_body(&change_element("DELETE", &user_record(name)), None),
+        )
+        .await;
+    }
+    let reply = delete_zone(router, zone_id).await;
+    assert_eq!(
+        reply.status, 200,
+        "emptying {zone_id}: expected its delete to answer 200, got {} with body {}",
+        reply.status, reply.body
+    );
 }
 
 /// The managing service ENDS the zone's lifecycle by releasing its own marker, and only its
