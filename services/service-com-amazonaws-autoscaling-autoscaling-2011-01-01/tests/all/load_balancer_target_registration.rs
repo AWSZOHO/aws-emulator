@@ -552,9 +552,11 @@ async fn a_scale_in_deregisters_the_instances_that_left_the_group() {
     }
 }
 
-/// A target group whose targets are NOT instances receives none of the group's instances:
-/// an Amazon EC2 instance is a target of an `instance` target group alone, so attaching an
-/// `ip` target group is served and registers nothing in it.
+/// A target group whose targets are NOT instances receives none of the group's instances: an
+/// Amazon EC2 instance is a target of an `instance` target group alone, so no Auto Scaling
+/// group is ever associated with a target group of another target type — the call that would
+/// make the association is refused — and such a target group therefore never comes to hold a
+/// target of this service's making.
 #[tokio::test]
 async fn a_target_group_whose_targets_are_not_instances_receives_none() {
     let (router, engine) = emulator();
@@ -581,6 +583,40 @@ async fn a_target_group_whose_targets_are_not_instances_receives_none() {
             &vpc_id,
         )
         .await;
+        if !takes_instances {
+            // The group is created with capacity and no attachment, and the association is
+            // then asked for on its own: the attach is refused, so the group holds no
+            // attachment and the target group holds no target.
+            create_group(
+                &router,
+                &name,
+                "lt-target-type",
+                &subnets,
+                1,
+                &[],
+                AttachedAs::TargetGroupArns,
+            )
+            .await;
+            let (status, code, message) = attach(&router, &name, std::slice::from_ref(&arn)).await;
+            assert_eq!(
+                status, 400,
+                "case {target_type:?}: expected the association to be refused, got {status} \
+                 {code:?} {message:?}"
+            );
+            let actual = registered_targets(&router, &arn).await;
+            assert!(
+                actual.is_empty(),
+                "case {target_type:?}: expected the target group to hold no target, got \
+                 {actual:?}"
+            );
+            let attached = attached_target_groups(&router, &name).await;
+            assert!(
+                attached.is_empty(),
+                "case {target_type:?}: expected the group to report no attachment, got \
+                 {attached:?}"
+            );
+            continue;
+        }
         create_group(
             &router,
             &name,
@@ -593,19 +629,14 @@ async fn a_target_group_whose_targets_are_not_instances_receives_none() {
         .await;
 
         let instances = group_instances(&router, &name).await;
-        let expected = if takes_instances {
-            expected_targets(&instances, 80)
-        } else {
-            Vec::new()
-        };
+        let expected = expected_targets(&instances, 80);
         let actual = registered_targets(&router, &arn).await;
         assert_eq!(
             actual, expected,
             "case {target_type:?}: expected the target group to hold {expected:?}, got \
              {actual:?}"
         );
-        // Whatever the target type, the attachment itself is the group's own and is
-        // reported.
+        // The attachment itself is the group's own and is reported.
         let attached = attached_target_groups(&router, &name).await;
         assert_eq!(
             attached,

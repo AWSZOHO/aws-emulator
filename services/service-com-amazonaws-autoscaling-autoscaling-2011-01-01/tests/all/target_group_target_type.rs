@@ -5,22 +5,25 @@
 //!
 //! The rule under test: an Auto Scaling group registers its own Amazon EC2 instances, by
 //! instance id, and only a target group whose `TargetType` is `instance` takes a target
-//! stated that way — so an attach naming a target group of ANY other target type is refused
+//! stated that way — so a request naming a target group of ANY other target type is refused
 //! whole (HTTP 400, `Sender`/`ValidationError`, the sentence that names the offending target
-//! group) and attaches nothing, while one naming an `instance` target group is served and
-//! reported. Both ways of stating the attachment are held to it: the target-group ARNs of
-//! `AttachLoadBalancerTargetGroups` and the `elbv2` traffic sources of
-//! `AttachTrafficSources`, whether or not the request states the traffic source's type.
+//! group) and associates nothing, while one naming an `instance` target group is served and
+//! reported. Every call that makes the association is held to it: the target-group ARNs of
+//! `AttachLoadBalancerTargetGroups`, the `elbv2` traffic sources of `AttachTrafficSources` —
+//! whether or not the request states the traffic source's type — and the group's own
+//! `CreateAutoScalingGroup`, which carries both members and stores no group at all when it
+//! names one.
 //!
 //! Each table spans what the rule generalises over — every target type the other service's
-//! own catalog holds, both attach operations, and where in the list the offending entry sits
-//! — rather than one recorded row; every expected sentence is written out here rather than
-//! taken from the crate, and every assertion names its case and the value actually reported.
+//! own catalog holds, each call that associates a target group, and where in the list the
+//! offending entry sits — rather than one recorded row; every expected sentence is written out
+//! here rather than taken from the crate, and every assertion names its case and the value
+//! actually reported.
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    borrowed, create_target_group, elbv2_query, emulator, list_members, p, query,
+    borrowed, create_target_group, elbv2_query, emulator, group_exists, list_members, p, query,
     seed_launch_templates, seed_subnets, tag_value, vpc_of, xml_unescape, SeededSubnet,
 };
 
@@ -374,6 +377,196 @@ async fn one_target_group_of_another_target_type_refuses_the_whole_attach() {
                     "case {case:?}: expected the group to hold only what it held before the \
                      refused attach, got target groups {target_groups:?} and traffic sources \
                      {identifiers:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Post one `CreateAutoScalingGroup` that associates `arns`, stated as `form`, and answer its
+/// status, wire error code, error type and message.
+///
+/// The create carries BOTH members an association can be stated in, so the same table drives
+/// it as drives the attaches above.
+async fn create_group_with(
+    router: &MultiServiceRouter,
+    name: &str,
+    subnet: &SeededSubnet,
+    arns: &[String],
+    form: AttachedAs,
+) -> (u16, String, String, String) {
+    let mut params = vec![
+        p("AutoScalingGroupName", name),
+        p("LaunchTemplate.LaunchTemplateName", LAUNCH_TEMPLATE),
+        p("MinSize", "0"),
+        p("MaxSize", "1"),
+        p("DesiredCapacity", "0"),
+        p("VPCZoneIdentifier", subnet.id.as_str()),
+    ];
+    for (index, arn) in arns.iter().enumerate() {
+        match form {
+            AttachedAs::TargetGroupArns => params.push(p(
+                &format!("TargetGroupARNs.member.{}", index + 1),
+                arn.clone(),
+            )),
+            AttachedAs::TrafficSourcesTyped | AttachedAs::TrafficSourcesUntyped => {
+                let prefix = format!("TrafficSources.member.{}", index + 1);
+                params.push(p(&format!("{prefix}.Identifier"), arn.clone()));
+                if form == AttachedAs::TrafficSourcesTyped {
+                    params.push(p(&format!("{prefix}.Type"), "elbv2"));
+                }
+            }
+        }
+    }
+    let (status, body) = query(router, "CreateAutoScalingGroup", &borrowed(&params)).await;
+    (
+        status,
+        tag_value(&body, "Code"),
+        tag_value(&body, "Type"),
+        xml_unescape(&tag_value(&body, "Message")),
+    )
+}
+
+/// RULE, at the call that makes the association FIRST: a create is served for an `instance`
+/// target group and refused, whole, for a target group of every other target type — in either
+/// member the create states the association in, and whether or not the traffic source states
+/// its type. A refused create stores NO group at all.
+#[tokio::test]
+async fn a_create_admits_an_instance_target_group_and_refuses_every_other_target_type() {
+    let (router, engine) = emulator();
+    let subnets = seed_subnets(&engine, 1);
+    let vpc_id = vpc_of(&router, &subnets[0]).await;
+    seed_launch_templates(&engine, &[LAUNCH_TEMPLATE]);
+
+    // Each row: the target type the create names a target group of, and whether the create
+    // must be served. The catalog is the other service's own, with its `instance` member
+    // served and every other member refused.
+    let mut rows: Vec<(&str, bool)> = vec![(TARGET_TYPE_INSTANCE, true)];
+    rows.extend(OTHER_TARGET_TYPES.map(|target_type| (target_type, false)));
+
+    for (row, (target_type, served)) in rows.into_iter().enumerate() {
+        let arn =
+            target_group_of(&router, &format!("tg-create-{row}"), target_type, &vpc_id).await;
+        for (column, form) in FORMS.into_iter().enumerate() {
+            let case = format!("a {target_type:?} target group named in a create as {form:?}");
+            let group = format!("asg-created-{row}-{column}");
+
+            let (status, code, kind, message) = create_group_with(
+                &router,
+                &group,
+                &subnets[0],
+                std::slice::from_ref(&arn),
+                form,
+            )
+            .await;
+            if served {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the create to be served, got {status} {code:?} \
+                     {message:?}"
+                );
+                // A served create is one a later read can see, reporting the association under
+                // the member the create stated it in.
+                let (target_groups, identifiers) =
+                    reported_attachments(&router, &case, &group).await;
+                let reported = match form {
+                    AttachedAs::TargetGroupArns => &target_groups,
+                    _ => &identifiers,
+                };
+                assert_eq!(
+                    reported,
+                    &vec![arn.clone()],
+                    "case {case:?}: expected the group to report {arn:?}, got target groups \
+                     {target_groups:?} and traffic sources {identifiers:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, code.as_str(), kind.as_str(), message.as_str()),
+                (
+                    400,
+                    VALIDATION_ERROR,
+                    SENDER,
+                    invalid_target_type_message(&arn).as_str()
+                ),
+                "case {case:?}: expected the create to be refused for the target type, got \
+                 {status} {code:?} {kind:?} {message:?}"
+            );
+            let stored = group_exists(&router, &group).await;
+            assert!(
+                !stored,
+                "case {case:?}: expected a refused create to store no group, but \
+                 DescribeAutoScalingGroups reports {group:?}"
+            );
+        }
+    }
+}
+
+/// RULE, continued at the create: the refusal is for the request as a WHOLE — a create that
+/// names a target group of another target type beside ones the group may hold stores no group,
+/// wherever in the list the offending entry sits, and the sentence names that entry rather
+/// than the ones beside it.
+#[tokio::test]
+async fn one_target_group_of_another_target_type_refuses_the_whole_create() {
+    let (router, engine) = emulator();
+    let subnets = seed_subnets(&engine, 1);
+    let vpc_id = vpc_of(&router, &subnets[0]).await;
+    seed_launch_templates(&engine, &[LAUNCH_TEMPLATE]);
+
+    // Two target groups a group may hold, to sit beside the one it may not.
+    let mut admitted: Vec<String> = Vec::new();
+    for index in 0..2 {
+        admitted.push(
+            target_group_of(
+                &router,
+                &format!("tg-create-ok-{index}"),
+                TARGET_TYPE_INSTANCE,
+                &vpc_id,
+            )
+            .await,
+        );
+    }
+
+    for (row, target_type) in OTHER_TARGET_TYPES.into_iter().enumerate() {
+        let refused =
+            target_group_of(&router, &format!("tg-create-bad-{row}"), target_type, &vpc_id).await;
+        // Each row: where the offending entry sits among entries the group may hold.
+        let orders: Vec<(&str, Vec<String>)> = vec![
+            ("last", vec![admitted[0].clone(), refused.clone()]),
+            ("first", vec![refused.clone(), admitted[0].clone()]),
+            (
+                "between two the group may hold",
+                vec![
+                    admitted[0].clone(),
+                    refused.clone(),
+                    admitted[1].clone(),
+                ],
+            ),
+        ];
+        for (column, (order, requested)) in orders.into_iter().enumerate() {
+            for (depth, form) in FORMS.into_iter().enumerate() {
+                let case =
+                    format!("a {target_type:?} target group {order} in a create of {form:?}");
+                let group = format!("asg-created-mixed-{row}-{column}-{depth}");
+
+                let (status, code, kind, message) =
+                    create_group_with(&router, &group, &subnets[0], &requested, form).await;
+                assert_eq!(
+                    (status, code.as_str(), kind.as_str(), message.as_str()),
+                    (
+                        400,
+                        VALIDATION_ERROR,
+                        SENDER,
+                        invalid_target_type_message(&refused).as_str()
+                    ),
+                    "case {case:?}: expected the whole create to be refused and to name \
+                     {refused:?}, got {status} {code:?} {kind:?} {message:?}"
+                );
+                let stored = group_exists(&router, &group).await;
+                assert!(
+                    !stored,
+                    "case {case:?}: expected a refused create to store no group, but \
+                     DescribeAutoScalingGroups reports {group:?}"
                 );
             }
         }

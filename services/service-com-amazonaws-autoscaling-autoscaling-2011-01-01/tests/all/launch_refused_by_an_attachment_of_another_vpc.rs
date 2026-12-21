@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    borrowed, create_target_group, ec2_query, elbv2_query, emulator, list_members, p, query,
-    seed_subnets, tag_value, tag_values, vpc_of, xml_unescape,
+    borrowed, create_target_group, ec2_query, elbv2_query, emulator, group_exists, list_members, p,
+    query, seed_subnets, tag_value, tag_values, vpc_of, xml_unescape,
 };
 
 /// The tag Amazon EC2 Auto Scaling puts the group's name on every instance it launches in, so
@@ -256,11 +256,11 @@ async fn a_launch_an_attachment_would_refuse_records_the_whole_refusal_and_is_ta
 }
 
 /// A target group of another VPC that takes a different KIND of target than an Amazon EC2
-/// instance cancels nothing: an Auto Scaling group's instances are registered by instance id,
-/// and only an `instance` target group takes a target stated that way ("`instance` - Targets
-/// are specified by instance ID", `TargetGroup$TargetType`), so no registration of this
-/// group's instances is owed there for the network to refuse — what is wrong with such an
-/// attachment is its target type, not its VPC.
+/// instance cancels NO launch, because no group is ever associated with it: an Auto Scaling
+/// group's instances are registered by instance id, and only an `instance` target group takes
+/// a target stated that way ("`instance` - Targets are specified by instance ID",
+/// `TargetGroup$TargetType`), so the association is refused on the INPUT — for the target type,
+/// not for the VPC — and the create stores no group there could be a launch to cancel for.
 #[tokio::test]
 async fn a_target_group_of_another_target_type_cancels_nothing() {
     let case = "an ip target group of another VPC";
@@ -284,33 +284,26 @@ async fn a_target_group_of_another_target_type_cancels_nothing() {
         ],
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: CreateAutoScalingGroup expected 200, got {status}: {body}"
+    // The sentence names the TARGET TYPE — written out here rather than taken from the crate —
+    // so a refusal that blamed the VPC, or named the wrong target group, cannot pass.
+    let expected = format!(
+        "Provided Target Group '{arn}' has invalid target type. Please ensure all provided \
+         Target Groups have target type of instance."
     );
-    set_desired_capacity(&router, case, group, 1).await;
-
-    // The launch is MADE: the instance comes into service, and no activity is cancelled.
-    let deadline = Instant::now() + DEADLINE;
-    let (members, recorded) = loop {
-        let members = group_instances(&router, case, group).await;
-        let recorded = activities(&router, case, group).await;
-        if !members.is_empty() || Instant::now() >= deadline {
-            break (members, recorded);
-        }
-        tokio::time::sleep(POLL_PAUSE).await;
-    };
+    let code = tag_value(&body, "Code");
+    let message = xml_unescape(&tag_value(&body, "Message"));
     assert_eq!(
-        members.len(),
-        1,
-        "case {case:?}: expected the launch to bring the group's instance into service, got \
-         {members:?} with {recorded:?}"
+        (status, code.as_str(), message.as_str()),
+        (400, "ValidationError", expected.as_str()),
+        "case {case:?}: expected the create to be refused for the target type, got {status}: \
+         {body}"
     );
+    // Nothing was stored, so there is no group to ask for capacity and no activity at all.
+    let stored = group_exists(&router, group).await;
     assert!(
-        !recorded
-            .iter()
-            .any(|outcome| outcome.status_code == CANCELLED),
-        "case {case:?}: expected no cancelled launch, got {recorded:?}"
+        !stored,
+        "case {case:?}: expected a refused create to store no group, but \
+         DescribeAutoScalingGroups reports {group:?}"
     );
 }
 

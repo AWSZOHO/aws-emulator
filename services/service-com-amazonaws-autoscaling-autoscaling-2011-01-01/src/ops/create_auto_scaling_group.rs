@@ -20,6 +20,13 @@
 //! the same member resolves them, and a request naming one that resolves to nothing is
 //! refused whole — no group is stored.
 //!
+//! The target groups a group is associated with have to be ones its instances can be
+//! REGISTERED in: every ARN the request's `TargetGroupARNs` carries, and every `elbv2` traffic
+//! source's identifier, is held to the same resolution the attach of the same association is
+//! ([`crate::state::elbv2_targets::attach_refusal`]) — it resolves to a target group of this
+//! Region and account, and that target group takes Amazon EC2 instances as its targets — and
+//! a request naming one that does not is refused whole, with no group stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -663,12 +670,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
         // A group is associated with target groups of its OWN Region and account that
-        // Elastic Load Balancing v2 really HOLDS: the association is what registers the
-        // group's instances as targets, so an ARN of another Region, and one that resolves to
-        // no target group at all, names nothing the group could ever register an instance in.
-        // Refused on the input — as the attach of the same member is — so the create stores no
-        // attachment that cannot resolve. The identifier of an `elbv2` traffic source carries
-        // the same association, so it is resolved the same way.
+        // Elastic Load Balancing v2 really HOLDS, and that take Amazon EC2 INSTANCES as their
+        // targets: the association is what registers the group's instances as targets, so an
+        // ARN of another Region, one that resolves to no target group at all, and one whose
+        // target group takes a different kind of target altogether, each name nothing the
+        // group could ever register an instance in. Refused on the input — through the SAME
+        // resolution the attach of the same member is held to
+        // ([`crate::state::elbv2_targets::attach_refusal`]) — so the create stores no
+        // attachment that can take no registration. The identifier of an `elbv2` traffic
+        // source carries the same association, so it is resolved the same way.
         let associated: Vec<&str> = input
             .target_group_ar_ns
             .iter()
@@ -688,16 +698,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|source| source.identifier.as_str()),
             )
             .collect();
-        if crate::state::elbv2_targets::first_unresolvable_target_group(
+        if let Some(refusal) = crate::state::elbv2_targets::attach_refusal(
             &*self.engine,
             &region,
             associated.iter().copied(),
-        )
-        .is_some()
-        {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::elbv2_targets::UNATTACHABLE_TARGET_GROUPS_MESSAGE.to_string(),
-            ));
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
         }
         // A group is associated with Classic Load Balancers of its OWN Region that Elastic
         // Load Balancing really HOLDS: `LoadBalancerNames` is "a list of Classic Load

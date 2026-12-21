@@ -82,9 +82,9 @@
 //! another Region or account — or is no target group ARN at all — names nothing that could
 //! ever take a registration. Neither does an ARN that resolves to no target group, nor one
 //! whose target group takes a different KIND of target than an Amazon EC2 instance. An
-//! ATTACH is refused for such a value on the INPUT ([`attach_refusal`]), before the group is
-//! touched, rather than leaving the group holding an attachment that can never resolve or
-//! never register anything.
+//! ASSOCIATION is refused for such a value on the INPUT ([`attach_refusal`]) — by either
+//! attach and by the group's own create — before the group is touched or stored, rather than
+//! leaving the group holding an attachment that can never resolve or never register anything.
 //!
 //! # A registration the target group will not take
 //!
@@ -477,11 +477,16 @@ pub fn invalid_target_type_message(target_group: &str) -> String {
     )
 }
 
-/// The whole sentence an ATTACH of the target groups `requested` to an Auto Scaling group of
-/// the Region `region` is refused with, for the FIRST entry that is not one such a group may
-/// be associated with, in request order — `None` when every entry is one it may hold.
+/// The whole sentence an ASSOCIATION of the target groups `requested` with an Auto Scaling
+/// group of the Region `region` is refused with, for the FIRST entry that is not one such a
+/// group may be associated with, in request order — `None` when every entry is one it may
+/// hold.
 ///
-/// A target group an attach may associate has to satisfy BOTH conditions, because the
+/// THE ONE reading for every call that makes the association, whichever member states it: the
+/// attach of the group's own `TargetGroupARNs`, the attach of an `elbv2` traffic source, and
+/// the group's own create, which carries both members.
+///
+/// A target group a group may be associated with has to satisfy BOTH conditions, because the
 /// association is what registers the group's instances as targets of that target group:
 ///
 /// * it has to RESOLVE to a target group of this Region and account
