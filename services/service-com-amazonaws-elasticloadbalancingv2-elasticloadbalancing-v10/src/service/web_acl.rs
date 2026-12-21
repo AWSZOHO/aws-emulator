@@ -34,10 +34,16 @@ use aws_smithy_runtime_api::http::Request as RtRequest;
 use service_com_amazonaws_wafv2_awswaf_20190729::service::edge as waf_edge;
 use service_com_amazonaws_wafv2_awswaf_20190729::service::logs as waf_logs;
 
+use super::data_plane::{DataPlaneRequest, FORWARDED_HOST_HEADER};
+
 /// The status a terminating action with no `CustomResponse` of its own is answered under
 /// when the action names none — `EdgeAction::default_status` answers one for every
 /// terminating action, so this is only the fallback for an action that answers nothing.
 const EDGE_REFUSAL_STATUS: u16 = 403;
+
+/// The header the host a request was ADDRESSED to travels in (RFC 9110 section 7.2), which
+/// a record of the request reproduces as the client sent it ([`client_headers`]).
+const HOST_HEADER: &str = "host";
 
 /// What the web ACL in front of a load balancer made of one request.
 #[derive(Debug)]
@@ -67,14 +73,17 @@ pub struct EdgeAnswer {
     pub headers: Vec<(String, String)>,
 }
 
-/// What the web ACL associated with `load_balancer_arn` decides about `req`, whose path
-/// within the load balancer's own endpoint is `uri_path` and whose query string (without
-/// its leading `?`) is `query_string`, beside the record that web ACL's own
-/// `LoggingConfiguration` logs about the request.
+/// What the web ACL associated with `load_balancer_arn` decides about `request` — the
+/// request as this plane read it off the wire, whose body `req` carries — beside the record
+/// that web ACL's own `LoggingConfiguration` logs about the request.
 ///
 /// The record is WAFv2's ([`waf_logs`]); this plane only DELIVERS it, with
 /// `waf_logs::deliver`, because the write is a call made from the operation serving the
 /// request. `None` when the web ACL logs nothing about this request.
+///
+/// What WAF is handed is the request AS THE CLIENT SENT IT ([`client_headers`]): the
+/// decision is made on the client's own components, and the record of it reports them, so
+/// neither reads a header of this emulator's own addressing.
 ///
 /// The two stores are locked one after the other and never at the same time, and the
 /// wafv2 side locks nothing of this service's, so the two cannot deadlock: the caller
@@ -82,12 +91,11 @@ pub struct EdgeAnswer {
 /// shared lock, evaluates with the lock released, writes the data plane's own
 /// bookkeeping — the sample `GetSampledRequests` draws from — under an exclusive one, and
 /// publishes the `AWS/WAFV2` counters of the dimensions that acted once that lock is gone.
-pub fn decision<Eng: Send + Sync + 'static>(
+pub(super) fn decision<Eng: Send + Sync + 'static>(
     engine: &Eng,
     load_balancer_arn: &str,
     req: &RtRequest,
-    uri_path: &str,
-    query_string: &str,
+    request: &DataPlaneRequest,
 ) -> (Decision, Option<waf_logs::LoggedRecord>) {
     // The body as it arrived, which is what a rule inspecting `FieldToMatch$Body` reads.
     // A request this plane serves is one the front door handed over whole, so its body is in
@@ -107,10 +115,11 @@ pub fn decision<Eng: Send + Sync + 'static>(
     // The connection the load balancer accepted this request on: a request this plane
     // serves arrived through the emulator's front door, so it came from this machine
     // rather than from any address a client claims in a forwarded-for header.
-    let inspected = waf_edge::InspectedRequest::of_http(
-        req,
-        uri_path,
-        query_string,
+    let inspected = waf_edge::InspectedRequest::of_parts(
+        &request.method,
+        &request.path,
+        &request.query,
+        client_headers(request),
         body,
         waf_edge::IN_PROCESS_CLIENT_IP,
     );
@@ -156,4 +165,51 @@ pub fn decision<Eng: Send + Sync + 'static>(
         },
     });
     (refused, logged)
+}
+
+/// The headers of `request` AS THE CLIENT SENT THEM, which is what WAF inspects and what a
+/// record of the request reproduces.
+///
+/// A request a load balancer's own socket accepted is handed to this plane re-addressed to
+/// this service's own endpoint, with the host the client dialled carried beside it
+/// ([`FORWARDED_HOST_HEADER`]) — addressing of this EMULATOR's own, which no client wrote
+/// and which says nothing about the request. So the two are undone here: the `Host` header
+/// reads the authority the client ADDRESSED, as the plane resolved it
+/// ([`addressed_authority`]), and the header that carried it travels no further. Every
+/// other header is the client's own and is passed on exactly as it arrived — including the
+/// ones this load balancer's own attributes removed from the request before anything behind
+/// it sees them ([`super::invalid_header_fields`]), which are gone from what it passes on
+/// too.
+fn client_headers(request: &DataPlaneRequest) -> Vec<(String, String)> {
+    let addressed = addressed_authority(request);
+    request
+        .headers
+        .iter()
+        .filter(|(name, _)| name != FORWARDED_HOST_HEADER)
+        .map(|(name, value)| match (name.as_str(), addressed.as_ref()) {
+            (HOST_HEADER, Some(addressed)) => (name.clone(), addressed.clone()),
+            _ => (name.clone(), value.clone()),
+        })
+        .collect()
+}
+
+/// The authority the CLIENT addressed, written as it would have sent it: the host this
+/// plane resolved the request to have been addressed by
+/// ([`DataPlaneRequest::addressed_the_published_name`]) and the port that same addressing
+/// named, where it named one.
+///
+/// `None` for a request this plane resolved no addressed host for, which leaves the `Host`
+/// header as it arrived: a host nothing resolved is not one to overwrite with an empty
+/// value.
+fn addressed_authority(request: &DataPlaneRequest) -> Option<String> {
+    if request.host.is_empty() {
+        return None;
+    }
+    let Some(port) = request.client_port.and_then(|port| u16::try_from(port).ok()) else {
+        return Some(request.host.clone());
+    };
+    Some(::service_common::data_plane_addressing::host_port_authority(
+        &request.host,
+        port,
+    ))
 }

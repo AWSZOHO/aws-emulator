@@ -175,6 +175,7 @@ fn request_matching(matched: &[&str]) -> InspectedRequest {
         headers,
         body: Vec::new(),
         client_ip: "198.51.100.7".to_string(),
+        edge_forwarded_for: None,
     }
 }
 

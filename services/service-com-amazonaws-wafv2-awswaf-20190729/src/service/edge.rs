@@ -259,6 +259,10 @@ pub struct InspectedRequest {
     pub query_string: String,
     /// The headers in the order they arrived, with the names as the client sent
     /// them; a repeated header appears once per value.
+    ///
+    /// The headers the CLIENT sent and nothing else: the addressing a host service's own
+    /// forwarding leg carries a request to this process by is no part of the request, so a
+    /// record of the request reproduces exactly these ([`super::logs`]).
     pub headers: Vec<(String, String)>,
     /// The body as it arrived. How much of it WAF inspects is the web ACL's business
     /// ([`DEFAULT_BODY_INSPECTION_LIMIT`]), not the caller's, so the whole body is
@@ -269,6 +273,19 @@ pub struct InspectedRequest {
     /// aggregation are judged against; see [`IN_PROCESS_CLIENT_IP`] and
     /// [`InspectedRequest::of_parts`].
     pub client_ip: String,
+    /// The address the host service in front of the protected resource FORWARDS for this
+    /// request, for a request that carries no forwarded-for header of its own: the address
+    /// it accepted the connection from, which is what an `IPSetForwardedIPConfig` naming the
+    /// default header then reads ([`forwarded_entries`]).
+    ///
+    /// Stated beside the headers rather than written INTO them, because it is the edge's
+    /// statement and not something the client sent: a record of the request reproduces the
+    /// headers as sent ([`Self::headers`]), and a statement inspecting the headers
+    /// themselves inspects what the client wrote.
+    ///
+    /// `None` for a request that carries a forwarded-for header of its own — that chain is
+    /// what such a statement reads — and for one no host service stated an address for.
+    pub edge_forwarded_for: Option<String>,
 }
 
 impl InspectedRequest {
@@ -321,11 +338,13 @@ impl InspectedRequest {
     /// what a CLIENT claims about where it came from, so reading it as the origin address
     /// would let any client choose which address the web ACL judges it by.
     ///
-    /// That address is also stated in the forwarded-for header this inspection sees, when
-    /// the request carries none, because the host service in front of a protected resource
-    /// forwards the address it accepted the request from to WAF — which is why an
+    /// That address is also what this inspection reads as the address the edge FORWARDED,
+    /// when the request carries no forwarded-for header of its own
+    /// ([`Self::edge_forwarded_for`]), because the host service in front of a protected
+    /// resource forwards the address it accepted the request from to WAF — which is why an
     /// `IPSetForwardedIPConfig` reads the address the edge forwards for a client that sent
-    /// no such header, rather than falling back.
+    /// no such header, rather than falling back. It is no header of the REQUEST: the
+    /// headers are the ones the client sent.
     pub fn of_parts(
         method: &str,
         uri_path: &str,
@@ -334,21 +353,18 @@ impl InspectedRequest {
         body: Vec<u8>,
         connection_source: &str,
     ) -> Self {
-        let mut headers = headers;
+        // A request that carries a forwarded-for chain of its own is read on that chain; one
+        // that carries none has the address the host service accepted it from forwarded for
+        // it ([`Self::edge_forwarded_for`]).
         let claimed = headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case(FORWARDED_FOR_HEADER) && !value.trim().is_empty()
         });
-        if !claimed {
-            headers.push((
-                FORWARDED_FOR_HEADER.to_string(),
-                connection_source.to_string(),
-            ));
-        }
         Self {
             method: method.to_string(),
             uri_path: uri_path.to_string(),
             query_string: query_string.to_string(),
             client_ip: connection_source.to_string(),
+            edge_forwarded_for: (!claimed).then(|| connection_source.to_string()),
             headers,
             body,
         }
@@ -555,6 +571,91 @@ pub struct EdgeResponse {
     pub headers: Vec<(String, String)>,
 }
 
+/// What one INJECTION-DETECTION statement found in the request, which a log record of the
+/// decision reports as the match details of the rule that terminated the evaluation
+/// ([`EdgeDecision::terminating_match_details`]).
+///
+/// The SQL-injection and cross-site-scripting statements are the statements that detect a
+/// THING IN a component rather than comparing the component as a whole, so they are the
+/// ones that can say what about the request matched: the kind of injection, the component
+/// it was found in and the text of it that matched. Every other statement kind reports
+/// none, because "the whole component compared equal" is already the rule's own criterion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchDetail {
+    /// What was detected: [`SQL_INJECTION_CONDITION`] or [`XSS_CONDITION`].
+    pub condition_type: &'static str,
+    /// The `SensitivityLevel` the statement inspected at
+    /// (`SqliMatchStatement$SensitivityLevel`), for a SQL-injection statement; `None` for
+    /// cross-site scripting, which has no sensitivity level to report.
+    pub sensitivity_level: Option<String>,
+    /// The request component the match was found in ([`match_location`]).
+    pub location: &'static str,
+    /// The text of that component which matched, in the order it occurs
+    /// ([`sqli::sql_injection_match`]).
+    pub matched_data: Vec<String>,
+}
+
+/// The condition a `SqliMatchStatement` (and the `SQLi` rules of a managed rule group)
+/// detects, which is what it reports a match of.
+pub const SQL_INJECTION_CONDITION: &str = "SQL_INJECTION";
+
+/// The condition an `XssMatchStatement` (and the `CrossSiteScripting` rules of a managed
+/// rule group) detects.
+pub const XSS_CONDITION: &str = "XSS";
+
+/// The `SensitivityLevel` a `SqliMatchStatement` inspects at when it names none:
+/// "Default: `HIGH`" (`SqliMatchStatement$SensitivityLevel`).
+const DEFAULT_SQLI_SENSITIVITY: &str = "HIGH";
+
+/// The `SensitivityLevel` whose broader signatures are inspected for; the other, `LOW`,
+/// looks for the unambiguous fragments alone ([`sqli::sql_injection_match`]).
+const HIGH_SQLI_SENSITIVITY: &str = "HIGH";
+
+/// The other `SensitivityLevel`: see [`HIGH_SQLI_SENSITIVITY`].
+const LOW_SQLI_SENSITIVITY: &str = "LOW";
+
+/// What a match reports as the component it was found in, when the component is none of
+/// the ones WAF names.
+const UNKNOWN_LOCATION: &str = "UNKNOWN";
+
+/// Which request component `field` names, in the spelling WAF names a match field by
+/// (`MatchFieldType`: `ALL_QUERY_ARGS`, `BODY`, `HEADER`, `METHOD`, `QUERY_STRING`,
+/// `SINGLE_QUERY_ARG`, `URI`).
+///
+/// A `FieldToMatch` of WAFv2 names components that vocabulary has one word for: every way
+/// of naming headers (one header, a selection of them, their order) is the HEADER of the
+/// request, cookies arrive in a header, and a body read as JSON is the body. A component
+/// that vocabulary names at all ([`UNKNOWN_LOCATION`]) — a TLS fingerprint, a URL fragment
+/// — is reported as unknown rather than as some component it is not.
+fn match_location(field: &FieldToMatch) -> &'static str {
+    if field.single_header.is_some()
+        || field.headers.is_some()
+        || field.header_order.is_some()
+        || field.cookies.is_some()
+    {
+        return "HEADER";
+    }
+    if field.single_query_argument.is_some() {
+        return "SINGLE_QUERY_ARG";
+    }
+    if field.all_query_arguments.is_some() {
+        return "ALL_QUERY_ARGS";
+    }
+    if field.query_string.is_some() {
+        return "QUERY_STRING";
+    }
+    if field.uri_path.is_some() {
+        return "URI";
+    }
+    if field.method.is_some() {
+        return "METHOD";
+    }
+    if field.body.is_some() || field.json_body.is_some() {
+        return "BODY";
+    }
+    UNKNOWN_LOCATION
+}
+
 /// What a web ACL decided about one request.
 #[derive(Debug, Clone)]
 pub struct EdgeDecision {
@@ -584,6 +685,11 @@ pub struct EdgeDecision {
     pub rule_name_within_rule_group: Option<String>,
     /// The fully qualified labels the request carries once evaluation finished.
     pub labels: Vec<String>,
+    /// What the injection detection of the rule that TERMINATED the evaluation found in
+    /// the request ([`MatchDetail`]), in the order it was found; empty for a termination
+    /// no such detection decided — which is every rule whose statements detect nothing in
+    /// a component, and the `DefaultAction`.
+    pub terminating_match_details: Vec<MatchDetail>,
     /// What the web ACL's `LoggingConfiguration` logs about this request, and where it
     /// goes ([`super::logs`]); `None` when the web ACL logs nothing about it.
     ///
@@ -1375,6 +1481,7 @@ impl Evaluation<'_> {
             region: &self.region,
             labels: Vec::new(),
             rule_labels: Vec::new(),
+            match_details: ::std::cell::RefCell::new(Vec::new()),
         };
         let mut inserted: Vec<(String, String)> = Vec::new();
         let mut recorded = Recorded::default();
@@ -1407,6 +1514,10 @@ impl Evaluation<'_> {
             {
                 substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
                 let custom = self.rendered_response(web_acl, custom_response.as_ref(), action, &cx.labels);
+                // What the rule that is ending the evaluation detected in the request,
+                // which only the statements that detect a thing IN a component report
+                // ([`MatchDetail`]).
+                let match_details = cx.match_details.take();
                 self.record_outcome(
                     &mut recorded,
                     &rule.visibility_config,
@@ -1437,6 +1548,7 @@ impl Evaluation<'_> {
                         rule_name: Some(rule.name.clone()),
                         rule_name_within_rule_group: group.inner_rule,
                         labels: cx.labels,
+                        terminating_match_details: match_details,
                         // Composed once the evaluation has settled, by the entry point
                         // that read the web ACL's logging configuration
                         // ([`decided`]).
@@ -1493,6 +1605,9 @@ impl Evaluation<'_> {
                 rule_name: None,
                 rule_name_within_rule_group: None,
                 labels: cx.labels,
+                // The `DefaultAction` decided, and it inspects nothing: "the action to
+                // perform if none of the Rules contained in the WebACL match".
+                terminating_match_details: Vec::new(),
                 // See the sibling construction above.
                 log_record: None,
             },
@@ -1559,6 +1674,9 @@ impl Evaluation<'_> {
             );
         }
 
+        // This rule's own evaluation begins here, so what its statements detect in the
+        // request is this rule's ([`MatchContext::match_details`]).
+        cx.begins_a_rule();
         let matched = if let Some(rate) = rule.statement.rate_based_statement.as_deref() {
             self.rate_based_matches(rate, &rule_path(None, &rule.name), cx, counted)
         } else {
@@ -1622,6 +1740,9 @@ impl Evaluation<'_> {
             ..GroupActivity::default()
         };
         for group_rule in group_rules {
+            // Each rule of the group is a rule of its own: what IT detects in the request
+            // is what a record of a request it terminates reports.
+            cx.begins_a_rule();
             if !group_rule.inspection.matches(cx) {
                 continue;
             }
@@ -1704,6 +1825,8 @@ impl Evaluation<'_> {
         };
         for group_rule in group_rules {
             cx.add_geo_labels(&group_rule.statement);
+            // As in [`Self::run_group`]: each rule of the group detects for itself.
+            cx.begins_a_rule();
             let matched = if let Some(rate) = group_rule.statement.rate_based_statement.as_deref() {
                 self.rate_based_matches(
                     rate,
@@ -2601,14 +2724,31 @@ impl ManagedInspection {
     /// Whether this inspection matches the request.
     fn matches(self, cx: &MatchContext<'_>) -> bool {
         match self {
+            // The two injection detections report WHAT they found, exactly as the
+            // statements of a web ACL's own rules do ([`MatchContext::inspect_injection`]):
+            // the rule inspects one published component, which is the location a match is
+            // reported in.
             Self::Sqli(component, extended) => cx
                 .component_values(component)
                 .iter()
-                .any(|value| sqli::is_sql_injection(&url_decode(value), extended)),
+                .find_map(|value| sqli::sql_injection_match(&url_decode(value), extended))
+                .is_some_and(|matched| {
+                    cx.detected(
+                        SQL_INJECTION_CONDITION,
+                        Some(sqli_sensitivity(extended).to_string()),
+                        component.location(),
+                        matched,
+                    );
+                    true
+                }),
             Self::Xss(component) => cx
                 .component_values(component)
                 .iter()
-                .any(|value| sqli::is_cross_site_scripting(&url_decode(value))),
+                .find_map(|value| sqli::cross_site_scripting_match(&url_decode(value)))
+                .is_some_and(|matched| {
+                    cx.detected(XSS_CONDITION, None, component.location(), matched);
+                    true
+                }),
             Self::PathTraversal(component) => cx
                 .component_values(component)
                 .iter()
@@ -2637,6 +2777,21 @@ impl ManagedInspection {
 }
 
 impl ManagedComponent {
+    /// Which request component this is, in the spelling a match reports a location by
+    /// ([`match_location`], whose `FieldToMatch` counterparts these components are).
+    fn location(self) -> &'static str {
+        match self {
+            Self::QueryArguments => "ALL_QUERY_ARGS",
+            Self::QueryString => "QUERY_STRING",
+            Self::Body => "BODY",
+            // A cookie arrives in a header, which is the component WAF's match-field
+            // vocabulary names it by.
+            Self::Cookie | Self::Header => "HEADER",
+            Self::UriPath => "URI",
+            Self::Method => "METHOD",
+        }
+    }
+
     /// The component the published rule name `name` ends in.
     fn of_rule_name(name: &str) -> Option<Self> {
         let (_, suffix) = name.rsplit_once('_')?;
@@ -2650,6 +2805,16 @@ impl ManagedComponent {
             "METHOD" => Some(Self::Method),
             _ => None,
         }
+    }
+}
+
+/// The `SensitivityLevel` an injection detection inspecting the broader signatures reports
+/// itself at, and the one a detection of the unambiguous fragments alone does.
+fn sqli_sensitivity(extended: bool) -> &'static str {
+    if extended {
+        HIGH_SQLI_SENSITIVITY
+    } else {
+        LOW_SQLI_SENSITIVITY
     }
 }
 
@@ -2711,6 +2876,16 @@ struct MatchContext<'a> {
     /// token labels of an intelligent-threat group — is not one of them, however it is
     /// matched against afterwards.
     rule_labels: Vec<String>,
+    /// What the injection detection of the rule being evaluated has found in the request
+    /// so far ([`MatchDetail`]), which the record of a request that rule TERMINATES
+    /// reports ([`EdgeDecision::terminating_match_details`]).
+    ///
+    /// Reset as each rule begins ([`Self::begins_a_rule`]), so what is held when a rule
+    /// ends the evaluation was found by THAT rule. Kept behind a cell because matching a
+    /// statement is a READ of the request: the walk takes `&self`, and what it found is
+    /// collected beside the verdict rather than threaded through every statement kind's
+    /// own return value.
+    match_details: ::std::cell::RefCell<Vec<MatchDetail>>,
 }
 
 /// The candidate values a `FieldToMatch` yields, and whether the field was larger than
@@ -2753,6 +2928,29 @@ impl FieldCandidates {
 }
 
 impl MatchContext<'_> {
+    /// Note that the evaluation of a new RULE begins: what the rule before it detected in
+    /// the request is not this one's ([`Self::match_details`]).
+    fn begins_a_rule(&self) {
+        self.match_details.borrow_mut().clear();
+    }
+
+    /// Note that an injection detector found `matched_data` in the component `location`
+    /// of the request.
+    fn detected(
+        &self,
+        condition_type: &'static str,
+        sensitivity_level: Option<String>,
+        location: &'static str,
+        matched_data: Vec<String>,
+    ) {
+        self.match_details.borrow_mut().push(MatchDetail {
+            condition_type,
+            sensitivity_level,
+            location,
+            matched_data,
+        });
+    }
+
     /// Add the labels a matching RULE specifies, each fully qualified under the namespace
     /// of the entity whose rule added it.
     fn add_rule_labels(&mut self, namespace: &str, specified: Option<&[Label]>) {
@@ -2893,16 +3091,18 @@ impl MatchContext<'_> {
             // `SqliMatchStatement$SensitivityLevel`: "`LOW` is generally a better
             // choice for resources that already have other protections against SQL
             // injection attacks… Default: `HIGH`".
-            let extended = sqli_match
+            let level = sqli_match
                 .sensitivity_level
-                .as_deref()
-                .unwrap_or("HIGH")
-                .eq_ignore_ascii_case("HIGH");
-            return self.inspect(
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SQLI_SENSITIVITY.to_string());
+            let extended = level.eq_ignore_ascii_case(HIGH_SQLI_SENSITIVITY);
+            return self.inspect_injection(
                 &sqli_match.field_to_match,
                 pre_parse_of(sqli_match.pre_parse_text_transformations.as_deref()),
+                SQL_INJECTION_CONDITION,
+                Some(level),
                 &|value| {
-                    sqli::is_sql_injection(
+                    sqli::sql_injection_match(
                         &transformed(value, &sqli_match.text_transformations),
                         extended,
                     )
@@ -2910,11 +3110,13 @@ impl MatchContext<'_> {
             );
         }
         if let Some(xss_match) = statement.xss_match_statement.as_ref() {
-            return self.inspect(
+            return self.inspect_injection(
                 &xss_match.field_to_match,
                 pre_parse_of(xss_match.pre_parse_text_transformations.as_deref()),
+                XSS_CONDITION,
+                None,
                 &|value| {
-                    sqli::is_cross_site_scripting(&transformed(
+                    sqli::cross_site_scripting_match(&transformed(
                         value,
                         &xss_match.text_transformations,
                     ))
@@ -3039,6 +3241,45 @@ impl MatchContext<'_> {
             .values
             .iter()
             .any(|value| criterion(value.as_slice()))
+    }
+
+    /// Whether any candidate of `field` carries the injection `detect` looks for, RECORDING
+    /// what it found in the one that does ([`MatchDetail`]).
+    ///
+    /// The same walk [`Self::inspect`] makes, for the statement kinds that detect a thing
+    /// IN a component: the detection answers WHAT of the candidate matched, so the match
+    /// and the explanation of it come from one inspection rather than from a second pass
+    /// over the request. WAF "applies the action on the first match and stops inspecting",
+    /// so the first candidate that carries the injection is the one reported.
+    ///
+    /// A field the rule's own oversize or fallback setting DECIDES is decided by it as
+    /// ever, and reports nothing: no part of the request was matched there.
+    fn inspect_injection(
+        &self,
+        field: &FieldToMatch,
+        pre_parse: &[PreParseTextTransformation],
+        condition_type: &'static str,
+        sensitivity_level: Option<String>,
+        detect: &dyn Fn(&[u8]) -> Option<Vec<String>>,
+    ) -> bool {
+        let candidates = self.candidates(field, pre_parse);
+        if let Some(decided) = candidates.decided() {
+            return decided;
+        }
+        let Some(matched_data) = candidates
+            .values
+            .iter()
+            .find_map(|value| detect(value.as_slice()))
+        else {
+            return false;
+        };
+        self.detected(
+            condition_type,
+            sensitivity_level,
+            match_location(field),
+            matched_data,
+        );
+        true
     }
 
     /// The values `field` names in this request, with `pre_parse` applied to the raw query
@@ -3438,8 +3679,15 @@ fn forwarded_addresses(request: &InspectedRequest, header_name: &str) -> Vec<Str
 /// it indexes is the one the client wrote: an entry that is not an address occupies its
 /// place and makes that position hold no valid address. An EMPTY entry is punctuation
 /// rather than an element, so a trailing or doubled comma adds no position.
+///
+/// A request that carries no such header of its own is read on the address the host service
+/// in front of the protected resource FORWARDED for it
+/// ([`InspectedRequest::edge_forwarded_for`]) — the edge forwards the address it accepted
+/// the connection from under the header a `ForwardedIPConfig` names by default, so that is
+/// the one list this falls back to, and a statement naming any other header reads only what
+/// the client sent under that name.
 fn forwarded_entries(request: &InspectedRequest, header_name: &str) -> Vec<String> {
-    request
+    let listed: Vec<String> = request
         .headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case(header_name))
@@ -3447,7 +3695,11 @@ fn forwarded_entries(request: &InspectedRequest, header_name: &str) -> Vec<Strin
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .map(str::to_string)
-        .collect()
+        .collect();
+    if !listed.is_empty() || !header_name.eq_ignore_ascii_case(FORWARDED_FOR_HEADER) {
+        return listed;
+    }
+    request.edge_forwarded_for.iter().cloned().collect()
 }
 
 /// How many forwarded addresses an `ANY` position inspects: "If the header contains

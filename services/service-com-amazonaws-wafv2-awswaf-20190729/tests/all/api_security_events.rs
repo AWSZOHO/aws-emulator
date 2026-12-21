@@ -100,6 +100,7 @@ fn request(
         headers,
         body: Vec::new(),
         client_ip: client_ip.to_string(),
+        edge_forwarded_for: None,
     }
 }
 

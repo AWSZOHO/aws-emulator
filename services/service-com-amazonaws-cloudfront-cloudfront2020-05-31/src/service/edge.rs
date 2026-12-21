@@ -1596,6 +1596,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             req,
             &served.viewer_path,
             &served.query,
+            &served.viewer_host,
         ),
         None => (None, None),
     };

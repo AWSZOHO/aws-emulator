@@ -187,6 +187,9 @@ async fn assert_cases(cases: &[Case]) {
             headers,
             body: Vec::new(),
             client_ip: case.client_ip.to_string(),
+            // The chain each row writes out is the one the statement reads: nothing is
+            // forwarded for a request beside the headers the row sends.
+            edge_forwarded_for: None,
         };
         let decision = edge::decide(&*shared, &stage, &request).unwrap_or_else(|| {
             panic!(

@@ -77,6 +77,7 @@ fn request_with(path: &str, query_string: &str, headers: &[(&str, &str)]) -> Ins
         headers: sent,
         body: Vec::new(),
         client_ip: "198.51.100.5".to_string(),
+        edge_forwarded_for: None,
     }
 }
 

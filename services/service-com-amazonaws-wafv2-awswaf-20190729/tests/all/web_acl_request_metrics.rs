@@ -289,6 +289,7 @@ fn request_for(path: &str) -> InspectedRequest {
         headers: vec![("user-agent".to_string(), "waf-metrics".to_string())],
         body: Vec::new(),
         client_ip: "198.51.100.5".to_string(),
+        edge_forwarded_for: None,
     }
 }
 

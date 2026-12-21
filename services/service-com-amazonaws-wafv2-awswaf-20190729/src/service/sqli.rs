@@ -32,25 +32,45 @@
 /// low level looks for the unambiguous statement fragments alone and the high level
 /// adds the broader signatures that a benign value can also carry.
 pub fn is_sql_injection(value: &[u8], extended: bool) -> bool {
-    let normalised = normalised(value);
-    if SQL_SIGNATURES
-        .iter()
-        .any(|signature| matches_signature(&normalised, signature))
-    {
-        return true;
-    }
-    extended
-        && SQL_EXTENDED_SIGNATURES
-            .iter()
-            .any(|signature| matches_signature(&normalised, signature))
+    sql_injection_match(value, extended).is_some()
 }
 
 /// Whether `value` carries script injected into what should be text.
 pub fn is_cross_site_scripting(value: &[u8]) -> bool {
+    cross_site_scripting_match(value).is_some()
+}
+
+/// WHAT of `value` carries injected SQL — the fragments of the first signature it
+/// matches, in the order they occur — or `None` when it carries none.
+///
+/// The same detection [`is_sql_injection`] answers, reporting the part of the value that
+/// matched rather than only that something did: those fragments are the broken-out
+/// literal, the comment terminator or the statement keyword the detection recognised, and
+/// so are the matched data a log record of the decision explains the match by. One walk,
+/// so what a web ACL blocks and what it says it blocked for cannot differ.
+///
+/// The fragments are matched against the value as the signatures read it ([`normalised`]),
+/// which is lower-cased, so that is the case they are reported in.
+pub fn sql_injection_match(value: &[u8], extended: bool) -> Option<Vec<String>> {
+    let normalised = normalised(value);
+    SQL_SIGNATURES
+        .iter()
+        .chain(
+            extended
+                .then_some(SQL_EXTENDED_SIGNATURES)
+                .into_iter()
+                .flatten(),
+        )
+        .find_map(|signature| matched_fragments(&normalised, signature))
+}
+
+/// WHAT of `value` carries injected script, as [`sql_injection_match`] reports a SQL
+/// fragment.
+pub fn cross_site_scripting_match(value: &[u8]) -> Option<Vec<String>> {
     let normalised = normalised(value);
     XSS_SIGNATURES
         .iter()
-        .any(|signature| matches_signature(&normalised, signature))
+        .find_map(|signature| matched_fragments(&normalised, signature))
 }
 
 /// One signature: the fragments that must appear, in this order, for the value to
@@ -157,9 +177,9 @@ const XSS_SIGNATURES: &[Signature] = &[
     &["<style", "expression"],
 ];
 
-/// Whether each fragment of `signature` occurs in `value`, in order and without
-/// overlapping, and — for a fragment that begins or ends in a WORD — only where that
-/// word stands on its own.
+/// The fragments of `signature` `value` carries — each in order and without overlapping,
+/// and, for a fragment that begins or ends in a WORD, only where that word stands on its
+/// own — or `None` when the value does not carry the signature at all.
 ///
 /// The boundary condition is what keeps a signature from matching the inside of an
 /// ordinary word: `or` is a SQL operator in `' or 1=1` and three letters of a field
@@ -167,19 +187,24 @@ const XSS_SIGNATURES: &[Signature] = &[
 /// tells the two apart. A fragment that neither begins nor ends in a word character
 /// (`--`, `/*`, `'='`) is matched wherever it occurs, because such a sequence is not
 /// part of a longer word.
-fn matches_signature(value: &str, signature: Signature) -> bool {
+///
+/// What comes back is the text that matched: a fragment is a literal, matched against the
+/// lower-cased value, so the fragment IS the text found at that offset.
+fn matched_fragments(value: &str, signature: Signature) -> Option<Vec<String>> {
     let mut searched = 0_usize;
+    // Nothing is allocated for a signature the value does not carry: the vector takes its
+    // first fragment only once one has been found.
+    let mut matched: Vec<String> = Vec::new();
     for fragment in signature {
-        match word_bounded_find(value, fragment, searched) {
-            Some(at) => searched = at + fragment.len(),
-            None => return false,
-        }
+        let at = word_bounded_find(value, fragment, searched)?;
+        searched = at + fragment.len();
+        matched.push((*fragment).to_string());
     }
-    true
+    Some(matched)
 }
 
 /// The first offset at or after `from` where `fragment` occurs in `value` on its own
-/// word boundaries, or `None` when it does not; see [`matches_signature`].
+/// word boundaries, or `None` when it does not; see [`matched_fragments`].
 fn word_bounded_find(value: &str, fragment: &str, from: usize) -> Option<usize> {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let starts_in_word = fragment.bytes().next().is_some_and(is_word);
@@ -363,6 +388,89 @@ mod tests {
             assert!(
                 !is_cross_site_scripting(value.as_bytes()),
                 "case {value:?}: expected benign text to pass, got a match"
+            );
+        }
+    }
+
+    /// RULE: a detector reports WHAT of the value matched — the fragments of the signature
+    /// it recognised, in the order they occur — and reports nothing for a value it passes.
+    /// The rows span the two detectors, both sensitivity levels, a signature of one
+    /// fragment and of several, and the spacing and commenting a fragment hides behind.
+    #[test]
+    fn a_detected_injection_reports_the_fragments_that_matched() {
+        // (case, value, the sensitivity, the fragments SQL detection must report)
+        let sql: &[(&str, &str, bool, Option<&[&str]>)] = &[
+            (
+                "a literal closed and the predicate replaced",
+                "1' or '1'='1",
+                false,
+                Some(&["'", "or", "'"]),
+            ),
+            (
+                "a second statement spliced on, spaced out and commented",
+                "1 UNION/**/SELECT password",
+                false,
+                Some(&["union", "select"]),
+            ),
+            (
+                "a one-fragment signature",
+                "x' AND (SELECT 1 FROM information_schema.tables)='1",
+                false,
+                Some(&["information_schema"]),
+            ),
+            (
+                "a broad fragment the HIGH level adds",
+                "id=1 or x=1",
+                true,
+                Some(&["or", "="]),
+            ),
+            (
+                "the same value at the LOW level carries no unambiguous fragment",
+                "id=1 or x=1",
+                false,
+                None,
+            ),
+            ("a value a form legitimately carries", "color=red", true, None),
+        ];
+        for (case, value, extended, fragments) in sql {
+            let reported = sql_injection_match(value.as_bytes(), *extended);
+            let expected: Option<Vec<String>> = fragments
+                .map(|fragments| fragments.iter().map(|one| (*one).to_string()).collect());
+            assert_eq!(
+                reported, expected,
+                "case {case:?} ({value:?}): expected the SQL fragments {expected:?}, got \
+                 {reported:?}"
+            );
+            assert_eq!(
+                is_sql_injection(value.as_bytes(), *extended),
+                reported.is_some(),
+                "case {case:?} ({value:?}): the detector and what it reports must agree"
+            );
+        }
+
+        // (case, value, the fragments cross-site-scripting detection must report)
+        let xss: &[(&str, &str, Option<&[&str]>)] = &[
+            ("a tag that executes", "<script>alert(1)</script>", Some(&["<script"])),
+            (
+                "an event handler on a tag",
+                "<IMG SRC=x onerror=alert(1)>",
+                Some(&["onerror="]),
+            ),
+            ("text that executes nothing", "a < b", None),
+        ];
+        for (case, value, fragments) in xss {
+            let reported = cross_site_scripting_match(value.as_bytes());
+            let expected: Option<Vec<String>> = fragments
+                .map(|fragments| fragments.iter().map(|one| (*one).to_string()).collect());
+            assert_eq!(
+                reported, expected,
+                "case {case:?} ({value:?}): expected the script fragments {expected:?}, got \
+                 {reported:?}"
+            );
+            assert_eq!(
+                is_cross_site_scripting(value.as_bytes()),
+                reported.is_some(),
+                "case {case:?} ({value:?}): the detector and what it reports must agree"
             );
         }
     }

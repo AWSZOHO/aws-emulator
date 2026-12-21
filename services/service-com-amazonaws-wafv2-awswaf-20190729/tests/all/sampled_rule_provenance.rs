@@ -63,6 +63,7 @@ pub(crate) fn request_at(path: &str, query_string: &str) -> InspectedRequest {
         headers: vec![("user-agent".to_string(), "sample-provenance".to_string())],
         body: Vec::new(),
         client_ip: "198.51.100.5".to_string(),
+        edge_forwarded_for: None,
     }
 }
 

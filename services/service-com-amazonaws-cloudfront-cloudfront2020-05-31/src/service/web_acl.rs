@@ -50,9 +50,10 @@ pub struct Refusal {
 }
 
 /// What the web ACL `web_acl_id` names decides about the viewer request `req`, whose path
-/// within the distribution's endpoint is `viewer_path` and whose query string (without its
-/// leading `?`) is `query`, beside the record that web ACL's own `LoggingConfiguration`
-/// logs about the request.
+/// within the distribution's endpoint is `viewer_path`, whose query string (without its
+/// leading `?`) is `query` and whose `Host` the viewer addressed the distribution by is
+/// `viewer_host`, beside the record that web ACL's own `LoggingConfiguration` logs about the
+/// request.
 ///
 /// A `None` refusal lets the request through: the distribution names no web ACL, names one
 /// by an identifier that is no WAFv2 ARN (a WAF Classic ACL id, whose rules this emulator
@@ -73,6 +74,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     viewer_path: &str,
     query: &str,
+    viewer_host: &str,
 ) -> (Option<Refusal>, Option<waf_logs::LoggedRecord>) {
     if !names_a_web_acl_arn(web_acl_id) {
         return (None, None);
@@ -87,10 +89,11 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     // (`waf_edge::IN_PROCESS_CLIENT_IP`) and never from an address the viewer states in a
     // forwarded-for header of its own: that header is a claim, and WAF reads it only where
     // a statement's forwarded-IP configuration asks it to.
-    let inspected = waf_edge::InspectedRequest::of_http(
-        req,
+    let inspected = waf_edge::InspectedRequest::of_parts(
+        req.method(),
         viewer_path,
         query,
+        viewer_headers(req, viewer_host),
         body,
         waf_edge::IN_PROCESS_CLIENT_IP,
     );
@@ -131,6 +134,38 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     };
     (Some(refusal), logged)
 }
+
+/// The headers of the viewer request `req` AS THE VIEWER SENT THEM, which is what WAF
+/// inspects and what a record of the request reproduces.
+///
+/// A viewer request that arrived at a distribution's own edge address is handed to this
+/// plane re-addressed to this service's endpoint — the plane resolves the distribution out
+/// of a reserved path — with the viewer's `Origin` carried under a reserved name of this
+/// emulator's own (`crate::state::edge_endpoint`). That re-addressing is how the request got
+/// here and is no part of the request, so it is undone: the `Host` reads the name the viewer
+/// addressed the distribution by (`super::edge::viewer_host`, the name it dialled or the one
+/// the distribution publishes), the viewer's `Origin` travels under its own name again, and
+/// the reserved name travels no further.
+fn viewer_headers(req: &RtRequest, viewer_host: &str) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for (name, value) in req.headers().iter() {
+        let (name, value) = match name {
+            HOST_HEADER => (name, viewer_host),
+            _ if name == VIEWER_ORIGIN_HEADER => (ORIGIN_HEADER, value),
+            _ => (name, value),
+        };
+        headers.push((name.to_string(), value.to_string()));
+    }
+    headers
+}
+
+/// The header the host a request was ADDRESSED to travels in (RFC 9110 section 7.2).
+const HOST_HEADER: &str = "host";
+
+/// The reserved name this emulator's own edge leg carries the viewer's `Origin` under, and
+/// the name the VIEWER sent it under ([`viewer_headers`]).
+const VIEWER_ORIGIN_HEADER: &str = super::edge::response_headers::VIEWER_ORIGIN;
+const ORIGIN_HEADER: &str = "origin";
 
 /// Whether a web ACL `web_acl_arn` names may be put in front of a CloudFront resource:
 /// whether WAF really holds one under that ARN, and whether it is one of the namespace

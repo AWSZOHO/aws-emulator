@@ -360,10 +360,10 @@ async fn the_header_order_field_is_the_colon_joined_lower_cased_names() {
         },
         Case {
             case: "the string names every header the request carries, in the order it \
-                   carries them: the host service states the address it accepted the \
-                   connection from in the forwarded-for header, so that header is part of \
-                   the request WAF inspects",
-            search: "x-first:x-middle:x-second:x-forwarded-for",
+                   carries them: the headers WAF inspects are the ones the CLIENT sent, so \
+                   the addressing a host service's own forwarding carried the request here \
+                   by is no part of the string",
+            search: "x-first:x-middle:x-second",
             constraint: "EXACTLY",
             headers: vec![("X-First", "1"), ("X-Middle", "m"), ("X-Second", "2")],
             blocked: true,
@@ -397,8 +397,10 @@ async fn the_header_order_field_is_the_colon_joined_lower_cased_names() {
             json!({}),
         )
         .await;
-        // The row's headers are the ones the client sent, beside the forwarded-for header
-        // the host service in front of the resource states the connection's address in.
+        // The row's headers are the ones the client sent, which are the headers WAF
+        // inspects: the address the host service in front of the resource forwards for a
+        // request carrying no forwarded-for header of its own is stated beside them, not
+        // written into them.
         let request = request_from(IN_PROCESS_CLIENT_IP, "/prod/orders", "", &case.headers);
         let decision = decided(&engine, &stage, &request, case.case);
         let blocked = !decision.action.is_allow();

@@ -64,6 +64,7 @@ fn request() -> InspectedRequest {
         headers: vec![("user-agent".to_string(), "rate-checks".to_string())],
         body: Vec::new(),
         client_ip: CALLER.to_string(),
+        edge_forwarded_for: None,
     }
 }
 

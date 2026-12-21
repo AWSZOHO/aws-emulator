@@ -1345,13 +1345,8 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         // request BEFORE the listener's own action — the load balancer's ARN is the one the
         // binding was written under, so each load balancer in a chain is decided by the one
         // bound to IT.
-        let (decided, logged) = super::web_acl::decision(
-            engine,
-            &load_balancer_arn,
-            req,
-            &request.path,
-            &request.query,
-        );
+        let (decided, logged) =
+            super::web_acl::decision(engine, &load_balancer_arn, req, &request);
         // What that web ACL LOGS about the request it has just decided, delivered to the
         // destination its own `LoggingConfiguration` names: WAF records the request it
         // inspected, so the record is delivered for a request it refused at the edge as much

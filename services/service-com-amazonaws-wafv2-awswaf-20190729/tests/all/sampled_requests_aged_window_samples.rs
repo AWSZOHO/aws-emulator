@@ -123,6 +123,7 @@ fn marked_request() -> InspectedRequest {
         ],
         body: Vec::new(),
         client_ip: "198.51.100.9".to_string(),
+        edge_forwarded_for: None,
     }
 }
 

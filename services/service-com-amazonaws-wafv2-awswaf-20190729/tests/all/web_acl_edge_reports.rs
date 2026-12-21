@@ -52,6 +52,7 @@ fn request_from(client_ip: &str, path: &str) -> InspectedRequest {
         headers: vec![("user-agent".to_string(), "edge-reports".to_string())],
         body: Vec::new(),
         client_ip: client_ip.to_string(),
+        edge_forwarded_for: None,
     }
 }
 

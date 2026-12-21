@@ -344,6 +344,7 @@ impl Probe {
                 .unwrap_or_default(),
             body: Vec::new(),
             client_ip: "198.51.100.5".to_string(),
+            edge_forwarded_for: None,
         }
     }
 }

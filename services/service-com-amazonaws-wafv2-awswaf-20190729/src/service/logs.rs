@@ -52,7 +52,7 @@ mod delivered_streams;
 /// what `PutLoggingConfiguration` judges before it stores the configuration.
 pub mod destinations;
 
-use super::edge::{EdgeDecision, GroupActivity, InspectedRequest};
+use super::edge::{EdgeDecision, GroupActivity, InspectedRequest, MatchDetail};
 use crate::ops::types::{FieldToMatch, LoggingConfiguration, LoggingFilter, Rule};
 use crate::state::WebAclEntry;
 
@@ -495,6 +495,18 @@ fn record(
             .collect::<Vec<::serde_json::Value>>(),
         "httpRequest": http_request(request, redacted),
     });
+    // What the rule that ended the evaluation DETECTED in the request, which only the
+    // injection-detection statements report ([`EdgeDecision::terminating_match_details`]):
+    // the kind of injection, the component it was found in and the text of it that
+    // matched, so a reader of the record can tell WHY the request was terminated and not
+    // only which rule did it. A termination no such detection decided reports none.
+    if !decision.terminating_match_details.is_empty() {
+        document["terminatingRuleMatchDetails"] = ::serde_json::json!(decision
+            .terminating_match_details
+            .iter()
+            .map(match_detail)
+            .collect::<Vec<::serde_json::Value>>());
+    }
     // The headers a `CustomRequestHandling` on the way inserted into the request, which
     // WAF reports for the request it let through carrying them.
     if !decision.inserted_headers.is_empty() {
@@ -518,6 +530,25 @@ fn record(
         document["responseCodeSent"] = ::serde_json::json!(status);
     }
     document.to_string()
+}
+
+/// One `terminatingRuleMatchDetails` entry: what one injection detection of the
+/// terminating rule found in the request ([`MatchDetail`]).
+///
+/// `sensitivityLevel` is written only where the detection has one — the
+/// `SqliMatchStatement$SensitivityLevel` a SQL-injection inspection ran at — because a
+/// cross-site-scripting inspection has no level to report, and a member nothing produced a
+/// value for is left out rather than written as a null.
+fn match_detail(detail: &MatchDetail) -> ::serde_json::Value {
+    let mut entry = ::serde_json::json!({
+        "conditionType": detail.condition_type,
+        "location": detail.location,
+        "matchedData": detail.matched_data,
+    });
+    if let Some(level) = detail.sensitivity_level.as_ref() {
+        entry["sensitivityLevel"] = ::serde_json::json!(level);
+    }
+    entry
 }
 
 /// One `ruleGroupList` entry: what ONE rule group the web ACL ran did to the request.
@@ -877,6 +908,7 @@ mod tests {
             ],
             body: Vec::new(),
             client_ip: "198.51.100.5".to_string(),
+            edge_forwarded_for: None,
         }
     }
 
