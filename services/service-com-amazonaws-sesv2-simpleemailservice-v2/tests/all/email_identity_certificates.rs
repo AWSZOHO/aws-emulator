@@ -16,10 +16,12 @@
 //!   to, the certificate it names and the status it currently carries;
 //! * where the preparation of an association ENDS is what the service that holds the
 //!   certificate says about it: `ACTIVE` for a certificate it holds that has been issued,
-//!   is still valid and may be used to protect email, and `FAILED` for one it does not hold
-//!   at all or holds in a state that cannot sign;
+//!   is still valid, may be used to protect email and was issued by an authority other than
+//!   its own subject, and `FAILED` for one it does not hold at all or holds in a state that
+//!   cannot sign;
 //! * a report of an association states the VALIDITY of the certificate it names, read from
-//!   the service that holds that certificate;
+//!   the service that holds that certificate, and states NONE where SES prepared no
+//!   certificate behind the association, whatever status that association now carries;
 //! * an identity holding an association USES that certificate, so the service that holds it
 //!   reports the identity among the resources using it and refuses to delete it until the
 //!   association is removed;
@@ -1900,9 +1902,9 @@ struct Preparation {
 /// certificate it could not issue, one it has not issued yet, imported certificates whose
 /// Extended Key Usage extension does and does not permit email protection (including the
 /// `anyExtendedKeyUsage` purpose and the absence of the extension altogether), ones an
-/// authority issued and ones that issued themselves — which the preparation does not weigh,
-/// since the signing key it prepares is the one the account brought in — and one whose
-/// validity has run out.
+/// authority issued and ones that issued themselves — which the preparation does weigh,
+/// since a recipient validates the signature by following the certificate up to the
+/// authority that issued it — and one whose validity has run out.
 ///
 /// The key purposes are the ones the holder publishes as `ExtendedKeyUsageName`
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#ExtendedKeyUsageName")` lists
@@ -1953,12 +1955,12 @@ fn preparation_cases() -> Vec<Preparation> {
         Preparation {
             case: "a self-signed certificate asserting emailProtection",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
-            settles_into: "ACTIVE",
+            settles_into: "FAILED",
         },
         Preparation {
             case: "a self-signed certificate asserting anyExtendedKeyUsage",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::Any]),
-            settles_into: "ACTIVE",
+            settles_into: "FAILED",
         },
         Preparation {
             case: "an imported certificate asserting only the TLS purposes",
@@ -1978,9 +1980,10 @@ fn preparation_cases() -> Vec<Preparation> {
 
 /// RULE: an association's status is what the service holding the certificate says about
 /// that certificate — `ACTIVE`, by way of the `PROVISIONING` the preparation runs in, for a
-/// certificate it holds that is still valid and that may be used to protect email, and
-/// `FAILED` from the start for one it does not hold, has not issued, or holds in a state
-/// nothing can be signed with, which leaves no preparation to run.
+/// certificate it holds that is still valid, that may be used to protect email and that an
+/// authority other than its own subject issued, and `FAILED` from the start for one it does
+/// not hold, has not issued, or holds in a state nothing can be signed with, which leaves no
+/// preparation to run.
 #[tokio::test]
 async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
     for Preparation {
@@ -2198,7 +2201,8 @@ async fn a_failed_association_is_still_a_record_the_account_holds() {
 struct Issuance {
     case: &'static str,
     /// Whether a certificate authority other than the certificate's own subject signed
-    /// it, which the preparation does not weigh.
+    /// it, which decides whether there is a signature a recipient can follow to an
+    /// authority.
     issued_by_an_authority: bool,
     purposes: &'static [rcgen::ExtendedKeyUsagePurpose],
     /// The modelled `IdentityCertificateStatus` the association is created in.
@@ -2207,10 +2211,10 @@ struct Issuance {
     settles_into: &'static str,
 }
 
-/// The rows differ along the one thing this rule says does NOT decide the preparation —
-/// whether an authority other than the certificate's own subject signed it — crossed with
-/// the key purposes the certificate asserts, so every row is compared with a certificate
-/// identical in every other respect.
+/// The rows differ along the one thing this rule says DECIDES the preparation — whether an
+/// authority other than the certificate's own subject signed it — crossed with the key
+/// purposes the certificate asserts, so every row is compared with a certificate identical
+/// in every other respect.
 const ISSUANCE_CASES: &[Issuance] = &[
     Issuance {
         case: "a certificate an authority issued, asserting emailProtection",
@@ -2223,15 +2227,15 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting emailProtection",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-        created_in: "PROVISIONING",
-        settles_into: "ACTIVE",
+        created_in: "FAILED",
+        settles_into: "FAILED",
     },
     Issuance {
         case: "a certificate that signed itself, asserting anyExtendedKeyUsage",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::Any],
-        created_in: "PROVISIONING",
-        settles_into: "ACTIVE",
+        created_in: "FAILED",
+        settles_into: "FAILED",
     },
     Issuance {
         case: "a certificate an authority issued, asserting no key purpose at all",
@@ -2244,17 +2248,18 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting no key purpose at all",
         issued_by_an_authority: false,
         purposes: &[],
-        created_in: "PROVISIONING",
-        settles_into: "ACTIVE",
+        created_in: "FAILED",
+        settles_into: "FAILED",
     },
 ];
 
-/// RULE: the signing key SES prepares is the one the account brought into the holder, so
-/// WHO signed that certificate is not part of the preparation: an association naming a
-/// certificate that signed itself is created `PROVISIONING` and becomes `ACTIVE` exactly as
-/// one naming a certificate an authority issued does.
+/// RULE: a recipient validates an S/MIME signature by following the signer's certificate up
+/// to the authority that issued it, so WHO signed that certificate is part of the
+/// preparation: an association naming a certificate that signed itself — one whose chain of
+/// trust ends in itself — has nothing to prepare and is created `FAILED`, while one naming
+/// a certificate an authority issued is created `PROVISIONING` and becomes `ACTIVE`.
 #[tokio::test]
-async fn the_preparation_of_an_association_does_not_weigh_who_issued_the_certificate() {
+async fn the_preparation_of_an_association_weighs_who_issued_the_certificate() {
     for Issuance {
         case,
         issued_by_an_authority,
@@ -2494,6 +2499,180 @@ async fn a_certificate_an_identity_signs_with_cannot_be_deleted_by_its_holder() 
             deleted.status, 200,
             "case {case:?}: expected the freed certificate to be deletable, got {} {:?}",
             deleted.status, deleted.body
+        );
+    }
+}
+
+/// What the HOLDER holds under the ARN a row's association names.
+enum HeldForValidity {
+    /// No certificate at all under that ARN.
+    Nothing,
+    /// A certificate an authority issued, asserting these key purposes.
+    Imported(&'static [rcgen::ExtendedKeyUsagePurpose]),
+    /// A certificate that signed itself, asserting these key purposes.
+    SelfSigned(&'static [rcgen::ExtendedKeyUsagePurpose]),
+}
+
+/// One row of the stated-validity table: what the holder holds for the certificate the
+/// association names, and whether SES has a PREPARED certificate behind the association as
+/// a result.
+struct StatedValidity {
+    case: &'static str,
+    held: HeldForValidity,
+    prepared: bool,
+}
+
+/// The stages of one association's life the stated validity is read at, so the answer is
+/// compared across every status the association carries rather than at one of them.
+#[derive(Debug, Clone, Copy)]
+enum Stage {
+    /// Just created, with the transition the clock owes it held off.
+    Created,
+    /// With that transition fallen due.
+    Settled,
+    /// Taken out of use by a removal.
+    Removed,
+    /// Being cleaned up after that removal.
+    CleanedUp,
+}
+
+/// The rows span what the rule generalises over: an association SES prepares a certificate
+/// for, and the ways there is none to prepare — a certificate the holder states a validity
+/// for but which cannot be signed with (one that signed itself, and one asserting only the
+/// TLS purposes), and an ARN the holder has nothing under. The first three rows are
+/// certificates the holder DOES state a validity for, so a row that states none proves the
+/// member's absence is the rule rather than a validity nobody knows.
+fn stated_validity_cases() -> Vec<StatedValidity> {
+    vec![
+        StatedValidity {
+            case: "a certificate an authority issued asserting emailProtection",
+            held: HeldForValidity::Imported(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
+            prepared: true,
+        },
+        StatedValidity {
+            case: "a certificate that signed itself asserting emailProtection",
+            held: HeldForValidity::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
+            prepared: false,
+        },
+        StatedValidity {
+            case: "a certificate asserting only the TLS purposes",
+            held: HeldForValidity::Imported(&[
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            ]),
+            prepared: false,
+        },
+        StatedValidity {
+            case: "an ARN the holder has no certificate under",
+            held: HeldForValidity::Nothing,
+            prepared: false,
+        },
+    ]
+}
+
+/// RULE: `CertificateExpiryTime` is "the timestamp after which the certificate is no longer
+/// valid" of the certificate the association PREPARED, so it is stated exactly where SES
+/// prepared one — and an association it could prepare none for states none in every status
+/// that association ever carries, since neither a removal nor the clean-up after it gives an
+/// association a certificate it never had.
+#[tokio::test]
+async fn an_association_states_a_validity_only_where_a_certificate_was_prepared() {
+    for StatedValidity {
+        case,
+        held,
+        prepared,
+    } in stated_validity_cases()
+    {
+        let ses = Ses::new();
+        // An address identity, so the association applies to the identity's own address.
+        let identity = "signer@validity.example.com";
+        let created = ses.create_identity(identity).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected the identity to be created, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = match held {
+            HeldForValidity::Nothing => certificate_arn("deadbeef-3333-4333-8333-333333333333"),
+            HeldForValidity::Imported(purposes) => {
+                ses.imported_certificate(case, purposes, 2100).await
+            }
+            HeldForValidity::SelfSigned(purposes) => {
+                ses.self_signed_certificate(case, purposes, 2100).await
+            }
+        };
+        // What the HOLDER states for that certificate, read from its own
+        // `DescribeCertificate`: the value an association with a prepared certificate behind
+        // it has to state, and the value one without it must state none of.
+        let held_validity = match held {
+            HeldForValidity::Nothing => None,
+            _ => {
+                let described = ses
+                    .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
+                    .await;
+                let not_after = described["Certificate"]["NotAfter"].clone();
+                assert!(
+                    !not_after.is_null(),
+                    "case {case:?}: the holder must state a validity for {arn:?}, got {described:?}"
+                );
+                Some(not_after)
+            }
+        };
+
+        let associated = ses
+            .associate(json!({ "EmailIdentity": identity, "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+
+        let mut statuses: BTreeSet<String> = BTreeSet::new();
+        for stage in [
+            Stage::Created,
+            Stage::Settled,
+            Stage::Removed,
+            Stage::CleanedUp,
+        ] {
+            // Each stage is reached by moving the instant the association's next
+            // transition falls due, never by waiting for it.
+            match stage {
+                Stage::Created => ses.hold_certificate(identity, identity),
+                Stage::Settled | Stage::CleanedUp => ses.due_certificate(identity, identity),
+                Stage::Removed => {
+                    let removed = ses
+                        .disassociate(json!({ "EmailIdentity": identity }))
+                        .await;
+                    assert_eq!(
+                        removed.status, 200,
+                        "case {case:?} ({stage:?}): expected the removal to be served, got {} {:?}",
+                        removed.status, removed.body
+                    );
+                    ses.hold_certificate(identity, identity);
+                }
+            }
+            let listed = ses
+                .list_certificates(json!({ "EmailIdentity": identity }))
+                .await;
+            let reported = listed.certificates();
+            let certificate = reported.first().unwrap_or_else(|| {
+                panic!("case {case:?} ({stage:?}): expected the association to be listed, got {:?}", listed.body)
+            });
+            statuses.insert(member(certificate, "Status"));
+            assert_eq!(
+                certificate.get("CertificateExpiryTime").cloned(),
+                prepared.then(|| held_validity.clone()).flatten(),
+                "case {case:?} ({stage:?}): expected a validity to be stated only where a \
+                 certificate was prepared, got {certificate:?}"
+            );
+        }
+        // The walk really did pass through several statuses, so the answer above is not one
+        // status's answer read four times.
+        assert!(
+            statuses.len() > 1,
+            "case {case:?}: expected the association to pass through several statuses, got \
+             {statuses:?}"
         );
     }
 }

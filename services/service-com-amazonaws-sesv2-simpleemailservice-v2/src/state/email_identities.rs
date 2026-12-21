@@ -434,8 +434,15 @@ impl IdentityCertificateRecord {
     ///
     /// `certificate_expiry_time` is the validity the service that HOLDS the ACM
     /// certificate records for it ([`certificate_expiry_time`]), read by the caller
-    /// rather than decided here. An association whose preparation FAILED reports none:
-    /// there is no prepared certificate behind it whose validity SES could be reporting.
+    /// rather than decided here.
+    ///
+    /// It is reported only where there is a PREPARED certificate behind the association
+    /// for it to be the validity of ([`Self::certificate_is_usable`]): "the timestamp
+    /// after which the certificate is no longer valid" is an instant of the certificate
+    /// SES prepared for signing, so an association SES could prepare none for has no such
+    /// instant to report — not while its preparation stands `FAILED`, and not in the
+    /// `INACTIVE` and `DEPROVISIONING` a removal moves that same association into, since
+    /// taking an association out of use does not give it a certificate it never had.
     pub fn view(
         &self,
         certificate_expiry_time: Option<SystemTime>,
@@ -444,7 +451,8 @@ impl IdentityCertificateRecord {
             from_address: Some(self.from_address.clone()),
             status: Some(self.status.as_str().to_string()),
             certificate_arn: Some(self.certificate_arn.clone()),
-            certificate_expiry_time: (self.status != CertificateStatus::Failed)
+            certificate_expiry_time: self
+                .certificate_is_usable
                 .then_some(certificate_expiry_time)
                 .flatten()
                 .map(::aws_smithy_types::DateTime::from),

@@ -47,7 +47,7 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
 /// Whether the certificate `certificate_arn` names can be used to SIGN a message at
 /// `now`, as the service that holds that certificate says.
 ///
-/// Three things have to hold of the held record, and each is read off it rather than
+/// FOUR things have to hold of the held record, and each is read off it rather than
 /// assumed:
 ///
 /// * the holder has a certificate under that ARN at all — an ARN it has none under names
@@ -55,20 +55,20 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
 /// * that certificate has been ISSUED and its validity has not run out — a request still
 ///   being validated, one that failed and one that has expired all have no key material
 ///   in force;
-/// * its X.509 Extended Key Usage extension PERMITS email protection — RFC 5280 section
-///   4.2.1.12's `emailProtection` purpose is the one "protection of email" is asserted
-///   by, and a certificate whose extension names other purposes may not be used for it,
-///   while one that carries no such extension is restricted to no purpose and so may
-///   ([`certificate_permits_email_protection`]).
+/// * it PERMITS email protection — RFC 5280 section 4.2.1.12's `emailProtection` purpose
+///   is the one "protection of email" is asserted by, and a certificate whose Extended Key
+///   Usage extension names other purposes may not be used for it, while one that carries no
+///   such extension is restricted to no purpose and so may
+///   ([`certificate_permits_email_protection`]);
+/// * an authority other than its own SUBJECT issued it — a recipient validates an S/MIME
+///   signature by following the signer's certificate up to the authority that issued it, so
+///   a certificate whose issuer field names its own subject, whose chain of trust ends in
+///   itself, is not one a verifiable signature can be prepared out of
+///   ([`::service_com_amazonaws_acm_certificatemanager::state::Certificate::is_self_issued`]).
 ///
 /// Together they are exactly the condition the modelled `FAILED` association status
 /// covers: "the certificate couldn't be prepared for use, or the certificate has
 /// expired".
-///
-/// WHO issued the certificate is not among them: the signing key SES prepares is the one
-/// the account brought in, so a certificate the account imported is prepared whether an
-/// authority or its own subject signed it — nothing in the preparation weighs the chain
-/// above the leaf.
 ///
 /// `false` for an engine that has no Certificate Manager store at all, since nothing
 /// then vouches for the certificate either.
@@ -92,6 +92,7 @@ pub fn certificate_can_sign<Eng: Send + Sync + 'static>(
                 == ::service_com_amazonaws_acm_certificatemanager::state::STATUS_ISSUED
                 && certificate.not_after.is_none_or(|not_after| now < not_after)
                 && certificate_permits_email_protection(certificate)
+                && !certificate.is_self_issued()
         })
 }
 
