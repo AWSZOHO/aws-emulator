@@ -569,8 +569,8 @@ impl ClusterRecord {
 
     /// This record as the modelled `Cluster` shape.
     ///
-    /// Everything it reports is stored on the record, with two rules over which
-    /// of those members a caller may SEE:
+    /// Everything it reports is stored on the record or derived from what is,
+    /// with two rules over which of those members a caller may SEE:
     ///
     /// * the members that exist only once Amazon EKS has provisioned the control
     ///   plane behind the cluster — the API server `endpoint`, the `identity` it
@@ -640,18 +640,25 @@ impl ClusterRecord {
             logging: self.logging.clone(),
             identity: provisioned.then(|| self.identity.clone()).flatten(),
             status: Some(self.status.clone()),
-            certificate_authority: self.certificate_authority.clone().map(|certificate| {
-                Certificate {
-                    data: provisioned.then(|| certificate.data.clone()).flatten(),
-                    // "An object identifying the certificate authority that is
-                    // currently signing certificates for the cluster" is derived
-                    // from the CA records, so it follows an activation without a
-                    // second copy of the signer's identity — and nothing signs
-                    // for a control plane that does not exist yet.
-                    active: provisioned
-                        .then(|| self.active_certificate_authority())
-                        .flatten(),
-                }
+            certificate_authority: (!self.is_connected()).then(|| Certificate {
+                // The trust material a client installs to reach this cluster's
+                // Kubernetes API server, derived from the cluster's own records
+                // and the address it publishes
+                // ([`Self::published_certificate_authority_data`]) — so an
+                // append or an activation that changes the cluster's trust
+                // bundle changes what the member publishes, with no second copy
+                // of it stored.
+                data: provisioned
+                    .then(|| self.published_certificate_authority_data())
+                    .flatten(),
+                // "An object identifying the certificate authority that is
+                // currently signing certificates for the cluster" is derived
+                // from the CA records, so it follows an activation without a
+                // second copy of the signer's identity — and nothing signs
+                // for a control plane that does not exist yet.
+                active: provisioned
+                    .then(|| self.active_certificate_authority())
+                    .flatten(),
             }),
             client_request_token: None,
             platform_version: self.platform_version.clone(),

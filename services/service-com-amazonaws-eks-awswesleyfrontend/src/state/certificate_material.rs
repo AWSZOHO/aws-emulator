@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The X.509 material a cluster's certificate authorities are made of.
+//! The X.509 material a cluster's certificate authorities are made of, and the
+//! certificate the address a cluster publishes actually presents.
 //!
 //! `Certificate$data` is "the Base64-encoded certificate data required to
 //! communicate with your cluster. Add this to the `certificate-authority-data`
@@ -9,7 +10,9 @@
 //! `CertificateAuthority$data` is the same thing for one certificate authority of
 //! the cluster — so what the member carries has to be a certificate a client can
 //! decode, parse and install as a trust anchor, not text in the shape of one.
-//! Every client built from a cluster's own kubeconfig reads it that way.
+//! Every client built from a cluster's own kubeconfig reads it that way, and
+//! what it then has to verify is the certificate presented at the address the
+//! cluster publishes beside the member ([`served_endpoint_certificate_pem`]).
 //!
 //! A child module of [`super`] rather than more of `state.rs`: issuing material
 //! is one concern, and it is the only part of this service that holds a private
@@ -39,11 +42,7 @@ pub const CERTIFICATE_AUTHORITY_COMMON_NAME: &str = "kubernetes";
 ///
 /// The private half is generated here and dropped: the cluster's control plane is
 /// what would sign with it, and no shape of this service declares a member for a
-/// private key, so nothing this service stores or reports can present it. The one
-/// certificate this service DOES have to present — the Kubernetes API server's,
-/// on the address the cluster publishes as its `endpoint` — is issued in the same
-/// breath as the authority that signs it ([`provision_cluster_authority`]), while
-/// that key is still in hand.
+/// private key, so nothing this service stores or reports can present it.
 ///
 /// `not_before`/`not_after` are the record's own validity period
 /// ([`CertificateAuthorityRecord::not_before`]), so the window the certificate
@@ -70,127 +69,33 @@ pub fn mint_certificate_authority_data(
     }
 }
 
-/// The certificate authority a cluster is provisioned with, together with the TLS
-/// identity its Kubernetes API server serves under.
+/// The PEM of the certificate every address this emulator opens for a client to
+/// DIAL presents — which is therefore the certificate presented at the address a
+/// cluster publishes as its `endpoint`.
 ///
-/// The pair is what makes the cluster USABLE as the API documents it: a client
-/// "adds [`certificateAuthority.data`] to the certificate-authority-data section
-/// of the kubeconfig file for your cluster" (`Certificate$data`) and then reaches
-/// "the endpoint for your Kubernetes API server" (`Cluster$endpoint`) over TLS —
-/// so the certificate presented at that endpoint has to be one the published
-/// authority signed, or the documented thing a client does with the two members
-/// cannot work.
-#[derive(Debug)]
-pub struct ProvisionedAuthority {
-    /// The authority's own `data`, as the member publishes it: Base64 of its
-    /// PEM-encoded certificate.
-    pub data: String,
-    /// The identity the cluster's API server answers a handshake with.
-    pub api_server: ApiServerIdentity,
+/// TLS on an emulator-served address belongs to the CORE: it owns the one
+/// certificate and key of this process and lends only the server side of the
+/// handshake out (`Listeners::tls_upgrader`), and that one certificate is the
+/// only trust material a client of this emulator is given. So a trust anchor a
+/// caller is handed for one of those addresses has to be this certificate: it is
+/// what the address actually presents, whatever the service publishing it would
+/// otherwise have signed with.
+///
+/// Only the PUBLIC certificate is reachable here, in the same PEM form the
+/// emulator publishes for a client to trust it by; the key stays in the core.
+#[must_use]
+pub fn served_endpoint_certificate_pem() -> String {
+    ::emulator_server::TlsCertificateAuthority::for_this_process().pem()
 }
 
-/// The TLS identity a cluster's Kubernetes API server presents: a leaf
-/// certificate the cluster's certificate authority issued for the names that
-/// endpoint is dialled by, the authority's own certificate behind it, and the
-/// leaf's private key.
+/// The certificate authority itself — the certificate and the key that signs
+/// with it, plus its PEM — which [`mint_certificate_authority_data`] publishes
+/// the Base64 of.
 ///
-/// The key is held in memory for as long as the cluster's listener is open and
-/// goes nowhere else: it is written to no file, carried in no response, and —
-/// since the fields are private and the rendering below prints none of them —
-/// reaches no log.
-pub struct ApiServerIdentity {
-    certificate_der: Vec<u8>,
-    authority_der: Vec<u8>,
-    private_key_der: Vec<u8>,
-}
-
-impl ApiServerIdentity {
-    /// The certificate chain a handshake sends, leaf first: the API server's own
-    /// certificate and then the cluster authority that issued it.
-    #[must_use]
-    pub fn certificate_chain_der(&self) -> Vec<Vec<u8>> {
-        vec![self.certificate_der.clone(), self.authority_der.clone()]
-    }
-
-    /// The leaf's private key, in the PKCS#8 DER a TLS server loads it from.
-    #[must_use]
-    pub fn private_key_der(&self) -> Vec<u8> {
-        self.private_key_der.clone()
-    }
-}
-
-/// Written by hand rather than derived: the struct holds a private key, and a
-/// derived rendering would put it in every log line that prints the value it is
-/// held on. What is diagnosable is that an identity is there at all.
-impl ::std::fmt::Debug for ApiServerIdentity {
-    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        formatter
-            .debug_struct("ApiServerIdentity")
-            .finish_non_exhaustive()
-    }
-}
-
-/// Provision a cluster's certificate authority and the TLS identity its
-/// Kubernetes API server serves under, both valid over `not_before..not_after`.
-///
-/// `server_names` are the names and addresses the endpoint is dialled by, which
-/// the API server's certificate carries as its subject alternative names: a
-/// client that verifies the host it connected to finds it there.
-///
-/// `None` when either half does not issue — the caller then reports that rather
-/// than publishing an endpoint whose certificate nothing signed.
-pub fn provision_cluster_authority(
-    not_before: SystemTime,
-    not_after: SystemTime,
-    server_names: &[String],
-) -> Option<ProvisionedAuthority> {
-    let (issuer, authority_pem) = issue_certificate_authority(not_before, not_after)?;
-    let (authority_certificate, authority_key) = issuer;
-    let key = ::rcgen::KeyPair::generate().ok()?;
-    let mut params = ::rcgen::CertificateParams::new(server_names.to_vec()).ok()?;
-    let mut subject = ::rcgen::DistinguishedName::new();
-    subject.push(::rcgen::DnType::CommonName, API_SERVER_COMMON_NAME);
-    params.distinguished_name = subject;
-    params.not_before = offset_date_time(not_before)?;
-    params.not_after = offset_date_time(not_after)?;
-    params.is_ca = ::rcgen::IsCa::NoCa;
-    params.use_authority_key_identifier_extension = true;
-    params.key_usages = vec![
-        ::rcgen::KeyUsagePurpose::DigitalSignature,
-        ::rcgen::KeyUsagePurpose::KeyEncipherment,
-    ];
-    // A server certificate, which is the purpose a verifying client checks it was
-    // issued for.
-    params.extended_key_usages = vec![::rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let certificate = params
-        .signed_by(&key, &authority_certificate, &authority_key)
-        .ok()?;
-    Some(ProvisionedAuthority {
-        data: ::aws_smithy_types::base64::encode(authority_pem),
-        api_server: ApiServerIdentity {
-            certificate_der: certificate.der().to_vec(),
-            authority_der: authority_certificate.der().to_vec(),
-            private_key_der: key.serialize_der(),
-        },
-    })
-}
-
-/// The subject common name a cluster's API server certificate is issued under.
-///
-/// Kubernetes issues its API server's serving certificate to `kube-apiserver`,
-/// which is the subject a client that inspects the certificate of a cluster's
-/// endpoint sees.
-pub const API_SERVER_COMMON_NAME: &str = "kube-apiserver";
-
-/// The certificate authority itself — the certificate and the key that signs with
-/// it, plus its PEM — which [`mint_certificate_authority_data`] publishes the
-/// Base64 of and [`provision_cluster_authority`] issues the API server's
-/// certificate from.
-///
-/// The key is returned rather than dropped inside so that the ONE certificate
-/// this service has to present can be issued from it before it goes out of scope;
-/// neither the key nor the certificate is stored anywhere a shape of this service
-/// reports.
+/// The key is generated here, used for the self-signature, and dropped with the
+/// pair the caller discards: neither it nor the certificate is stored anywhere a
+/// shape of this service reports, and no address of this emulator presents it
+/// ([`served_endpoint_certificate_pem`] is what those present).
 fn issue_certificate_authority(
     not_before: SystemTime,
     not_after: SystemTime,

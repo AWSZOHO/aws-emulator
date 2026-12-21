@@ -186,6 +186,25 @@ pub(crate) fn str_member(case: &str, member: &str, value: &serde_json::Value) ->
         .to_string()
 }
 
+/// The certificates a `data` member publishes, as a client reads them: Base64-decode
+/// the member, then split the text into its PEM blocks.
+///
+/// A member may carry more than one, which is what a certificate-authority bundle is
+/// — a cluster publishes every authority it trusts beside the certificate its
+/// published endpoint presents — and a client installs all of them as trust anchors.
+pub(crate) fn published_certificates(case: &str, data: &str) -> Vec<String> {
+    let decoded = aws_smithy_types::base64::decode(data).unwrap_or_else(|error| {
+        panic!("case {case:?}: the member must be Base64, got {data:?} ({error})")
+    });
+    let text = String::from_utf8(decoded)
+        .unwrap_or_else(|error| panic!("case {case:?}: the decoded data must be text ({error})"));
+    let end = "-----END CERTIFICATE-----";
+    text.split_inclusive(end)
+        .filter(|block| block.contains(end))
+        .map(|block| format!("{}\n", block.trim()))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // RULE: appending a certificate authority records one CA on the named cluster —
 // created by the CUSTOMER, not yet signing, its trust distribution in progress —
@@ -453,7 +472,8 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
 // ---------------------------------------------------------------------------
 // RULE: the certificate authority Amazon EKS provisions with a cluster is a CA
 // resource of that cluster — created by EKS, the signer, fully distributed — and
-// its certificate is what the cluster reports as `certificateAuthority.data`.
+// its certificate is one of the certificates the cluster publishes as
+// `certificateAuthority.data`.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -532,11 +552,17 @@ async fn the_certificate_authority_eks_provisions_with_a_cluster_is_the_signer()
             "case {case:?}: an activated CA reports when, got {:?}",
             authority["activatedAt"]
         );
-        assert_eq!(
-            authority["data"],
-            serde_json::json!(cluster_authority_data),
-            "case {case:?}: the cluster reports its signer's certificate, got {:?}",
-            authority["data"]
+        let signer_certificate = published_certificates(
+            case,
+            &str_member(case, "certificateAuthority.data", &authority["data"]),
+        );
+        let published = published_certificates(case, &cluster_authority_data);
+        assert!(
+            signer_certificate
+                .first()
+                .is_some_and(|signer| published.contains(signer)),
+            "case {case:?}: the cluster publishes its signer's certificate among the trust \
+             material a client installs, got {published:?} for signer {signer_certificate:?}"
         );
     }
 }

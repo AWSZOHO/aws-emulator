@@ -18,9 +18,10 @@
 //!
 //! The rows differ along what the rule generalises over: which certificate
 //! authority of the cluster (the one Amazon EKS provisions with it, which is also
-//! what the cluster reports as its own `certificateAuthority.data`, and a successor
-//! the caller appends), how many clusters are in play, and the region the request is
-//! signed for — plus repeated reads, because material is issued once and stored, so
+//! one of the certificates the cluster publishes as its own
+//! `certificateAuthority.data`, and a successor the caller appends), how many
+//! clusters are in play, and the region the request is signed for — plus repeated
+//! reads, because material is issued once and stored, so
 //! two reads of one certificate authority report the same certificate.
 //!
 //! The wire harness and the certificate-authority drivers are the shared ones
@@ -35,8 +36,8 @@ use x509_cert::der::oid::AssociatedOid;
 use x509_cert::der::{Decode, DecodePem, Encode};
 
 use crate::certificate_authority::{
-    append_authority, create_cluster, describe_authority, describe_cluster, epoch, settle,
-    str_member, REGION,
+    append_authority, create_cluster, describe_authority, describe_cluster, epoch,
+    published_certificates, settle, str_member, REGION,
 };
 use crate::wire::emulator;
 
@@ -212,9 +213,17 @@ async fn a_cluster_and_its_authorities_report_usable_certificates() {
         );
         let authority = &signer.body["certificateAuthority"];
         let signer_data = str_member(case, "certificateAuthority.data", &authority["data"]);
-        assert_eq!(
-            signer_data, cluster_data,
-            "case {case:?}: the cluster reports its signer's certificate, got {signer_data:?}"
+        // The cluster publishes the trust material a client installs to reach it,
+        // which carries every authority the cluster trusts: its signer's
+        // certificate is one of them.
+        let published = published_certificates(case, &cluster_data);
+        let signer_certificate = published_certificates(case, &signer_data);
+        assert!(
+            signer_certificate
+                .first()
+                .is_some_and(|certificate| published.contains(certificate)),
+            "case {case:?}: the cluster's published trust material must carry its signer's \
+             certificate, got {published:?} for signer {signer_certificate:?}"
         );
         let not_before = epoch(case, "validity.notBefore", &authority["validity"]["notBefore"]);
         let not_after = epoch(case, "validity.notAfter", &authority["validity"]["notAfter"]);

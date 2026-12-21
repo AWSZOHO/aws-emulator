@@ -423,15 +423,15 @@ pub(crate) async fn dial_bytes_with_headers(
          address, got {host:?}"
     );
 
-    // The ONLY trust anchor is the certificate authority the cluster published, so
-    // a handshake succeeds here exactly when the certificate served at the endpoint
-    // was issued by it ([`tls_connection`]).
+    // The ONLY trust anchors are the certificates the cluster published, so a
+    // handshake succeeds here exactly when what the endpoint presents verifies
+    // against that material ([`tls_connection`]).
     let mut tls = tls_connection(&config.endpoint, &config.certificate_authority_pem)
         .await
         .unwrap_or_else(|error| {
             panic!(
                 "case {case:?}: the certificate served at {authority:?} must verify against the \
-                 published certificate authority: {error}"
+                 trust material the cluster published: {error}"
             )
         });
 

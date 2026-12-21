@@ -225,18 +225,17 @@ impl CertificateAuthorityRecord {
     /// The cluster's initial certificate authority — the one Amazon EKS
     /// provisions on the caller's behalf, so `createdBy` is `EKS` — already
     /// signing (`IN_USE`) and already distributed (`COMPLETE`) when the cluster
-    /// is created. Its `data` is the cluster's own `certificateAuthority.data`,
-    /// so the two are one value rather than two copies.
+    /// is created. It is the first entry of the cluster's trust bundle, which is
+    /// what `certificateAuthority.data` publishes
+    /// ([`ClusterRecord::published_certificate_authority_data`]).
     ///
-    /// `data` is the authority the create provisioned
-    /// ([`provision_cluster_authority`], whose validity window is the one
-    /// computed here because both are taken from the same `now`), rather than
-    /// material minted inside: the SAME authority has to sign the certificate the
-    /// cluster's Kubernetes API server presents at the endpoint published beside
-    /// this member, and the key that signs both lives only inside that one call.
-    pub fn initial_for_cluster(cluster_arn: &str, now: SystemTime, data: String) -> Self {
+    /// Its `data` is minted here, over the validity window this record reports,
+    /// so the certificate `DescribeCertificateAuthority` hands back and the
+    /// period it states are one fact. `None` for material that does not issue,
+    /// the same answer [`Self::successor`] gives.
+    pub fn initial_for_cluster(cluster_arn: &str, now: SystemTime) -> Option<Self> {
         let not_after = now + CA_VALIDITY;
-        Self {
+        Some(Self {
             id: derive_certificate_authority_id(cluster_arn, 0),
             created_at: now,
             created_by: CA_BY_EKS.to_string(),
@@ -247,10 +246,10 @@ impl CertificateAuthorityRecord {
             distribution_complete_at: None,
             not_before: now,
             not_after,
-            data,
+            data: mint_certificate_authority_data(now, not_after)?,
             client_request_token: None,
             update_id: None,
-        }
+        })
     }
 
     /// A successor CA appended to a cluster's trust bundle by the caller, so
@@ -555,6 +554,52 @@ impl ClusterRecord {
             .into_iter()
             .map(|authority| authority.id.as_str())
             .collect()
+    }
+
+    /// The trust material `certificateAuthority.data` publishes for this
+    /// cluster: "the Base64-encoded certificate data required to communicate
+    /// with your cluster. Add this to the `certificate-authority-data` section
+    /// of the kubeconfig file for your cluster" (`Certificate$data`).
+    ///
+    /// What a client does with the member is install it as the trust store it
+    /// then dials `Cluster$endpoint` with, so what it carries has to verify the
+    /// certificate presented THERE. Two things go in, each a real certificate,
+    /// in the order a kubeconfig's certificate-authority data carries a bundle:
+    ///
+    /// 1. every certificate authority this cluster trusts, oldest first
+    ///    ([`Self::trusted_certificate_authority_ids`]) — the cluster's trust
+    ///    bundle, which an append extends ("adds its public certificate to the
+    ///    cluster's trust bundle so that the cluster trusts both CAs
+    ///    simultaneously", `CreateCertificateAuthority`) and a deletion
+    ///    ("removes its public certificate from the cluster's trust bundle")
+    ///    shortens, so the member follows the bundle rather than naming one
+    ///    certificate authority for ever;
+    /// 2. the certificate the published endpoint actually presents
+    ///    ([`served_endpoint_certificate_pem`]), because TLS on every address
+    ///    this emulator opens is the core's and that is the identity it
+    ///    terminates a handshake under.
+    ///
+    /// So a client that trusts nothing but this member completes the handshake
+    /// at the endpoint published beside it, which is the whole point of the
+    /// pair.
+    pub fn published_certificate_authority_data(&self) -> Option<String> {
+        let mut bundle = String::new();
+        for id in self.trusted_certificate_authority_ids() {
+            let Some(authority) = self.certificate_authorities.get(id) else {
+                continue;
+            };
+            let Ok(pem) = ::aws_smithy_types::base64::decode(&authority.data) else {
+                continue;
+            };
+            let Ok(pem) = String::from_utf8(pem) else {
+                continue;
+            };
+            bundle.push_str(pem.trim_end());
+            bundle.push('\n');
+        }
+        bundle.push_str(served_endpoint_certificate_pem().trim_end());
+        bundle.push('\n');
+        Some(::aws_smithy_types::base64::encode(bundle))
     }
 
     /// The `params` of the update that appends `appended` to this cluster's trust

@@ -768,40 +768,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // distributed. It is stored as a CA record of its own — the resource
         // `DescribeCertificateAuthority` reads and `CreateCertificateAuthority`
         // counts against the cluster's two-CA ceiling — and the cluster's
-        // `certificateAuthority.data` is that record's `data`, not a second copy.
+        // `certificateAuthority.data` publishes it as part of the cluster's trust
+        // bundle ([`state::ClusterRecord::published_certificate_authority_data`]).
         //
-        // Provisioning it also issues the certificate the cluster's Kubernetes API
-        // server presents at the endpoint published beside that member: a client
-        // "adds [the data] to the certificate-authority-data section of the
-        // kubeconfig file" and then reaches the API server over TLS, so the two have
-        // to be the authority and a certificate it signed. The key that signs lives
-        // only inside that one call ([`state::provision_cluster_authority`]).
-        //
-        // A cluster is reachable only through the certificate its clients verify it
-        // by, so material that does not issue is reported rather than provisioning a
-        // control plane nothing could trust. Nothing is written at this point.
-        let provisioned = state::provision_cluster_authority(
-            now,
-            now + state::CA_VALIDITY,
-            &state::kubernetes_api::api_server_certificate_names(&resource_id, &region),
-        )
-        .ok_or_else(|| {
-            CreateClusterError::from(CreateClusterErrorModeled::ServerException(
-                ServerException {
-                    cluster_name: Some(input.name.clone()),
-                    message: Some(
-                        "the cluster certificate authority's certificate could not be issued"
-                            .to_string(),
-                    ),
-                    ..Default::default()
-                },
-            ))
-        })?;
-        let initial_authority = CertificateAuthorityRecord::initial_for_cluster(
-            &arn,
-            now,
-            provisioned.data.clone(),
-        );
+        // A cluster is reachable only through the trust material its clients verify
+        // it by, so material that does not issue is reported rather than
+        // provisioning a control plane with no root of trust at all. Nothing is
+        // written at this point.
+        let initial_authority = CertificateAuthorityRecord::initial_for_cluster(&arn, now)
+            .ok_or_else(|| {
+                CreateClusterError::from(CreateClusterErrorModeled::ServerException(
+                    ServerException {
+                        cluster_name: Some(input.name.clone()),
+                        message: Some(
+                            "the cluster certificate authority's certificate could not be issued"
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    },
+                ))
+            })?;
 
         // The issuer is an address a relying party FETCHES, so it is the endpoint
         // of this emulator the create was made through
@@ -827,10 +813,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     issuer: Some(oidc_issuer.clone()),
                 }),
             }),
-            certificate_authority: Some(Certificate {
-                data: Some(initial_authority.data.clone()),
-                active: None,
-            }),
+            // The cluster's trust bundle, and so what
+            // `certificateAuthority.data` publishes: the certificate authority
+            // Amazon EKS provisioned above is the one it starts with.
             certificate_authorities: [(initial_authority.id.clone(), initial_authority)]
                 .into_iter()
                 .collect(),
@@ -1101,7 +1086,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &store,
             &key,
-            provisioned.api_server,
             ctx.callback().clone(),
             now,
         )

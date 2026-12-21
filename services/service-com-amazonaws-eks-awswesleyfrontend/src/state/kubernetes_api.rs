@@ -31,15 +31,17 @@
 //! `https://` a client of AWS dials and the `http://` a client that verifies
 //! nothing dials.
 //!
-//! A TLS connection is terminated HERE rather than by the core's own TLS server,
-//! and that is the point: the core presents the EMULATOR's certificate, while
-//! what a client built from this cluster's kubeconfig trusts is the cluster's own
-//! published certificate authority. So the handshake is answered with the
-//! certificate that authority issued when the cluster was created
-//! ([`provision_cluster_authority`]) — leaf first, the authority behind it — and
-//! a client trusting nothing but `certificateAuthority.data` verifies it. The key
-//! stays in memory for as long as the cluster exists, goes into no response and
-//! no log, and is never written to disk.
+//! A TLS connection is terminated on THIS connection rather than at the core's
+//! own TLS listener, because one announced address has to serve both the
+//! `https://` a client of AWS dials and the `http://` a client that verifies
+//! nothing dials — but the identity it is terminated under is the CORE's, taken
+//! through the server side of a handshake the core lends out
+//! (`engine.listeners().tls_upgrader()`): the certificate and its key stay in
+//! the core, which owns TLS for every address this emulator opens, and that one
+//! certificate is what the cluster publishes as the trust material beside this
+//! address ([`super::served_endpoint_certificate_pem`]). So a client that
+//! installs nothing but `certificateAuthority.data` verifies what it is
+//! presented here.
 //!
 //! # What answers the request
 //!
@@ -331,11 +333,6 @@ pub struct KubernetesApiPlane {
     /// services over: the AWS CLI a pod's container runs makes its credential exchange and
     /// its own call over it ([`super::kubernetes_container_aws_cli`]).
     pub(super) callback: ::smithy_server_runtime::EmbeddedEmulator,
-    /// The TLS server this address answers a `https://` client with: the
-    /// certificate the cluster's own certificate authority issued, and its key.
-    /// `None` when the material could not be loaded, in which case a client that
-    /// dialled TLS is dropped rather than answered in the clear.
-    tls: Option<Arc<::rustls::ServerConfig>>,
     /// Held only to keep the port open; the core owns the socket. Dropping it
     /// closes the port and severs what is in flight.
     _listener: Option<::emulator_server::ResourceListener>,
@@ -382,34 +379,6 @@ impl Drop for KubernetesApiPlane {
     }
 }
 
-/// The names the certificate this cluster's API server presents is issued for.
-///
-/// A client reaches the endpoint at the address the listener answers on, which on
-/// this machine is a loopback address or the interface the operator bound, so
-/// those are the names the certificate has to carry for a verifying client to
-/// accept it. The host Amazon EKS publishes for the cluster is carried too, so a
-/// client that resolves that name to this machine verifies the certificate as
-/// well.
-#[must_use]
-pub fn api_server_certificate_names(resource_id: &str, region: &str) -> Vec<String> {
-    let mut names = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        "::1".to_string(),
-    ];
-    if let Ok(bound) = ::emulator_server::bind_address_from_env() {
-        let name = bound.to_string();
-        if !bound.is_unspecified() && !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    let published = super::derive_cluster_endpoint(resource_id, region);
-    if let Some(host) = published.strip_prefix("https://") {
-        names.push(host.to_string());
-    }
-    names
-}
-
 /// Open the listener the cluster keyed `key` publishes its Kubernetes API at, seed
 /// the objects its API server starts with, and PUBLISH the address on the stored
 /// record — so every later read of that cluster reports the endpoint this emulator
@@ -426,7 +395,6 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ServiceStore>,
     key: &(String, String),
-    identity: super::ApiServerIdentity,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
     now: SystemTime,
 ) {
@@ -436,15 +404,6 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     // The callback is the seam every cross-service call of this cluster's data plane goes
     // over: its audit log's export and its Fargate log router's delivery both hold one.
     let router_callback = callback.clone();
-    let tls = tls_server_config(&identity);
-    if tls.is_none() {
-        ::tracing::warn!(
-            region = %key.0,
-            cluster = %key.1,
-            "a cluster's API server certificate could not be loaded, so its endpoint serves \
-             no TLS"
-        );
-    }
     let auth = super::pod_identity_plane::auth_plane(engine);
     let held_auth = auth.clone();
     let held_callback = callback.clone();
@@ -494,7 +453,6 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         // ([`kubernetes_container_run::settle_due_runs`]).
         auth: held_auth,
         callback: held_callback,
-        tls,
         _listener: listener,
     };
     let endpoint = plane.endpoint_url();
@@ -518,11 +476,25 @@ async fn open<Eng: Send + Sync + 'static>(
     callback: ::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<::emulator_server::ResourceListener> {
     let listeners = shared_engine(engine)?.listeners();
+    // The core's own TLS server, lent to this plaintext handler for the
+    // connections that open with a TLS record: the certificate and the key stay
+    // in the core, which is where the one identity every address of this
+    // emulator presents lives ([`super::served_endpoint_certificate_pem`]).
+    let upgrader = listeners.tls_upgrader().ok();
+    if upgrader.is_none() {
+        ::tracing::warn!(
+            region = %key.0,
+            cluster = %key.1,
+            "the core's TLS server could not be borrowed, so this cluster's endpoint answers \
+             only in the clear"
+        );
+    }
     let handler = KubernetesApiSocket {
         state: state.clone(),
         key: key.clone(),
         auth,
         callback,
+        upgrader,
     };
     // The runtime is asked for rather than assumed, and the bind runs on a task of
     // its OWN: a host driving this emulator in process may poll a request on
@@ -545,32 +517,6 @@ async fn open<Eng: Send + Sync + 'static>(
         }
         Err(_cancelled) => None,
     }
-}
-
-/// The TLS server configuration this cluster's API server answers a handshake
-/// with: the certificate its own certificate authority issued, the authority
-/// behind it, and the leaf's key.
-///
-/// The provider is named explicitly rather than taken from the process default:
-/// this process links more than one, and a configuration that has to work
-/// whichever was installed cannot depend on which.
-fn tls_server_config(identity: &super::ApiServerIdentity) -> Option<Arc<::rustls::ServerConfig>> {
-    let chain: Vec<::rustls::pki_types::CertificateDer<'static>> = identity
-        .certificate_chain_der()
-        .into_iter()
-        .map(::rustls::pki_types::CertificateDer::from)
-        .collect();
-    let key = ::rustls::pki_types::PrivateKeyDer::Pkcs8(
-        ::rustls::pki_types::PrivatePkcs8KeyDer::from(identity.private_key_der()),
-    );
-    let provider = Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
-    let config = ::rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .ok()?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .ok()?;
-    Some(Arc::new(config))
 }
 
 /// The shared engine behind a handler's `Eng`, which is what vends the core's
@@ -597,6 +543,13 @@ struct KubernetesApiSocket {
     /// bearer token carries
     /// ([`super::kubernetes_authentication::token_cluster`]).
     callback: ::smithy_server_runtime::EmbeddedEmulator,
+    /// The core's own TLS server, lent to this plaintext handler for a
+    /// connection that opens with a TLS record: the core owns the certificate,
+    /// the key and the configuration, and this handler can only run the server
+    /// side of a handshake on its own connection. `None` when the core would
+    /// lend none, in which case a client that dialled TLS is dropped rather than
+    /// answered in the clear.
+    upgrader: Option<::emulator_server::TlsUpgrader>,
 }
 
 impl NativeHandler for KubernetesApiSocket {
@@ -665,12 +618,15 @@ impl KubernetesApiSocket {
     }
 
     /// Read what the client opened the connection with and hand back the stream
-    /// the request is read from: a TLS record is handshaked under this cluster's
-    /// own certificate, a request in the clear is read as it stands.
+    /// the request is read from: a TLS record is handshaked under the core's own
+    /// certificate — the one identity every address this emulator opens presents,
+    /// and the one a cluster publishes as its trust material
+    /// ([`super::served_endpoint_certificate_pem`]) — and a request in the clear
+    /// is read as it stands.
     ///
     /// `None` when there is nothing to serve on the connection: a client that sent
     /// nothing, a read that failed, a handshake that did not complete, and a
-    /// cluster whose certificate could not be loaded.
+    /// connection that opened with TLS where the core lent none.
     async fn negotiated(&self, mut conn: ListenerConn) -> Option<ListenerConn> {
         let mut first = [0u8; 1];
         match ::tokio::time::timeout(HANDSHAKE_DEADLINE, conn.read(&mut first)).await {
@@ -681,18 +637,13 @@ impl KubernetesApiSocket {
         if first[0] != TLS_RECORD_FIRST_BYTE {
             return Some(prefixed);
         }
-        // Read under the store's lock and RELEASED before the handshake runs: a
-        // handshake never holds this service's store.
-        let tls = {
-            let store = self.state.lock();
-            store
-                .kubernetes_api
-                .get(&self.key)
-                .and_then(|plane| plane.tls.clone())
-        }?;
-        let acceptor = ::tokio_rustls::TlsAcceptor::from(tls);
-        match ::tokio::time::timeout(HANDSHAKE_DEADLINE, acceptor.accept(prefixed)).await {
-            Ok(Ok(stream)) => Some(Box::new(stream) as ListenerConn),
+        // The handshake runs on the connection alone: this service's store is not
+        // read for it and is therefore not held across it. No application protocol
+        // is named, because what follows is HTTP/1.1 on a connection a client may
+        // also have opened in the clear.
+        let upgrader = self.upgrader.clone()?;
+        match ::tokio::time::timeout(HANDSHAKE_DEADLINE, upgrader.accept(prefixed, None)).await {
+            Ok(Ok((stream, _alpn))) => Some(stream),
             Ok(Err(error)) => {
                 ::tracing::debug!(
                     %error,

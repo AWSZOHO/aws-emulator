@@ -2020,9 +2020,11 @@ pub fn access_policy_arn(name: &str) -> String {
 /// One cluster, as this service stores it.
 ///
 /// Everything a `Cluster` reports is held here — including the server-generated
-/// parts (`arn`, `createdAt`, `endpoint`, `platformVersion`, `identity`,
-/// `certificateAuthority`) — so `DescribeCluster` returns exactly what
-/// `CreateCluster` wrote rather than recomputing anything per request.
+/// parts (`arn`, `createdAt`, `endpoint`, `platformVersion`, `identity`) — or is
+/// derived from what is held, as `certificateAuthority` is from the cluster's
+/// certificate-authority records
+/// ([`ClusterRecord::published_certificate_authority_data`]), so `DescribeCluster`
+/// returns what the writes before it left rather than guessing per request.
 #[derive(Debug, Clone)]
 pub struct ClusterRecord {
     pub name: String,
@@ -2048,7 +2050,6 @@ pub struct ClusterRecord {
     pub kubernetes_network_config: Option<KubernetesNetworkConfigResponse>,
     pub logging: Option<Logging>,
     pub identity: Option<Identity>,
-    pub certificate_authority: Option<Certificate>,
     pub status: String,
     /// When set, the instant at which the clock owes this cluster the move from
     /// `CREATING` to `ACTIVE`. Cleared once the move is materialised.

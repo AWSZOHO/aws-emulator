@@ -399,7 +399,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             kubernetes_network_config: None,
             logging: None,
             identity: None,
-            certificate_authority: None,
             // Visible to Amazon EKS only once the manifest is applied in the external
             // cluster, which is not something this API — or this emulator — does.
             status: STATUS_PENDING.to_string(),

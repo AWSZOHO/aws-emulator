@@ -321,16 +321,22 @@ fn provisioned_kubeconfig(
     }
 }
 
-/// A Kubernetes client trusting NOTHING but the authority the cluster published, which is
+/// A Kubernetes client trusting NOTHING but the material the cluster published, which is
 /// what a kubeconfig's `certificate-authority-data` builds.
+///
+/// Every certificate the material carries is installed: certificate-authority data is a
+/// BUNDLE, and a client built from a kubeconfig trusts all of it.
 fn kubernetes_client(config: &Kubeconfig) -> reqwest::blocking::Client {
-    let authority = reqwest::Certificate::from_pem(config.certificate_authority_pem.as_bytes())
-        .unwrap_or_else(|error| {
-            panic!("setup: the published CA must load as a trust anchor: {error}")
-        });
-    reqwest::blocking::Client::builder()
-        .add_root_certificate(authority)
-        .timeout(REQUEST_DEADLINE)
+    let authorities =
+        reqwest::Certificate::from_pem_bundle(config.certificate_authority_pem.as_bytes())
+            .unwrap_or_else(|error| {
+                panic!("setup: the published material must load as trust anchors: {error}")
+            });
+    let mut builder = reqwest::blocking::Client::builder().timeout(REQUEST_DEADLINE);
+    for authority in authorities {
+        builder = builder.add_root_certificate(authority);
+    }
+    builder
         .build()
         .unwrap_or_else(|error| panic!("setup: the Kubernetes client must build: {error}"))
 }

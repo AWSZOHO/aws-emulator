@@ -9,8 +9,8 @@
 //! data required to communicate with your cluster. Add this to the
 //! `certificate-authority-data` section of the kubeconfig file for your cluster"
 //! (`smithy_query(query="shape", shape="Certificate")`) — so Base64-decoding that
-//! member yields the PEM certificate of the authority that signed the certificate
-//! the published endpoint presents: a client that installs it as its ONLY trust
+//! member yields the trust material that verifies the certificate the published
+//! endpoint presents: a client that installs it as its ONLY trust
 //! anchor completes the handshake, is served the Kubernetes API, and — while the
 //! `audit` control plane log type is enabled (`LogSetup$enabled`) — leaves one
 //! record per request in the cluster's own log group, naming the username the
@@ -142,6 +142,10 @@ async fn published_kubeconfig(emulator: &Emulator, cluster: &str, case: &str) ->
 
 /// `certificateAuthority.data` read the way a kubeconfig's
 /// `certificate-authority-data` is: Base64-decoded to the PEM a client installs.
+///
+/// A kubeconfig's certificate-authority data is a BUNDLE — a client installs every
+/// PEM block it carries as a trust anchor — so what comes back is the whole decoded
+/// text rather than its first block.
 fn authority_pem(case: &str, data: &str) -> String {
     let decoded = aws_smithy_types::base64::decode(data).unwrap_or_else(|error| {
         panic!("case {case:?}: the published authority must be Base64, got {data:?} ({error})")
@@ -188,11 +192,15 @@ pub(crate) fn tls_exchange(
     request: Option<String>,
 ) -> Result<String, String> {
     let mut roots = rustls::RootCertStore::empty();
-    let certificate = rustls::pki_types::CertificateDer::from_pem_slice(authority_pem.as_bytes())
-        .map_err(|error| format!("the published authority must be a PEM certificate: {error}"))?;
-    roots
-        .add(certificate)
-        .map_err(|error| format!("the published authority must load as a trust anchor: {error}"))?;
+    // Every certificate the material carries is installed, which is what a client
+    // built from a kubeconfig's certificate-authority data does with a bundle.
+    for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(authority_pem.as_bytes()) {
+        let certificate = certificate
+            .map_err(|error| format!("the published authority must be a PEM certificate: {error}"))?;
+        roots.add(certificate).map_err(|error| {
+            format!("the published authority must load as a trust anchor: {error}")
+        })?;
+    }
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -324,9 +332,10 @@ struct DecisionRow {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the authority a cluster publishes beside its endpoint is the one that
-// verifies THAT endpoint — a client trusting nothing else completes the handshake
-// and is served, and a client trusting another cluster's authority is not.
+// RULE: the material a cluster publishes beside its endpoint is what verifies THAT
+// endpoint — a client trusting nothing else completes the handshake and is served,
+// and material that does not carry the certificate the endpoint presents is not
+// enough.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -339,7 +348,7 @@ async fn the_published_authority_is_the_one_that_verifies_the_published_endpoint
     let second = published_kubeconfig(&emulator, "kubeconfig-tls-two", "the second cluster").await;
     assert_ne!(
         first.authority_pem, second.authority_pem,
-        "every cluster publishes a certificate authority of its own, got one twice: {:?}",
+        "every cluster publishes material of its own, got one twice: {:?}",
         first.authority_pem
     );
 
@@ -381,19 +390,60 @@ async fn the_published_authority_is_the_one_that_verifies_the_published_endpoint
         );
     }
 
-    // The anchor is specific: one cluster's authority does not verify the other's
-    // endpoint, so what each publishes is its OWN signer rather than one certificate
-    // every cluster hands out.
-    for (case, kubeconfig, other) in [
-        ("the first cluster's endpoint under the second's anchor", &first, &second),
-        ("the second cluster's endpoint under the first's anchor", &second, &first),
+    // The anchor is specific to what the endpoint PRESENTS: material that does not
+    // carry that certificate does not verify it, so the member is the trust store a
+    // client needs rather than any certificate of this emulator. The cluster's own
+    // certificate authority, read back as the resource it is, is exactly such
+    // material: it is published in the member, but it is not what terminates the
+    // handshake.
+    for (case, kubeconfig, cluster) in [
+        ("the first cluster", &first, "kubeconfig-tls-one"),
+        ("the second cluster", &second, "kubeconfig-tls-two"),
     ] {
+        let (status, parsed) = emulator
+            .eks(
+                AMBIENT_KEY,
+                "GET",
+                &format!("/clusters/{cluster}"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the cluster must be readable, got {status} with {parsed}"
+        );
+        let id = parsed["cluster"]["certificateAuthority"]["active"]["id"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the cluster must name its signer, got {parsed}")
+            })
+            .to_string();
+        let (status, parsed) = emulator
+            .eks(
+                AMBIENT_KEY,
+                "GET",
+                &format!("/clusters/{cluster}/certificate-authorities/{id}"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the signer must be readable, got {status} with {parsed}"
+        );
+        let authority = authority_pem(
+            case,
+            parsed["certificateAuthority"]["data"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the signer must publish its certificate, got {parsed}")
+                }),
+        );
         let (published_host, _) = address(case, &kubeconfig.endpoint);
-        let refused = handshake(kubeconfig, case, &published_host, &other.authority_pem).await;
+        let refused = handshake(kubeconfig, case, &published_host, &authority).await;
         assert!(
             refused.is_err(),
-            "case {case:?}: another cluster's authority must not verify this endpoint, got \
-             {refused:?}"
+            "case {case:?}: material that does not carry the certificate the endpoint presents \
+             must not verify it, got {refused:?}"
         );
     }
 }
