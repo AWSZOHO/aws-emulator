@@ -59,6 +59,33 @@ pub fn definition_bounds_rejection(definition_zip: Option<&[u8]>) -> Option<Stri
     })
 }
 
+/// What a request that carries no definition at all is refused with.
+///
+/// The whole sentence is fixed text for this error class: it names the three members a caller
+/// may provide and nothing of the request, so there is no variable part to fill in.
+pub const DEFINITION_SOURCE_REQUIRED: &str = "A definition source is required. Provide either a \
+                                              definition URI, definition ZIP, or definition \
+                                              repository, and try again.";
+
+/// Why a workflow VERSION create carries no definition to run, or `None` when it names one.
+///
+/// `definitionZip`, `definitionUri` and `definitionRepository` are the mutually optional ways
+/// of naming the definition a version performs, and a version is the performance of one of
+/// them: a request naming none of the three describes nothing that could ever run, so it is
+/// refused rather than stored. A `definitionZip` of no bytes names no definition either, so it
+/// is not one of the three.
+#[must_use]
+pub fn definition_source_rejection(
+    definition_zip: Option<&[u8]>,
+    definition_uri: Option<&str>,
+    definition_repository: Option<&crate::ops::types::DefinitionRepository>,
+) -> Option<String> {
+    let named = definition_zip.is_some_and(|zip| !zip.is_empty())
+        || definition_uri.is_some_and(|uri| !uri.is_empty())
+        || definition_repository.is_some();
+    (!named).then(|| DEFINITION_SOURCE_REQUIRED.to_string())
+}
+
 /// The document name a WDL workflow's entry point carries when the create named no `main`.
 ///
 /// `main`'s own documentation on `CreateWorkflow` calls it "The path of the main definition

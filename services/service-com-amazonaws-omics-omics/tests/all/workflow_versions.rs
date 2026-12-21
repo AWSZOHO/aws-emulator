@@ -39,6 +39,30 @@ use crate::private_workflow_runs::{
     STORAGE_TYPES, WORKFLOW_ENGINES,
 };
 
+/// The definition source a row carries when it names none of its own.
+///
+/// A version IS the performance of a definition, so `CreateWorkflowVersion` requires one of
+/// `definitionZip`, `definitionUri` and `definitionRepository`; a case about something else —
+/// a name, a token, a page, a tag bound — still has to carry one, and this is the one it
+/// carries.
+const DEFAULT_DEFINITION_URI: &str = "s3://omics-emulator-bucket/version.zip";
+
+/// A version create body with a definition source in it: the row's own, when it named one,
+/// and [`DEFAULT_DEFINITION_URI`] otherwise.
+fn with_a_definition_source(body: &Value) -> Value {
+    let mut members = body
+        .as_object()
+        .expect("a version create body is an object")
+        .clone();
+    let named = ["definitionZip", "definitionUri", "definitionRepository"]
+        .iter()
+        .any(|source| members.contains_key(*source));
+    if !named {
+        members.insert("definitionUri".to_string(), json!(DEFAULT_DEFINITION_URI));
+    }
+    Value::Object(members)
+}
+
 /// `POST /workflow/{workflowId}/version`.
 async fn create_version(
     router: &MultiServiceRouter,
@@ -49,7 +73,7 @@ async fn create_version(
         router,
         "POST",
         &format!("/workflow/{workflow_id}/version"),
-        Some(body),
+        Some(&with_a_definition_source(body)),
     )
     .await
 }
@@ -172,27 +196,34 @@ struct VersionCase {
 /// The table. The rule is "a Get reports what the create stored", so the rows differ along
 /// what the rule generalises over: which optional members are present, every value of the
 /// `engine` and `storageType` catalogs, both published bounds of the `storageCapacity`
-/// range, the number of `parameterTemplate` and `tags` entries, the form the definition
-/// arrived in (none, URI, ZIP, both, or a repository) — which is also what decides whether
-/// a content `digest` can be reported at all — and the forms the modelled
+/// range, the number of `parameterTemplate` and `tags` entries, and the forms the modelled
 /// `WorkflowVersionName` pattern `^[A-Za-z0-9][A-Za-z0-9\-\._]*$` admits.
+///
+/// Every row names a definition source, because a version create must: the rows differ in
+/// WHICH one (a URI, a ZIP, both, or a repository), which is also what decides whether a
+/// content `digest` can be reported at all.
 fn version_cases() -> Vec<VersionCase> {
     let zip: &[u8] = b"PK\x03\x04 emulator workflow version archive";
     let other_zip: &[u8] = b"PK\x03\x04 a second, different archive";
     vec![
         VersionCase {
-            // Nothing but the two required members: every optional one must be absent,
-            // not defaulted and not borrowed from the workflow — except `tags`, which a
-            // version always reports, EMPTY when the create named none, and
-            // `storageType`, the default for runs that use this version.
+            // Nothing but the two required members and the definition source every create
+            // must name: every other optional member must be absent, not defaulted and not
+            // borrowed from the workflow — except `tags`, which a version always reports,
+            // EMPTY when the create named none, and `storageType`, the default for runs that
+            // use this version.
             case: "1",
             request: json!({}),
-            expected: json!({ "type": "PRIVATE", "tags": {}, "storageType": "DYNAMIC" }),
+            expected: json!({
+                "type": "PRIVATE",
+                "tags": {},
+                "storageType": "DYNAMIC",
+                "definition": DEFAULT_DEFINITION_URI,
+            }),
             absent: vec![
                 "description",
                 "engine",
                 "main",
-                "definition",
                 "digest",
                 "parameterTemplate",
                 "storageCapacity",
@@ -433,7 +464,8 @@ async fn a_version_inherits_no_configuration_from_its_workflow() {
     .await;
     let workflow_id = created_id("parent", status, &body);
 
-    // The version declares none of them.
+    // The version declares none of them — only the definition source every create names,
+    // which is its OWN and not the workflow's.
     let (status, body) = create_version(
         &router,
         &workflow_id,
@@ -449,12 +481,18 @@ async fn a_version_inherits_no_configuration_from_its_workflow() {
             "description",
             "engine",
             "main",
-            "definition",
             "storageCapacity",
             "accelerators",
             "readmePath",
             "parameterTemplate",
         ],
+        &version,
+    );
+    // The definition it reports is the one its OWN create named, never the workflow's.
+    assert_members(
+        "no inheritance",
+        "GetWorkflowVersion",
+        &json!({ "definition": DEFAULT_DEFINITION_URI }),
         &version,
     );
     // The two members a version always reports are its OWN, not the workflow's: the

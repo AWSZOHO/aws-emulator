@@ -191,7 +191,12 @@ async fn reclaimed_resources(router: &MultiServiceRouter) -> Vec<Reclaimed> {
         router,
         "POST",
         &format!("/workflow/{versioned_id}/version"),
-        Some(&json!({ "versionName": "1.0.0", "requestId": "reclaimed-version" })),
+        Some(&json!({
+            "versionName": "1.0.0",
+            "requestId": "reclaimed-version",
+            // A version create names one of the definition sources the service requires.
+            "definitionUri": "s3://omics-emulator-bucket/version.zip",
+        })),
     )
     .await;
     assert_eq!(

@@ -17,6 +17,11 @@
 //!   succeeded. The report is on the wire for every answer, so the all-succeeded path stays
 //!   distinguishable from a partial failure by what the report holds.
 //!
+//! The convention is the OPERATION's: the listings named in
+//! [`PAGES_STATING_AN_EMPTY_ARRAY`] carry their item member as the EMPTY ARRAY the handler
+//! built instead, so a client paging one of them reads a page of nothing rather than a member
+//! that is not there.
+//!
 //! Nothing else is touched. A collection a request STATED and the answer echoes back (a
 //! sequence store created with an empty `propagatedSetLevelTags`), a map with no entries (the
 //! tags of a resource created with none, carried as `{}`) and every collection nested inside
@@ -52,7 +57,9 @@ use service_common::date_time_json::DateTimeRestJson;
 
 /// The item member of every PAGE this API answers, by absolute member id (`"ns#Shape$member"`,
 /// the id the generated member schema carries) — the member each listing's `@paginated` trait
-/// binds as its `items`, stated with null by a page that produced no item.
+/// binds as its `items`, stated with null by a page that produced no item EXCEPT where
+/// [`PAGES_STATING_AN_EMPTY_ARRAY`] names that listing, which is the exception this set is read
+/// against.
 ///
 /// Source: the `@paginated` `items` binding of every listing this model declares
 /// (`smithy_query(query="operation", operation="List…")`), transcribed shape by shape;
@@ -97,13 +104,30 @@ pub const PAGE_ITEM_MEMBERS: &[&str] = &[
 pub const OUTCOME_REPORT_MEMBERS: &[&str] =
     &["com.amazonaws.omics#BatchDeleteReadSetResponse$errors"];
 
+/// The page item members this API carries as an EMPTY ARRAY when the page produced no item,
+/// rather than with the null above — the exceptions to the rule, by absolute member id.
+///
+/// The convention is the OPERATION's and not the API's: the recorded bodies of the
+/// workflow-plane listings (`workflows-` host prefix) carry `items` as `[]` for a page that
+/// produced nothing, while the storage-plane listings omit their item member altogether. A
+/// member named here is written exactly as the handler produced it, which for a page of
+/// nothing is the empty list the handler built.
+pub const PAGES_STATING_AN_EMPTY_ARRAY: &[&str] = &[
+    "com.amazonaws.omics#ListWorkflowVersionsResponse$items",
+    "com.amazonaws.omics#ListWorkflowsResponse$items",
+];
+
 /// Whether the member `schema` names is one this API states with null when it holds nothing:
-/// a page's items or a batch mutation's outcome report.
+/// a page's items or a batch mutation's outcome report, less the pages that carry an empty
+/// array ([`PAGES_STATING_AN_EMPTY_ARRAY`]).
 ///
 /// A member schema carries its own absolute id, so one member of one shape is named exactly
 /// and two shapes declaring a member of the same name are told apart.
 fn stated_with_nothing(schema: &Schema) -> bool {
     let id = schema.shape_id().to_string();
+    if PAGES_STATING_AN_EMPTY_ARRAY.contains(&id.as_str()) {
+        return false;
+    }
     PAGE_ITEM_MEMBERS.contains(&id.as_str()) || OUTCOME_REPORT_MEMBERS.contains(&id.as_str())
 }
 

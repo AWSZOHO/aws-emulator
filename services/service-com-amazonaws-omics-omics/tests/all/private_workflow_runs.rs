@@ -2947,7 +2947,12 @@ async fn every_call_emits_a_structured_audit_record() {
         case,
         "POST",
         &format!("/workflow/{versioned}/version"),
-        Some(&json!({ "versionName": "av1", "requestId": "audit-version" })),
+        Some(&json!({
+            "versionName": "av1",
+            "requestId": "audit-version",
+            // A version create names one of the definition sources the service requires.
+            "definitionUri": "s3://omics-emulator-bucket/version.zip",
+        })),
     )
     .await;
     assert_eq!(status, 201, "case {case:?}: expected 201, got {body:?}");

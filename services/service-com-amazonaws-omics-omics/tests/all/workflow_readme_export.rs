@@ -338,6 +338,9 @@ async fn a_version_holds_and_serves_its_own_readme_content() {
                 "versionName": version_name,
                 "requestId": format!("version-readme-{index}"),
                 "readmeMarkdown": content.markdown,
+                // A version create names one of the definition sources the service requires;
+                // this suite is about the README it carries beside it.
+                "definitionUri": "s3://omics-emulator-bucket/version.zip",
             }),
         )
         .await;

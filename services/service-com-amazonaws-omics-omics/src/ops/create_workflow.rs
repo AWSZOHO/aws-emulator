@@ -339,6 +339,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Each image mapping's destination is where a task's image is actually pulled from,
+        // and that must be an image of the account's own private registry
+        // (`ImageMapping$destinationImage`, "the URI of the corresponding image in the private
+        // ECR registry"), so a destination written on any other registry is refused before a
+        // workflow exists.
+        if let Some(why) =
+            crate::state::container_registry_map_rejection(input.container_registry_map.as_ref())
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(
+                CreateWorkflowErrorModeled::ValidationException(ValidationException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());

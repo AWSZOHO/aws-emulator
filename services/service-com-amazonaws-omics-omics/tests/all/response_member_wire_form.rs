@@ -260,7 +260,12 @@ async fn reported_documents(router: &MultiServiceRouter) -> Vec<Reported> {
         router,
         "POST",
         &format!("/workflow/{workflow_id}/version"),
-        Some(&json!({ "versionName": "1.0.0", "requestId": "instants-version" })),
+        Some(&json!({
+            "versionName": "1.0.0",
+            "requestId": "instants-version",
+            // A version create names one of the definition sources the service requires.
+            "definitionUri": "s3://omics-emulator-bucket/version.zip",
+        })),
     )
     .await;
     assert_eq!(status, 201, "CreateWorkflowVersion must answer 201, got {version:?}");

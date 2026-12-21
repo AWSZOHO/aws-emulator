@@ -244,7 +244,12 @@ async fn taggable_resources(router: &MultiServiceRouter) -> Vec<Row> {
         router,
         "POST",
         &format!("/workflow/{workflow_id}/version"),
-        Some(&json!({ "versionName": "1.0.0", "requestId": "tagged-version" })),
+        Some(&json!({
+            "versionName": "1.0.0",
+            "requestId": "tagged-version",
+            // A version create names one of the definition sources the service requires.
+            "definitionUri": "s3://omics-emulator-bucket/version.zip",
+        })),
     )
     .await;
     assert_eq!(

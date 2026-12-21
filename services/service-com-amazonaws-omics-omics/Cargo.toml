@@ -96,6 +96,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # bounded as stated above — a task's command is performed by the workspace's own in-process
 # session, and every form outside the stated catalog fails closed.
 wdl-ast = "0.27"
+# `regex`: the repository half of a private Amazon ECR image URI is checked against the very
+# `RepositoryName` form Amazon ECR's own model publishes, so that form is compiled rather than
+# re-stated as hand-written character checks (`crate::state::container_registry_map`).
+regex = "1"
 
 [dev-dependencies]
 # `automod::dir!`: declares every `tests/all/<suite>.rs` as a module of the single
@@ -112,9 +116,6 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # Percent-encoding for the `@httpLabel` and `@httpQuery` values this crate's tagging
 # suite puts in a request path, so no test hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"
-# `regex`: the suites that assert a response member satisfies the `@pattern` its modelled
-# shape declares compile that very pattern, so no test re-states it as hand-written checks.
-regex = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -72,6 +72,10 @@ pub use read_set_activations::*;
 mod workflow_definition;
 pub use workflow_definition::*;
 
+/// Where the destination image of each mapping in a container registry map has to live.
+mod container_registry_map;
+pub use container_registry_map::*;
+
 /// What reading that archive establishes about the workflow: its entry point, the parameters
 /// its inputs take, and what the read found.
 mod workflow_ingest;

@@ -328,6 +328,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // As on `CreateWorkflow`: a mapping's destination is where a task's image is pulled
+        // from, so one written outside the account's own private registry is refused before a
+        // version exists.
+        if let Some(why) =
+            crate::state::container_registry_map_rejection(input.container_registry_map.as_ref())
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
+        // A version IS the performance of a definition, so one of the three mutually optional
+        // definition sources has to be named: a request naming none describes nothing that
+        // could ever run, and is refused rather than stored.
+        if let Some(why) = crate::state::definition_source_rejection(
+            input.definition_zip.as_deref(),
+            input.definition_uri.as_deref(),
+            input.definition_repository.as_ref(),
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());

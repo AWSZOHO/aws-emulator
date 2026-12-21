@@ -43,6 +43,10 @@ const CAPACITIES: &[i64] = &[0, 1200, 100_000];
 const STARTING_TYPE: &str = "STATIC";
 const STARTING_CAPACITY: i64 = 500;
 
+/// The definition source every version create here names, because `CreateWorkflowVersion`
+/// requires one of the three: these rows are about the storage members beside it.
+const VERSION_DEFINITION_URI: &str = "s3://omics-emulator-bucket/version.zip";
+
 /// Assert a refusal is the modelled 400 for this rule, carrying the service's own fixed
 /// wording for it.
 fn assert_capacity_refusal(case: &str, operation: &str, status: u16, body: &Value) {
@@ -93,6 +97,9 @@ async fn update_targets(router: &MultiServiceRouter) -> (String, String) {
             "requestId": "update-target-version",
             "storageType": STARTING_TYPE,
             "storageCapacity": STARTING_CAPACITY,
+            // A version create names one of the definition sources the service requires;
+            // these rows are about the storage members beside it.
+            "definitionUri": VERSION_DEFINITION_URI,
         }),
     )
     .await;
@@ -143,6 +150,8 @@ async fn a_storage_capacity_named_with_dynamic_run_storage_is_refused() {
                 "requestId": format!("create-version-{capacity}"),
                 "storageType": "DYNAMIC",
                 "storageCapacity": capacity,
+                // Named, so the storage pair is the only thing wrong with this request.
+                "definitionUri": VERSION_DEFINITION_URI,
             }),
         )
         .await;
@@ -230,6 +239,7 @@ async fn dynamic_run_storage_is_accepted_when_no_capacity_is_named() {
             "versionName": "dynamic-only",
             "requestId": "dynamic-only-version",
             "storageType": "DYNAMIC",
+            "definitionUri": VERSION_DEFINITION_URI,
         }),
     )
     .await;

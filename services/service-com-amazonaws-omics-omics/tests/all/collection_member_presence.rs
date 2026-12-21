@@ -6,7 +6,9 @@
 //! RULE: a collection member this API has nothing to report in is stated with NULL, never as
 //! an empty array: a page that produced no item states the item member its `@paginated` trait
 //! binds with null, and the per-item outcome report of a batch mutation — which every answer
-//! of such a call carries — is stated with null when every item succeeded. Nothing else
+//! of such a call carries — is stated with null when every item succeeded. The convention is
+//! the OPERATION's, so the workflow-plane listings named in `PAGES_STATING_AN_EMPTY_ARRAY`
+//! carry their item member as the empty array instead. Nothing else
 //! changes: a map with no entries is still carried as `{}`, and a collection a response echoes
 //! back is carried as it was stated.
 //!
@@ -19,10 +21,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_omics_omics::service::collection_members::{
-    OUTCOME_REPORT_MEMBERS, PAGE_ITEM_MEMBERS,
+    OUTCOME_REPORT_MEMBERS, PAGES_STATING_AN_EMPTY_ARRAY, PAGE_ITEM_MEMBERS,
 };
 
-use crate::private_workflow_runs::{call, emulator};
+use crate::private_workflow_runs::{call, create_workflow, created_id, emulator};
 use crate::read_set_data_reads::form_read_set;
 use crate::reference_stores::{create_reference_store, created_reference_store_id};
 use crate::resource_tags::list_tags;
@@ -42,6 +44,18 @@ const UNHELD_READ_SET_ID: &str = "9999999999";
 /// identity of the modelled error a per-id read of that id answers with.
 const READ_SET_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
+/// What a page that produced no item states its item member with: the null this API states a
+/// collection it reports nothing in with, or the empty array the listings of
+/// [`PAGES_STATING_AN_EMPTY_ARRAY`] carry.
+fn stated_by_an_empty_page(output_shape: &str, item_member: &str) -> Value {
+    let id = format!("com.amazonaws.omics#{output_shape}${item_member}");
+    if PAGES_STATING_AN_EMPTY_ARRAY.contains(&id.as_str()) {
+        json!([])
+    } else {
+        Value::Null
+    }
+}
+
 /// One listing of this API: how the row is reported in a failure, the request that drives it
 /// and the member its page of items is carried in.
 struct Listing {
@@ -52,6 +66,9 @@ struct Listing {
     /// bindings, which carry every parameter in the query string.
     body: Option<Value>,
     item_member: &'static str,
+    /// The output shape the page is reported in, which with `item_member` names the member
+    /// whose empty-page form is asserted.
+    output_shape: &'static str,
 }
 
 /// The status and the body of one listing, after asserting it answered 200.
@@ -80,6 +97,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/sequencestores".to_string(),
             body: Some(json!({})),
             item_member: "sequenceStores",
+            output_shape: "ListSequenceStoresResponse",
         },
         Listing {
             case: "ListReferenceStores",
@@ -87,6 +105,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/referencestores".to_string(),
             body: Some(json!({})),
             item_member: "referenceStores",
+            output_shape: "ListReferenceStoresResponse",
         },
         Listing {
             case: "ListWorkflows",
@@ -94,6 +113,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/workflow".to_string(),
             body: None,
             item_member: "items",
+            output_shape: "ListWorkflowsResponse",
         },
         Listing {
             case: "ListRuns",
@@ -101,6 +121,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/run".to_string(),
             body: None,
             item_member: "items",
+            output_shape: "ListRunsResponse",
         },
         Listing {
             case: "ListRunGroups",
@@ -108,6 +129,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/runGroup".to_string(),
             body: None,
             item_member: "items",
+            output_shape: "ListRunGroupsResponse",
         },
         Listing {
             case: "ListRunCaches",
@@ -115,6 +137,7 @@ fn account_listings() -> Vec<Listing> {
             uri: "/runCache".to_string(),
             body: None,
             item_member: "items",
+            output_shape: "ListRunCachesResponse",
         },
     ]
 }
@@ -132,6 +155,7 @@ fn store_listings(store: &str) -> Vec<Listing> {
             uri: format!("/sequencestore/{store}/readsets"),
             body: Some(json!({})),
             item_member: "readSets",
+            output_shape: "ListReadSetsResponse",
         },
         Listing {
             case: "ListReadSetImportJobs",
@@ -139,6 +163,7 @@ fn store_listings(store: &str) -> Vec<Listing> {
             uri: format!("/sequencestore/{store}/importjobs"),
             body: Some(json!({})),
             item_member: "importJobs",
+            output_shape: "ListReadSetImportJobsResponse",
         },
         Listing {
             case: "ListReadSetActivationJobs",
@@ -146,6 +171,7 @@ fn store_listings(store: &str) -> Vec<Listing> {
             uri: format!("/sequencestore/{store}/activationjobs"),
             body: Some(json!({})),
             item_member: "activationJobs",
+            output_shape: "ListReadSetActivationJobsResponse",
         },
         Listing {
             case: "ListMultipartReadSetUploads",
@@ -153,8 +179,111 @@ fn store_listings(store: &str) -> Vec<Listing> {
             uri: format!("/sequencestore/{store}/uploads"),
             body: Some(json!({})),
             item_member: "uploads",
+            output_shape: "ListMultipartReadSetUploadsResponse",
         },
     ]
+}
+
+/// RULE (the other side of the convention): a listing of [`PAGES_STATING_AN_EMPTY_ARRAY`]
+/// carries its item member as the EMPTY ARRAY for a page that produced nothing, so a client
+/// paging it reads a page of no items rather than a member that is not there.
+///
+/// The rows differ along what the rule generalises over: WHICH of those listings answers,
+/// whether the page is empty because the collection is or because a filter narrowed it to
+/// nothing, and whether anything is held at the time.
+#[tokio::test]
+async fn a_workflow_plane_listing_carries_an_empty_array_for_a_page_of_nothing() {
+    let router = emulator();
+
+    // An account holding no workflow at all.
+    let body = listed(
+        &router,
+        &Listing {
+            case: "ListWorkflows over an account holding none",
+            method: "GET",
+            uri: "/workflow".to_string(),
+            body: None,
+            item_member: "items",
+            output_shape: "ListWorkflowsResponse",
+        },
+    )
+    .await;
+    assert_eq!(
+        body.get("items"),
+        Some(&json!([])),
+        "case \"ListWorkflows over an account holding none\": expected an empty items array, \
+         got {body:?}"
+    );
+
+    let (status, created) = create_workflow(
+        &router,
+        &json!({
+            "requestId": "empty-array-pages",
+            "name": "the one workflow",
+            "definitionUri": "s3://omics-emulator-bucket/workflow.zip",
+        }),
+    )
+    .await;
+    let workflow_id = created_id("the one workflow", status, &created);
+
+    // A name filter nothing matches, while the account does hold a workflow: what the member
+    // carries follows the PAGE and not the account.
+    let body = listed(
+        &router,
+        &Listing {
+            case: "ListWorkflows narrowed to nothing",
+            method: "GET",
+            uri: "/workflow?name=no-workflow-carries-this-name".to_string(),
+            body: None,
+            item_member: "items",
+            output_shape: "ListWorkflowsResponse",
+        },
+    )
+    .await;
+    assert_eq!(
+        body.get("items"),
+        Some(&json!([])),
+        "case \"ListWorkflows narrowed to nothing\": expected an empty items array, got {body:?}"
+    );
+
+    // A workflow holding no version of its own.
+    let body = listed(
+        &router,
+        &Listing {
+            case: "ListWorkflowVersions of a workflow holding none",
+            method: "GET",
+            uri: format!("/workflow/{workflow_id}/version"),
+            body: None,
+            item_member: "items",
+            output_shape: "ListWorkflowVersionsResponse",
+        },
+    )
+    .await;
+    assert_eq!(
+        body.get("items"),
+        Some(&json!([])),
+        "case \"ListWorkflowVersions of a workflow holding none\": expected an empty items \
+         array, got {body:?}"
+    );
+
+    // And a page that DOES produce items still carries them.
+    let body = listed(
+        &router,
+        &Listing {
+            case: "ListWorkflows holding one",
+            method: "GET",
+            uri: "/workflow".to_string(),
+            body: None,
+            item_member: "items",
+            output_shape: "ListWorkflowsResponse",
+        },
+    )
+    .await;
+    assert_eq!(
+        body.get("items").and_then(Value::as_array).map(Vec::len),
+        Some(1),
+        "case \"ListWorkflows holding one\": expected the one workflow listed, got {body:?}"
+    );
 }
 
 #[tokio::test]
@@ -165,8 +294,9 @@ async fn a_listing_states_its_item_member_with_nothing_when_its_page_produced_no
         let body = listed(&router, &row).await;
         assert_eq!(
             body.get(row.item_member),
-            Some(&Value::Null),
-            "case {:?}: a page that produced no item states {} with nothing, got {body:?}",
+            Some(&stated_by_an_empty_page(row.output_shape, row.item_member)),
+            "case {:?}: a page that produced no item states {} as this operation does, got \
+             {body:?}",
             row.case,
             row.item_member
         );
@@ -180,8 +310,9 @@ async fn a_listing_states_its_item_member_with_nothing_when_its_page_produced_no
         let body = listed(&router, &row).await;
         assert_eq!(
             body.get(row.item_member),
-            Some(&Value::Null),
-            "case {:?}: a page that produced no item states {} with nothing, got {body:?}",
+            Some(&stated_by_an_empty_page(row.output_shape, row.item_member)),
+            "case {:?}: a page that produced no item states {} as this operation does, got \
+             {body:?}",
             row.case,
             row.item_member
         );
@@ -216,6 +347,7 @@ async fn a_listing_states_the_items_of_a_page_that_holds_some() {
             uri: format!("/sequencestore/{store}/readsets"),
             body: Some(json!({})),
             item_member: "readSets",
+            output_shape: "ListReadSetsResponse",
         }))
         .collect();
     for row in rows {
@@ -247,6 +379,7 @@ async fn a_listing_states_the_items_of_a_page_that_holds_some() {
             uri: format!("/sequencestore/{store}/readsets"),
             body: Some(json!({ "filter": { "name": "no read set carries this name" } })),
             item_member: "readSets",
+            output_shape: "ListReadSetsResponse",
         },
     )
     .await;
@@ -276,6 +409,7 @@ fn filtered_reference_stores(case: &'static str, filter: Value) -> Listing {
         uri: "/referencestores".to_string(),
         body: Some(json!({ "filter": filter })),
         item_member: "referenceStores",
+        output_shape: "ListReferenceStoresResponse",
     }
 }
 
