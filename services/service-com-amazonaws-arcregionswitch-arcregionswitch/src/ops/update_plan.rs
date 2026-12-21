@@ -14,6 +14,13 @@
 //! identity and topology (`arn`, `name`, `regions`, `recoveryApproach`, `primaryRegion`,
 //! `owner`) is not a member of this request and is left untouched.
 //!
+//! Because the plan's `regions` is not updatable, the Regions the replaced configuration
+//! designates still have to be Regions THIS plan covers: a trigger's `targetRegion` or a
+//! workflow's `workflowTargetRegion` outside the plan's pair is refused with a 400
+//! `ValidationException` and nothing is written — see
+//! [`crate::state::uncovered_plan_region_violation`], the same reading of that rule
+//! `CreatePlan` makes.
+//!
 //! The server-owned `version` and `updatedAt` move with the write: `version` is derived
 //! from the record's revision (`crate::state::StoredPlan::version`), which this handler
 //! bumps once per accepted update, and `updatedAt` becomes the instant of the write.
@@ -196,6 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // A plan's `regions` is the WHOLE set of Regions it covers, and this update
+        // REPLACES the configuration that designates Regions within them: a trigger's
+        // `targetRegion` and a workflow's `workflowTargetRegion` are Regions designated
+        // for THIS plan, which this operation cannot change the `regions` of. A write
+        // leaving one of them outside the pair would store a plan whose only execution is
+        // the one `StartPlanExecution` refuses, so it is refused here with the same 400
+        // `ValidationException` `CreatePlan` answers — the same reading of the rule, with
+        // nothing written: the plan keeps the configuration it had.
+        if let Some(violation) = crate::state::uncovered_plan_region_violation(
+            None,
+            input.triggers.as_deref(),
+            &input.workflows,
+            &record.plan.regions,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
 
         // The request carries the plan's whole mutable configuration, so it REPLACES it;
         // an omitted optional member clears that configuration. Nothing outside this set

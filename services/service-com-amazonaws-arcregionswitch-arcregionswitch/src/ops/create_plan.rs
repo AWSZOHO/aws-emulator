@@ -11,8 +11,11 @@
 //! count), so a request naming one Region twice is refused with a 400
 //! `ValidationException` and nothing is stored — see
 //! [`crate::state::region_pair_violation`], the one reading of that rule. Those two
-//! Regions are also the WHOLE set the plan covers, so a `primaryRegion` outside them is
-//! refused the same way — see [`crate::state::uncovered_region_violation`], the one
+//! Regions are also the WHOLE set the plan covers, so a Region the plan's configuration
+//! designates outside them — `primaryRegion`, a trigger's `targetRegion` or a workflow's
+//! `workflowTargetRegion` — is refused the same way: see
+//! [`crate::state::uncovered_plan_region_violation`], which reads
+//! [`crate::state::uncovered_region_violation`] for each of those members, the one
 //! reading of THAT rule, which `StartPlanExecution` reads for its `targetRegion` too.
 //!
 //! ## Reaching this service's state
@@ -190,16 +193,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The same incoherence one member further on: `regions` is the WHOLE set of
-        // Regions the plan covers, so the Region it designates as primary has to be one
+        // Regions the plan covers, so every Region the plan's own configuration designates
+        // — the Region it calls primary, the Region each of its triggers would fire an
+        // execution against, and the Region each of its workflows targets — has to be one
         // of them. `Region`'s pattern says what a Region looks like and nothing about
-        // which Regions this plan covers, so nothing before this handler refuses a
-        // primary Region outside the pair — and such a plan describes no switch from the
-        // Region it calls primary: it would be unavailable there
-        // (`StoredPlan::is_available_in_region`) and no execution could target it. One
-        // reading of that rule, shared with the other member that designates a Region.
-        if let Some(violation) = crate::state::uncovered_region_violation(
-            "primaryRegion",
+        // which Regions this plan covers, so nothing before this handler refuses a Region
+        // outside the pair — and such a plan describes a switch the service cannot
+        // perform: the plan is unavailable in that Region
+        // (`StoredPlan::is_available_in_region`) and no execution could target it there.
+        // One reading of that rule, shared with every member that designates a Region.
+        if let Some(violation) = crate::state::uncovered_plan_region_violation(
             input.primary_region.as_deref(),
+            input.triggers.as_deref(),
+            &input.workflows,
             &input.regions,
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(violation));

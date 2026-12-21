@@ -61,6 +61,7 @@ use ::aws_smithy_types::DateTime;
 use crate::ops::types::{
     AbbreviatedExecution, AbbreviatedPlan, ExecutionBlockConfiguration, ExecutionEvent,
     GeneratedReport, MinimalWorkflow, Plan, ResourceWarning, Route53HealthCheck, Step, StepState,
+    Trigger, Workflow,
 };
 
 /// How long after the call that starts one the clock owes an execution its NEXT
@@ -472,6 +473,63 @@ pub fn uncovered_region_violation(
             regions.join(", ")
         )
     })
+}
+
+/// Why one of the Regions a plan-writing request designates for the plan it writes is not
+/// usable, or `None` when every Region that request designates is one the plan covers.
+///
+/// A plan's own configuration designates a Region in three modelled `Region` members, and
+/// the rule [`uncovered_region_violation`] words holds for each of them:
+///
+/// * `primaryRegion` — "the Region where the application normally runs before any Region
+///   switch occurs";
+/// * every trigger's `targetRegion` — a `Trigger` "defines a condition that can
+///   automatically trigger the execution of a Region switch plan", so the only execution
+///   a trigger can ever ask for is one against the Region it designates;
+/// * every workflow's `workflowTargetRegion` — "the Amazon Web Services Region that the
+///   workflow targets", the Region an execution of that workflow shifts traffic to.
+///
+/// A plan stored with any of them outside its own `regions` is internally impossible: the
+/// only execution it describes is the one `StartPlanExecution` refuses as an invalid
+/// argument through the SAME reading of the rule. So this is where a write of a plan
+/// reads it, for every Region the written configuration designates rather than for the
+/// primary Region alone.
+///
+/// The members are read in the order the shapes nest them and the FIRST violation is the
+/// refusal; a member the request carries a list of is named with its index, so the
+/// sentence names which member of the request the caller has to fix.
+pub fn uncovered_plan_region_violation(
+    primary_region: Option<&str>,
+    triggers: Option<&[Trigger]>,
+    workflows: &[Workflow],
+    regions: &[String],
+) -> Option<String> {
+    uncovered_region_violation("primaryRegion", primary_region, regions)
+        .or_else(|| {
+            triggers
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .find_map(|(index, trigger)| {
+                    uncovered_region_violation(
+                        &format!("triggers[{index}].targetRegion"),
+                        Some(trigger.target_region.as_str()),
+                        regions,
+                    )
+                })
+        })
+        .or_else(|| {
+            workflows
+                .iter()
+                .enumerate()
+                .find_map(|(index, workflow)| {
+                    uncovered_region_violation(
+                        &format!("workflows[{index}].workflowTargetRegion"),
+                        workflow.workflow_target_region.as_deref(),
+                        regions,
+                    )
+                })
+        })
 }
 
 /// Why the `recoveryExecutionId` of a `postRecovery` execution of the plan `plan_arn` is
