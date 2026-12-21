@@ -2,7 +2,10 @@
 
 //! @op ListContainerInstances
 //! Lists the ARNs of the container instances STORED for a cluster, filtered by status
-//! as the request asks and paged in a stable order. A reporting operation: it writes
+//! as the request asks and paged in a stable order. The `status` filter is resolved against the
+//! member's own value set without regard to case, from the request and before the cluster is
+//! resolved. A reporting
+//! operation: it writes
 //! nothing beyond materialising the lifecycle transitions the clock has already made
 //! due.
 //!
@@ -217,6 +220,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "Filters the container instances by status": the filter names ONE status of the member's
+        // own value set, read WITHOUT regard to case as this API reads every single-valued status
+        // filter — which is a property of the REQUEST, so it is resolved before the cluster this
+        // listing is scoped to is resolved, and a value the set holds in no case is refused
+        // whatever cluster stands beside it
+        // ([`crate::state::resolved_container_instance_status_filter`]). The dispatch boundary
+        // leaves the member to this reading ([`crate::ops::types::ListContainerInstancesInput`]),
+        // so this one sentence states the condition rather than the framework's clause.
+        let wanted_status = match input.status.as_deref() {
+            Some(requested) => {
+                match crate::state::resolved_container_instance_status_filter(requested) {
+                    Ok(status) => Some(status),
+                    Err(message) => {
+                        return Err(
+                            ListContainerInstancesErrorModeled::InvalidParameterException(
+                                InvalidParameterException {
+                                    message: Some(message),
+                                },
+                            )
+                            .into(),
+                        )
+                    }
+                }
+            }
+            None => None,
+        };
+
         // An ARN is a WHOLE identifier, Region and account included, so both segments are
         // checked before the identifier is resolved
         // ([`crate::state::request_arn_violation`]).
@@ -265,8 +295,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|instance| instance.cluster_name == cluster_name)
             // "Filters the container instances by status. ... If you don't specify this
             // parameter, the default is to include container instances set to all states
-            // other than INACTIVE."
-            .filter(|instance| match input.status.as_deref() {
+            // other than INACTIVE." The filter was resolved to the spelling the member's own
+            // value set lists, which is the spelling a stored instance carries.
+            .filter(|instance| match wanted_status.as_deref() {
                 Some(status) => instance.status == status,
                 None => instance.status != crate::state::CONTAINER_INSTANCE_INACTIVE,
             })

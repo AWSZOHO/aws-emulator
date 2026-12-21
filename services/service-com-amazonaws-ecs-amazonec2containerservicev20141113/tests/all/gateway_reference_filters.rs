@@ -6,14 +6,15 @@
 //! The rule under test: every operation of the gateway surface that takes a `gateway`
 //! reference reads it as one of the two forms the member documents. A NAME names one gateway
 //! only once this account has resolved it, so a listing FILTERED by a name this account holds no
-//! gateway under is refused for it rather than answering as a gateway that holds nothing. WHICH
-//! refusal is the operation's own modelled one: `ListGatewayRoutes` declares
-//! `GatewayNotFoundException` and names the reference it could not resolve, while
-//! `ListGatewayClusterAssociations` declares none
-//! (`smithy_query(query="operation",operation="ListGatewayClusterAssociations,ListGatewayRoutes")`)
-//! and answers the ONE refusal this surface publishes for a gateway it will not act on — the
-//! same sentence a read, an update and a delete of such a reference earn, which says no more
-//! to a caller that may not see a gateway than to one naming a gateway that is not there. An ARN
+//! gateway under is refused for it rather than answering as a gateway that holds nothing. A
+//! listing READS, so WHICH refusal it answers is the ONE this surface publishes for a gateway it
+//! will not act on — the same sentence a read, an update and a delete of such a reference earn,
+//! which says no more to a caller that may not see a gateway than to one naming a gateway that is
+//! not there — whether this account never held the gateway or held it and deleted it, and whether
+//! or not the listing's own model declares `GatewayNotFoundException` (`ListGatewayRoutes` does,
+//! `ListGatewayClusterAssociations` does not:
+//! `smithy_query(query="operation",operation="ListGatewayClusterAssociations,ListGatewayRoutes")`).
+//! An ARN
 //! resolves nothing: it already identifies one gateway of one account and Region, so a listing
 //! filtered by one reports the resources it selects — none, where the account holds no such
 //! gateway.
@@ -171,22 +172,33 @@ async fn a_gateway_filter_naming_no_gateway_of_the_account_is_refused() {
         );
     }
 
-    // The SIBLING listing of the same surface refuses the same NAME, in the modelled class its
-    // own operation declares for it: one condition, told in each operation's own modelled terms
-    // rather than reported as an empty listing by either.
-    let row = "the sibling route listing";
-    let (code, message) = refusal(
-        &router,
-        "ListGatewayRoutes",
-        json!({ "gateway": "never-made" }),
-        row,
-    )
-    .await;
-    assert_eq!(
-        (code.as_str(), message.as_str()),
-        ("GatewayNotFoundException", "Gateway not found: never-made"),
-        "case {row:?}: expected the route listing's own refusal, got {code} with {message:?}"
-    );
+    // The SIBLING listing of the same surface answers both of those names the same way: it reads
+    // gateways too, so a name it resolves nothing for earns the same one sentence, whether the
+    // account never held the gateway or held it and deleted it.
+    for (row, reference) in [
+        (
+            "the sibling route listing: a name no gateway was created under",
+            "never-made".to_string(),
+        ),
+        (
+            "the sibling route listing: the name of a deleted gateway",
+            DELETED.to_string(),
+        ),
+    ] {
+        let (code, message) = refusal(
+            &router,
+            "ListGatewayRoutes",
+            json!({ "gateway": reference }),
+            row,
+        )
+        .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (ACCESS_DENIED, REFERENCE_DENIED),
+            "case {row:?}: expected this surface's refusal of {reference:?}, got {code} with \
+             {message:?}"
+        );
+    }
 
     // Nothing the refusals touched moved: the association the held gateway carries is still
     // reported by the listing that names no filter at all.

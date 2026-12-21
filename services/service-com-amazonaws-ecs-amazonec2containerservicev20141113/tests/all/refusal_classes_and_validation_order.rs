@@ -813,18 +813,12 @@ async fn managed_scaling_step_sizes_must_bound_each_other() {
 // 4. A hookId names the hook waiting for an action, and the action is taken once
 // ---------------------------------------------------------------------------
 
-/// The whole sentence a WELL-FORMED `hookId` that is not the hook waiting for an action earns
-/// — one fixed sentence covering every way an id this API could have handed out names no hook
+/// The whole sentence a `hookId` that is not the hook waiting for an action earns
+/// — one fixed sentence covering every way a `hookId` names no hook
 /// this call can act on, echoing neither the id nor the rollout the request named (`state`'s
 /// `LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`).
 const HOOK_UNAVAILABLE: &str = "Provided hookId is either completed, unavailable, or not \
                                 associated with the given Resource ARN";
-
-/// The whole sentence a `hookId` outside the form every hook id is spelled in earns instead:
-/// fixed text naming the member and the FORM it has to take (`state`'s
-/// `LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`).
-const HOOK_ID_FORMAT: &str = "Invalid hookId: hookId must follow the format: \
-                              ecs-{hookType}-{id}";
 
 #[tokio::test]
 async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
@@ -909,10 +903,10 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         "case {case:?}: expected the refused action to leave the hook as its taken one did"
     );
 
-    // A `hookId` of the form every hook id is spelled in that names no hook of this rollout
-    // earns that same one sentence, while a value outside that form names no hook of ANY
-    // rollout and is refused for its FORM instead. The rows differ along what about the value
-    // is wrong — an id of no hook, then each segment of the form.
+    // Every `hookId` that names no hook of this rollout earns that same one sentence, whatever
+    // form it is spelled in: Amazon ECS publishes no syntax requirement for the member. The rows
+    // differ along what about the value is wrong — an id of no hook, then each segment of the
+    // form this API mints its ids in.
     for (case, hook_id, expected) in [
         (
             "a well-formed id of no hook of this rollout",
@@ -927,14 +921,18 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         (
             "an id segment that is not a UUID",
             "ecs-pause-not-a-real-hook-id",
-            HOOK_ID_FORMAT,
+            HOOK_UNAVAILABLE,
         ),
-        ("an id segment of one group", "ecs-pause-0001", HOOK_ID_FORMAT),
-        ("an empty id segment", "ecs-pause-", HOOK_ID_FORMAT),
-        ("only the literal segment", "ecs", HOOK_ID_FORMAT),
-        ("another service's prefix", "lambda-pause-0001", HOOK_ID_FORMAT),
-        ("no form at all", "not-a-paused-hook", HOOK_ID_FORMAT),
-        ("an empty hookId", "", HOOK_ID_FORMAT),
+        ("an id segment of one group", "ecs-pause-0001", HOOK_UNAVAILABLE),
+        ("an empty id segment", "ecs-pause-", HOOK_UNAVAILABLE),
+        ("only the literal segment", "ecs", HOOK_UNAVAILABLE),
+        (
+            "another service's prefix",
+            "lambda-pause-0001",
+            HOOK_UNAVAILABLE,
+        ),
+        ("no form at all", "not-a-paused-hook", HOOK_UNAVAILABLE),
+        ("an empty hookId", "", HOOK_UNAVAILABLE),
     ] {
         let (code, message) = refusal(
             &router,

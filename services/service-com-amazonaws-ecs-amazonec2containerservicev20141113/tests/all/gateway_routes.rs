@@ -67,7 +67,13 @@ const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 const CLIENT_EXCEPTION: &str = "ClientException";
 const INVALID_PARAMETER: &str = "InvalidParameterException";
-const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
+
+/// The refusal this surface publishes for a `gateway` reference it resolves no gateway of the
+/// account for: one sentence covering both a caller that may not act on the gateway and a gateway
+/// that is not there, so a caller cannot probe for gateways it cannot see by spelling names.
+const ACCESS_DENIED: &str = "AccessDeniedException";
+const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
+                                specified gateway, or it does not exist.";
 
 /// The whole sentence a `service` filter that names several services earns: this listing is of
 /// the ACCOUNT, and "because services can span clusters, a service name isn't necessarily
@@ -850,13 +856,14 @@ async fn the_route_listing_refuses_what_it_cannot_act_on() {
         );
     }
 
-    // A `gateway` filter spelled as a NAME has to name a gateway this account holds: this
-    // listing is the one whose model declares `GatewayNotFoundException`, so a name this account
-    // holds no gateway under is answered rather than reported as holding no routes. An ARN
-    // already identifies one gateway of one account and Region, so it is read as the filter it
-    // is: the routes it selects are reported, none of them where the account holds no such
-    // gateway (RECORDED behaviour — a listing filtered by the ARN of a gateway the account does
-    // not hold answers an empty listing).
+    // A `gateway` filter spelled as a NAME has to name a gateway this account holds. WHICH refusal
+    // states that follows from what the reference left Amazon ECS to resolve: a name this account
+    // merely holds no gateway under resolves among the gateways the caller may see, and the miss
+    // is not disclosed — it earns the ONE refusal this surface publishes for a gateway it will not
+    // act on. An ARN already identifies one gateway of one account and Region, so it is read as the
+    // filter it is: the routes it selects are reported, none of them where the account holds no
+    // such gateway (RECORDED behaviour — a listing filtered by the ARN of a gateway the account
+    // does not hold answers an empty listing).
     let row = "a name this account holds no gateway under";
     let reference = "routes-absent";
     let (code, message) = refusal(
@@ -866,11 +873,11 @@ async fn the_route_listing_refuses_what_it_cannot_act_on() {
         row,
     )
     .await;
-    assert_eq!(code, GATEWAY_NOT_FOUND, "case {row:?}: got {code}: {message}");
     assert_eq!(
-        message,
-        format!("Gateway not found: {reference}"),
-        "case {row:?}: expected the refusal to name the reference the request carried"
+        (code.as_str(), message.as_str()),
+        (ACCESS_DENIED, REFERENCE_DENIED),
+        "case {row:?}: expected this surface's refusal of a name it resolves nothing for, got \
+         {code}: {message}"
     );
     let row = "an ARN of a gateway that is not there";
     let absent = format!(

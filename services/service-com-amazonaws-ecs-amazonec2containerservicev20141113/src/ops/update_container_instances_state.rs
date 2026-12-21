@@ -130,12 +130,6 @@ const UPDATABLE_STATUSES: [&str; 2] = [
     crate::state::CONTAINER_INSTANCE_DRAINING,
 ];
 
-/// What a refusal of the requested status calls it: the status OF THE CONTAINER INSTANCES
-/// this action moves, which is the subject Amazon ECS opens that sentence with — the
-/// `containerInstances` the request carries are what the status is being set on, so the
-/// sentence names them rather than the bare member.
-const STATUS_SUBJECT: &str = "Container instances status";
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -255,13 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The only valid values for this action are ACTIVE and DRAINING": the member's
         // enum carries five statuses, three of which name a stage of registration no
         // caller may move an instance to, so the two this action governs are checked here
-        // rather than by the model's own value set.
+        // rather than by the model's own value set. The sentence is the one this service states
+        // a container instance's status outside the set a call accepts with
+        // ([`crate::state::container_instance_status_message`]).
         if !UPDATABLE_STATUSES.contains(&input.status.as_str()) {
             return Err(
                 UpdateContainerInstancesStateErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(crate::state::value_set_message(
-                            STATUS_SUBJECT,
+                        message: Some(crate::state::container_instance_status_message(
                             &UPDATABLE_STATUSES,
                         )),
                     },

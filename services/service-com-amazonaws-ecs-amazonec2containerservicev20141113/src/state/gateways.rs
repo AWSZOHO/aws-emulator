@@ -135,18 +135,15 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// serves a filter that repeats a status and one that carries more statuses than that maximum.
 /// Each listing's own enum is what a value has to be a member of
 /// ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
-/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): a value outside it names no status the
-/// resource is ever in, so it selects nothing and the listing refuses it
+/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`],
+/// [`crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES`]): a value outside it names no
+/// status the resource is ever in, so it selects nothing and the listing refuses it
 /// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
 /// filtered by.
 ///
-/// WHICH listings hold their filter to a set this way is RECORDED per listing: the gateway and
-/// the gateway-route listings refuse a value outside their own enum, while the gateway-cluster
-/// ASSOCIATION listing is recorded serving one — there the filter is matched against the status
-/// each stored association is in, so a value none of them is in selects none and the listing
-/// answers the empty page it selects
-/// (`crate::ops::list_gateway_cluster_associations`), which is why that listing does not call
-/// this.
+/// Every listing of this surface holds its own filter to its own enum this way — RECORDED
+/// behaviour of the gateway, the gateway-route and the gateway-cluster association listings
+/// alike — so one surface cannot answer one condition two ways.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
@@ -364,13 +361,14 @@ pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at p
 /// anything else about, and the identifier is the only thing a client can match the refusal
 /// back to when it is acting on several gateways at once. WHICH operations answer that class,
 /// rather than the conflated refusal this surface also publishes
-/// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), is recorded per operation: the two LISTINGS whose
-/// model declares the class answer it for any reference they resolve nothing for, and the two
-/// calls that CHANGE one gateway's record — the DELETE and the UPDATE — answer it for a
-/// reference that identified ONE gateway resource and resolved nothing all the same
-/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]),
-/// telling that apart from a NAME this account merely holds no gateway under, which earns the
-/// conflated refusal. The read answers the conflated refusal for either.
+/// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), follows from WHAT THE CALL DOES with the gateway. The
+/// calls that ACT on one gateway's record — the DELETE and the UPDATE — answer the modelled class
+/// for a reference that identified ONE gateway resource and resolved nothing all the same
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]):
+/// a complete gateway ARN identifies one gateway by itself, and a NAME this account HELD and
+/// deleted names a resource whose lifecycle this account ended. The calls that merely READ or
+/// LIST gateways answer the conflated refusal for either, so a caller cannot probe for gateways it
+/// cannot see by spelling names.
 pub fn gateway_not_found_message(reference: &str) -> String {
     format!("Gateway not found: {}", reference.trim())
 }
@@ -381,8 +379,8 @@ pub fn gateway_not_found_message(reference: &str) -> String {
 /// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
 /// not there, so a refused call tells a caller nothing about what another account holds and a
 /// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface — what a
-/// read, an update, the association listing and a delete of a reference this account never held
-/// are each answered with — and the same sentence it refuses an association of a gateway with a
+/// read, an update, both listings and a delete of a reference this account never held are each
+/// answered with — and the same sentence it refuses an association of a gateway with a
 /// cluster
 /// with ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
 /// The operations recorded answering the absence ITSELF word it as the gateway not being found

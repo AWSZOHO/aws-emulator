@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#ListContainerInstancesRequest")]
+// `skip_validation = ["status"]`: `status` is an optional FILTER whose value the handler resolves
+// against the member's own value set without regard to case, as this API reads every
+// single-valued status filter (`crate::state::resolved_container_instance_status_filter`) — which
+// the boundary cannot express — and which states the one sentence Amazon ECS refuses a container
+// instance's status outside that set with, rather than the clause the framework's walk renders
+// from the member alone.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#ListContainerInstancesRequest",
+    skip_validation = ["status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListContainerInstancesInput {
     pub cluster: Option<String>,

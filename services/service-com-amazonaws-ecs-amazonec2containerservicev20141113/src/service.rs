@@ -253,7 +253,9 @@ const CAPACITY_PROVIDER_STRATEGY_SUFFIX: &str = "capacityproviderstrategy";
 /// condition differently — the member as the model spells it with the value quoted
 /// ([`crate::state::gateway_enum_value_message`]) — so a member of that surface takes their
 /// sentence, and the daemon task-definition listing's own filters state the options each
-/// takes ([`crate::state::daemon_filter_value_message`]). The `propagateTags` of a service or
+/// takes ([`crate::state::daemon_filter_value_message`]), while a daemon task definition's
+/// namespace modes state the rejected value with the modes a daemon runs in
+/// ([`crate::state::daemon_namespace_mode_value_message`]). The `propagateTags` of a service or
 /// a placement states the MEMBER alone ([`crate::state::propagate_tags_value_message`]), as
 /// every refusal of a value that member cannot carry does. A `gatewayConnectors` list
 /// longer than the one connector a service may hold states that rule in Amazon ECS's words
@@ -297,6 +299,14 @@ fn refusal_message(violations: &[Violation]) -> String {
         if let Some(message) = crate::state::daemon_filter_value_message(path, accepted) {
             return message;
         }
+        // A daemon task definition's own namespace modes state the rule from the REQUEST too: the
+        // value it was given, the member and the values that definition takes
+        // ([`crate::state::daemon_namespace_mode_value_message`]).
+        if let Some(message) = value.and_then(|value| {
+            crate::state::daemon_namespace_mode_value_message(path, value, accepted)
+        }) {
+            return message;
+        }
         // The tag source a service or a placement asks for is refused by the sentence that
         // names that member and nothing else, whichever value it was given
         // ([`crate::state::propagate_tags_value_message`]).
@@ -331,11 +341,9 @@ fn single_gateway_connector(violation: &Violation) -> Option<String> {
 /// carries. The wording comes from [`refusal_message`].
 ///
 /// A `status` FILTER of the gateway surface is not among them: each listing reads that member
-/// itself, and what it then answers is that listing's own — the gateway and gateway-route
-/// listings refuse a value outside their enum as the `ClientException` this surface words it
-/// with ([`crate::state::gateway_status_filter_violation`]), while the gateway-cluster
-/// association listing serves such a value and selects the associations it names (none), so
-/// the answer comes from the operation rather than from this walk.
+/// itself and refuses a value outside its own enum as the `ClientException` this surface words it
+/// with ([`crate::state::gateway_status_filter_violation`]), so the answer comes from the
+/// operation rather than from this walk.
 fn refusal_answer(violations: &[Violation]) -> Refused {
     Refused {
         code: INVALID_PARAMETER_EXCEPTION.to_string(),

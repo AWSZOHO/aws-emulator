@@ -116,17 +116,16 @@ pub enum ListGatewayRoutesErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::list_gateway_routes::ListGatewayRoutesError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListGatewayRoutesError = crate::scaffolded::Scaffolded<ListGatewayRoutesErrorModeled>;
+/// (`crate::ops::list_gateway_routes::ListGatewayRoutesError`). It carries the modelled errors,
+/// the scaffold's 501 — and this surface's own refusal of a gateway it will not act on
+/// ([`crate::state::GatewayWireRefusal`]), whose status the model does not state.
+pub type ListGatewayRoutesError = crate::state::GatewayRefusable<ListGatewayRoutesErrorModeled>;
 
-/// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
-/// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
-/// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
-/// this operation is implemented.
+/// Lets `?` and `.into()` lift a modeled failure into the error channel, so the handler
+/// writes `Err(SomeModeledError.into())` rather than naming the wrapper variant.
 impl From<ListGatewayRoutesErrorModeled> for ListGatewayRoutesError {
     fn from(modeled: ListGatewayRoutesErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -288,25 +287,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(::std::time::SystemTime::now());
 
         // A `gateway` filter spelled as a NAME names one gateway only once this account has
-        // resolved it: this listing is one of the two operations whose model declares
-        // `GatewayNotFoundException`
-        // (`smithy_query(query="operation",operation="ListGatewayRoutes")`, against the sibling
-        // `ListGatewayClusterAssociations`, which declares none), so a name this account holds
-        // no gateway under is answered rather than silently reported as holding no routes. The
-        // sentence is the one this service words that class with
-        // ([`crate::state::gateway_not_found_message`]), naming the reference the request
-        // carried. A filter spelled as a gateway ARN resolves nothing: the ARN already
-        // identifies one gateway of one account and Region
-        // ([`crate::state::is_gateway_arn`]), so it is read as the filter it is and the routes
-        // it selects are reported — none, where this account holds no such gateway.
+        // resolved it, so a name this account holds no gateway under is answered rather than
+        // silently reported as holding no routes. A READ of this surface answers that condition
+        // with the ONE refusal it publishes for a gateway it will not act on
+        // ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]) — whether the account never held
+        // the gateway or held it and deleted it, since the miss of that resolution is not
+        // disclosed and a caller cannot probe for gateways it cannot see by spelling names. The
+        // modelled `GatewayNotFoundException` this listing declares
+        // (`smithy_query(query="operation",operation="ListGatewayRoutes")`) is what the calls that
+        // ACT on one gateway's record answer instead, for a reference that identified ONE gateway
+        // resource and resolved nothing all the same
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]).
+        // A filter spelled as a gateway ARN resolves nothing: the ARN already identifies one
+        // gateway of one account and Region ([`crate::state::is_gateway_arn`]), so it is read as
+        // the filter it is and the routes it selects are reported — none, where this account holds
+        // no such gateway.
         if let Some(reference) = input.gateway.as_deref() {
             if !crate::state::is_gateway_arn(reference) && guard.gateway(reference).is_none() {
-                return Err(ListGatewayRoutesErrorModeled::GatewayNotFoundException(
-                    GatewayNotFoundException {
-                        message: Some(crate::state::gateway_not_found_message(reference)),
-                    },
-                )
-                .into());
+                return Err(crate::state::GatewayWireRefusal::reference_denied().into());
             }
         }
 

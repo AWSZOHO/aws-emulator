@@ -69,10 +69,9 @@ const GATEWAY_HAS_ASSOCIATIONS: &str =
     "Gateway has cluster associations. Disassociate all clusters first.";
 
 /// The sentences the listing's own members earn, and the error they carry: a page size outside
-/// the range this listing serves and a cursor it never minted are each the CLIENT's action, the
-/// one class this surface answers a request it will not serve at all. A `status` filter naming
-/// no status of an association is NOT one of them: it is matched against the stored statuses, so
-/// it selects nothing and is served.
+/// the range this listing serves, a cursor it never minted and a `status` filter naming a value
+/// the association's own enum does not publish are each the CLIENT's action, the one class this
+/// surface answers a request it will not serve at all.
 const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 const CLIENT_EXCEPTION: &str = "ClientException";
@@ -645,11 +644,10 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         "case {case:?}: expected the pages together to be the whole set, once each"
     );
 
-    // The listing's own members: a page size outside the range it serves and a token it never
-    // minted are each refused with the error and the sentence their own condition earns. A
-    // `status` filter is NOT among them: this listing matches the filter against the status each
-    // stored association is in, so a value no association is in selects none and is served (the
-    // rows below, and `crate::list_status_filter_sets`).
+    // The listing's own members: a page size outside the range it serves, a token it never minted
+    // and a `status` filter naming a value the association's own enum does not publish are each
+    // refused with the error and the sentence their own condition earns (the rows below, and
+    // `crate::list_status_filter_sets`).
     for (refusal_case, request, code, message) in [
         (
             "a page size below a single result",
@@ -685,31 +683,36 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         );
     }
 
-    // A status filter naming no status an association is ever in is SERVED as the empty page it
-    // selects, with the listing's own member present: a lower-case spelling of a published
-    // status, and a value that is no association status at all.
-    for (served_case, request) in [
-        ("a lower-case status filter", json!({ "status": ["active"] })),
+    // A status filter naming a value the association's own enum does not publish is refused for
+    // that value, as the sibling gateway listings refuse theirs: a lower-case spelling of a
+    // published status, and a value that is no association status at all.
+    for (refused_case, request, value) in [
+        (
+            "a lower-case status filter",
+            json!({ "status": ["active"] }),
+            "active",
+        ),
         (
             "a status filter naming no association status at all",
             json!({ "status": ["RETIRED"] }),
+            "RETIRED",
         ),
     ] {
-        let body = ok(
+        let (answered_code, answered) = refusal(
             &router,
             "ListGatewayClusterAssociations",
             request,
-            served_case,
+            refused_case,
         )
         .await;
-        assert!(
-            body["gatewayClusterAssociations"].is_array(),
-            "case {served_case:?}: expected the listing's member to be present and empty, got \
-             {body}"
-        );
-        assert!(
-            list(&body, "gatewayClusterAssociations", served_case).is_empty(),
-            "case {served_case:?}: expected the filter to select no association, got {body}"
+        assert_eq!(
+            (answered_code.as_str(), answered.as_str()),
+            (
+                CLIENT_EXCEPTION,
+                format!("Invalid status filter value: {value}").as_str()
+            ),
+            "case {refused_case:?}: expected the refusal of {value:?}, got {answered_code} with \
+             {answered:?}"
         );
     }
 

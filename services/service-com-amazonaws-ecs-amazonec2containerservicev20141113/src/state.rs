@@ -1389,6 +1389,15 @@ pub const CONTAINER_INSTANCE_ACTIVE: &str = "ACTIVE";
 /// `ContainerInstance$status` for an instance taken out of service: "The `DRAINING`
 /// indicates that new tasks aren't placed on the container instance".
 pub const CONTAINER_INSTANCE_DRAINING: &str = "DRAINING";
+/// `ContainerInstance$status` while the agent's registration of the instance is under way, and
+/// the two statuses that registration ends in — the `ContainerInstanceStatus` values beside
+/// [`CONTAINER_INSTANCE_ACTIVE`] and [`CONTAINER_INSTANCE_DRAINING`]
+/// (`smithy_query(query="shape",shape="ContainerInstanceStatus")`). Each names a stage of
+/// REGISTRATION, which is the agent's to reach and no caller's to set, so they are statuses a
+/// read REPORTS rather than ones a request moves an instance to.
+pub const CONTAINER_INSTANCE_REGISTERING: &str = "REGISTERING";
+pub const CONTAINER_INSTANCE_DEREGISTERING: &str = "DEREGISTERING";
+pub const CONTAINER_INSTANCE_REGISTRATION_FAILED: &str = "REGISTRATION_FAILED";
 /// `ContainerInstance$status` for a deregistered instance: "The instance then
 /// transitions to an `INACTIVE` status." The status
 /// `ListContainerInstances$status`'s doc excludes by default.

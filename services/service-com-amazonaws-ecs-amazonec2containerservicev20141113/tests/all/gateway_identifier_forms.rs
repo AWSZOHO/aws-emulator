@@ -200,8 +200,9 @@ async fn an_identifier_in_either_documented_form_is_resolved_exactly_as_before()
     // A well-formed ARN names one gateway whatever this account holds under it, so a listing
     // FILTERED by one is served and reports the resources it selects: none, for a gateway the
     // account does not hold. The rule above is about the FORM of the identifier; a NAME, which
-    // names a gateway only once this account has resolved it, is still answered as the gateway
-    // that is not there, in each listing's own modelled class.
+    // names a gateway only once this account has resolved it, is still refused — with the one
+    // sentence this surface publishes for a gateway it will not act on, since the miss of that
+    // resolution is not disclosed.
     let row = "a well-formed ARN whose gateway nothing holds";
     let absent = held.replace(&format!("gateway/{HELD}/"), "gateway/absent/");
     let (status, body) = answered(
@@ -219,28 +220,15 @@ async fn an_identifier_in_either_documented_form_is_resolved_exactly_as_before()
         "case {row:?}: expected {absent:?} to select no route, got {body}"
     );
     let row = "a gateway name nothing holds";
-    let (code, _message) = refusal(
-        &router,
-        "ListGatewayRoutes",
-        json!({ "gateway": "never-made" }),
-        row,
-    )
-    .await;
-    assert_eq!(
-        code, "GatewayNotFoundException",
-        "case {row:?}: expected the listing's own not-found refusal, got {code}"
-    );
-    let (code, _message) = refusal(
-        &router,
-        "ListGatewayClusterAssociations",
-        json!({ "gateway": "never-made" }),
-        row,
-    )
-    .await;
-    assert_eq!(
-        code, "AccessDeniedException",
-        "case {row:?}: expected the sibling listing's own refusal, got {code}"
-    );
+    for listing in ["ListGatewayRoutes", "ListGatewayClusterAssociations"] {
+        let (code, _message) =
+            refusal(&router, listing, json!({ "gateway": "never-made" }), row).await;
+        assert_eq!(
+            code, "AccessDeniedException",
+            "case {row:?}: expected {listing}'s refusal of a name it resolves nothing for, got \
+             {code}"
+        );
+    }
 }
 
 #[tokio::test]

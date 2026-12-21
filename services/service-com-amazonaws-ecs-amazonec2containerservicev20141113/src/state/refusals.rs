@@ -1112,6 +1112,66 @@ pub fn enum_value_message(member_path: &str, accepted: &[String]) -> String {
     value_set_message(&member_words(member_path), &ascending)
 }
 
+/// What a refusal of a CONTAINER INSTANCE's `status` calls it: the status OF THE CONTAINER
+/// INSTANCES the call acts on, which is the subject Amazon ECS opens that sentence with rather
+/// than the bare member.
+///
+/// RECORDED subject of both calls that read that member — the listing's `status` FILTER and the
+/// state update's requested `status` — so the two cannot come to word one condition differently.
+pub const CONTAINER_INSTANCE_STATUS_SUBJECT: &str = "Container instances status";
+
+/// The `ContainerInstanceStatus` values in the order the MODEL DECLARES them
+/// (`smithy_query(query="shape",shape="ContainerInstanceStatus")`), which is the order the
+/// refusal below lists them in — the generated value set
+/// ([`crate::ops::types::CONTAINER_INSTANCE_STATUS_VALUES`]) holds the same values sorted, which
+/// is not the order Amazon ECS states them in.
+pub const CONTAINER_INSTANCE_STATUSES: [&str; 5] = [
+    CONTAINER_INSTANCE_ACTIVE,
+    CONTAINER_INSTANCE_DRAINING,
+    CONTAINER_INSTANCE_REGISTERING,
+    CONTAINER_INSTANCE_DEREGISTERING,
+    CONTAINER_INSTANCE_REGISTRATION_FAILED,
+];
+
+/// `InvalidParameterException$message` for a container-instance `status` outside the statuses
+/// the call accepts there: the subject above and those statuses, in the order the member's own
+/// enum declares them ([`value_set_message`]).
+///
+/// `accepted` is the operation's own set — the whole enum where the member is a FILTER over the
+/// statuses an instance is reported in, and the two an update may move an instance to where the
+/// member's doc narrows it — so one sentence covers both and neither call words it itself.
+pub fn container_instance_status_message(accepted: &[&str]) -> String {
+    value_set_message(CONTAINER_INSTANCE_STATUS_SUBJECT, accepted)
+}
+
+/// The status a container-instance LISTING filters on, in the spelling the member's own value set
+/// lists — or the refusal a value that names no status of that set earns.
+///
+/// `ListContainerInstances$status` "filters the container instances by status", and the value is
+/// resolved against [`CONTAINER_INSTANCE_STATUSES`] WITHOUT regard to ASCII case, as this
+/// API resolves every single-valued status filter ([`resolved_desired_status_filter`],
+/// [`managed_instances_monitoring_option`]): Amazon ECS serves a lower-case spelling of a member
+/// and answers the instances of that status. The status a stored instance carries is the set's own
+/// spelling, so the resolved filter is that member rather than the string the request spelled.
+///
+/// The set is the member's enum and nothing beside it: a filter naming
+/// [`CONTAINER_INSTANCE_INACTIVE`] — a `ContainerInstance$status` that enum does not carry — is
+/// RECORDED being refused like any other value outside it, so the member's doc sentence "the
+/// default is to include container instances set to all states other than INACTIVE" states what
+/// the DEFAULT leaves out rather than a value a request may name.
+///
+/// Decided from the REQUEST alone — it is a property of the value and not of any cluster — so the
+/// listing answers this before the cluster it is scoped to is resolved, and whatever that cluster
+/// is. A value the set holds in no case names no status an instance is reported in, which is what
+/// [`container_instance_status_message`] reports, stating the set in the model's own order.
+pub fn resolved_container_instance_status_filter(requested: &str) -> Result<String, String> {
+    CONTAINER_INSTANCE_STATUSES
+        .iter()
+        .find(|accepted| accepted.eq_ignore_ascii_case(requested))
+        .map(|accepted| (*accepted).to_string())
+        .ok_or_else(|| container_instance_status_message(&CONTAINER_INSTANCE_STATUSES))
+}
+
 /// `InvalidParameterException$message` for a member whose value the OPERATION does not
 /// accept, though the member's own value set admits it: the fixed words and the member as
 /// the API publishes its name — `Invalid value for <member>`.
@@ -1179,6 +1239,48 @@ pub fn daemon_filter_value_message(member_path: &str, accepted: &[String]) -> Op
         }
         _ => None,
     }
+}
+
+/// The members a daemon task definition declares its NAMESPACE MODES through
+/// (`RegisterDaemonTaskDefinition$pidMode` and `$ipcMode`), as the refusal of a value one cannot
+/// carry spells them: the member's own name, since the sentence states the member rather than
+/// naming it in words.
+const DAEMON_NAMESPACE_MODE_MEMBERS: [&str; 2] = ["pidMode", "ipcMode"];
+
+/// The values those members publish, as Amazon ECS LISTS them in that refusal
+/// (`smithy_query(query="shape",shape="DaemonPidMode,DaemonIpcMode")` publishes `none` and
+/// `shared` for both; each member's own doc states them the other way round — "If `none` is
+/// specified or no value is provided, the daemon runs with its own ... namespace ... If `shared`
+/// is specified, the daemon joins the host ... namespace" — and the sentence below names them as
+/// the recorded refusal does).
+const DAEMON_NAMESPACE_MODE_VALUES: [&str; 2] = ["shared", "none"];
+
+/// `InvalidParameterException$message` for a daemon task definition's `pidMode` or `ipcMode`
+/// carrying a value its own enum does not publish, and `None` for any other member outside an
+/// enum's set.
+///
+/// RECORDED wording: the rejected value as the request spelled it, then fixed text naming the
+/// member, the kind of definition the rule is about and the values it does take. Both members are
+/// documented in the same words for the same two values, so they are refused in the same sentence.
+/// A plain task definition's own `pidMode` and `ipcMode` are different members with different
+/// value sets (`PidMode` publishes `host` and `task`, `IpcMode` those and `none`), so they are
+/// told apart by the set the walk reported and keep the sentence this service states for a value
+/// outside an enum ([`enum_value_message`]), as does every other member.
+pub fn daemon_namespace_mode_value_message(
+    member_path: &str,
+    value: &str,
+    accepted: &[String],
+) -> Option<String> {
+    let member = member_named(member_path);
+    (DAEMON_NAMESPACE_MODE_MEMBERS.contains(&member)
+        && publishes_exactly(&DAEMON_NAMESPACE_MODE_VALUES, accepted))
+    .then(|| {
+        format!(
+            "{value} is not a valid value for {member} on a daemon task definition. The value \
+             must be one of [{}]",
+            DAEMON_NAMESPACE_MODE_VALUES.join(",")
+        )
+    })
 }
 
 /// Whether `accepted` is exactly the set `published` names, in whatever order the model
@@ -1906,16 +2008,15 @@ pub fn service_deployment_not_found_to_stop_message(arn: &str) -> String {
     format!("Service deployment: {arn}, not found")
 }
 
-/// The `InvalidParameterException` message for a WELL-FORMED `hookId` that is not the hook
-/// the rollout is waiting for an action at — one of its hooks that has already run, a hook of
-/// another rollout, and an id of the minted form that names no hook of any rollout alike.
+/// The `InvalidParameterException` message for a `hookId` that is not the hook the rollout is
+/// waiting for an action at — one of its hooks that has already run, a hook of another rollout,
+/// an id nothing was minted under, and a value spelled as no id this API hands out alike.
 ///
-/// RECORDED wording: ONE fixed sentence covering every way an id Amazon ECS can read as a
-/// hook id fails to name a hook this call can act on, echoing neither the id nor the rollout
-/// the request named. It is reserved for exactly that condition: a value outside the FORM
-/// every hook id is spelled in ([`LIFECYCLE_HOOK_ID_FORMAT`]) names no hook anywhere and is
-/// refused for its syntax instead ([`LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`]), so a caller can tell
-/// a mis-assembled id from a hook that has moved on.
+/// RECORDED wording: ONE fixed sentence covering every way a `hookId` fails to name a hook this
+/// call can act on, echoing neither the id nor the rollout the request named. It covers every
+/// such value because Amazon ECS publishes no syntax requirement for the member: the id is one a
+/// rollout REPORTS ([`LIFECYCLE_HOOK_ID_FORMAT`]), so a value shaped like no id this API hands
+/// out simply names none of the hooks the rollout holds, which is what this sentence states.
 pub const LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE: &str =
     "Provided hookId is either completed, unavailable, or not associated with the given \
      Resource ARN";
@@ -1950,11 +2051,11 @@ pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 /// type of the hook, and the id that makes one hook of that type distinct from another,
 /// joined by hyphens.
 ///
-/// What this service hands a client back ([`lifecycle_hook_id`]) AND the form every value a
-/// request sends back for a hook id is read against ([`is_lifecycle_hook_id`]): the id is the
-/// one a rollout reports, so a value shaped like no id this API hands out identifies no hook
-/// in any account and is refused for what it IS
-/// ([`LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`]) rather than reported as a hook that has moved on.
+/// What this service hands a client back ([`lifecycle_hook_id`]). It is the form of the ids this
+/// API MINTS and not a requirement on the member: Amazon ECS publishes no syntax rule for a
+/// `hookId` a request sends back, so a value outside this form is read as the id it is and
+/// reported as naming no hook the call can act on
+/// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]) rather than refused for its spelling.
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
 
 /// The id of ONE lifecycle hook of `hook_type`: the [`LIFECYCLE_HOOK_ID_FORMAT`] form, whose
@@ -1965,55 +2066,6 @@ pub fn lifecycle_hook_id(hook_type: &str, id: &str) -> String {
         "{LIFECYCLE_HOOK_ID_PREFIX}-{}-{id}",
         hook_type.to_ascii_lowercase()
     )
-}
-
-/// The `InvalidParameterException` message for a `hookId` outside the form every hook id is
-/// spelled in ([`LIFECYCLE_HOOK_ID_FORMAT`]).
-///
-/// RECORDED wording: the whole sentence is fixed text, naming the member at fault and the
-/// FORM it has to take — the braces and the names between them are part of the sentence,
-/// since it states the form rather than quoting the value the request carried.
-pub const LIFECYCLE_HOOK_ID_FORMAT_MESSAGE: &str =
-    "Invalid hookId: hookId must follow the format: ecs-{hookType}-{id}";
-
-/// Whether `hook_id` is spelled as an id of a lifecycle hook: the literal segment, the hook's
-/// type, and an id spelled as the UUID Amazon ECS spells an id of this kind in ([`is_uuid`]),
-/// joined by hyphens — the form [`lifecycle_hook_id`] mints one in.
-///
-/// The id is MINTED by the service, so a client cannot be asked to reproduce this store's
-/// counter — but it can be asked for an id of the FORM the service hands out, which is what
-/// makes the value an identifier of a hook at all. An id of that form that no hook of the
-/// rollout carries names a hook of this API all the same, so the call reports it as the hook
-/// it cannot act on ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]); a value outside the form names
-/// no hook of ANY rollout, and the call is refused about the parameter that carried it. The
-/// hook-type segment is the hook's own type as an id spells it, so it carries no separator of
-/// its own.
-pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
-    let Some(after_prefix) = hook_id
-        .trim()
-        .strip_prefix(LIFECYCLE_HOOK_ID_PREFIX)
-        .and_then(|rest| rest.strip_prefix('-'))
-    else {
-        return false;
-    };
-    let Some((hook_type, id)) = after_prefix.split_once('-') else {
-        return false;
-    };
-    !hook_type.is_empty()
-        && hook_type
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && is_uuid(id)
-}
-
-/// The refusal a `hookId` earns for its FORM, or `None` for a value spelled as an id of a
-/// lifecycle hook ([`is_lifecycle_hook_id`]).
-///
-/// Decided from the REQUEST alone — it is a property of the value and not of the rollout —
-/// so it is answered before the hooks a rollout holds are read, and whatever state that
-/// rollout stands in.
-pub fn lifecycle_hook_id_violation(hook_id: &str) -> Option<&'static str> {
-    (!is_lifecycle_hook_id(hook_id)).then_some(LIFECYCLE_HOOK_ID_FORMAT_MESSAGE)
 }
 
 /// The `InvalidParameterException` message for a ROLLBACK asked for on a rollout that has

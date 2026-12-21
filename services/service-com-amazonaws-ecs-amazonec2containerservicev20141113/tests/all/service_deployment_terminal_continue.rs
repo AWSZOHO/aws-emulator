@@ -56,11 +56,6 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 const TERMINAL_STATES: &str = "Continuing a service deployment is not allowed for service \
                                deployment in terminal states.";
 
-/// The whole sentence a `hookId` outside the form every hook id is spelled in earns, which is
-/// about the VALUE and so is answered before the rollout's state is read.
-const HOOK_ID_FORMAT_MESSAGE: &str = "Invalid hookId: hookId must follow the format: \
-                                      ecs-{hookType}-{id}";
-
 /// A `hookId` of the form this service hands one out in that belongs to no hook of any
 /// rollout.
 const UNMINTED_HOOK_ID: &str = "ecs-pause-00000000-0000-0000-0000-0000000000ff";
@@ -276,9 +271,9 @@ async fn a_continue_on_a_rollout_in_a_terminal_status_is_refused() {
         );
     }
 
-    // A `hookId` the API could never have handed out is judged before the rollout's state: the
-    // form of the value is the request's own property, so the same ended rollout answers about
-    // the identifier rather than about where it stands.
+    // And a `hookId` the API could never have handed out is answered the same way on an ended
+    // rollout: the state the rollout stands in is what this call cannot act on, whatever the
+    // identifier beside it spells.
     let row = "an ended rollout named with a hookId outside the minted form";
     let (code, message) = refusal(
         &router,
@@ -293,8 +288,8 @@ async fn a_continue_on_a_rollout_in_a_terminal_status_is_refused() {
     .await;
     assert_eq!(
         (code.as_str(), message.as_str()),
-        (INVALID_PARAMETER, HOOK_ID_FORMAT_MESSAGE),
-        "case {row:?}: expected the hookId form refusal, got {code} with {message:?}"
+        (INVALID_PARAMETER, TERMINAL_STATES),
+        "case {row:?}: expected the terminal-state refusal, got {code} with {message:?}"
     );
 
     // And the refusals changed nothing: each rollout still reports the end it reached.
