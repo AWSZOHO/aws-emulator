@@ -24,6 +24,11 @@ use super::*;
 
 use crate::ops::types::RoutingTarget;
 
+/// How the data plane REACHES the destinations a router created here lists: this service's own
+/// resources, so the reaching of them belongs to this service.
+pub mod dispatch;
+pub use dispatch::HostedDestinations;
+
 /// The ARN resource kind an inference router carries, i.e. the `<kind>` in [`resource_arn`].
 /// Fixed by `InferenceRouterArn`'s modelled pattern
 /// (`^arn:aws[a-z-]*:sagemaker:[a-z0-9-]+:[0-9]{12}:inference-router/...`), and named once
@@ -389,9 +394,11 @@ impl ComAmazonawsSagemakerSagemakerState {
 /// `ready` says, per destination ARN, whether that destination can take a request right now —
 /// resolved by [`ComAmazonawsSagemakerSagemakerState::destination_check`] against this
 /// account's own state, so a destination nothing here holds or nothing here can check is not
-/// registered as one that serves. What a destination ANSWERS is the destination's own, and no
-/// answer is registered for it: the router reports a destination that did not respond rather
-/// than an inference nothing computed.
+/// registered as one that serves. What a destination ANSWERS is the destination's own, and is
+/// not registered here either: the data plane is handed what REACHES the destination
+/// ([`dispatch::HostedDestinations`]) and an invocation is answered by the model deployed behind
+/// it, read at invocation time out of this service's own store — never by a body this
+/// registration invented for it.
 ///
 /// Both stores live on the SAME shared engine and are reached by the same downcast of it, so a
 /// caller that reached this service's own state ([`crate::state::service_state`], which every
@@ -436,6 +443,12 @@ pub fn register_with_data_plane<Eng: Send + Sync + 'static>(
     {
         return;
     }
+    // What the data plane cannot write itself: how a destination of this router is REACHED. The
+    // resources a destination names are this service's own, so the reaching of them is handed
+    // over here, and an invocation is answered by the model deployed behind the destination
+    // rather than by what this registration alone could say about it
+    // ([`dispatch::HostedDestinations`]).
+    held.serve_destinations_with(::std::sync::Arc::new(HostedDestinations));
     held.put_router(region, &router.name);
     for target in &router.routing_targets {
         let destinations = target

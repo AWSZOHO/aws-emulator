@@ -3,13 +3,16 @@
 //! @op InvokeInferenceRouter
 //!
 //! The router's REAL-TIME route: it chooses one destination of the routing target the
-//! request names and answers with what that destination served, beside the destination's own
-//! ARN and the reason the router chose it.
+//! request names, SENDS the request to that destination, and answers with what the
+//! destination served, beside the destination's own ARN and the reason the router chose it.
 //!
 //! Everything it answers comes from this service's registry — which destinations the named
-//! target lists, which of them takes this request (`crate::state::select_destination`), and
-//! what that destination answers — so nothing here is a constant and two successive calls on
-//! a multi-destination target are answered by different destinations.
+//! target lists, which of them takes this request (`crate::state::select_destination`) — and
+//! from the destination itself: a destination naming a resource this emulator hosts is handed
+//! the payload, the content type and the accept the request carried, and the body, the content
+//! type and the production variant reported are what the model deployed behind that resource
+//! answered for THIS payload (`crate::state::dispatch`). So nothing here is a constant, and two
+//! successive calls on a multi-destination target are answered by different destinations.
 //!
 //! ## Shape of an operation
 //!
@@ -322,38 +325,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let destination = &selection.destination;
 
-        // A destination the router chose anyway because none of the target's destinations
-        // could take the request is not ready to serve the model, which is what
-        // `ModelNotReadyException` (HTTP 429) reports.
-        if !destination.ready {
-            record(
-                crate::state::InvocationOutcome::DestinationNotReady,
-                Some(&selection),
-            );
-            return Err(InvokeInferenceRouterErrorModeled::ModelNotReadyException(
-                ModelNotReadyException {
-                    message: Some(format!(
-                        "{} Retry the request later.",
-                        crate::state::not_ready(&destination.routed_resource_arn)
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // What the destination ANSWERS is the destination's own, read from the registry entry
-        // the selection chose — never built here. A destination that answers nothing is one
-        // that did not respond, which the modelled `ServiceUnavailableException` (HTTP 503)
-        // reports ("no destination of the routing target could serve the request, or a
-        // destination didn't respond"), rather than a body this route invented for it.
-        let Some(answer) = destination.response.clone() else {
-            record(
-                crate::state::InvocationOutcome::DestinationDidNotRespond,
-                Some(&selection),
-            );
-            return Err(service_unavailable(crate::state::no_response(
-                &destination.routed_resource_arn,
-            )));
+        // THE REACHING: the request goes TO the destination the selection chose. A destination
+        // naming a resource this emulator itself hosts is handed the payload, the content type
+        // and the accept this request carried, and what it answers — the inference the model
+        // deployed behind it computed, for this payload — is what this response reports, the
+        // same way an invocation addressed straight at that endpoint is answered
+        // (`crate::state::dispatch`). Whether it can serve is read from that resource's state
+        // AS IT IS NOW, so the registered flags below decide only for a destination nothing
+        // here can reach.
+        let dispatch = state.lock().destination_dispatch();
+        let reached = match (dispatch, crate::state::shared_engine(&*self.engine)) {
+            (Some(dispatch), Some(engine)) => {
+                dispatch
+                    .serve(
+                        engine,
+                        ctx,
+                        crate::state::DestinationInvocation {
+                            operation: Self::NAME,
+                            routed_resource_arn: &destination.routed_resource_arn,
+                            body: &input.body,
+                            content_type: input.content_type.as_deref(),
+                            accept: input.accept.as_deref(),
+                            inference_id: input.inference_id.as_deref(),
+                        },
+                    )
+                    .await
+            }
+            _ => Err(crate::state::DestinationRefusal::Unreachable),
+        };
+        let (answer, production_variant) = match reached {
+            Ok(served) => (
+                served.response,
+                served
+                    .production_variant
+                    .or_else(|| destination.production_variant.clone()),
+            ),
+            // "The destination isn't ready to serve the model" (`ModelNotReadyException`, HTTP
+            // 429): the resource the destination names is not serving yet, so waiting and
+            // retrying is what helps.
+            Err(crate::state::DestinationRefusal::NotReady(detail)) => {
+                record(
+                    crate::state::InvocationOutcome::DestinationNotReady,
+                    Some(&selection),
+                );
+                return Err(InvokeInferenceRouterErrorModeled::ModelNotReadyException(
+                    ModelNotReadyException {
+                        message: Some(crate::state::not_ready_because(
+                            &destination.routed_resource_arn,
+                            &detail,
+                        )),
+                    },
+                )
+                .into());
+            }
+            // "The model in the destination that served the request returned an error"
+            // (`ModelError`, HTTP 424): the destination took the request and its model answered
+            // no inference, so the condition is the MODEL's rather than the router's — and
+            // where the container itself answered, its own status and sentence travel unwrapped.
+            Err(crate::state::DestinationRefusal::ModelFailed {
+                message,
+                original_status_code,
+                original_message,
+            }) => {
+                record(
+                    crate::state::InvocationOutcome::DestinationModelError,
+                    Some(&selection),
+                );
+                return Err(InvokeInferenceRouterErrorModeled::ModelError(ModelError {
+                    message: Some(message),
+                    original_status_code,
+                    original_message,
+                    // No container log stream is opened for a destination here, so there is
+                    // none to name.
+                    log_stream_arn: None,
+                })
+                .into());
+            }
+            Err(crate::state::DestinationRefusal::Fault(reason)) => {
+                return Err(internal_failure(reason))
+            }
+            // Nothing here holds the resource this destination names — another account, another
+            // Region, an identifier naming no such resource — so the invocation was never handed
+            // to it and what the REGISTRY records about the destination is all there is to
+            // report.
+            Err(crate::state::DestinationRefusal::Unreachable) => {
+                // A destination the router chose anyway because none of the target's
+                // destinations could take the request is not ready to serve the model, which is
+                // what `ModelNotReadyException` (HTTP 429) reports.
+                if !destination.ready {
+                    record(
+                        crate::state::InvocationOutcome::DestinationNotReady,
+                        Some(&selection),
+                    );
+                    return Err(InvokeInferenceRouterErrorModeled::ModelNotReadyException(
+                        ModelNotReadyException {
+                            message: Some(format!(
+                                "{} Retry the request later.",
+                                crate::state::not_ready(&destination.routed_resource_arn)
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                // A destination that answers nothing is one that did not respond, which the
+                // modelled `ServiceUnavailableException` (HTTP 503) reports ("no destination of
+                // the routing target could serve the request, or a destination didn't
+                // respond"), rather than a body this route invented for it.
+                let Some(answer) = destination.response.clone() else {
+                    record(
+                        crate::state::InvocationOutcome::DestinationDidNotRespond,
+                        Some(&selection),
+                    );
+                    return Err(service_unavailable(crate::state::no_response(
+                        &destination.routed_resource_arn,
+                    )));
+                };
+                (answer, destination.production_variant.clone())
+            }
         };
         record(crate::state::InvocationOutcome::Served, Some(&selection));
         Ok(InvokeInferenceRouterOutput {
@@ -365,9 +453,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invoked_routed_resource_arn: Some(destination.routed_resource_arn.clone()),
             routing_reason: Some(selection.reason.to_string()),
             // "The production variant of the destination endpoint that served the request"
-            // (`InvokedProductionVariant`): the variant the chosen destination is deployed on,
-            // when it is deployed on one.
-            invoked_production_variant: destination.production_variant.clone(),
+            // (`InvokedProductionVariant`): the variant of the destination that SERVED this
+            // request, as the destination reported it, and otherwise the one the registry
+            // records the destination as deployed on.
+            invoked_production_variant: production_variant,
             // "This is the value that the model container of the destination returned,
             // unchanged" (`CustomAttributes`): the DESTINATION's value, so it is reported only
             // where the destination answers one. The request's own is never echoed back — that

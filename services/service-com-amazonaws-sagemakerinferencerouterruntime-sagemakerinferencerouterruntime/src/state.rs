@@ -15,8 +15,11 @@
 //! ([`ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeState::put_router`]
 //! and [`ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeState::put_routing_target`])
 //! rather than by a handler of this service. A destination is registered with the ARN of the
-//! routed resource, whether it can take a request, and the answer it serves — which is what
-//! an invocation reads to compute its response, so nothing in a handler is a constant.
+//! routed resource, whether it can take a request, and — for a destination nothing here can
+//! reach — the answer it serves. A destination naming a resource this emulator itself hosts is
+//! REACHED instead: the service that owns that resource hands this registry the dispatch that
+//! serves an invocation from it ([`dispatch`]), so what an invocation answers is what the
+//! destination computed for its payload and nothing in a handler is a constant.
 //!
 //! # One selection for both operations
 //!
@@ -33,7 +36,13 @@
 //! [`AsyncSubmission::settle`].
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+/// How a destination's own resource is REACHED, so an invocation is answered by what the
+/// destination served rather than by what this registry alone knows about it.
+pub mod dispatch;
+pub use dispatch::*;
 
 /// The message a handler refuses with when this service is mounted on an engine that holds
 /// no store for it. Unreachable in the assembled emulator (the router mounts every service
@@ -160,6 +169,18 @@ pub fn not_ready(routed_resource_arn: &str) -> String {
     format!("Destination {routed_resource_arn} isn't ready to serve the model.")
 }
 
+/// How this service states a destination that cannot take a request, naming the clause its own
+/// owner gives for why: the condition `ModelNotReadyException` documents, stated about the
+/// destination the router chose and closed with the retry its model doc prescribes ("Retry the
+/// request later").
+#[must_use]
+pub fn not_ready_because(routed_resource_arn: &str, detail: &str) -> String {
+    format!(
+        "Destination {routed_resource_arn} isn't ready to serve the model: {detail}. Retry the \
+         request later."
+    )
+}
+
 /// How this service states a destination that took the request and answered nothing: the
 /// condition `ServiceUnavailableException` documents beside the one [`no_destination`] states
 /// ("no destination of the routing target could serve the request, or a destination didn't
@@ -184,10 +205,11 @@ pub fn no_output_path(target_name: &str, router_name: &str) -> String {
 /// the destination's model container returned, and what it returned it as.
 ///
 /// "The inference that the model returned" (`InvokeInferenceRouterOutput$Body`) is the
-/// DESTINATION's answer, not the router's, so what the router reports is what the destination
-/// it registered was registered as answering. A destination registered with no answer at all
-/// is one nothing responds for, which the invocation reports as such
-/// ([`no_response`]) rather than by inventing a body.
+/// DESTINATION's answer, not the router's — so for a destination this emulator hosts it is what
+/// the model deployed behind it computed ([`dispatch`]), and for one nothing here can reach it
+/// is what the registry registered the destination as answering. A destination that is neither
+/// is one nothing responds for, which the invocation reports as such ([`no_response`]) rather
+/// than by inventing a body.
 #[derive(Debug, Clone)]
 pub struct DestinationResponse {
     /// The payload the destination answers with.
@@ -460,6 +482,8 @@ pub enum InvocationOutcome {
     DestinationNotReady,
     /// The destination the router chose took the request and answered nothing.
     DestinationDidNotRespond,
+    /// The model in the destination the router chose returned an error instead of an inference.
+    DestinationModelError,
     /// The routing target specifies no Amazon S3 output path, so an accepted asynchronous
     /// submission would have nowhere to report.
     NoOutputPath,
@@ -483,6 +507,7 @@ impl InvocationOutcome {
             Self::EmptyPayload => "EmptyPayload",
             Self::DestinationNotReady => "DestinationNotReady",
             Self::DestinationDidNotRespond => "DestinationDidNotRespond",
+            Self::DestinationModelError => "DestinationModelError",
             Self::NoOutputPath => "NoOutputPath",
             Self::Served => "Served",
             Self::Queued => "Queued",
@@ -583,6 +608,8 @@ pub struct ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterru
     /// generated `InferenceId` is mixed from, so two submissions cannot share one even after
     /// eviction.
     accepted_submissions: u64,
+    /// What reaches the resources this registry's destinations name; see [`dispatch`].
+    destination_dispatch: Option<Arc<dyn DestinationDispatch>>,
 }
 
 impl ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeState {
@@ -614,6 +641,25 @@ impl ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeS
         };
         router.routing_targets.insert(target.name.clone(), target);
         true
+    }
+
+    /// Hand this registry what reaches the resources its destinations name, so an invocation is
+    /// answered by the destination itself.
+    ///
+    /// The registration seam's other half: the service that OWNS those resources is the only one
+    /// that can reach them (see [`dispatch`]), and it is what registers the routers here, so it
+    /// hands this over on the same call. Registering again replaces it, so one dispatch stays
+    /// the one every router of this registry routes through.
+    pub fn serve_destinations_with(&mut self, dispatch: Arc<dyn DestinationDispatch>) {
+        self.destination_dispatch = Some(dispatch);
+    }
+
+    /// What reaches the resources this registry's destinations name, when anything does.
+    ///
+    /// Answered OWNED, so a handler holds no store guard while it reaches a destination.
+    #[must_use]
+    pub fn destination_dispatch(&self) -> Option<Arc<dyn DestinationDispatch>> {
+        self.destination_dispatch.clone()
     }
 
     /// The router `name`, as a reader sees it.

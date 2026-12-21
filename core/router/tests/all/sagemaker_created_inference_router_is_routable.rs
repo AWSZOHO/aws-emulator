@@ -235,20 +235,22 @@ async fn a_router_the_control_plane_created_routes_to_the_destination_it_listed(
     );
 
     // The router the create registered takes the invocation and sends it to the destination
-    // the create listed: the answer names THAT endpoint. Nothing here runs the destination's
-    // own model container, so what it reports about the destination is that it did not
-    // respond — but the router, its routing target and its destination all resolved, which is
-    // what the create is responsible for.
+    // the create listed: it is THAT endpoint's own deployment that answers. The model deployed
+    // behind it declares no model data, so what it reports is that its model computed no
+    // inference — the router, its routing target and its destination all resolved, and the
+    // request reached the deployment behind the destination, which is what the create is
+    // responsible for.
     let (status, code, message) = invoke(&router, "created-router", "scorer").await;
-    assert!(
-        message.contains(&destination),
-        "case a routing target the router holds: the answer must name the destination the \
-         create listed ({destination}), got {status} {code} {message:?}"
-    );
-    assert_ne!(
-        code, "ValidationException",
-        "case a routing target the router holds: the router and the target must resolve, got \
-         {status} {code} {message:?}"
+    assert_eq!(
+        (status, code.as_str(), message.as_str()),
+        (
+            424,
+            "ModelError",
+            "Model routed-model carries no ModelDataUrl, so there are no model artifacts to \
+             compute an inference from."
+        ),
+        "case a routing target the router holds: the invocation must reach the deployment behind \
+         the destination the create listed ({destination}), got {status} {code} {message:?}"
     );
 
     // A routing target the router does not hold is refused as that target, naming the router
@@ -333,13 +335,16 @@ async fn a_second_regions_router_of_one_name_does_not_reach_the_first_regions_de
         "the second Region's create must answer its own Region's ARN, got {created}"
     );
 
-    // The name still names the first Region's router: its own routing target answers for its
-    // own destination, and nothing of the other Region's router is reachable under it.
+    // The name still names the first Region's router: its own routing target answers from its
+    // own destination's deployment, and nothing of the other Region's router is reachable under
+    // it.
     let (status, code, message) = invoke(&router, "shared-name", "scorer").await;
     assert!(
-        message.contains(&destination) && !message.contains(&other_destination),
-        "case the Region that holds the name: the answer must name that Region's destination \
-         ({destination}) and no other Region's, got {status} {code} {message:?}"
+        code == "ModelError"
+            && message.contains("Model routed-model")
+            && !message.contains(&other_destination),
+        "case the Region that holds the name: the invocation must reach that Region's \
+         destination ({destination}) and no other Region's, got {status} {code} {message:?}"
     );
     let (status, code, message) = invoke(&router, "shared-name", "other-target").await;
     assert_eq!(
