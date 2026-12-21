@@ -24603,6 +24603,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-iamtoolbox-authrequestservice",
  "service-common",
  "sha1 0.10.7",
  "sha2 0.10.9",
