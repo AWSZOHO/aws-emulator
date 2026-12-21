@@ -17,7 +17,12 @@
 //!   `TooManyTagsException`, and the account's job bound with
 //!   `ServiceQuotaExceededException`.
 //!
-//! A well-formed request is still not an admissible one. `inputConfig` and `outputConfig`
+//! A well-formed request is still not an admissible one. `encryptionKeyArn` names the
+//! customer managed key the job's output is encrypted under, and a key AWS KMS would perform
+//! no cryptographic operation with describes work that can never be carried out: it is
+//! refused with the modelled `ValidationException` (HTTP 400) stating the access the caller
+//! lacks, with no job minted, and it is refused BEFORE the request's storage locations are
+//! read ([`crate::state::job_encryption_key`]). `inputConfig` and `outputConfig`
 //! name the Amazon S3 locations the job READS its prompts from and WRITES its results under,
 //! so a submission naming a bucket the object store does not hold describes work that can
 //! never be carried out: it is refused with the modelled `ValidationException` (HTTP 400)
@@ -209,6 +214,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     TooManyTagsException {
                         message: Some(crate::state::too_many_tags_message()),
                         resource_name: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The customer managed key the job would encrypt its output under, resolved against
+        // the service that OWNS keys BEFORE the request's storage locations are read: a job
+        // pointed at a key AWS KMS would generate no data key under can never write its
+        // results, so such a submission is refused as input with nothing stored, and it is
+        // refused on the KEY rather than on a location
+        // ([`crate::state::job_encryption_key`]). Asked with no store guard held — the
+        // question goes to another service.
+        if let Some(refusal) = crate::state::job_encryption_key::inaccessible_encryption_key(
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(
+                CreateAdvancedPromptOptimizationJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
                     },
                 )
                 .into(),

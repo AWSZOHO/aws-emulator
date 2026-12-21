@@ -6,11 +6,13 @@
 //! model's own documentation, an absent `guardrailVersion` removes the guardrail AND
 //! every version of it, while a version removes only that snapshot.
 //!
-//! What a miss reports is WHICH of the two the request named and this account does not hold:
-//! an identifier that resolves to no guardrail is `ResourceNotFoundException` carrying
-//! [`crate::state::GUARDRAIL_NOT_FOUND`], while a guardrail this account DOES hold, named
-//! beside a version it does not carry, is that same error carrying
-//! [`crate::state::GUARDRAIL_VERSION_NOT_FOUND`].
+//! What a miss reports is WHICH RESOURCE the request addressed. A request naming no
+//! `guardrailVersion` addresses the guardrail, so an identifier resolving to no guardrail of
+//! this account is `ResourceNotFoundException` carrying [`crate::state::GUARDRAIL_NOT_FOUND`].
+//! A request that DOES name a version addresses that one revision — it is the thing this call
+//! removes — so a revision this account does not hold is that same error carrying
+//! [`crate::state::GUARDRAIL_VERSION_NOT_FOUND`], whether the guardrail beside it is there or
+//! not.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -150,10 +152,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::GUARDRAIL_NOT_FOUND.to_string()),
             })
         };
-        // The request names two things to resolve — the guardrail, and beside it one of its
-        // revisions — so the refusal reports the one that is MISSING: a guardrail this
-        // account holds at a version it does not carry is a missing VERSION, not a missing
-        // guardrail ([`crate::state::GUARDRAIL_VERSION_NOT_FOUND`]).
+        // A request carrying a `guardrailVersion` addresses that REVISION — the version is
+        // what this call removes — so a revision this account does not hold is reported as the
+        // missing VERSION ([`crate::state::GUARDRAIL_VERSION_NOT_FOUND`]).
         let version_not_found = || {
             DeleteGuardrailErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(crate::state::GUARDRAIL_VERSION_NOT_FOUND.to_string()),
@@ -175,8 +176,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match input.guardrail_version.as_deref() {
             Some(version) => {
                 let number = crate::state::version_number(version);
+                // The revision is resolved as ONE thing: a guardrail this account does not
+                // hold carries the addressed version no more than a guardrail that is there
+                // and never published it, and both are the same miss of the same resource.
                 let Some(guardrail) = store.guardrails.get_mut(&id) else {
-                    return Err(not_found().into());
+                    return Err(version_not_found().into());
                 };
                 // `remove_version` also releases the idempotency tokens that named
                 // this version, so a token never outlives the version it minted.

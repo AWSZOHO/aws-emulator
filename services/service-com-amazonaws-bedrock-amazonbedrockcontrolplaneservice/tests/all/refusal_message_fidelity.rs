@@ -1096,13 +1096,24 @@ const POLICY_WRITES: [&str; 4] = [
     "StartAutomatedReasoningPolicyTestWorkflow",
 ];
 
-/// The same class as [`POLICY_NOT_FOUND`] as the LISTING of the policies themselves words
-/// it: `ListAutomatedReasoningPolicies`, whose `policyArn` is a FILTER. Recorded from that
-/// operation, which is why the sentence a row expects is chosen by the operation it drives.
+/// The same class as [`POLICY_NOT_FOUND`] as a LISTING words it: the same words, terminated.
+/// Recorded from the listing of the policies themselves, whose `policyArn` is a FILTER, and
+/// from the listing of one policy's build workflows, which names the policy in its path — so
+/// what carries the full stop is the KIND of call, which is why the sentence a row expects is
+/// chosen by the operation it drives.
 const POLICY_NOT_FOUND_ON_LISTING: &str = "Policy does not exist.";
 
-/// The operation that answers [`POLICY_NOT_FOUND_ON_LISTING`].
+/// The operation whose `policyArn` is a FILTER over the policies themselves.
 const POLICY_LISTING: &str = "ListAutomatedReasoningPolicies";
+
+/// The operations that answer [`POLICY_NOT_FOUND_ON_LISTING`]: every LISTING this service
+/// resolves an `AutomatedReasoningPolicyArn` for, the policies themselves and the children of
+/// one policy.
+const POLICY_LISTINGS: [&str; 3] = [
+    POLICY_LISTING,
+    "ListAutomatedReasoningPolicyBuildWorkflows",
+    "ListAutomatedReasoningPolicyTestCases",
+];
 
 /// The sentence `operation` words an absent Automated Reasoning policy in: Amazon Bedrock
 /// words this one error class per operation, so the row's expectation is chosen by the
@@ -1110,7 +1121,7 @@ const POLICY_LISTING: &str = "ListAutomatedReasoningPolicies";
 fn policy_not_found_sentence(operation: &str) -> &'static str {
     if POLICY_WRITES.contains(&operation) {
         POLICY_NOT_FOUND_ON_WRITE
-    } else if operation == POLICY_LISTING {
+    } else if POLICY_LISTINGS.contains(&operation) {
         POLICY_NOT_FOUND_ON_LISTING
     } else {
         POLICY_NOT_FOUND
@@ -1135,8 +1146,8 @@ fn well_formed_hash() -> String {
 /// `(operation, method, path, body)` — one row per operation that resolves an
 /// `AutomatedReasoningPolicyArn`, with the sentence each one words the absent policy in
 /// chosen by [`policy_not_found_sentence`]: most operations share one wording, while the
-/// writes of the policy itself, the starts of its workflows and the listing of the policies
-/// themselves word it their own way. `versioned` says whether the ARN carries a
+/// writes of the policy itself, the starts of its workflows and the LISTINGS word it their
+/// own way. `versioned` says whether the ARN carries a
 /// `:<version>` suffix: a call that acts on the policy ITSELF — a write of its draft, a cut
 /// of a version from it, a build started on it, and the calls that manage the tests authored
 /// against it — refuses such an ARN on its own terms

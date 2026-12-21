@@ -122,11 +122,13 @@ const PAST_THE_CANCELLATION: Duration = Duration::from_millis(900);
 /// variable part to fill.
 const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build WorkflowExecution not found";
 
-/// The `ResourceNotFoundException` message a request addressing an Automated Reasoning
+/// The `ResourceNotFoundException` message a LISTING addressing an Automated Reasoning
 /// policy this account holds none of is answered with — a FIXED text like
 /// [`WORKFLOW_NOT_FOUND_MESSAGE`], naming neither the ARN the request carried nor the
-/// account.
-const POLICY_NOT_FOUND_MESSAGE: &str = "Policy does not exist";
+/// account, and terminated, which is how every listing of this resource words that class
+/// where a read of the policy words it unterminated
+/// (`tests/all/build_workflow_refusal_wording.rs` holds the whole table).
+const POLICY_NOT_FOUND_MESSAGE: &str = "Policy does not exist.";
 
 /// The status a cancel answers with: `CancelAutomatedReasoningPolicyBuildWorkflow` carries
 /// no output members and is modelled `@http(code: 202)`

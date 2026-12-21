@@ -1148,8 +1148,8 @@ pub fn is_referenced(name: &str, references: &BTreeSet<String>) -> bool {
 }
 
 /// What a request addressing an Automated Reasoning policy this account holds no record of
-/// answers as its `ResourceNotFoundException` message: a read of the policy, a listing of
-/// its children, or a call that reads or writes one of those children.
+/// answers as its `ResourceNotFoundException` message: a read of the policy, or a call that
+/// reads or writes one of its children.
 ///
 /// RECORDED behaviour, and a message with NO variable parts: Amazon Bedrock reports that the
 /// policy is not there and names neither the ARN the request carried nor the account it
@@ -1157,8 +1157,8 @@ pub fn is_referenced(name: &str, references: &BTreeSet<String>) -> bool {
 /// [`AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND`] is, which reports the missing VERSION of
 /// a policy that IS there. The writes of the POLICY ITSELF and the calls that START a
 /// workflow on it word this same error class their own way
-/// ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]), and so does the
-/// LISTING of the policies themselves
+/// ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]), and so do the LISTINGS of the policies
+/// and of one policy's children
 /// ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING`]).
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND: &str = "Policy does not exist";
 
@@ -1178,17 +1178,21 @@ pub const AUTOMATED_REASONING_POLICY_NOT_FOUND: &str = "Policy does not exist";
 /// sentence.
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
-/// What `ListAutomatedReasoningPolicies` answers as its `ResourceNotFoundException` message
-/// when its `policyArn` FILTER names a policy this account holds no record of.
+/// What an operation that LISTS resources — the policies themselves, filtered by `policyArn`,
+/// or the children of one policy named by it — answers as its `ResourceNotFoundException`
+/// message when that ARN names a policy this account holds no record of.
 ///
 /// RECORDED behaviour, and a message with NO variable parts like its two siblings
 /// [`AUTOMATED_REASONING_POLICY_NOT_FOUND`] and
 /// [`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]: Amazon Bedrock words this error class
-/// per operation, and the policy LISTING words it as a terminated sentence — the same words
-/// a read of the policy answers, carrying the full stop that read's wording does not. The
-/// three sentences are held apart here, one per wording, rather than one standing for the
-/// others, so changing what an operation answers never silently changes what another one
-/// answers.
+/// per operation, and a LISTING words it as a terminated sentence — the same words a read of
+/// the policy answers, carrying the full stop that read's wording does not. Recorded from the
+/// listing of the policies and from the listing of one policy's build workflows, so what
+/// carries the full stop is the KIND of call rather than one operation: every listing of this
+/// resource and its children answers it, while a read of one policy, of one child, or a write
+/// keeps its own sentence. The three sentences are held apart here, one per wording, rather
+/// than one standing for the others, so changing what an operation answers never silently
+/// changes what another one answers.
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING: &str = "Policy does not exist.";
 
 /// One stored Automated Reasoning policy test: the identity

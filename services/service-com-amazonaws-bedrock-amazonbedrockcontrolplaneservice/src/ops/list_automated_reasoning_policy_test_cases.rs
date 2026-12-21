@@ -12,7 +12,9 @@
 //! The policy ARN is resolved exactly as a read of the policy itself resolves it, so a
 //! policy this account holds none of is 404 `ResourceNotFoundException` rather than an
 //! empty listing: a listing of nothing and a listing of a policy that does not exist are
-//! different answers.
+//! different answers. The sentence that refusal carries is the one every LISTING of this
+//! resource answers, a terminated one, where a read of the policy answers the same words
+//! unterminated ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING`]).
 //!
 //! Pagination is a cursor over the total order the listing walks — the `testCaseId`, which
 //! is unique within a policy — so a page resumes at the first test at or after the cursor
@@ -195,12 +197,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The policy is resolved as the caller spelled it, exactly as a read of the policy
         // itself resolves it: a policy this account holds none of is not an empty listing.
+        // A LISTING words that miss as a terminated sentence, which is the wording this
+        // service answers every listing of this resource and its children with
+        // ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING`]).
         if store.automated_reasoning_policy(&input.policy_arn).is_none() {
             return Err(
                 ListAutomatedReasoningPolicyTestCasesErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(
-                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND.to_string(),
+                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING
+                                .to_string(),
                         ),
                     },
                 )

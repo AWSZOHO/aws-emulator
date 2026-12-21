@@ -306,6 +306,12 @@ pub use logging_destination::*;
 /// here.
 pub mod job_s3_locations;
 
+/// Whether the customer managed key a job-creating request names is one this service could
+/// encrypt that job's output under. Beside this module for the reason [`job_s3_locations`] is:
+/// deciding it means asking the service that OWNS keys, while the records the decision guards
+/// live here.
+pub mod job_encryption_key;
+
 /// Whether the prompt-template entries an advanced prompt optimization job submits describe an
 /// optimization Amazon Bedrock could run: the label a caller's own evaluation metric reports
 /// its scores under, and whether the Lambda function such an entry names is reachable. Beside

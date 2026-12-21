@@ -10,13 +10,12 @@
 //!    carried none, `GetGuardrail` at the version reads back exactly that, and no later edit
 //!    of the working copy reaches it. The DRAFT keeps answering with the working copy's
 //!    current description, which is what makes the two different things.
-//! 2. A request naming a guardrail beside one of its revisions names TWO things to resolve,
-//!    and WHICH of them a miss is reported as follows the operation: `DeleteGuardrail`
-//!    addresses the version as the thing it removes, so a guardrail this account holds at a
-//!    version it never published answers 404 `ResourceNotFoundException` about the VERSION,
-//!    while `GetGuardrail` addresses the guardrail and reports a revision of it, so it
-//!    answers about the guardrail. An identifier that resolves to no guardrail answers about
-//!    the guardrail either way.
+//! 2. A request naming a guardrail beside one of its revisions ADDRESSES that revision or the
+//!    guardrail, and which one it addresses follows the operation: `DeleteGuardrail` removes
+//!    the version a request names, so a revision this account does not hold answers 404
+//!    `ResourceNotFoundException` about the VERSION — whether the guardrail beside it is one
+//!    this account holds or not — while `GetGuardrail` addresses the guardrail and reports a
+//!    revision of it, so it answers about the guardrail either way.
 //!
 //! # What the tables below generalise over
 //!
@@ -215,35 +214,32 @@ async fn a_version_a_guardrail_never_published_is_reported_as_the_missing_versio
     // The identifier spellings `GuardrailIdentifier` admits, for a guardrail this account
     // HOLDS and for one it does not.
     let unknown_arn = format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:guardrail/zzzzzzzzzzzz");
-    let rows: Vec<(String, String, bool)> = vec![
-        ("the bare id of a held guardrail".to_string(), id.clone(), true),
-        ("the ARN of a held guardrail".to_string(), arn, true),
+    let rows: Vec<(String, String)> = vec![
+        ("the bare id of a held guardrail".to_string(), id.clone()),
+        ("the ARN of a held guardrail".to_string(), arn),
         (
             "the bare id of a guardrail nothing created".to_string(),
             "zzzzzzzzzzzz".to_string(),
-            false,
         ),
         (
             "the ARN of a guardrail nothing created".to_string(),
             unknown_arn,
-            false,
         ),
     ];
 
     // The versions this guardrail does not carry: the one past its highest, a far higher one,
     // and the one it published and deleted.
-    for (identifier_case, identifier, held) in rows {
+    for (identifier_case, identifier) in rows {
         for version in ["2", "3", "99999999"] {
             let case = format!("{identifier_case} at version {version}");
-            let deleted = if held {
-                VERSION_NOT_FOUND
-            } else {
-                GUARDRAIL_NOT_FOUND
-            };
+            // The DELETE addresses the VERSION, so a revision this account does not hold is
+            // reported as the missing version whether the guardrail beside it is held or not:
+            // a guardrail that is gone carries the addressed version no more than one that
+            // never published it.
             assert_sentence(
                 &format!("DeleteGuardrail / {case}"),
                 &emu.delete(&identifier, Some(version)).await,
-                deleted,
+                VERSION_NOT_FOUND,
             );
             // The READ addresses the guardrail and reports a revision OF it, so a revision it
             // cannot report is reported as the guardrail not being there.

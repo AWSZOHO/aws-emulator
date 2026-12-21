@@ -17,12 +17,11 @@
 //! miss, the one that says the guardrail came from the request; it is pinned here beside the
 //! lookup's so the two stay distinct.
 //!
-//! A request carrying a `guardrailVersion` names TWO things to resolve — the guardrail, and
-//! beside it one of its revisions — and WHICH of them a miss is reported as follows the
-//! operation: `DeleteGuardrail` addresses the version as the thing it removes, so a version
-//! the guardrail does not carry is reported as the missing VERSION in its own fixed sentence,
-//! while a READ addresses the guardrail and reports a revision of it, so a revision it cannot
-//! report is reported as the guardrail not being there.
+//! A request carrying a `guardrailVersion` ADDRESSES either that revision or the guardrail,
+//! and which one it addresses follows the operation: `DeleteGuardrail` removes the version a
+//! request names, so a revision this account does not hold is reported as the missing VERSION
+//! in its own fixed sentence, while a READ addresses the guardrail and reports a revision of
+//! it, so a revision it cannot report is reported as the guardrail not being there.
 //!
 //! # What the table below generalises over
 //!
@@ -31,7 +30,7 @@
 //! put), how the identifier fails to resolve (a `guardrailId` nothing created, the ARN
 //! spelling of one, a guardrail that was created and then DELETED, and a live guardrail at
 //! a version it does not carry), and — for the rows that take one — the version named
-//! beside it.
+//! beside it, which is named beside an identifier that resolves and beside two that do not.
 
 use serde_json::{json, Value};
 
@@ -152,13 +151,23 @@ async fn every_guardrail_lookup_reports_a_missing_guardrail_in_one_sentence() {
             live.clone(),
             Some("7"),
         ),
+        (
+            "a guardrailId nothing created, at a version".to_string(),
+            UNKNOWN_ID.to_string(),
+            Some("3"),
+        ),
+        (
+            "the ARN spelling of a deleted guardrail, at a version".to_string(),
+            guardrail_arn(&deleted),
+            Some("1"),
+        ),
     ];
 
     for (case, identifier, version) in identifiers {
-        // A row that resolves the guardrail and fails only on the VERSION is reported as the
-        // missing version by the DELETE, which addresses that version, and as the missing
-        // guardrail by the READ, which addresses the guardrail.
-        let addressed = if version.is_some() && identifier == live {
+        // A row that names a VERSION beside the identifier addresses that revision for the
+        // DELETE, which removes it, so the delete reports the missing version; the READ
+        // addresses the guardrail and reports a revision OF it, so it reports the guardrail.
+        let addressed = if version.is_some() {
             GUARDRAIL_VERSION_NOT_FOUND
         } else {
             GUARDRAIL_NOT_FOUND

@@ -23,7 +23,8 @@
 //!    schema codegen builds off that model — still refuses it;
 //! 2. **the sentence an ABSENT policy is refused with is this service's own per OPERATION**:
 //!    the calls that START a workflow on the policy word it as the policy's own writes do,
-//!    and the calls that read the policy or its children word it their own way. The rows
+//!    the LISTINGS word it as a terminated sentence, and the calls that read the policy or
+//!    one of its children word it unterminated. The rows
 //!    differ along the operation and along which part of a well-formed
 //!    `AutomatedReasoningPolicyArn` names nothing (an id nothing minted, a live policy
 //!    addressed in another region).
@@ -80,11 +81,12 @@ const UNSTARTED_WORKFLOW_ID: &str = "00000000-0000-4000-8000-000000000000";
 /// carrying neither the ARN nor the account looked in.
 const POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
-/// The same class as a READ of the policy, and as a call reading its children, words it.
+/// The same class as a READ of the policy, and as a call reading one of its children, words
+/// it.
 const POLICY_NOT_FOUND: &str = "Policy does not exist";
 
-/// The same class as the LISTING of the policies themselves words it, whose `policyArn` is a
-/// filter.
+/// The same class as a LISTING words it — the policies themselves, and the children of one
+/// policy — which is the same words, terminated.
 const POLICY_NOT_FOUND_ON_LISTING: &str = "Policy does not exist.";
 
 // ---------------------------------------------------------------------------------------
@@ -378,9 +380,9 @@ async fn the_one_advertised_value_the_model_omits_is_still_refused() {
 
 /// Every request this suite drives at an `AutomatedReasoningPolicyArn` naming no policy,
 /// with the sentence its operation words that class in: the two calls that START a workflow
-/// on the policy answer the wording the policy's own writes answer, and the calls that read
-/// the policy, read its children or filter the policy listing answer their own
-/// (`smithy_query(query="operation")` for each path).
+/// on the policy answer the wording the policy's own writes answer, the two LISTINGS answer
+/// the terminated sentence, and the calls that read the policy or one of its children answer
+/// it unterminated (`smithy_query(query="operation")` for each path).
 fn absent_policy_requests(policy_arn: &str) -> Vec<(Request, &'static str)> {
     let policy = format!("/automated-reasoning-policies/{}", label(policy_arn));
     let workflows = format!("{policy}/build-workflows");
@@ -427,7 +429,7 @@ fn absent_policy_requests(policy_arn: &str) -> Vec<(Request, &'static str)> {
                 path: workflows.clone(),
                 body: None,
             },
-            POLICY_NOT_FOUND,
+            POLICY_NOT_FOUND_ON_LISTING,
         ),
         (
             Request {

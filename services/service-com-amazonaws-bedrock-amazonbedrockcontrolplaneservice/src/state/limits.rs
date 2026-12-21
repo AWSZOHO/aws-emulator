@@ -48,8 +48,8 @@ pub const CONFIGURATION_OWNER_ACCOUNT: &str = "ACCOUNT";
 
 /// What this service answers as its `ResourceNotFoundException` message for a
 /// `guardrailIdentifier` that resolves to no guardrail of this account — a guardrail that
-/// was never created, one that has been deleted, or a version the guardrail does not
-/// carry.
+/// was never created, and one that has been deleted — and for a READ of a version the
+/// guardrail does not carry, which addresses the guardrail and reports a revision OF it.
 ///
 /// RECORDED behaviour: Amazon Bedrock reports that the guardrail is not there and nothing
 /// about the request — a FIXED sentence, carrying no identifier, no version and no account
@@ -57,18 +57,19 @@ pub const CONFIGURATION_OWNER_ACCOUNT: &str = "ACCOUNT";
 /// one value rather than wording the miss itself.
 pub const GUARDRAIL_NOT_FOUND: &str = "This guardrail does not exist.";
 
-/// What this service answers as its `ResourceNotFoundException` message when the guardrail a
-/// request addresses IS held by this account but the `guardrailVersion` beside it names no
-/// revision that guardrail carries.
+/// What this service answers as its `ResourceNotFoundException` message when a request
+/// addresses one guardrail REVISION — a `guardrailVersion` beside the identifier — and this
+/// account holds no such revision.
 ///
 /// RECORDED behaviour, and the other half of [`GUARDRAIL_NOT_FOUND`], for the operation that
 /// addresses the VERSION as the thing it acts on: `DeleteGuardrail` removes the version a
-/// request names, so a version it cannot find is what it reports — a caller can then tell a
-/// guardrail that is gone from a version that was never published on a guardrail that is
-/// still there. An operation that addresses the GUARDRAIL and reports a revision OF it
-/// (`ops/get_guardrail.rs`) reports the guardrail instead, which is what the corpus records
-/// for a read of a version that is not there. Like the other sentence this one is wholly
-/// FIXED: no identifier, no version number, no account reference.
+/// request names, so the resource it reports missing is that version — whether the guardrail
+/// beside it is one this account holds or not, since a guardrail that is gone carries the
+/// addressed version no more than one that never published it. An operation that addresses
+/// the GUARDRAIL and reports a revision OF it (`ops/get_guardrail.rs`) reports the guardrail
+/// instead, which is what the corpus records for a read of a version that is not there. Like
+/// the other sentence this one is wholly FIXED: no identifier, no version number, no account
+/// reference.
 pub const GUARDRAIL_VERSION_NOT_FOUND: &str = "This guardrail version does not exist.";
 
 /// What this service answers as its `ResourceNotFoundException` message when the guardrail
