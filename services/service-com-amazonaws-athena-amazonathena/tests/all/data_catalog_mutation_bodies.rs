@@ -214,10 +214,15 @@ async fn a_create_reports_no_member_and_the_read_reports_the_catalog() {
         );
         // The status is the read's account of the catalog, and the create reported none of
         // it: a synchronously created type is complete, and the one documented as created
-        // asynchronously is still in progress or already complete, never anything else.
+        // asynchronously is still in progress or already complete, never anything else. A
+        // catalog registering a connector the caller supplies carries no creation of Athena's
+        // own, so a detailed read of it reports no status at all.
         let status_reported = read["Status"].as_str();
-        let synchronous = case.create["Type"] != json!(DATA_CATALOG_TYPE_FEDERATED);
-        let allowed: &[&str] = if synchronous {
+        let catalog_type = case.create["Type"].clone();
+        let synchronous = catalog_type != json!(DATA_CATALOG_TYPE_FEDERATED);
+        let allowed: &[&str] = if catalog_type == json!(DATA_CATALOG_TYPE_LAMBDA) {
+            &[]
+        } else if synchronous {
             &[DATA_CATALOG_STATUS_CREATE_COMPLETE]
         } else {
             &[
@@ -225,11 +230,19 @@ async fn a_create_reports_no_member_and_the_read_reports_the_catalog() {
                 DATA_CATALOG_STATUS_CREATE_COMPLETE,
             ]
         };
-        assert!(
-            status_reported.is_some_and(|reported| allowed.contains(&reported)),
-            "case {:?}: expected the read to report one of {allowed:?}, got {read:?}",
-            case.case
-        );
+        if allowed.is_empty() {
+            assert!(
+                status_reported.is_none(),
+                "case {:?}: expected the read to report no Status, got {read:?}",
+                case.case
+            );
+        } else {
+            assert!(
+                status_reported.is_some_and(|reported| allowed.contains(&reported)),
+                "case {:?}: expected the read to report one of {allowed:?}, got {read:?}",
+                case.case
+            );
+        }
     }
 }
 

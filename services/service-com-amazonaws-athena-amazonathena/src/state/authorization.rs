@@ -63,6 +63,16 @@
 //! ([`crate::state::DEFAULT_WORK_GROUP`]) when the request names none, because that is the
 //! workgroup the call would act in.
 //!
+//! One family of operations names no resource of this service at all and still acts on one:
+//! those addressing a QUERY EXECUTION by its id, which "require you to have access to the
+//! workgroup in which the query ran"
+//! (`smithy_query(query="doc",shape="BatchGetQueryExecution")`, and the same sentence on
+//! `GetQueryExecution`, `GetQueryRuntimeStatistics` and `StopQueryExecution`). The workgroup
+//! a query ran in is the execution's own, so there it is read off the stored execution and
+//! the decision is taken on THAT workgroup's ARN — the one resource the request's own text
+//! cannot spell. A batch of such ids takes the decision per id ([`permits_each`]) because its
+//! answer is per id.
+//!
 //! Athena publishes no resource-based policy of its own — the model declares no policy
 //! operation and no policy member — so the decision here is the identity-based one alone.
 //!
@@ -217,6 +227,30 @@ pub fn authorize_each<Eng: Send + Sync + 'static>(
         None => Ok(()),
         Some(_) => Err(not_authorized(&action)),
     }
+}
+
+/// The same decision taken for each of `resources` ON ITS OWN, for an operation that answers
+/// about SEVERAL resources separately: `true` where IAM permits the action on that resource
+/// and `false` where it does not, one verdict per entry, in the order they were given.
+///
+/// What a BATCH read takes, where [`authorize_each`] takes the decision a single answer about
+/// every resource needs: `BatchGetQueryExecution` "returns the details of a single query
+/// execution or a list of up to 50", so each entry of its answer is a read of ONE execution
+/// and is decided on its own — the entries the caller may read are served and the rest are
+/// withheld, rather than one refused resource refusing the whole request. The caller is
+/// resolved ONCE for the whole list, so a batch of 50 ids takes one identity lookup.
+pub fn permits_each<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resources: &[String],
+) -> Vec<bool> {
+    let action = format!("{ACTION_PREFIX}:{operation}");
+    let caller = caller(engine, ctx);
+    resources
+        .iter()
+        .map(|resource| refused(&caller, &action, resource).is_none())
+        .collect()
 }
 
 /// Why IAM refuses the caller of this request one of the actions `asked`, or `None` when it

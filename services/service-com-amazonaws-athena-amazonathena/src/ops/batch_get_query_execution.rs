@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetQueryExecution
-//! IMPLEMENTED: partitions the requested ids by what this account holds — the stored
-//! execution for each id there is one for, and an unprocessed entry for each there is
-//! not, carrying the class of that id's failure (`crate::state::unprocessed_query_execution`).
+//! IMPLEMENTED: partitions the requested ids by what this account holds AND what the caller
+//! may read — the stored execution for each id it holds one for and whose workgroup the
+//! caller's policies cover, and an unprocessed entry for every other id, carrying the class
+//! of that id's failure (`crate::state::unprocessed_query_execution` for a miss,
+//! `crate::state::unprocessed_query_execution_unauthorized` for one withheld).
 //! A list that names the same id twice is refused before any id is resolved
 //! (`crate::state::duplicate_batch_keys`), and a batch that resolves NOT ONE of its ids is
 //! refused whole as well (`crate::state::NO_VALID_QUERY_EXECUTION_ID`).
@@ -166,45 +168,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A read: nothing below writes the store. The guard is taken and RELEASED inside
-        // this block, so this service's store is not held across the publication after it.
-        let output = {
+        // this block, so this service's store is not held across the authorization decision
+        // after it — which reads the IAM and STS stores — or across the publication after
+        // that.
+        let now = ::std::time::SystemTime::now();
+        let resolved: Vec<Option<(String, QueryExecution)>> = {
             let store = state.lock();
-            let now = ::std::time::SystemTime::now();
+            // Resolved id by id and in the order the request listed them: an id the registry
+            // holds an execution for yields that execution and the workgroup it ran in, and
+            // one it does not yields nothing.
+            input
+                .query_execution_ids
+                .iter()
+                .map(|id| {
+                    store
+                        .query_execution(id)
+                        .map(|record| (record.work_group.clone(), record.to_query_execution(now)))
+                })
+                .collect()
+        };
 
-            // The partition is COMPUTED from state, id by id and in the order the request
-            // listed them: an id the registry holds an execution for is reported from that
-            // execution, and one it does not is reported as unprocessed with the reason.
-            let mut executions: Vec<QueryExecution> = Vec::new();
-            let mut unprocessed: Vec<UnprocessedQueryExecutionId> = Vec::new();
-            for id in &input.query_execution_ids {
-                match store.query_execution(id) {
-                    Some(record) => executions.push(record.to_query_execution(now)),
-                    // An id this account minted no execution under failed at RESOLVING and
-                    // not at being an execution id — one that is not an execution id at all
-                    // never reaches this handler — so the entry carries the class of a
-                    // permanent miss, stated once in
-                    // `crate::state::unprocessed_query_execution`.
-                    None => unprocessed.push(crate::state::unprocessed_query_execution(id)),
+        // A partial answer is what a batch read gives for the ids it could not RESOLVE BESIDE
+        // the ones it could: a batch that resolves NOT ONE of its ids names no query execution
+        // at all, which is the request itself being wrong rather than a result with nothing in
+        // it, so it is refused whole with the class a bad request carries and nothing is
+        // partitioned. The list is required and holds at least one id, so an empty resolved
+        // half means every id missed. An id that DID resolve and that the caller may not read
+        // is not such a miss: it names an execution, and what the caller is told about it is
+        // the entry below.
+        if resolved.iter().all(Option::is_none) {
+            return Err(BatchGetQueryExecutionError::invalid_request(
+                crate::state::ERROR_CODE_INVALID_INPUT,
+                crate::state::NO_VALID_QUERY_EXECUTION_ID,
+            ));
+        }
+
+        // "Requires you to have access to the workgroup in which the queries ran": each entry
+        // of the answer is the read of ONE execution, so each one is authorized on its own
+        // against the ARN of the workgroup THAT execution ran in, for the action a read of a
+        // single execution performs. One decision per DISTINCT workgroup — the decision is a
+        // property of the (principal, action, resource) triple, so two executions of one
+        // workgroup are answered alike — and the caller is resolved once for the whole batch
+        // (see `crate::state::authorization`).
+        let work_groups: ::std::collections::BTreeSet<String> = resolved
+            .iter()
+            .filter_map(|entry| entry.as_ref())
+            .map(|(work_group, _)| work_group.clone())
+            .collect();
+        let resources: Vec<String> = work_groups
+            .iter()
+            .map(|work_group| crate::state::authorization::work_group_arn(ctx, work_group))
+            .collect();
+        let permitted: ::std::collections::BTreeMap<String, bool> = work_groups
+            .into_iter()
+            .zip(crate::state::authorization::permits_each(
+                &*self.engine,
+                ctx,
+                SINGLE_READ_ACTION,
+                &resources,
+            ))
+            .collect();
+
+        // The partition is COMPUTED from state and from those decisions: an execution the
+        // caller may read is reported, one it may not is withheld under the class of that
+        // withholding, and an id the registry holds no execution for carries the class of a
+        // permanent miss (`crate::state::unprocessed_query_execution`) — an id that is not a
+        // query execution id at all never reaches this handler.
+        let mut executions: Vec<QueryExecution> = Vec::new();
+        let mut unprocessed: Vec<UnprocessedQueryExecutionId> = Vec::new();
+        for (id, entry) in input.query_execution_ids.iter().zip(resolved) {
+            match entry {
+                Some((work_group, execution)) => {
+                    if permitted.get(&work_group).copied().unwrap_or(false) {
+                        executions.push(execution);
+                    } else {
+                        unprocessed
+                            .push(crate::state::unprocessed_query_execution_unauthorized(id));
+                    }
                 }
+                None => unprocessed.push(crate::state::unprocessed_query_execution(id)),
             }
+        }
 
-            // A partial answer is what a batch read gives for the ids it could not resolve
-            // BESIDE the ones it could: a batch that resolves NOT ONE of its ids names no
-            // query execution at all, which is the request itself being wrong rather than a
-            // result with nothing in it, so it is refused whole with the class a bad request
-            // carries and nothing is partitioned. The list is required and holds at least one
-            // id, so an empty resolved half means every id missed.
-            if executions.is_empty() {
-                return Err(BatchGetQueryExecutionError::invalid_request(
-                    crate::state::ERROR_CODE_INVALID_INPUT,
-                    crate::state::NO_VALID_QUERY_EXECUTION_ID,
-                ));
-            }
-
-            BatchGetQueryExecutionOutput {
-                query_executions: Some(executions),
-                unprocessed_query_execution_ids: Some(unprocessed),
-            }
+        let output = BatchGetQueryExecutionOutput {
+            query_executions: Some(executions),
+            unprocessed_query_execution_ids: Some(unprocessed),
         };
 
         // Every state a query has moved into and that has not been announced is published
@@ -215,3 +263,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(output)
     }
 }
+
+/// The action one entry of this batch is decided on: the read of a SINGLE query execution,
+/// which is what the batch performs per id ("Returns the details of a single query execution
+/// or a list of up to 50 query executions"). So a caller granted that read on one workgroup
+/// is served the executions of that workgroup and withheld the rest, whichever of the two
+/// reads it called.
+const SINGLE_READ_ACTION: &str = "GetQueryExecution";

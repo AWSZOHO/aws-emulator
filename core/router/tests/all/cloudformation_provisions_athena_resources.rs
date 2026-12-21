@@ -643,10 +643,13 @@ async fn a_stack_provisions_the_athena_resources_its_template_declares() {
         }
         // The stack is reported complete only once Athena reports the catalog's own creation
         // complete, which for the one type it creates asynchronously is a status of its own.
+        // A LAMBDA catalog registers a connector the template supplies and carries no creation
+        // of Athena's own, so a detailed read of one reports no status at all.
+        let expected_status = (row.expected_catalog_type != "LAMBDA").then_some("CREATE_COMPLETE");
         assert_eq!(
             reported.get("Status").and_then(Value::as_str),
-            Some("CREATE_COMPLETE"),
-            "case {case:?}: expected the catalog's creation to be complete, got {reported}"
+            expected_status,
+            "case {case:?}: expected the catalog's status {expected_status:?}, got {reported}"
         );
 
         // The tags the declaration asked for are on the resource, beside the stack's own.

@@ -41,6 +41,14 @@
 //! calculation still running, and the session the calculation was submitted into is left in
 //! the state it was in.
 //!
+//! The code to run travels under the current `CodeBlock` member or under the deprecated
+//! `CalculationConfiguration$CodeBlock`; a request that carries BOTH runs the configuration's
+//! code, and one that carries neither names no code at all and is refused
+//! ([`crate::state::CALCULATION_CODE_REQUIRED`]). A `ClientRequestToken` that already
+//! identifies a calculation answers with THAT calculation whatever the repeat carries, so a
+//! client retrying a submission recovers its original calculation — reported in the state
+//! that calculation is in at the instant of the repeat.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -214,19 +222,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refused) = crate::state::session_id_pattern_refusal(&input.session_id) {
             return Err(refused);
         }
-        // "You can supply the code to run as an inline code block within the request. The
-        // request syntax requires the StartCalculationExecutionRequest$CodeBlock parameter or
-        // the CalculationConfiguration$CodeBlock parameter, but not both." Checked before any
-        // lock is taken: a request that is going to be refused never walks the registry. The
-        // modelled length of a `CodeBlock` is 0..68000, so an EMPTY code block is a code block
-        // the request supplied.
+        // "You can supply the code to run as an inline code block within the request" — under
+        // the current `CodeBlock` member or under the deprecated
+        // `CalculationConfiguration$CodeBlock`. A request that supplies it under BOTH runs the
+        // CONFIGURATION's code: the two carry one parameter, so the one the deprecated
+        // structure states is the one the calculation runs, and nothing is refused for having
+        // stated it twice. A request that supplies it under neither names no code to run at
+        // all and is refused before any lock is taken, so a request that is going to be
+        // refused never walks the registry. The modelled length of a `CodeBlock` is 0..68000,
+        // so an EMPTY code block is a code block the request supplied.
         let deprecated = input
             .calculation_configuration
             .as_ref()
             .and_then(|configuration| configuration.code_block.clone());
-        let code_block = match (input.code_block, deprecated) {
-            (Some(code_block), None) | (None, Some(code_block)) => code_block,
-            (Some(_), Some(_)) | (None, None) => {
+        let code_block = match (deprecated, input.code_block) {
+            (Some(code_block), _) | (None, Some(code_block)) => code_block,
+            (None, None) => {
                 return Err(invalid_request(crate::state::CALCULATION_CODE_REQUIRED));
             }
         };
@@ -255,30 +266,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "A unique case-sensitive string used to ensure the request to create the
             // calculation is idempotent (executes only once). If another
             // StartCalculationExecutionRequest is received, the same response is returned and
-            // another calculation is not created. If a parameter has changed, an error is
-            // returned." A repeat under a token this store already minted a calculation for
-            // answers with THAT calculation and submits nothing further — and runs nothing
-            // further either.
+            // another calculation is not created." A repeat under a token this store already
+            // minted a calculation for answers with THAT calculation and submits nothing
+            // further — and runs nothing further either. The TOKEN alone resolves it: what
+            // else the repeat carries is not weighed, so a client retrying after a timeout
+            // recovers its original calculation rather than being told its retry describes a
+            // different one, and the calculation keeps the code, the session and the
+            // description the submission that minted it persisted.
             if let Some(token) = input.client_request_token.as_deref() {
                 if let Some(minted) = store.calculations.calculation_of_token(token) {
-                    // The comparison itself lives on the record
-                    // (`crate::state::CalculationRecord::matches_submission`), so a parameter a
-                    // submission comes to persist is weighed in one place.
-                    if !minted.matches_submission(
-                        &input.session_id,
-                        &code_block,
-                        input.description.as_deref(),
-                    ) {
-                        return Err(invalid_request(
-                            crate::state::IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
-                        ));
-                    }
                     return Ok(StartCalculationExecutionOutput {
                         calculation_execution_id: Some(minted.id.clone()),
-                        // "the same response is returned": the state the calculation was
-                        // CREATED in, which is what the submission that minted it answered,
-                        // rather than the state the clock has moved it to since.
-                        state: Some(minted.state_at(minted.submitted_at).to_string()),
+                        // The state that calculation is in AT THIS INSTANT, derived from its
+                        // record like every read of it — so a repeat arriving after the run
+                        // finished reports the state it finished in rather than the state it
+                        // was created in, and a client that lost the first answer learns from
+                        // the repeat where its calculation got to.
+                        state: Some(minted.state_at(now).to_string()),
                     });
                 }
             }

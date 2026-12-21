@@ -3,7 +3,9 @@
 //! @op StopQueryExecution
 //! IMPLEMENTED: interrupts the stored execution the id names — CANCELLED from that
 //! instant on, with its completion time — and refuses an id this account holds no
-//! execution for. The state the stop moved the query into is published onto the account's
+//! execution for. The stop is authorized against the ARN of the workgroup THAT execution ran
+//! in (`crate::state::authorization`), the workgroup this operation documents access to as
+//! its requirement. The state the stop moved the query into is published onto the account's
 //! default EventBridge bus, like every other state a query reaches
 //! (`crate::state::query_events`).
 //!
@@ -140,12 +142,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The guard is taken and RELEASED inside this block: the publication after it
-        // reaches EventBridge's own handler, so this service's store is not held across it.
-        {
-            let mut store = state.lock();
-
-            if store.query_execution(&input.query_execution_id).is_none() {
+        // WHICH workgroup this stop acts in belongs to the execution rather than to the
+        // request, so it is read off the stored execution first — under a guard taken and
+        // RELEASED here, because the authorization decision after it reads the IAM and STS
+        // stores.
+        let work_group = {
+            let store = state.lock();
+            let Some(record) = store.query_execution(&input.query_execution_id) else {
                 // Athena models no not-found error here either; stopping an execution that
                 // does not exist is "something wrong with the input to the request", under
                 // the code for an id that names no execution.
@@ -153,7 +156,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::ERROR_CODE_QUERY_EXECUTION_NOT_FOUND,
                     crate::state::query_execution_not_found(&input.query_execution_id),
                 ));
-            }
+            };
+            record.work_group.clone()
+        };
+
+        // "Stops a query execution. REQUIRES YOU TO HAVE ACCESS TO THE WORKGROUP in which the
+        // query ran": the workgroup is the IAM resource this stop is scoped by, so the
+        // decision is taken against that workgroup's ARN before anything is cancelled. See
+        // `crate::state::authorization`.
+        crate::state::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::authorization::work_group_arn(ctx, &work_group),
+        )
+        .map_err(StopQueryExecutionError::AccessDenied)?;
+
+        // The guard is taken and RELEASED inside this block: the publication after it
+        // reaches EventBridge's own handler, so this service's store is not held across it.
+        {
+            let mut store = state.lock();
 
             // A stop is IDEMPOTENT, as the operation's own `@idempotent` trait says: the
             // first call moves a query that was still queued or running to CANCELLED, and a

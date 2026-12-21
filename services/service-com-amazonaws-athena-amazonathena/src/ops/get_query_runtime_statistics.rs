@@ -4,7 +4,9 @@
 //! IMPLEMENTED: answers with the runtime statistics of the stored query execution the id
 //! names — the timeline spans measured on that record, and, once its run has reported, the
 //! rows and bytes it read and returned and the stage it ran as — and refuses an id this
-//! account holds no execution for. Every number comes off the same record
+//! account holds no execution for. The read is authorized against the ARN of the workgroup
+//! THAT execution ran in (`crate::state::authorization`), the workgroup this operation
+//! documents access to as its requirement. Every number comes off the same record
 //! `GetQueryExecution` reads, so the two views of one run agree
 //! ([`crate::state::QueryExecutionRecord::to_runtime_statistics`]).
 //!
@@ -142,7 +144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
@@ -156,24 +158,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A read: the store is never written below, so what the next caller sees is exactly
         // what it saw before this call. The statistics are DERIVED from the stored outcome
-        // and the clock, so no read moves the execution along.
-        let store = state.lock();
-        let now = ::std::time::SystemTime::now();
+        // and the clock, so no read moves the execution along. The guard is taken and
+        // RELEASED inside this block: the authorization decision after it reads the IAM and
+        // STS stores, so this service's store is not held across it.
+        let (work_group, statistics) = {
+            let store = state.lock();
+            let now = ::std::time::SystemTime::now();
 
-        let Some(record) = store.query_execution(&input.query_execution_id) else {
-            // Athena models no not-found error for this operation either: naming an
-            // execution that does not exist is "something wrong with the input to the
-            // request", which is what `InvalidRequestException` (HTTP 400) reports — under
-            // the same code and the same sentence every read of an execution states that
-            // miss with.
-            return Err(GetQueryRuntimeStatisticsError::invalid_request(
-                crate::state::ERROR_CODE_QUERY_EXECUTION_NOT_FOUND,
-                crate::state::query_execution_not_found(&input.query_execution_id),
-            ));
+            let Some(record) = store.query_execution(&input.query_execution_id) else {
+                // Athena models no not-found error for this operation either: naming an
+                // execution that does not exist is "something wrong with the input to the
+                // request", which is what `InvalidRequestException` (HTTP 400) reports — under
+                // the same code and the same sentence every read of an execution states that
+                // miss with.
+                return Err(GetQueryRuntimeStatisticsError::invalid_request(
+                    crate::state::ERROR_CODE_QUERY_EXECUTION_NOT_FOUND,
+                    crate::state::query_execution_not_found(&input.query_execution_id),
+                ));
+            };
+            (record.work_group.clone(), record.to_runtime_statistics(now))
         };
 
+        // "Returns query execution runtime statistics related to a single execution of a query
+        // IF YOU HAVE ACCESS TO THE WORKGROUP in which the query ran": the workgroup is the
+        // IAM resource this read is scoped by, and WHICH workgroup that is belongs to the
+        // execution rather than to the request, so the decision is taken against that
+        // workgroup's ARN once the execution has been resolved and before any statistic of it
+        // is answered. See `crate::state::authorization`.
+        crate::state::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::authorization::work_group_arn(ctx, &work_group),
+        )
+        .map_err(GetQueryRuntimeStatisticsError::AccessDenied)?;
+
         Ok(GetQueryRuntimeStatisticsOutput {
-            query_runtime_statistics: Some(record.to_runtime_statistics(now)),
+            query_runtime_statistics: Some(statistics),
         })
     }
 }

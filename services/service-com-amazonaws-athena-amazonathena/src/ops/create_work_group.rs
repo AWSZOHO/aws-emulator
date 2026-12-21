@@ -3,7 +3,8 @@
 //! @op CreateWorkGroup
 //! IMPLEMENTED: registers a workgroup under its name in this service's state, with the
 //! engine version resolved and, for a create that carried no configuration at all, with
-//! Athena's own default configuration; refuses a name the registry already holds.
+//! Athena's own default configuration; refuses a name the registry already holds, and one
+//! this service keeps for itself (`crate::state::RESERVED_WORK_GROUP_NAMES`).
 //!
 //! ## Shape of an operation
 //!
@@ -151,6 +152,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::work_group_arn(ctx, &input.name),
         )
         .map_err(CreateWorkGroupError::AccessDenied)?;
+        // A name this service keeps for itself holds no workgroup whatever a request asks
+        // (`crate::state::work_group_name_is_reserved`), so a create naming one registers
+        // nothing — checked before any lock is taken, like every other rule about what the
+        // request CARRIES.
+        if crate::state::work_group_name_is_reserved(&input.name) {
+            return Err(invalid_request(crate::state::WORK_GROUP_NAME_NOT_SUPPORTED));
+        }
         // Bound and check the caller-supplied collections FIRST, before any lock is
         // taken: a request that is going to be refused never walks the registry, and
         // no other Athena request waits behind the work of measuring it.

@@ -412,28 +412,6 @@ impl CalculationRecord {
         self.state_change_reason = Some(CALCULATION_CANCELED_WITH_SESSION.to_string());
         true
     }
-
-    /// Whether this record is the calculation a repeat of `session_id`, `code_block` and
-    /// `description` describes: what an `IdempotencyToken` repeated for the SAME submission
-    /// answers with, as against one repeated for another ("If another
-    /// StartCalculationExecutionRequest is received, the same response is returned and
-    /// another calculation is not created. If a parameter has changed, an error is
-    /// returned").
-    ///
-    /// Every parameter the submission persisted takes part, and the session is one of them:
-    /// the same code block submitted into another session is another calculation. The ONE
-    /// place that comparison is made, so a parameter added to a submission cannot be weighed
-    /// on one path and skipped on another.
-    pub fn matches_submission(
-        &self,
-        session_id: &str,
-        code_block: &str,
-        description: Option<&str>,
-    ) -> bool {
-        self.session_id == session_id
-            && self.code_block == code_block
-            && self.description.as_deref() == description
-    }
 }
 
 /// Every calculation this account holds, with the idempotency tokens that already minted
@@ -784,14 +762,15 @@ pub fn calculation_result_objects(
     (objects, outcome)
 }
 
-/// The message a submission that names neither code block, or both, is refused with.
+/// The message a submission that names NEITHER code block is refused with.
 ///
-/// The rule `StartCalculationExecution` documents: "The request syntax requires the
-/// StartCalculationExecutionRequest$CodeBlock parameter or the
-/// CalculationConfiguration$CodeBlock parameter, but not both." The sentence names the two
-/// members the rule is about and nothing from the request — the code itself is never quoted
-/// back — and it is worded here once, the way the other either-or requirement of this
-/// service is ([`NOTEBOOK_SOURCE_REQUIRED`]).
+/// The members the rule is about, as `StartCalculationExecution` names them: "The request
+/// syntax requires the StartCalculationExecutionRequest$CodeBlock parameter or the
+/// CalculationConfiguration$CodeBlock parameter". A request carrying both states one
+/// parameter twice and runs the configuration's copy, so this sentence answers the request
+/// that states it in neither. It names the two members and nothing from the request — the
+/// code itself is never quoted back — and it is worded here once, the way the other either-or
+/// requirement of this service is ([`NOTEBOOK_SOURCE_REQUIRED`]).
 pub const CALCULATION_CODE_REQUIRED: &str =
     "Either CodeBlock or CalculationConfiguration.CodeBlock must be specified, but not both.";
 

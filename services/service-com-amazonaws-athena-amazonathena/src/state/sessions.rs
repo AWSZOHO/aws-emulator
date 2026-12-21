@@ -1173,6 +1173,18 @@ pub const NOTEBOOK_ID_REQUIRED: &str =
 /// for them ([`session_tags`]).
 pub const SESSION_TAGS_NOT_ALLOWED: &str = "tags are not allowed for Athena Spark session ";
 
+/// The message a start whose `ClientRequestToken` already identifies a session of ANOTHER
+/// workgroup is refused with.
+///
+/// An idempotency token names the session it minted, and that session belongs to the
+/// workgroup it was started in — so a start naming a different workgroup under it is neither
+/// a repeat of that start nor a new session: the token is already spoken for by a workgroup
+/// this request does not address, and the request is refused rather than starting billable
+/// capacity the token could not then name. Wholly fixed text: neither the token, nor the
+/// session it holds, nor either workgroup is quoted back.
+pub const SESSION_TOKEN_OF_ANOTHER_WORK_GROUP: &str =
+    "The resourceGroup doesn't have access to the session.";
+
 /// The cursor a `ListNotebookSessions` page hands back: the notebook it listed the sessions
 /// of and the position to resume at.
 fn notebook_sessions_cursor(notebook_id: &str, position: usize) -> String {

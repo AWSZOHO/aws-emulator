@@ -933,6 +933,83 @@ async fn one_client_request_token_starts_one_session() {
     );
 }
 
+/// RULE: the session a `ClientRequestToken` identifies belongs to the workgroup it was
+/// STARTED in, so a start naming another workgroup under that token is refused
+/// `InvalidRequestException` and starts nothing — the second workgroup lists no session —
+/// while the same token in the workgroup that owns the session still replays it.
+///
+/// The rows differ along the second workgroup the token is reused in: another Spark enabled
+/// workgroup of this account, and a THIRD one, so the refusal is about the token being
+/// spoken for rather than about any one pair of workgroups.
+#[tokio::test]
+async fn a_token_bound_to_a_session_is_refused_in_another_work_group() {
+    let router = router();
+    // Three Spark enabled workgroups, each able to run a session of its own.
+    let others = ["spark-sessions-neighbour", "spark-sessions-third"];
+    given_spark_work_group(&router, WORK_GROUP).await;
+    for other in others {
+        given_spark_work_group(&router, other).await;
+    }
+
+    let token = request_token("session-token-across-work-groups");
+    let request = json!({
+        "WorkGroup": WORK_GROUP,
+        "EngineConfiguration": { "MaxConcurrentDpus": FEWEST_CONCURRENT_DPUS },
+        "ClientRequestToken": token,
+    });
+    let (status, started) = start(&router, &request).await;
+    assert_eq!(
+        status, 200,
+        "setup: the first start must be accepted, got {status} with {started:?}"
+    );
+    let owned = started["SessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: the start must mint a session, got {started:?}"))
+        .to_string();
+
+    for other in others {
+        let mut elsewhere = request.clone();
+        elsewhere["WorkGroup"] = json!(other);
+        let (status, refused) = start(&router, &elsewhere).await;
+        assert_eq!(
+            status, 400,
+            "case {other:?}: expected HTTP 400, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidRequestException",
+            "case {other:?}: expected an InvalidRequestException, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            state::SESSION_TOKEN_OF_ANOTHER_WORK_GROUP,
+            "case {other:?}: expected the sentence {:?}, got {:?}",
+            state::SESSION_TOKEN_OF_ANOTHER_WORK_GROUP,
+            message(&refused)
+        );
+        assert!(
+            refused["SessionId"].as_str().is_none(),
+            "case {other:?}: a refusal mints no session, got {refused:?}"
+        );
+        // And nothing was started in it: the workgroup the token was reused in holds no
+        // session at all.
+        let listed = listed_session_ids_in(&router, other, other, None).await;
+        assert!(
+            listed.is_empty(),
+            "case {other:?}: expected the workgroup to list no session, got {listed:?}"
+        );
+    }
+
+    // The token still names its own session in the workgroup that owns it.
+    let (status, replayed) = start(&router, &request).await;
+    assert_eq!(
+        (status, replayed["SessionId"].as_str()),
+        (200, Some(owned.as_str())),
+        "case \"the owning workgroup\": expected the session {owned:?} back, got {status} with \
+         {replayed:?}"
+    );
+}
+
 /// The `SessionId`s `ListSessions` reports for the workgroup, under `state_filter` where one
 /// is given.
 async fn listed_session_ids(
@@ -940,7 +1017,18 @@ async fn listed_session_ids(
     case: &str,
     state_filter: Option<&str>,
 ) -> Vec<String> {
-    let mut request = json!({ "WorkGroup": WORK_GROUP });
+    listed_session_ids_in(router, case, WORK_GROUP, state_filter).await
+}
+
+/// The same listing for ANY workgroup of this account — what a suite asserting that a
+/// workgroup holds no session at all reads.
+async fn listed_session_ids_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    work_group: &str,
+    state_filter: Option<&str>,
+) -> Vec<String> {
+    let mut request = json!({ "WorkGroup": work_group });
     if let Some(state) = state_filter {
         request["StateFilter"] = json!(state);
     }

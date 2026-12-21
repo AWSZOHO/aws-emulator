@@ -171,6 +171,64 @@ async fn an_account_that_registered_none_reports_its_glue_data_catalog() {
     );
 }
 
+/// RULE: a LISTING summarises every catalog with the status its creation is in, while the
+/// DETAILED read carries `DataCatalog$Status` — an optional member — only for a catalog whose
+/// creation Athena itself performs: a catalog registering a metastore connector the CALLER
+/// supplies has none of Athena's own to report, so a read of it reports no status at all.
+///
+/// The rows are every `DataCatalogType` a client can register, so the projection is asserted
+/// per type rather than for one of them.
+#[tokio::test]
+async fn a_detailed_read_reports_the_status_its_catalog_type_carries() {
+    let router = router();
+    given_catalogs(&router).await;
+    let (status, page, _) = list(&router, &json!({})).await;
+    assert_eq!(status, 200, "the listing must answer 200, got {status}");
+
+    for (case, name, request) in catalogs() {
+        let summary = page
+            .iter()
+            .find(|summary| summary["CatalogName"] == json!(name))
+            .unwrap_or_else(|| panic!("case {case:?}: expected {name} among {page:?}"));
+        // The summary carries a creation status for every type.
+        let summarised = summary["Status"].as_str().unwrap_or("<no Status>");
+        assert!(
+            summarised.starts_with("CREATE_"),
+            "case {case:?}: expected the summary to carry a creation status, got {summary:?}"
+        );
+
+        let (read_status, read) = call(&router, "GetDataCatalog", &json!({ "Name": name })).await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: the catalog must be readable, got {read_status} with {read:?}"
+        );
+        let detail = &read["DataCatalog"];
+        // A LAMBDA catalog is the registration of a connector the caller supplies; every
+        // other type's creation is Athena's own.
+        let carries_status = request["Type"] != json!(DATA_CATALOG_TYPE_LAMBDA);
+        assert_eq!(
+            detail["Status"].as_str().is_some(),
+            carries_status,
+            "case {case:?}: expected the read to {}carry a Status, got {detail:?}",
+            if carries_status { "" } else { "not " }
+        );
+        if carries_status {
+            assert!(
+                detail["Status"]
+                    .as_str()
+                    .is_some_and(|reported| reported.starts_with("CREATE_")),
+                "case {case:?}: expected the read to carry a creation status, got {detail:?}"
+            );
+        }
+        // Whatever the status, the two views agree about the catalog's type.
+        assert_eq!(
+            summary["Type"], detail["Type"],
+            "case {case:?}: the summary's type must be the read's, got {summary:?} and \
+             {detail:?}"
+        );
+    }
+}
+
 /// Every registered catalog is reported with the type and status its own record carries —
 /// the ones `GetDataCatalog` answers with — beside the account's Glue Data Catalog, in name
 /// order.

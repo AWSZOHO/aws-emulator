@@ -300,20 +300,21 @@ async fn a_catalog_is_complete_when_its_creation_is_due() {
             "case {catalog_type:?}: expected CreateDataCatalog to report no member, got \
              {created:?}"
         );
-        let (_, read) = read_catalog(&router, &name).await;
-        assert_eq!(
-            read["Status"].as_str(),
-            Some(DATA_CATALOG_STATUS_CREATE_COMPLETE),
-            "case {catalog_type:?}: expected a synchronously created catalog to read back \
-             as {DATA_CATALOG_STATUS_CREATE_COMPLETE}, got {read:?}"
-        );
-        let (_, read) = read_catalog(&router, &name).await;
-        assert_eq!(
-            read["Status"].as_str(),
-            Some(DATA_CATALOG_STATUS_CREATE_COMPLETE),
-            "case {catalog_type:?}: expected the read-back status to stay \
-             {DATA_CATALOG_STATUS_CREATE_COMPLETE}, got {read:?}"
-        );
+        // A catalog registering a connector the CALLER supplies carries no creation of
+        // Athena's own, so the detailed read of it reports no status — where the listing
+        // still summarises it as complete (`tests/all/data_catalog_listing.rs`).
+        let expected = (catalog_type != DATA_CATALOG_TYPE_LAMBDA)
+            .then_some(DATA_CATALOG_STATUS_CREATE_COMPLETE);
+        for attempt in 0..2 {
+            let (_, read) = read_catalog(&router, &name).await;
+            assert_eq!(
+                read["Status"].as_str(),
+                expected,
+                "case {catalog_type:?}: read {attempt} must report the status \
+                 {expected:?} a synchronously created catalog of that type carries, got \
+                 {read:?}"
+            );
+        }
     }
 
     // The one type documented as "created asynchronously".

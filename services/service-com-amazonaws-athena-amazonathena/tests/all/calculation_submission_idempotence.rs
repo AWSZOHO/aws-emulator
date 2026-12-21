@@ -8,8 +8,8 @@
 //! ensure the request to create the calculation is idempotent (executes only once). If another
 //! StartCalculationExecutionRequest is received, the same response is returned and another
 //! calculation is not created" — so every submission a token is repeated under answers the
-//! response the submission that MINTED the calculation answered (that id, and the state it was
-//! created in), whenever the repeat arrives, and the code block runs exactly ONCE: the
+//! calculation the submission that MINTED it created, in the state that calculation is in when
+//! the repeat arrives, whenever the repeat arrives, and the code block runs exactly ONCE: the
 //! calculation keeps the outcome, the measured run time and the completion instant of that one
 //! run, and the objects saved under its folder are the ones that run wrote.
 //!
@@ -209,23 +209,18 @@ fn submission(session_id: &str, row: &Row) -> Value {
     request
 }
 
-/// Submit one calculation that must be accepted, and hand back the `CalculationExecutionId` it
-/// answered with.
-///
-/// Every accepted submission — the one that mints the calculation and every repeat of it —
-/// answers the state the calculation was created in, so that is asserted here.
-async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
+/// Submit one calculation that must be accepted, and hand back
+/// `(the CalculationExecutionId, the state it answered)`.
+async fn answered(router: &MultiServiceRouter, case: &str, request: &Value) -> (String, String) {
     let (status, answer) = call(router, "StartCalculationExecution", request).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected the submission to be accepted, got {status} with {answer:?}"
     );
-    assert_eq!(
-        answer["State"].as_str(),
-        Some(CALCULATION_STATE_CREATED),
-        "case {case:?}: expected the state {CALCULATION_STATE_CREATED:?} the calculation was \
-         created in, got {answer:?}"
-    );
+    let state = answer["State"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a State, got {answer:?}"))
+        .to_string();
     let id = answer["CalculationExecutionId"]
         .as_str()
         .unwrap_or_else(|| {
@@ -236,6 +231,18 @@ async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> S
         !id.is_empty() && id.len() <= MAX_CALCULATION_ID_LENGTH,
         "case {case:?}: expected an id inside the modelled length 1..\
          {MAX_CALCULATION_ID_LENGTH}, got {id:?}"
+    );
+    (id, state)
+}
+
+/// The submission that MINTS a calculation, which additionally answers the state one is
+/// created in — the states past it being owed by the clock.
+async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
+    let (id, state) = answered(router, case, request).await;
+    assert_eq!(
+        state, CALCULATION_STATE_CREATED,
+        "case {case:?}: expected the state {CALCULATION_STATE_CREATED:?} the calculation was \
+         created in, got {state:?}"
     );
     id
 }
@@ -319,9 +326,10 @@ async fn saved_output(router: &MultiServiceRouter, case: &str, found: &Value) ->
     (keys, body)
 }
 
-/// RULE: a repeated `ClientRequestToken` answers the response the submission that minted the
-/// calculation answered — whether the repeat arrives while the calculation is still in flight
-/// or once it has settled — and creates no second calculation.
+/// RULE: a repeated `ClientRequestToken` answers the calculation the submission that minted
+/// it created — whether the repeat arrives while the calculation is still in flight or once it
+/// has settled — creates no second calculation, and reports the state that calculation is in
+/// when the repeat arrives, so a repeat after the run reports the state it ended in.
 #[tokio::test]
 async fn a_repeated_token_answers_the_response_that_minted_the_calculation() {
     let (engine, router) = engine_and_emulator();
@@ -342,8 +350,10 @@ async fn a_repeated_token_answers_the_response_that_minted_the_calculation() {
             "case {:?}: every token mints its own calculation, got {id:?} twice",
             row.case
         );
-        // The repeat while the calculation is still in flight.
-        let repeat = accepted(&router, row.case, &request).await;
+        // The repeat while the calculation is still in flight. WHICH state it then reports
+        // depends on how far the clock has carried the run, so the id is what this repeat
+        // pins; the repeat after the run pins the state below.
+        let (repeat, _) = answered(&router, row.case, &request).await;
         assert_eq!(
             repeat, id,
             "case {:?}: a repeat in flight must answer the id {id:?}, got {repeat:?}",
@@ -355,12 +365,14 @@ async fn a_repeated_token_answers_the_response_that_minted_the_calculation() {
 
     for (row, id) in table.iter().zip(&minted) {
         settled_in(&router, row.case, id, CALCULATION_STATE_COMPLETED).await;
-        // The repeat once the calculation has settled: "the same response is returned", which
-        // is the state it was CREATED in rather than the terminal state it has since reached.
-        let repeat = accepted(&router, row.case, &submission(&session, row)).await;
+        // The repeat once the calculation has settled answers that calculation in the state
+        // it reached, which is the state a read of it reports.
+        let (repeat, state) = answered(&router, row.case, &submission(&session, row)).await;
         assert_eq!(
-            &repeat, id,
-            "case {:?}: a repeat after the run must answer the id {id:?}, got {repeat:?}",
+            (repeat.as_str(), state.as_str()),
+            (id.as_str(), CALCULATION_STATE_COMPLETED),
+            "case {:?}: a repeat after the run must answer the calculation {id:?} in \
+             {CALCULATION_STATE_COMPLETED:?}, got {repeat:?} in {state:?}",
             row.case
         );
     }
@@ -416,10 +428,12 @@ async fn a_repeated_token_runs_the_code_block_only_once() {
             row.expected_stdout
         );
 
-        let repeat = accepted(&router, case, &submission(&session, row)).await;
+        let (repeat, state) = answered(&router, case, &submission(&session, row)).await;
         assert_eq!(
-            &repeat, id,
-            "case {case:?}: a repeat must answer the same calculation, got {repeat:?}"
+            (repeat.as_str(), state.as_str()),
+            (id.as_str(), CALCULATION_STATE_COMPLETED),
+            "case {case:?}: a repeat must answer the same calculation in the state it \
+             reached, got {repeat:?} in {state:?}"
         );
 
         let after = read(&router, case, id).await;

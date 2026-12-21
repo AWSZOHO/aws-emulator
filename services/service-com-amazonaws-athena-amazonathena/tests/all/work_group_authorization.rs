@@ -64,7 +64,11 @@ const OUTPUT_LOCATION: &str = "s3://athena-results/authorization/";
 const REGION: &str = "us-east-1";
 
 /// The ARN of the workgroup `work_group`, as this service publishes it.
-fn work_group_arn(work_group: &str) -> String {
+///
+/// `pub(crate)` because `tests/all` is ONE crate: the suite over this service's query
+/// executions is judged against these same ARNs and builds none of its own
+/// (`crate::query_execution_authorization`).
+pub(crate) fn work_group_arn(work_group: &str) -> String {
     format!(
         "arn:aws:{ACTION_PREFIX}:{REGION}:{}:workgroup/{work_group}",
         ::engine::emulator_account_id()

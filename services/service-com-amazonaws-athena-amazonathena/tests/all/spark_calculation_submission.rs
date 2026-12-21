@@ -12,7 +12,8 @@
 //! addressed to an id this account holds no session under is refused HTTP 400
 //! `InvalidRequestException` with the one sentence Athena states for a reference it will not
 //! act on, having persisted nothing and left the session exactly as it was. A submission that
-//! names neither code block, or both of them, is refused for that instead.
+//! names NEITHER code block is refused for that instead; one that names both runs the
+//! deprecated configuration's code.
 //!
 //! Each rule is asserted over a TABLE rather than one request: the rows differ along the
 //! CODE BLOCK (empty, a single expression, several lines, text outside ASCII, the modelled
@@ -33,8 +34,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, SessionRecord, CALCULATION_CODE_REQUIRED, CALCULATION_NOT_FOUND,
     CALCULATION_STATE_CREATED, ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED,
-    IDEMPOTENT_PARAMETERS_DO_NOT_MATCH, PYSPARK_ENGINE_VERSION, SESSION_NOT_FOUND,
-    SESSION_STATE_BUSY, SESSION_STATE_IDLE,
+    PYSPARK_ENGINE_VERSION, SESSION_NOT_FOUND, SESSION_STATE_BUSY, SESSION_STATE_IDLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -158,6 +158,24 @@ async fn session_state(router: &MultiServiceRouter, session_id: &str) -> String 
         .to_string()
 }
 
+/// The state `GetCalculationExecutionStatus` reports for the calculation `id`.
+async fn calculation_state(router: &MultiServiceRouter, id: &str) -> String {
+    let (status, read) = call(
+        router,
+        "GetCalculationExecutionStatus",
+        &json!({ "CalculationExecutionId": id }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "GetCalculationExecutionStatus({id}) must answer 200, got {status} with {read:?}"
+    );
+    read["Status"]["State"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a status read must report a State, got {read:?}"))
+        .to_string()
+}
+
 /// Submit one calculation and hand back `(status, body)`.
 async fn submit(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
     call(router, OPERATION, request).await
@@ -187,18 +205,17 @@ async fn until_idle(router: &MultiServiceRouter, session_id: &str) {
     panic!("the session {session_id} never became idle again");
 }
 
-/// Submit one calculation that must be accepted, and hand back its `CalculationExecutionId`.
-async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
+/// Submit one calculation that must be accepted, and hand back `(id, the state it answered)`.
+async fn answered(router: &MultiServiceRouter, case: &str, request: &Value) -> (String, String) {
     let (status, answer) = submit(router, request).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected {OPERATION} to be accepted, got {status} with {answer:?}"
     );
-    assert_eq!(
-        answer["State"].as_str(),
-        Some(CALCULATION_STATE_CREATED),
-        "case {case:?}: expected the state {CALCULATION_STATE_CREATED:?}, got {answer:?}"
-    );
+    let state = answer["State"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a State, got {answer:?}"))
+        .to_string();
     let id = answer["CalculationExecutionId"]
         .as_str()
         .unwrap_or_else(|| {
@@ -209,6 +226,17 @@ async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> S
         !id.is_empty() && id.len() <= MAX_CALCULATION_ID_LENGTH,
         "case {case:?}: expected an id inside the modelled length 1..{MAX_CALCULATION_ID_LENGTH}, \
          got {id:?}"
+    );
+    (id, state)
+}
+
+/// The same submission, which must additionally answer the state a calculation is CREATED in:
+/// what the submission that MINTS one answers, the states past it being owed by the clock.
+async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
+    let (id, state) = answered(router, case, request).await;
+    assert_eq!(
+        state, CALCULATION_STATE_CREATED,
+        "case {case:?}: expected the state {CALCULATION_STATE_CREATED:?}, got {state:?}"
     );
     id
 }
@@ -285,13 +313,14 @@ async fn a_notebook_session_keeps_the_code_each_submission_carried() {
     );
 }
 
-/// RULE: the code may be carried by either member — "The request syntax requires the
-/// StartCalculationExecutionRequest$CodeBlock parameter or the
-/// CalculationConfiguration$CodeBlock parameter, but not both" — so a submission naming
-/// exactly one is accepted and reads back that code, and one naming neither or both is
-/// refused and persists nothing.
+/// RULE: the code may be carried by either member — the current
+/// `StartCalculationExecutionRequest$CodeBlock` or the deprecated
+/// `CalculationConfiguration$CodeBlock` — so a submission naming either is accepted and reads
+/// back that code; one naming BOTH is accepted too and runs the CONFIGURATION's code, the two
+/// members carrying one parameter; and one naming neither names no code at all, is refused
+/// and persists nothing.
 #[tokio::test]
-async fn a_submission_names_exactly_one_code_block() {
+async fn a_submission_names_at_least_one_code_block() {
     let (engine, router) = engine_and_router();
     given_spark_work_group(&router).await;
     let notebook = given_notebook(&router, "carriers").await;
@@ -314,6 +343,32 @@ async fn a_submission_names_exactly_one_code_block() {
             json!({ "CalculationConfiguration": { "CodeBlock": "" } }),
             "",
         ),
+        (
+            "both members, the same code",
+            json!({
+                "CodeBlock": "print('both')",
+                "CalculationConfiguration": { "CodeBlock": "print('both')" }
+            }),
+            "print('both')",
+        ),
+        (
+            "both members, different code",
+            json!({
+                "CodeBlock": "print('one')",
+                "CalculationConfiguration": { "CodeBlock": "print('other')" }
+            }),
+            "print('other')",
+        ),
+        (
+            "both members, the configuration's one empty",
+            json!({ "CodeBlock": "1", "CalculationConfiguration": { "CodeBlock": "" } }),
+            "",
+        ),
+        (
+            "both members, the current one empty",
+            json!({ "CodeBlock": "", "CalculationConfiguration": { "CodeBlock": "1" } }),
+            "1",
+        ),
     ];
     for (case, members, expected) in &accepted_rows {
         let mut request = json!({ "SessionId": session });
@@ -334,22 +389,8 @@ async fn a_submission_names_exactly_one_code_block() {
     let refused_rows: Vec<(&str, Value)> = vec![
         ("neither member", json!({})),
         (
-            "both members, the same code",
-            json!({
-                "CodeBlock": "print('both')",
-                "CalculationConfiguration": { "CodeBlock": "print('both')" }
-            }),
-        ),
-        (
-            "both members, different code",
-            json!({
-                "CodeBlock": "print('one')",
-                "CalculationConfiguration": { "CodeBlock": "print('other')" }
-            }),
-        ),
-        (
-            "both members, one of them empty",
-            json!({ "CodeBlock": "", "CalculationConfiguration": { "CodeBlock": "1" } }),
+            "a configuration carrying no code block at all",
+            json!({ "CalculationConfiguration": {} }),
         ),
     ];
     for (case, members) in &refused_rows {
@@ -486,8 +527,11 @@ async fn a_session_this_service_will_not_act_on_takes_no_calculation() {
 }
 
 /// RULE: "If another StartCalculationExecutionRequest is received, the same response is
-/// returned and another calculation is not created. If a parameter has changed, an error is
-/// returned."
+/// returned and another calculation is not created." The TOKEN alone resolves the repeat: a
+/// submission under a token that already minted a calculation answers with THAT calculation
+/// whatever else the submission carries, submits nothing further, and reports the state that
+/// calculation is in when the repeat arrives — so a repeat after the run finished reports the
+/// state it finished in.
 #[tokio::test]
 async fn a_repeated_idempotency_token_submits_one_calculation() {
     let (engine, router) = engine_and_router();
@@ -502,7 +546,7 @@ async fn a_repeated_idempotency_token_submits_one_calculation() {
         &json!({ "SessionId": session, "CodeBlock": "1", "ClientRequestToken": token }),
     )
     .await;
-    let repeat = accepted(
+    let (repeat, _) = answered(
         &router,
         "the same submission again",
         &json!({ "SessionId": session, "CodeBlock": "1", "ClientRequestToken": token }),
@@ -519,7 +563,10 @@ async fn a_repeated_idempotency_token_submits_one_calculation() {
         held_calculations(&engine)
     );
 
-    // A parameter the token did not mint: each of the three the submission persists.
+    // A parameter the token did not mint — each of the three a submission persists — is
+    // answered with the calculation the token DID mint: the repeat is resolved by the token
+    // and nothing else, so a client retrying after a timeout recovers its original
+    // calculation rather than an error about the retry.
     let other_session = given_session(&engine, Some(&notebook));
     let changed: Vec<(&str, Value)> = vec![
         (
@@ -541,25 +588,40 @@ async fn a_repeated_idempotency_token_submits_one_calculation() {
         ),
     ];
     for (case, request) in &changed {
-        let (status, refused) = submit(&router, request).await;
-        assert_refusal(
-            case,
-            status,
-            &refused,
-            ERROR_CODE_INVALID_INPUT,
-            IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
+        let (answered_id, _) = answered(&router, case, request).await;
+        assert_eq!(
+            answered_id, first,
+            "case {case:?}: expected the calculation the token minted ({first:?}) back, got \
+             {answered_id:?}"
         );
         assert_eq!(
             held_calculations(&engine),
             1,
-            "case {case:?}: a refused repeat must persist nothing, got {} calculations",
+            "case {case:?}: a repeat must persist nothing further, got {} calculations",
             held_calculations(&engine)
         );
     }
 
-    // Another token is another calculation, however alike the submissions are — submitted once
-    // the session is free again, since it takes one calculation at a time.
+    // Once the run is over — waited on by POLLING the session for the condition, never by
+    // sleeping out a span — the repeat answers the state the calculation reached, which is
+    // the state a read of it reports.
     until_idle(&router, &session).await;
+    let settled = calculation_state(&router, &first).await;
+    let (repeat, state) = answered(
+        &router,
+        "a repeat after the run",
+        &json!({ "SessionId": session, "CodeBlock": "1", "ClientRequestToken": token }),
+    )
+    .await;
+    assert_eq!(
+        (repeat.as_str(), state.as_str()),
+        (first.as_str(), settled.as_str()),
+        "case \"a repeat after the run\": expected the calculation {first:?} in the state \
+         {settled:?} it reached, got {repeat:?} in {state:?}"
+    );
+
+    // Another token is another calculation, however alike the submissions are — the session
+    // being free again already.
     let second = accepted(
         &router,
         "the same code under another token",

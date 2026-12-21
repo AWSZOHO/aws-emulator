@@ -813,6 +813,11 @@ const RELAYED_CATALOG_SERVICE: &str = "AmazonDataCatalog";
 /// and so the simple name of the exception class the relaying SDK layer caught for it.
 const RELAYED_CATALOG_ENTITY_NOT_FOUND: &str = "EntityNotFoundException";
 
+/// The error code the Data Catalog answers an input it will not act on under — a request
+/// member whose value that catalog refuses — and so the simple name of the exception class
+/// the relaying SDK layer caught for it.
+const RELAYED_CATALOG_INVALID_INPUT: &str = "InvalidInputException";
+
 /// The HTTP status the Data Catalog RAISED such a miss with — the client-error status its
 /// own awsJson surface answers a missing entity with, which is not necessarily the status
 /// this service answers the relaying call with.
@@ -939,6 +944,42 @@ pub fn to_database(database: &glue_state::DatabaseEntry) -> Database {
 /// `ListTableMetadata`"). The other value of that enum is the NAME, which every answer
 /// carries whatever the request asked for; see [`narrowed_table_metadata`].
 pub const TABLE_ATTRIBUTE_TABLE_TYPE: &str = "TABLE_TYPE";
+
+/// The attribute a listing names an entry's NAME under, the other value of that same enum
+/// and the one a table listing's `AttributesToGet` must carry ([`attributes_without_name`]).
+pub const ATTRIBUTE_NAME: &str = "NAME";
+
+/// The refusal message a table listing whose `AttributesToGet` leaves out
+/// [`ATTRIBUTE_NAME`] answers with, or `None` for a list the catalog accepts.
+///
+/// `ListTableMetadataInput$AttributesToGet` documents "This parameter doesn't accept an empty
+/// list, and the request must include `NAME`" — the valid combinations being `NAME` alone and
+/// `NAME` with `TABLE_TYPE` — and the parameter "applies only to the Glue Data Catalog", so
+/// the requirement is the DATA CATALOG's: the sentence is that catalog's own, relayed in the
+/// clause every answer it gives is relayed in ([`relayed_catalog_entity_not_found`] states a
+/// miss in the same one), under the code that catalog answers an input it will not act on
+/// with. A request that names no attributes at all asks for the whole metadata and is
+/// accepted; the empty list the member's `@length` already excludes never reaches here.
+pub fn attributes_without_name(attributes: Option<&[String]>) -> Option<String> {
+    let attributes = attributes?;
+    if attributes
+        .iter()
+        .any(|attribute| attribute == ATTRIBUTE_NAME)
+    {
+        return None;
+    }
+    Some(::service_common::relayed_refusal::caught_exception_message(
+        "",
+        "",
+        &format!("AttributesToGet must contain {ATTRIBUTE_NAME}."),
+        ::service_common::relayed_refusal::CaughtCall {
+            service: RELAYED_CATALOG_SERVICE,
+            status: RELAYED_CATALOG_CLIENT_STATUS,
+            code: RELAYED_CATALOG_INVALID_INPUT,
+            request_id: &::service_common::query_error_envelope::new_request_id(),
+        },
+    ))
+}
 
 /// `metadata` narrowed to the table properties a listing asked for.
 ///
@@ -1324,13 +1365,29 @@ impl DataCatalogRecord {
         }
     }
 
+    /// Whether a DETAILED read of this catalog reports the creation status
+    /// ([`Self::status_at`]) at all.
+    ///
+    /// RECORDED BEHAVIOUR: a listing summarises every catalog with the status the clock puts
+    /// it in, but the full projection a read answers with carries `DataCatalog$Status` — an
+    /// optional member — only for a catalog whose creation Athena itself performs: the Glue
+    /// Data Catalog registration and the federated catalog Athena provisions the connection
+    /// and the Lambda function for. A catalog registering a metastore connector the CALLER
+    /// supplies ([`DATA_CATALOG_TYPE_LAMBDA`]) has no creation of Athena's own to report, so a
+    /// read of it reports none. The model makes the member optional and documents no
+    /// per-type projection, so which types carry it is this service's recorded answer rather
+    /// than the model's.
+    fn reports_status(&self) -> bool {
+        self.catalog_type != DATA_CATALOG_TYPE_LAMBDA
+    }
+
     /// The record as the modelled `DataCatalog` shape a read answers with, as of `now`.
     ///
     /// The only projection of a stored catalog there is: the catalog is reported by the
-    /// read operations alone, so every member here is the record's own and the status is
-    /// the one the clock puts it in at `now`.
+    /// read operations alone, so every member here is the record's own and the status —
+    /// where this catalog's type reports one at all ([`Self::reports_status`]) — is the one
+    /// the clock puts it in at `now`.
     pub fn to_data_catalog(&self, now: SystemTime) -> DataCatalog {
-        let status = self.status_at(now);
         DataCatalog {
             name: self.name.clone(),
             description: self.description.clone(),
@@ -1345,7 +1402,9 @@ impl DataCatalogRecord {
                         .collect(),
                 )
             },
-            status: Some(status.to_string()),
+            status: self
+                .reports_status()
+                .then(|| self.status_at(now).to_string()),
             connection_type: self.connection_type.clone(),
             // `DataCatalog$Error` is the "text of the error that occurred during data
             // catalog creation or deletion"; nothing here fails, so there is none.
@@ -2863,6 +2922,33 @@ pub fn unprocessed_query_execution(id: &str) -> UnprocessedQueryExecutionId {
     }
 }
 
+/// The message a batch entry carries for an execution the CALLER may not read: fixed text
+/// around the id the request asked about.
+///
+/// "Requires you to have access to the workgroup in which the queries ran"
+/// (`BatchGetQueryExecution`), so an id naming an execution of a workgroup the caller's
+/// policies do not cover is withheld rather than reported. The class it carries is
+/// [`ERROR_CODE_UNAUTHORIZED`], the one this service states for a reference the caller may not
+/// address — worded once, beside the sessions it was first stated for — because such an id is
+/// neither a miss the caller could correct by changing it nor a fault in the request.
+pub fn query_execution_not_authorized(id: &str) -> String {
+    format!("Access to QueryExecution {id} is not authorized")
+}
+
+/// The entry a batch read reports for an execution the caller may not read
+/// ([`ERROR_CODE_UNAUTHORIZED`]).
+///
+/// The id it asked about is named back, as every unprocessed entry names the id it stands for;
+/// nothing of the execution — not the workgroup it ran in, not whether it exists at all beyond
+/// the fact that the caller may not read it — travels with it.
+pub fn unprocessed_query_execution_unauthorized(id: &str) -> UnprocessedQueryExecutionId {
+    UnprocessedQueryExecutionId {
+        query_execution_id: Some(id.to_string()),
+        error_code: Some(ERROR_CODE_UNAUTHORIZED.to_string()),
+        error_message: Some(query_execution_not_authorized(id)),
+    }
+}
+
 /// The message an operation addressing a workgroup this account holds none of answers
 /// with.
 ///
@@ -2875,6 +2961,36 @@ pub const WORK_GROUP_NOT_FOUND: &str = "WorkGroup is not found.";
 /// answers with. Fixed text as well, and with no closing period: the name the request
 /// carried is the caller's own and is not echoed back.
 pub const WORK_GROUP_ALREADY_CREATED: &str = "WorkGroup is already created";
+
+/// The names this service holds no workgroup under, whatever a request asks — compared
+/// without regard to ASCII case, the way [`selects_duckdb_engine`] reads the same family
+/// marker.
+///
+/// Athena keeps the names of its DuckDB engine line ([`DUCKDB_ENGINE_VERSION`]) for itself:
+/// the bare family name, that name prefixed with this service's own, and the hyphenated
+/// spelling between them. A create naming one of them registers nothing, so a read of that
+/// name afterwards answers the miss every name this account holds no workgroup under answers
+/// ([`WORK_GROUP_NOT_FOUND`]).
+///
+/// RECORDED BEHAVIOUR: the model bounds `CreateWorkGroupInput$Name` by its pattern alone
+/// (`smithy_query(query="operation",operation="CreateWorkGroup",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`
+/// reports `^[a-zA-Z0-9._-]{1,128}$` and nothing else), so the reserved set is the one the
+/// service itself refuses rather than one the model states.
+pub const RESERVED_WORK_GROUP_NAMES: [&str; 3] = ["duckdb", "athena-duckdb", "athenaduckdb"];
+
+/// The message a create naming one of [`RESERVED_WORK_GROUP_NAMES`] is refused with.
+///
+/// Wholly fixed text, with no closing period: the name the request carried is the caller's own
+/// and is not echoed back, exactly as [`WORK_GROUP_ALREADY_CREATED`] echoes none.
+pub const WORK_GROUP_NAME_NOT_SUPPORTED: &str = "WorkGroup name is not supported";
+
+/// Whether `name` is one of [`RESERVED_WORK_GROUP_NAMES`], in any ASCII case.
+#[must_use]
+pub fn work_group_name_is_reserved(name: &str) -> bool {
+    RESERVED_WORK_GROUP_NAMES
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
 
 /// The message a query submitted to a workgroup in state [`WORK_GROUP_STATE_DISABLED`]
 /// is refused with.

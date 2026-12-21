@@ -14,14 +14,16 @@
 //! Asserted over a TABLE whose rows differ along what the rule generalises over — which
 //! attributes are asked for, in which order, the empty list, and the member left out
 //! entirely — and over entries the catalog holds different property sets for, so a page
-//! narrowed to one attribute is seen to drop properties that are really there. Every table
+//! narrowed to one attribute is seen to drop properties that are really there. A table
+//! listing whose list leaves `NAME` out is refused instead: the member "doesn't accept an
+//! empty list, and the request must include `NAME`". Every table
 //! is created over GLUE's own wire and every Athena call goes through the same router the
 //! emulator boots.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::table_metadata::{athena_ok, emulator, glue_ok, GLUE_CATALOG};
+use crate::table_metadata::{athena, athena_ok, emulator, glue_ok, GLUE_CATALOG};
 
 /// The database these suites read.
 const DATABASE: &str = "attributes_db";
@@ -212,6 +214,63 @@ async fn a_table_listing_reports_the_attributes_the_request_asked_for() {
         json!(RICH_TABLE_TYPE),
         "expected the type the catalog holds, got {rich}"
     );
+}
+
+/// RULE: `AttributesToGet` on a table listing "doesn't accept an empty list, and the request
+/// must include `NAME`", so a list that leaves the name out is refused `MetadataException` —
+/// the Data Catalog's own refusal of that input, relayed in the clause this service relays
+/// that catalog's answers in — and reports no page at all.
+///
+/// The rows differ along the list that leaves `NAME` out: the other value the model's
+/// `TableAttributes` enum admits, that value twice (the modelled length being 1 to 2), and a
+/// value outside the enum, which the boundary refuses before this rule can — so only the
+/// modelled values are asked here. The permitted lists are the suite above's.
+#[tokio::test]
+async fn a_table_listing_whose_attributes_leave_out_the_name_is_refused() {
+    let router = emulator();
+    seed(&router).await;
+
+    // (case, AttributesToGet)
+    let rows: Vec<(&str, Value)> = vec![
+        ("the table type alone", json!(["TABLE_TYPE"])),
+        ("the table type twice", json!(["TABLE_TYPE", "TABLE_TYPE"])),
+    ];
+
+    for (case, attributes) in rows {
+        let (status, refused) = athena(
+            &router,
+            "ListTableMetadata",
+            &json!({
+                "CatalogName": GLUE_CATALOG,
+                "DatabaseName": DATABASE,
+                "AttributesToGet": attributes,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {refused:?}"
+        );
+        let code = refused["__type"].as_str().unwrap_or_default();
+        assert!(
+            code.ends_with("MetadataException"),
+            "case {case:?}: expected a MetadataException, got {refused:?}"
+        );
+        let stated = crate::harness::message(&refused);
+        // The sentence the catalog words, then the clause naming the call it came from: the
+        // component that answered, the status it raised the refusal with, the code it
+        // answered under, that call's own request id and the proxy it came through.
+        let head = "AttributesToGet must contain NAME. (Service: AmazonDataCatalog; Status \
+                    Code: 400; Error Code: InvalidInputException; Request ID: ";
+        assert!(
+            stated.starts_with(head) && stated.ends_with("; Proxy: null)"),
+            "case {case:?}: expected the catalog's refusal {head:?}…, got {stated:?}"
+        );
+        assert!(
+            refused["TableMetadataList"].is_null(),
+            "case {case:?}: a refusal reports no page, got {refused:?}"
+        );
+    }
 }
 
 /// A database listing reports the name alone wherever the request named the attributes, the

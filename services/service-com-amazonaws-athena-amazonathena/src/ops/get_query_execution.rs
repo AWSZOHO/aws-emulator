@@ -3,7 +3,9 @@
 //! @op GetQueryExecution
 //! IMPLEMENTED: answers with the stored query execution the id names, its state derived
 //! from the clock and the outcome the run recorded, and refuses an id this account holds
-//! no execution for. Beside the modelled `QueryExecution` it reports the flattened
+//! no execution for. The read is authorized against the ARN of the workgroup THAT execution
+//! ran in (`crate::state::authorization`), the workgroup this operation documents access to
+//! as its requirement. Beside the modelled `QueryExecution` it reports the flattened
 //! `QueryExecutionDetail` view of the same record, which is recorded behaviour rather than
 //! modelled (see `types::recorded_member_wire`). Every state a query has moved into and
 //! that has not been announced yet is published onto the account's default EventBridge bus
@@ -152,9 +154,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read: the store is never written below, so what the next caller sees is
         // exactly what it saw before this call. The STATE the execution reports is
         // derived from the clock and the stored outcome, not moved by this read. The guard
-        // is taken and RELEASED inside this block: the publication after it reaches
-        // EventBridge's own handler, so this service's store is not held across it.
-        let output = {
+        // is taken and RELEASED inside this block: the authorization decision after it reads
+        // the IAM and STS stores, and the publication after that reaches EventBridge's own
+        // handler, so this service's store is held across neither.
+        let (work_group, output) = {
             let store = state.lock();
             // ONE instant for both views of the execution below.
             let now = ::std::time::SystemTime::now();
@@ -172,13 +175,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             let execution = record.to_query_execution(now);
-            GetQueryExecutionOutput {
-                // The same execution in the flattened form this read also reports, projected
-                // from the modelled view built just above, so the two agree member for member.
-                query_execution_detail: Some(record.to_query_execution_detail(&execution, now)),
-                query_execution: Some(execution),
-            }
+            (
+                record.work_group.clone(),
+                GetQueryExecutionOutput {
+                    // The same execution in the flattened form this read also reports,
+                    // projected from the modelled view built just above, so the two agree
+                    // member for member.
+                    query_execution_detail: Some(record.to_query_execution_detail(&execution, now)),
+                    query_execution: Some(execution),
+                },
+            )
         };
+
+        // "Returns information about a single execution of a query IF YOU HAVE ACCESS TO THE
+        // WORKGROUP in which the query ran": the workgroup is the IAM resource this read is
+        // scoped by, and WHICH workgroup that is belongs to the execution rather than to the
+        // request, so the decision is taken against that workgroup's ARN once the execution
+        // has been resolved and before anything of it is answered. See
+        // `crate::state::authorization`.
+        crate::state::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::authorization::work_group_arn(ctx, &work_group),
+        )
+        .map_err(GetQueryExecutionError::AccessDenied)?;
 
         // Every state this query has moved into and that has not been announced is published
         // onto the account's default event bus: the transition was owed at that instant

@@ -20,7 +20,10 @@
 //! already minted rather than as a failure, which is what this handler does. The token
 //! ALONE decides that — a repeat is answered with the session its token minted whatever
 //! parameters the repeat carries, and that session keeps everything the start which created
-//! it persisted, so no later repeat rewrites what a started session runs.
+//! it persisted, so no later repeat rewrites what a started session runs. The one thing the
+//! token does not reach across is the workgroup that OWNS the session it minted: a start
+//! naming another workgroup under it is refused and starts nothing
+//! ([`crate::state::SESSION_TOKEN_OF_ANOTHER_WORK_GROUP`]).
 //!
 //! `Tags` is modelled on the input and refused: every session this service starts is a Spark
 //! session, Athena holds no tags on one, and a start listing any starts nothing
@@ -279,6 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|session| {
                 (
                     session.id.clone(),
+                    session.work_group.clone(),
                     store.session_state_at(session, now),
                     session.arn(&region),
                 )
@@ -342,7 +346,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered with that session and starts nothing further — no id is minted and no
         // record is written for it, so what the repeat carries changes nothing about the
         // session it is answered with.
-        if let Some((minted_id, minted_state, minted_arn)) = minted {
+        if let Some((minted_id, minted_work_group, minted_state, minted_arn)) = minted {
+            // The session a token minted belongs to the workgroup it was STARTED in, so a
+            // start naming another workgroup under that token is neither a repeat of that
+            // start nor a new session: the token is already spoken for by a workgroup this
+            // request does not address. Refused, and nothing is started — otherwise one token
+            // would name a session in two workgroups and a retry that reached the wrong
+            // endpoint would silently start billable capacity the token could not then name
+            // (`crate::state::SESSION_TOKEN_OF_ANOTHER_WORK_GROUP`).
+            if minted_work_group != input.work_group {
+                return Err(invalid_request(
+                    crate::state::SESSION_TOKEN_OF_ANOTHER_WORK_GROUP,
+                ));
+            }
             return Ok(StartSessionOutput {
                 session_id: Some(minted_id),
                 state: Some(minted_state.to_string()),

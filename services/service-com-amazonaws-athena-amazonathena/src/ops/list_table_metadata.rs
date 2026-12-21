@@ -37,6 +37,11 @@
 //! `MaxResults` truncates the page and the returned `NextToken` is the last name on it,
 //! so the next call resumes at the first table name strictly after it.
 //!
+//! `AttributesToGet` narrows each entry to the properties it names
+//! ([`crate::state::narrowed_table_metadata`]). It "doesn't accept an empty list, and the
+//! request must include `NAME`", so a list that leaves the name out is refused as the Data
+//! Catalog refuses it ([`crate::state::attributes_without_name`]).
+//!
 //! Each reported table carries its STORAGE DESCRIPTOR in `Parameters`: Athena presents a
 //! Data Catalog table as the Hive table it is, one flat property set, and
 //! `TableMetadata` models no storage descriptor of its own — see
@@ -256,6 +261,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
+
+        // `AttributesToGet` "doesn't accept an empty list, and the request must include NAME",
+        // and the parameter "applies only to the Glue Data Catalog" — so the requirement is
+        // that catalog's, checked once this read is known to go to it and stated in that
+        // catalog's own words (`crate::state::attributes_without_name`). A listing that names
+        // no attributes asks for the whole metadata and is served.
+        if let Some(message) =
+            crate::state::attributes_without_name(input.attributes_to_get.as_deref())
+        {
+            return Err(metadata_exception(message));
+        }
 
         // `Expression` is a regular expression in which `*` stands for any run of
         // characters, matched against the WHOLE table name through the ONE pattern
