@@ -23426,6 +23426,7 @@ dependencies = [
  "aws-sdk-eventbridge",
  "aws-sdk-iam",
  "aws-sdk-kinesis",
+ "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-sfn",
  "aws-sdk-sns",
