@@ -9,7 +9,27 @@ Issue-Shape-Id: com.amazonaws.servicequotas#ServiceQuotasV20190624
 Issue-Key: service-quotas|ListServices|2xx->2xx|$.Services[*]
 Issue-Commit: d720c64615b892beb52ef95a2ca2b3db7a379f20
 
-# ListServices omits service codes and returns a shifted mislabelled Services catalog
+# ListServices omits service codes and returns a shifted mislabelled Services catalog (PARTIAL CLOSE: every code this report names is registered and resolves, and every registered `(ServiceCode, ServiceName)` pair it QUOTES is now served; the positions that still diverge are inventory entries whose registered display name no source in this checkout states)
+
+## Fixer's note
+
+PARTIAL CLOSE (added by the fixer). All eleven service codes this report names as absent
+(`scn`, `security-ir`, `securityagent`, `snowball`, `ssm-quicksetup`, `supportauthz`, `ts`,
+`vmimportexport`, `waf-regional`, `wisdom`, `workspaces-instances`) are registered in the
+inventory, are listed in `ServiceCode` order and resolve their quota listings, so no code
+this report names is undiscoverable — the membership half of the report does not hold
+against this checkout any more (the code base drifted since commit
+`d720c64615b892beb52ef95a2ca2b3db7a379f20`, as the note below warns). What DID still
+diverge is the second half of each of those eleven pairs: each was served as the console's
+product name for the code, or as the code echoed back, instead of the registered display
+name this report quotes. All eleven are corrected to the quoted string, so no entry in the
+inventory reports its own code as its name any more. What still diverges are inventory
+entries whose registered `ServiceName` neither this report, nor the checkout's other
+service-quotas reports, nor the Smithy model states — the model enumerates no catalog, so
+the registered string is the only authority and the corpus withholds it; no rule derives it
+either (a registration drops a prefix, keeps one, adds one, parenthesises a scope or names
+another product family, with no pattern over the catalog). Read the `Issue-Key` above as
+the key of the ORIGINAL sweep, not as a key that now matches in full.
 
 > _Note: this issue was identified against the code base at commit `d720c64615b892beb52ef95a2ca2b3db7a379f20`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

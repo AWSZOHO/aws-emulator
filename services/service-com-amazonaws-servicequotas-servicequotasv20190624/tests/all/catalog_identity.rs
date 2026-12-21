@@ -1942,9 +1942,10 @@ const CITED_SERVICE_QUOTA_CODES: &[(&str, &str)] =
     &[("notifications-contacts", "EmailContactsPerAccount")];
 
 /// The service codes AWS's inventory lists for which this catalog carries no display
-/// name it can cite, and which therefore report their code (see the tail of
-/// `src/state.rs::SEED_SERVICE_CATALOG`). Every OTHER code reports a display name.
-const CODES_WITHOUT_A_CITED_DISPLAY_NAME: &[&str] = &["securityagent", "supportauthz", "ts"];
+/// name it can cite, and which would therefore report their code. There are none: every
+/// code `src/state.rs::SEED_SERVICE_CATALOG` registers carries the display name the
+/// inventory registers for it.
+const CODES_WITHOUT_A_CITED_DISPLAY_NAME: &[&str] = &[];
 
 /// Whether `code` has the shape of a code AWS MINTS: `L-` and eight upper-case hex
 /// characters, the form every `QuotaCode` in AWS's published catalog has.
@@ -2264,8 +2265,7 @@ async fn a_cited_default_quota_reads_back_with_the_values_aws_publishes() {
 }
 
 /// A `ServiceName` is a display name, never the `ServiceCode` echoed back — for
-/// every service the inventory lists except the codes this catalog cannot cite a
-/// name for.
+/// every service the inventory lists.
 #[tokio::test]
 async fn a_listed_service_reports_a_display_name_not_its_own_code() {
     let engine = emulator();
@@ -2311,7 +2311,7 @@ async fn a_listed_service_reports_a_display_name_not_its_own_code() {
         ),
         ("aps", "Amazon Managed Prometheus", false),
         ("robomaker", "AWS RoboMaker", false),
-        ("security-ir", "AWS Security Incident Response", false),
+        ("security-ir", "Security Incident Response", false),
         ("ssm-sap", "AWS Systems Manager for SAP", false),
     ] {
         assert_eq!(

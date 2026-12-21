@@ -4345,10 +4345,11 @@ pub(crate) fn vcpu_group_classes() -> impl Iterator<Item = &'static str> {
 /// * it is reproduced verbatim, including a prefix the inventory omits, the case it
 ///   uses for a product name and a parenthesised code, rather than normalised into
 ///   the console's product name;
-/// * it is NEVER the `ServiceCode` echoed back, except for a code whose display name
-///   no source available here states (the tail of this table) — a stand-in that the
-///   name of no AWS product, and no string derived from the code, could replace
-///   faithfully.
+/// * it is NEVER the `ServiceCode` echoed back, and never a string derived from the
+///   code: a registered name that names a different product family from the one the
+///   code spells out is still reported as registered, and a code whose registered
+///   name is another service's code (`axis`) carries that string rather than a
+///   product name tidied out of it.
 ///
 /// This is the catalog's ONE source: [`seed_services`] builds the `ListServices`
 /// listing from it and nothing else decides which codes exist, so the set of codes
@@ -4665,10 +4666,15 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("sagemaker", "Amazon SageMaker"),
     ("scheduler", "Amazon EventBridge Scheduler"),
     ("schemas", "Amazon EventBridge Schema Registry"),
-    ("scn", "AWS Supply Chain"),
+    // The inventory registers this code under a display name that names a different
+    // product family from the one the code spells out; it is reported as registered
+    // rather than rewritten into the product name the code suggests.
+    ("scn", "Amazon Connect Decisions"),
     ("sdb", "Amazon SimpleDB"),
     ("secretsmanager", "AWS Secrets Manager"),
-    ("security-ir", "AWS Security Incident Response"),
+    // Registered under the product name ALONE: the `AWS` prefix the product's own full
+    // name carries is not part of the registration.
+    ("security-ir", "Security Incident Response"),
     ("securityhub", "AWS Security Hub"),
     ("serverlessrepo", "AWS Serverless Application Repository"),
     ("servicecatalog", "AWS Service Catalog"),
@@ -4690,7 +4696,9 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // its inventory reports them under now.
     ("sms-voice", "AWS End User Messaging SMS"),
     ("snow-device-management", "AWS Snow Device Management"),
-    ("snowball", "AWS Snowball"),
+    // Registered under the product FAMILY's current name rather than under the device
+    // name the code spells out.
+    ("snowball", "AWS Snow Family"),
     ("sns", "Amazon Simple Notification Service (Amazon SNS)"),
     ("social-messaging", "AWS End User Messaging Social"),
     ("sqs", "Amazon Simple Queue Service (Amazon SQS)"),
@@ -4698,7 +4706,9 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("ssm-contacts", "AWS Systems Manager Incident Manager Contacts"),
     ("ssm-guiconnect", "AWS Systems Manager GUI Connect"),
     ("ssm-incidents", "AWS Systems Manager Incident Manager"),
-    ("ssm-quicksetup", "AWS Systems Manager Quick Setup"),
+    // Registered with the plane separated by a dash and spelled as one word, rather
+    // than as the console's two-word feature name.
+    ("ssm-quicksetup", "AWS Systems Manager - Quicksetup"),
     ("ssm-sap", "AWS Systems Manager for SAP"),
     // The inventory still carries this product's former name after its current one, the
     // way it does on `events`; the clause is reproduced as registered rather than
@@ -4724,22 +4734,28 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("translate", "Amazon Translate"),
     ("trustedadvisor", "AWS Trusted Advisor"),
     ("verifiedpermissions", "Amazon Verified Permissions"),
-    ("vmimportexport", "VM Import/Export"),
+    // Registered WITH the `EC2` the feature belongs to in front of its name, which the
+    // feature's own name does not carry.
+    ("vmimportexport", "EC2 VM Import/Export"),
     ("voiceid", "Amazon Connect Voice ID"),
     ("vpc", "Amazon Virtual Private Cloud (Amazon VPC)"),
     // Another code the inventory names WITHOUT the product's `Amazon` prefix, the way
     // `route53resolver` and `b2bi` are named.
     ("vpc-lattice", "VPC Lattice"),
     ("waf", "AWS WAF Classic"),
-    ("waf-regional", "AWS WAF Classic Regional"),
+    // The scope of this plane is registered PARENTHESISED after the product name, the
+    // way a bare abbreviation is on other codes.
+    ("waf-regional", "AWS WAF Classic (Regional)"),
     ("wafv2", "AWS WAF"),
     ("wam", "Amazon WorkSpaces Application Manager"),
     ("wellarchitected", "AWS Well-Architected Tool"),
-    ("wisdom", "Amazon Connect Wisdom"),
+    // Registered under the plane's current name, with neither the `Amazon` prefix nor
+    // the former feature name the code spells out.
+    ("wisdom", "Connect AI agent"),
     ("workdocs", "Amazon WorkDocs"),
     ("workmail", "Amazon WorkMail"),
     ("workspaces", "Amazon WorkSpaces"),
-    ("workspaces-instances", "Amazon WorkSpaces Instances"),
+    ("workspaces-instances", "Amazon WorkSpaces Managed Instances"),
     ("workspaces-web", "Amazon WorkSpaces Secure Browser"),
     ("xray", "AWS X-Ray"),
     // Recent launches, listed under the display names AWS's own integrated-service
@@ -4761,14 +4777,13 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // rather than a product name. It is still the `ServiceName` of this code, so it
     // is published as reported rather than tidied into a product name.
     ("axis", "sagemaker-geospatial"),
-    // AWS's catalog reports these service codes too, but this emulator has no
-    // published display name it can cite for them (they are recent launches). The
-    // code is reported as the name rather than inventing one: `ServiceCode` — the
-    // member every other operation keys on, and the one the model constrains — stays
-    // exactly AWS's, and nothing downstream reads `ServiceName`.
-    ("securityagent", "securityagent"),
-    ("supportauthz", "supportauthz"),
-    ("ts", "ts"),
+    // Three more recent launches, each under the display name the inventory registers
+    // for it: a product name, an authorization plane named for what it authorizes, and
+    // a plane whose registered name names the tooling rather than anything the code
+    // spells out. No code in this table reports its own code as its name.
+    ("securityagent", "AWS Security Agent"),
+    ("supportauthz", "AWS Support Authorization"),
+    ("ts", "Diagnostic Tools"),
 ];
 
 /// The seeded service catalog: [`SEED_SERVICE_CATALOG`], keyed by `ServiceCode` so

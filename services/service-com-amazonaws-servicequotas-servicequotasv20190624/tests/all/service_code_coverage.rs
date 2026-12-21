@@ -47,7 +47,7 @@ const PUBLISHED_SERVICE_CODES: &[(&str, &str)] = &[
     ("signin", "a code whose published quota rows this catalog carries"),
     ("support", "a code that is the prefix of two others"),
     ("supportapp", "one of those two"),
-    ("supportauthz", "the other, which reports no display name"),
+    ("supportauthz", "the other, an authorization plane of it"),
     ("thinclient", "a single-word code"),
     ("timestream-influxdb", "a hyphenated engine-specific plane"),
     ("tnb", "a three-letter acronym code"),
