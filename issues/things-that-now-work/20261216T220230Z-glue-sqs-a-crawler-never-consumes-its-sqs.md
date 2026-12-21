@@ -36,3 +36,32 @@ Actual: no consumption observed in either check — 'Check timed out after 60.0s
 1. Create an S3 bucket, an event queue, a dead-letter queue and a Glue crawler with EventQueueArn/DlqEventQueueArn set (directly or via CloudFormation).
 2. Put a malformed message on the event queue, then a well-formed S3 ObjectCreated event, and StartCrawler.
 3. Poll the event queue and the DLQ and read the table's partitions: nothing is consumed and no partition is added.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as not a defect: the event-queue consumption path the Fix section asks
+for is in `services/service-com-amazonaws-glue-awsglue/src/state/crawl_event_source.rs`
+(`consume_crawl_object_changes` -> `drain_queue`), reached from `crawl_source::perform_crawl`,
+which `ops/start_crawler.rs` awaits. A crawl whose `RecrawlPolicy$RecrawlBehavior` is
+`CRAWL_EVENT_MODE` receives every message waiting on each target's `EventQueueArn` and deletes
+it by the receive that read it — including one no object change can be read out of — reads the
+changed folder out of the well-formed ones and catalogues it as a partition, publishes nothing
+to the `DlqEventQueueArn` queue, and still comes to rest `SUCCEEDED` with the crawler `READY`.
+
+What this change adds is coverage on the two axes nothing reached:
+
+* `core/router/tests/all/glue_event_mode_crawl_drains_its_event_queue_as_signed_traffic.rs` —
+  the COUNT and ORDER of what is waiting (one body, a readable change behind an unreadable one,
+  and more messages than one `ReceiveMessage` serves, so the drain takes several receives), over
+  a router serving AUTHENTICATED traffic. Every suite that predates it turns request
+  authentication off, so a crawl whose own in-process hop to Amazon SQS was refused would have
+  looked exactly like a crawl that drained nothing; with every call signed, it still drains.
+* unit tests in `crawl_event_source.rs` for what one body names, the folder a key sits in, and
+  the bounds on both.
+
+Why the two recorded checks still time out: both spend the harness's 60 s cap inside their own
+dead-letter `ReceiveMessage` window, a long poll on a queue a correct crawl never publishes to,
+which can only end on the client's own clock. The keys of the earlier filings of these same two
+units record the progress: they moved from `_poll_until|last = probe()` — the poll for the event
+queue's depth reaching 0 — to the dead-letter receive that follows it, so the drain this issue
+says never happens is what carried both checks past that poll.
