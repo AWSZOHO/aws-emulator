@@ -3,17 +3,14 @@
 //! End-to-end tests for WHICH REQUEST the envelope of a CloudWatch Logs refusal names, and for
 //! the refusals that carry one.
 //!
-//! RULE: a refusal this service RELAYS — one it decides about the request's parameters, its
-//! range or the resources it names — states the sentence for its class followed by the SDK error
-//! envelope naming the request THIS RESPONSE answers: ` (Service: AWSLogs; Status Code: <the
-//! status answered>; Error Code: <the code answered>; Request ID: <this response's own id>;
-//! Proxy: null)`. A refusal whose message is the query COMPILER's own diagnostic states that
-//! diagnostic and NOTHING after it: the clause is the account of a call, which the response
-//! already carries in its status, its code and the request it reports, so a diagnostic states
-//! only what is wrong with the submitted text. Either way the response reports its request in
-//! the header this protocol names one in (`x-amzn-RequestId`), and where a message states the
-//! clause the id in it is that same value, so a client correlating the two reads ONE id for one
-//! call.
+//! RULE: every refusal of this service — one it decides about the request's parameters, its
+//! range or the resources it names, and the query COMPILER's own diagnostic alike — states the
+//! sentence for its class followed by the SDK error envelope naming the request THIS RESPONSE
+//! answers: ` (Service: AWSLogs; Status Code: <the status answered>; Error Code: <the code
+//! answered>; Request ID: <this response's own id>; Proxy: null)`. The response reports that same
+//! request in the header this protocol names one in (`x-amzn-RequestId`), so a client correlating
+//! the two reads ONE id for one call. The modelled `queryCompileError` detail beside the message
+//! carries the compiler's account ALONE: the clause is part of the message and of nothing else.
 //!
 //! The table spans what the rule generalises over: whether the refusal is the compiler's
 //! diagnostic or one the service decides, which fault the compiler reported (a symbol it stopped
@@ -83,16 +80,6 @@ enum Detail {
     None,
 }
 
-/// Whether the message states the SDK envelope clause after its sentence: a refusal the service
-/// relays does, and the compiler's own diagnostic does not.
-#[derive(Clone, Copy, Debug)]
-enum Envelope {
-    /// The clause closes the message.
-    Stated,
-    /// The message is the diagnostic alone.
-    None,
-}
-
 /// A window in the unit `StartQuery` documents its range in ("epoch time, the number of seconds
 /// since January 1, 1970"), an hour wide and ending now.
 fn window() -> (i64, i64) {
@@ -111,45 +98,21 @@ async fn refused(logs: &Logs, case: &str, request: &Value) -> (u16, Value, Strin
     (status, body, text, reported_request_id(case, &headers))
 }
 
-/// The sentence the message states, having asserted the whole rule about it: where the refusal
-/// is one the service RELAYS, the envelope closes the message, states the status and the code
-/// the response answers with and the id the response REPORTS for the request, and is stated
-/// exactly once; where the message is the compiler's own diagnostic, it states no clause at all
-/// and names no request.
-fn stated_sentence(
-    case: &str,
-    said: &str,
-    code: &str,
-    reported: &str,
-    envelope: Envelope,
-) -> String {
-    match envelope {
-        Envelope::Stated => {
-            assert_eq!(
-                envelope_request_id(case, said),
-                reported,
-                "case {case}: expected the clause to state the id the response reports, got \
-                 {said:?}"
-            );
-            assert_eq!(
-                said.matches(ENVELOPE_OPENING).count(),
-                1,
-                "case {case}: expected one envelope in the message, got {said:?}"
-            );
-        }
-        Envelope::None => {
-            for framing in ENVELOPE_FRAMING {
-                assert!(
-                    !said.contains(framing),
-                    "case {case}: expected no {framing:?} framing in the message, got {said:?}"
-                );
-            }
-            assert!(
-                !said.contains(reported),
-                "case {case}: expected the message to name no request, got {said:?}"
-            );
-        }
-    }
+/// The sentence the message states, having asserted the whole rule about it: the envelope closes
+/// the message, states the status and the code the response answers with and the id the response
+/// REPORTS for the request, and is stated exactly once; the sentence in front of it carries no
+/// part of the clause itself.
+fn stated_sentence(case: &str, said: &str, code: &str, reported: &str) -> String {
+    assert_eq!(
+        envelope_request_id(case, said),
+        reported,
+        "case {case}: expected the clause to state the id the response reports, got {said:?}"
+    );
+    assert_eq!(
+        said.matches(ENVELOPE_OPENING).count(),
+        1,
+        "case {case}: expected one envelope in the message, got {said:?}"
+    );
     let sentence = without_sdk_envelope(case, said, REFUSAL_STATUS, code);
     assert!(
         !sentence.trim().is_empty(),
@@ -189,9 +152,8 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
         .count();
 
     // (case, the request, the class it is refused under, the sentence its message states,
-    // whether the message states the envelope clause, whether the refusal carries the modelled
-    // compile-error detail)
-    let cases: Vec<(&str, Value, &str, Sentence, Envelope, Detail)> = vec![
+    // whether the refusal carries the modelled compile-error detail)
+    let cases: Vec<(&str, Value, &str, Sentence, Detail)> = vec![
         (
             "a query whose second stage is no command of the language",
             json!({
@@ -207,7 +169,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "unexpected symbol found abc at line 1 and position {}",
                 compiled_at + 18
             )),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -223,7 +184,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Exact("unexpected symbol found abc at line 3 and position 2".to_string()),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -240,7 +200,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "unexpected symbol found <EOF> at line 1 and position {}",
                 compiled_at + 22
             )),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -259,7 +218,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                  fields at line 1 and position 0"
                     .to_string(),
             ),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -272,7 +230,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Unrecognized function name: bogusfn ("),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -285,7 +242,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Compile Error - Invalid regular expression in query: "),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -299,7 +255,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Ephemeral field is already defined: lat "),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -318,7 +273,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("No aggregation function expression allowed: filteravg(ms)>10 ("),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -331,7 +285,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Compile Error - "),
-            Envelope::None,
             Detail::Compiled,
         ),
         (
@@ -347,7 +300,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Query's end date and time is either before the log groups "),
-            Envelope::Stated,
             // The fault is in the RANGE and not in the query text, so there is no position in
             // the submitted string to point at.
             Detail::None,
@@ -362,7 +314,6 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             INVALID_PARAMETER,
             Sentence::Opening("End time cannot be less than Start time"),
-            Envelope::Stated,
             Detail::None,
         ),
         (
@@ -375,12 +326,11 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             NOT_FOUND,
             Sentence::Opening("Log group '/relayed/absent' does not exist for account ID "),
-            Envelope::Stated,
             Detail::None,
         ),
     ];
 
-    for (case, request, code, sentence, envelope, detail) in cases {
+    for (case, request, code, sentence, detail) in cases {
         let (status, body, text, reported) = refused(&logs, case, &request).await;
         assert_eq!(
             status, REFUSAL_STATUS,
@@ -394,7 +344,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
         let said = message(case, &body, &text);
         // The sentence that says what is wrong, and — for a refusal the service relays — one
         // envelope after it stating this response's own request.
-        let said_sentence = stated_sentence(case, &said, code, &reported, envelope);
+        let said_sentence = stated_sentence(case, &said, code, &reported);
         match sentence {
             Sentence::Exact(expected) => assert_eq!(
                 said_sentence, expected,
@@ -481,13 +431,7 @@ async fn a_relayed_refusal_states_one_sentence_and_each_responses_own_request() 
                 "case {case}: expected the refusal status, got {status} with {text}"
             );
             let said = message(&case, &body, &text);
-            sentences.push(stated_sentence(
-                &case,
-                &said,
-                MALFORMED_QUERY,
-                &reported,
-                Envelope::None,
-            ));
+            sentences.push(stated_sentence(&case, &said, MALFORMED_QUERY, &reported));
             reported_ids.push(reported);
         }
         let first = sentences.first().expect("the loop ran at least once").clone();

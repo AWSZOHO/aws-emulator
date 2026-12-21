@@ -77,6 +77,9 @@
 
 use std::collections::BTreeSet;
 
+/// The delimiters a stage opens, and whether it closes them.
+mod delimiters;
+
 /// The functions a query may call, and finding a call to one the language does not define.
 mod functions;
 
@@ -399,6 +402,16 @@ fn compile_stage(
         if lowercased == PARSE || lowercased == FILTER {
             check_regex_pattern(&lowercased, arguments, arguments_offset)?;
         }
+        // A query is TEXT before it is commands: a bracket, a quoted string and the pattern a
+        // match operator compares against each open a span the parser reads to its closing
+        // delimiter, so a stage that never writes that delimiter — or that writes a closing
+        // bracket where no span is open — is a stage the parser cannot read, whatever the
+        // commands inside it say ([`delimiters`]).
+        if let Some(failure) =
+            delimiters::unpaired_delimiter(query, &lowercased, trimmed, command_offset)
+        {
+            return Err(failure);
+        }
         // A command written with a comma-separated list acts on every item of it, so a comma
         // opening an item the query never wrote is a list the compiler cannot read; and a
         // clause that names a field names one, so a command ending on that keyword owes it.
@@ -495,6 +508,17 @@ fn compile_stage(
         // command is not read for calls — the `logGroups(…)` inside it SELECTS log groups and
         // is no function of the query language.
         if lowercased != SOURCE {
+            // A function is written over the operands its FORM admits as well as over the number
+            // of them its signature takes: a field reference where the call answers a property of
+            // the field, and a span of time only where one is taken ([`functions`]). The form is
+            // what the compiler reads the call AS, so it is judged before the operands that form
+            // writes are counted — a call whose text that form cannot be read from has no count
+            // for the compiler to report.
+            if let Some(failure) =
+                functions::operand_form_failure(query, &lowercased, arguments, arguments_offset)
+            {
+                return Err(failure);
+            }
             if let Some(failure) = functions::function_call_failure(
                 &lowercased,
                 arguments,
@@ -594,7 +618,44 @@ const COMMANDS_TAKING_AN_OPERAND: [&str; 12] = [
 /// ([`is_word_character`]), and any other character is a token of its own, so a separator
 /// written against the next command (`fields |sort x`) is named as the one character it is.
 fn missing_operand_failure(query: &str, command: &str, at: usize) -> QueryCompileFailure {
-    let message = format!("The {command} command requires an argument.");
+    stopped_at(
+        query,
+        format!("The {command} command requires an argument."),
+        at,
+    )
+}
+
+/// Where the character at `offset` sits in `query`: its LINE, counted from one, and its
+/// character position WITHIN that line, counted from zero — the place a parser states beside the
+/// text it stopped on.
+///
+/// A query string may carry newlines (`QueryString` bounds only its length), so a place is a line
+/// and a position in it; a query with no newline is all one line, and every offset there is on
+/// line 1 at its own position. One definition, so a diagnostic this module words
+/// ([`delimiters`]) and one the caller words from a span it reported place the same character
+/// alike.
+pub fn line_and_position(query: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut position = 0usize;
+    for character in query.chars().take(offset) {
+        if character == '\n' {
+            line = line.saturating_add(1);
+            position = 0;
+        } else {
+            position = position.saturating_add(1);
+        }
+    }
+    (line, position)
+}
+
+/// The failure a query the compiler stopped READING at `at` is refused with, stating `message`
+/// as what is wrong.
+///
+/// This is the placement every SYNTAX fault of this module is reported with, so one query that
+/// stops early and another that stops early further along are placed alike. See
+/// [`missing_operand_failure`], which is this placement for the operand a command owes, and
+/// [`delimiters`], which is this placement for a span the query never closed.
+fn stopped_at(query: &str, message: String, at: usize) -> QueryCompileFailure {
     let characters: Vec<char> = query.chars().collect();
     let mut index = at.min(characters.len());
     while characters

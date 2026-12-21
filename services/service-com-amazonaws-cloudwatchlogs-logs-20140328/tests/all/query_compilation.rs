@@ -119,7 +119,13 @@ fn the_compiler_answers_at_every_extreme_of_the_modelled_query_length() {
             &longest_filter,
             true,
         ),
-        ("a string truncated inside a quoted string", "filter @message like \"abc", true),
+        (
+            // A string literal the query never closes is a literal the parser reads to the end
+            // of the input without finding its closing quote, so the query does not compile.
+            "a string truncated inside a quoted string",
+            "filter @message like \"abc",
+            false,
+        ),
         (
             "a string truncated inside a parse expression",
             r"parse @message /(?<level>[A-Z]+",

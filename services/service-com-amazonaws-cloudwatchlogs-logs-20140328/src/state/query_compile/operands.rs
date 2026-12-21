@@ -26,10 +26,17 @@ use super::QueryCompileFailure;
 ///
 /// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, which writes each
 /// of these over a list — the fields `fields` and `display` project, the fields a `dedup`
-/// deduplicates by and the fields a `sort` orders by. Every item of such a list is part of what
-/// the command acts on, so a list that names an EMPTY item names something the command cannot
-/// act on.
-const LIST_COMMANDS: [&str; 4] = ["display", super::FIELDS, "dedup", "sort"];
+/// deduplicates by, the fields a `sort` orders by, and the aggregations a `stats` folds together
+/// with the keys its `by` clause groups them by. Every item of such a list is part of what the
+/// command acts on, so a list that names an EMPTY item names something the command cannot act
+/// on.
+const LIST_COMMANDS: [&str; 5] = [
+    "display",
+    super::FIELDS,
+    "dedup",
+    "sort",
+    super::STATS,
+];
 
 /// The failure a command whose list carries an EMPTY item is refused with — `None` for a command
 /// written with no such list and for every list whose items are all written.
@@ -94,13 +101,13 @@ pub(super) fn dangling_list_item(
     None
 }
 
-/// The failure a command ending on the keyword that NAMES a field is refused with — `None` for
+/// The failure a command ending on a keyword that OPENS A CLAUSE is refused with — `None` for
 /// every command whose clauses are all written out.
 ///
-/// `fields`, `display`, `stats`, `pattern` and `parse` each name a field with `as <name>`, so a
-/// command whose last word is that keyword owes the name: the compiler stops where the name was
-/// owed ([`super::missing_operand_failure`]), the same way it stops for any other operand a
-/// command still owes.
+/// A clause keyword is written over what it names, so a command whose last word is one of them
+/// owes that text: the compiler stops where it was owed ([`super::missing_operand_failure`]), the
+/// same way it stops for any other operand a command still owes. The keywords are
+/// [`CLAUSE_KEYWORDS`].
 pub(super) fn dangling_alias(
     query: &str,
     command: &str,
@@ -108,7 +115,10 @@ pub(super) fn dangling_alias(
     arguments_offset: usize,
 ) -> Option<QueryCompileFailure> {
     let last = arguments.split_whitespace().next_back()?;
-    if !last.eq_ignore_ascii_case(ALIAS_KEYWORD) {
+    if !CLAUSE_KEYWORDS
+        .iter()
+        .any(|keyword| last.eq_ignore_ascii_case(keyword))
+    {
         return None;
     }
     Some(super::missing_operand_failure(
@@ -118,9 +128,16 @@ pub(super) fn dangling_alias(
     ))
 }
 
-/// The keyword that names the field a command's expression is assigned to, as
-/// [`super::AS`] spells it.
-const ALIAS_KEYWORD: &str = super::AS;
+/// The keywords a command opens a clause with, each written over the text that clause names:
+/// the keyword that names the field a command's expression is assigned to (`as <name>`, as
+/// [`super::AS`] spells it) and the one a `stats` command opens the keys it groups by with (`by
+/// <key>, …`).
+///
+/// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, which writes an
+/// alias as `<expression> as <name>` and an aggregation's grouping as the aggregates "first and
+/// the grouping follows a `by` clause" — so neither keyword is written on its own, and a command
+/// ending on one is a clause the query did not finish writing.
+const CLAUSE_KEYWORDS: [&str; 2] = [super::AS, super::functions::GROUPING_CLAUSE_KEYWORD];
 
 /// The failure an expression that ends ON a comparison operator is refused with — `None` for an
 /// expression whose comparisons are all written over two operands.

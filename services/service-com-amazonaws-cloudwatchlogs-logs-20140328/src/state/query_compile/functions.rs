@@ -179,7 +179,7 @@ pub(super) fn function_call_failure(
         // counted ([`ArgumentCountClause`]) — and WHICH SENTENCE it states follows from how the
         // compiler reads the call ([`argument_count_failure`]).
         if let Some(arity) = function_arity(&call.name) {
-            let given = argument_count(&characters, &call);
+            let given = readable_argument_count(&characters, &call);
             if let Some(detail) = arity.unmet_by(&call.name, given) {
                 return Some(argument_count_failure(
                     &call.name,
@@ -369,6 +369,145 @@ fn trimmed_argument(text: &str, at: usize) -> Argument {
         at: at + leading,
     }
 }
+
+/// How many operands the compiler READS inside `call`'s brackets: the arguments the call was
+/// given ([`argument_count`]), with every PERIOD among them that the call takes no span of time
+/// for counted as the TWO operands it is written from.
+///
+/// A period is a number and the unit it counts (`5m`), and the grammar reads the two as one
+/// operand where a span of time is TAKEN — the period argument of a bucketing or a truncation
+/// ([`period_argument`]). A call that takes none has no such reading in hand there, so the number
+/// and the unit written against it are two operands of its own list: a call written over one
+/// period was handed two, which is the same fault — and is stated at the same clause — as handing
+/// it any other count its signature does not admit ([`argument_count_failure`]).
+fn readable_argument_count(characters: &[char], call: &Call) -> usize {
+    if GROUPING_FUNCTIONS
+        .iter()
+        .chain(TRUNCATION_FUNCTIONS.iter())
+        .any(|function| call.name.eq_ignore_ascii_case(function))
+    {
+        return argument_count(characters, call);
+    }
+    argument_spans(characters, call)
+        .iter()
+        .map(|argument| {
+            if is_written_as_a_period(&argument.text) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// The first call in `arguments` written over an operand the grammar does not admit THERE, as
+/// the failure the query is refused with — `None` for a stage whose calls are all written over
+/// operands of the form their function takes.
+///
+/// What is judged is the operand of a function written over a FIELD
+/// ([`FIELD_OPERAND_FUNCTIONS`]): such a function answers a property of the field itself —
+/// whether the record carries it, what it holds unmasked — so its operand is a REFERENCE to a
+/// field and not a value computed per record from one. An arithmetic or comparison expression and
+/// a call to another function both compute such a value, so neither is an operand the compiler
+/// can build this call over.
+///
+/// The two ways that goes wrong are reported the way the compiler reads each. A call written over
+/// a computed value parses as the call it is written as, and the rule it broke is one CloudWatch
+/// Logs states no sentence of its own for: the refusal is the fixed text a compile failure the
+/// service does not diagnose carries ([`super::QUERY_NOT_COMPILED_MESSAGE`]) and the located
+/// clause is the whole call. Written over NO operand at all — a separator with nothing between it
+/// and the bracket that closes the call — there is no expression for the compiler to read, so the
+/// parse STOPS where the field was owed: the symbol standing there and the place it sits
+/// ([`super::stopped_at`]). `query` is the whole query the compiler read, which is the text that
+/// place is a place in.
+///
+/// Only calls to functions the language DEFINES are judged: a name it defines none for is
+/// reported as that ([`function_call_failure`]) rather than for the operands it was handed.
+pub(super) fn operand_form_failure(
+    query: &str,
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    for call in calls(&characters) {
+        if !is_named_function(&call.name)
+            || !FIELD_OPERAND_FUNCTIONS
+                .iter()
+                .any(|function| call.name.eq_ignore_ascii_case(function))
+        {
+            continue;
+        }
+        for argument in argument_spans(&characters, &call) {
+            if argument.text.is_empty() {
+                return Some(super::stopped_at(
+                    query,
+                    MISSING_FIELD_OPERAND_MESSAGE.to_string(),
+                    arguments_offset + argument.at,
+                ));
+            }
+            if is_a_computed_value(&argument.text) {
+                return Some(QueryCompileFailure {
+                    message: FIELD_OPERAND_MESSAGE.to_string(),
+                    refusal: Some(super::QUERY_NOT_COMPILED_MESSAGE.to_string()),
+                    start_char_offset: arguments_offset + call.at,
+                    end_char_offset: arguments_offset + call.end,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Whether `argument` COMPUTES a value rather than naming a field: a call to another function, or
+/// an arithmetic or comparison expression — text carrying one of the operators the query language
+/// writes those with ([`EXPRESSION_OPERATORS`]) where the operator is the argument's OWN, outside
+/// any quoted name, inside which the characters belong to that name instead.
+fn is_a_computed_value(argument: &str) -> bool {
+    let mut quote: Option<char> = None;
+    for character in argument.chars() {
+        match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+            }
+            None => match character {
+                '\'' | '"' | '`' => quote = Some(character),
+                // The brackets of a nested call, which is a value computed per record.
+                '(' | '[' => return true,
+                _ if EXPRESSION_OPERATORS.contains(&character) => return true,
+                _ => {}
+            },
+        }
+    }
+    false
+}
+
+/// The characters an ARITHMETIC or COMPARISON expression of the query language is written with:
+/// the arithmetic operators the query syntax lists (`+`, `-`, `*`, `/`, `%`, `^`) and the
+/// characters its comparisons are written from (`=`, `!`, `<`, `>`, `~`).
+const EXPRESSION_OPERATORS: [char; 11] =
+    ['+', '-', '*', '/', '%', '^', '=', '!', '<', '>', '~'];
+
+/// The functions written over a FIELD rather than over a value, lowercased the way a call's name
+/// is matched.
+///
+/// Source: the operations-and-functions list of the CloudWatch Logs Insights query syntax
+/// `StartQuery` refers to, which writes each of these over a field name — `isPresent(fieldName)`,
+/// `unmask(fieldName)` — and each answers a property of the FIELD and not of a value: whether the
+/// record carries that field at all, and what the field holds with the masking of a data
+/// protection policy taken off. A value computed per record is no field, so it is no operand of
+/// one of these.
+const FIELD_OPERAND_FUNCTIONS: [&str; 2] = ["ispresent", "unmask"];
+
+/// What the compile error states for a call to one of [`FIELD_OPERAND_FUNCTIONS`] written over
+/// something other than a field. Fixed text — it names nothing of the query, the clause at fault
+/// being located beside it.
+const FIELD_OPERAND_MESSAGE: &str = "The query writes an expression where a field is required.";
+
+/// What the compile error states for such a call written over NO operand where a field was owed.
+const MISSING_FIELD_OPERAND_MESSAGE: &str = "The query names no field where one is required.";
 
 /// Refuse a `filterIndex` command whose operand CALLS a function.
 ///
@@ -583,7 +722,7 @@ fn expression_separator(characters: &[char], index: usize) -> Option<usize> {
 /// The keyword a `stats` command writes the keys it groups by after, which separates that clause
 /// from the aggregations before it: "the aggregates come first and the grouping follows a `by`
 /// clause" (`stats count(*) as total by level, bin(5m)`).
-const GROUPING_CLAUSE_KEYWORD: &str = "by";
+pub(super) const GROUPING_CLAUSE_KEYWORD: &str = "by";
 
 /// A call handed a number of arguments its function is not written over, as the failure the
 /// query is refused with: `detail` is the compiler's own account of what is wrong, which the

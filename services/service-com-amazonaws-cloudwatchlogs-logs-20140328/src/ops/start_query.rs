@@ -233,31 +233,28 @@ fn malformed_query(
 }
 
 /// The message a refusal for a query the compiler would not build states: the compiler's
-/// diagnostic, and nothing around it.
+/// diagnostic, inside the envelope every refusal of this service states its sentence in.
 ///
-/// A diagnostic is what the compiler itself said about the submitted text, so the message is
-/// that text alone — no clause naming the call the diagnostic was produced for. The
-/// ` (Service: …; Status Code: …; Error Code: …; Request ID: …; Proxy: null)` clause an SDK
-/// shows its caller after a failed call is composed by that CLIENT out of the status, the code
-/// and the request id the response already carries, so a body stating it would state those
-/// three a second time and an SDK would then wrap the whole sentence in a clause of its own.
-/// The refusals this service RELAYS from the component that decided them state that
-/// component's own text, clause and all, and those are worded where they are decided
-/// ([`crate::state::with_sdk_error_envelope`]) — which they keep because that is what their own
-/// recorded bodies carry, and only until each is re-judged against its own recording; a compile
-/// diagnostic is this service's own text, so it states only itself.
+/// A diagnostic is what the compiler itself said about the submitted text, so the SENTENCE is
+/// that text alone — no clause naming the call it was produced for. After it comes the
+/// ` (Service: …; Status Code: …; Error Code: …; Request ID: …; Proxy: null)` clause CloudWatch
+/// Logs closes a refusal with ([`crate::state::with_sdk_error_envelope`]), which is part of the
+/// message the service sends rather than something a client composes: the recorded body of a
+/// refused query carries it, as the recorded bodies of this service's other refusals do, so the
+/// diagnostic is stated inside it like every other sentence of this service. The request the
+/// clause names is the one THIS RESPONSE reports, written in as the placeholder the layer that
+/// finishes the response substitutes ([`crate::service::stated_request_id`]), so the clause and
+/// the header can never name two requests for one call.
 fn compiler_diagnostic(body: &str) -> String {
-    body.to_string()
+    crate::state::with_sdk_error_envelope(body, crate::state::ENVELOPE_MALFORMED_QUERY)
 }
 
 /// The diagnostic a query that does not compile is refused with: the symbol the compiler
 /// stopped on, and where in the query it compiled that symbol sits.
 ///
-/// It is the WHOLE of what such a refusal states ([`compiler_diagnostic`]): the recorded
-/// refusal of a query that does not compile carries the diagnostic and nothing after it, the
-/// same text the modelled `QueryCompileError` beside it carries, and the request the response
-/// answers is named in the header this protocol names one in
-/// ([`crate::service::stated_request_id`]) rather than inside the message.
+/// It is the whole SENTENCE of what such a refusal states ([`compiler_diagnostic`] closes it with
+/// the envelope clause): the recorded refusal of a query that does not compile carries the
+/// diagnostic, the same text the modelled `QueryCompileError` beside it carries.
 ///
 /// The symbol is the text the failure spans, read out of `query` — so it is the caller's own
 /// token and never a word of this emulator's. A span that holds no text is the end of the
@@ -285,20 +282,11 @@ fn unexpected_symbol_at(query: &str, start_char_offset: usize, end_char_offset: 
 
 /// Where the character at `offset` sits in `query`: its line, counted from one, and its
 /// position within that line, counted from zero — the place a parser reports beside the
-/// symbol it stopped on. A query with no newline in it is all one line, so every offset
-/// there is on line 1 at its own character position.
+/// symbol it stopped on. One reading of a place, shared with the compiler, which words the
+/// diagnostics that state a place of their own
+/// ([`crate::state::query_compile::line_and_position`]).
 fn line_and_position(query: &str, offset: usize) -> (usize, usize) {
-    let mut line = 1usize;
-    let mut position = 0usize;
-    for character in query.chars().take(offset) {
-        if character == '\n' {
-            line = line.saturating_add(1);
-            position = 0;
-        } else {
-            position = position.saturating_add(1);
-        }
-    }
-    (line, position)
+    crate::state::query_compile::line_and_position(query, offset)
 }
 
 /// What the diagnostic names as the symbol when the compiler stopped at the END of the query

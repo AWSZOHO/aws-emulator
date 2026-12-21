@@ -837,9 +837,12 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
     // (case, the language, the query string)
     let cases: Vec<(&str, &str, String)> = vec![
         (
-            "an expression with a bracket nothing closes",
+            // An expression the compiler READS and the run cannot evaluate: a group with no
+            // expression inside it. (A group the query never closes does not compile at all,
+            // so it is refused by `StartQuery` and never reaches a run.)
+            "an empty group the service cannot evaluate",
             "CWLI",
-            "filter (".to_string(),
+            "filter ()".to_string(),
         ),
         (
             "an expression nesting deeper than the service evaluates",
@@ -854,11 +857,11 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             format!("filter 1{}", " or 1".repeat(400)),
         ),
         (
-            // Nearly the whole of what the query string may carry, and every bracket of it
-            // unclosed: the parse is bounded by its nesting limit rather than by the input.
+            // Nearly the whole of what the query string may carry, nested all the way down:
+            // the parse is bounded by its nesting limit rather than by the input.
             "a bracket run filling the query string",
             "CWLI",
-            format!("filter {}", "(".repeat(9_000)),
+            format!("filter {}1{}", "(".repeat(4_500), ")".repeat(4_500)),
         ),
         (
             // Every key a `sort` names is computed for every record and held in the key table
