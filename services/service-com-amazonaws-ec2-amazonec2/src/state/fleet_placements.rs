@@ -582,7 +582,23 @@ impl ComAmazonawsEc2Amazonec2State {
             .as_deref()
             .and_then(|subnet_id| self.subnet_vpc(subnet_id))
             .unwrap_or_default();
-        let private_ip = self.allocate_private_ip(&launch_vpc_id)?;
+        // And out of THAT SUBNET's own range: "if you don't specify this address, we choose
+        // one from the IPv4 range of your subnet" (`RunInstancesRequest$PrivateIpAddress`) is
+        // the rule for every launch placed in a subnet, whoever placed it — a caller's
+        // `RunInstances`, a Spot Instance request the clock fulfilled, or a fleet placing
+        // capacity — so the address is drawn through the one choice-and-take every subnet
+        // address of this crate comes out of ([`Self::mint_private_ip_in_cidr`]), the same one
+        // the on-demand launch path draws through. A specification that names no subnet this
+        // store holds has no subnet range to draw from and falls back to the default VPC's
+        // block ([`Self::allocate_private_ip`]), which is where an instance with nothing to
+        // place it by lands.
+        let subnet_cidr_block = self
+            .launch_subnet(launch.subnet_id.as_deref(), &availability_zone)
+            .and_then(|subnet| subnet.cidr_block.clone());
+        let private_ip = match subnet_cidr_block.as_deref() {
+            Some(cidr_block) => self.mint_private_ip_in_cidr(&launch_vpc_id, cidr_block)?,
+            None => self.allocate_private_ip(&launch_vpc_id)?,
+        };
 
         // An instance a request or a fleet places is its own reservation: one instance
         // launched by one placement.
