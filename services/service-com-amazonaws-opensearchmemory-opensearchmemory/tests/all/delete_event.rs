@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -454,7 +455,7 @@ async fn delete_event_reaches_only_the_event_its_scope_names() {
             emulator
                 .get_event(&space_id, &event_id)
                 .await
-                .assert_error(case, 404, "ResourceNotFoundException");
+                .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
             assert_eq!(
                 emulator.listed_ids(case, &space_id, ACTOR, SESSION).await,
                 vec![kept_id.clone()],
@@ -471,9 +472,9 @@ async fn delete_event_reaches_only_the_event_its_scope_names() {
             let again = emulator
                 .delete_event(row.scope.request(&space_id, &event_id))
                 .await;
-            again.assert_error(case, 404, "ResourceNotFoundException");
+            again.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
         } else {
-            deleted.assert_error(case, 404, "ResourceNotFoundException");
+            deleted.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
             assert_eq!(
                 deleted.message(),
                 format!("Event not found: spaceId={space_id}, eventId={event_id}"),
@@ -504,7 +505,7 @@ async fn delete_event_reaches_only_the_event_its_scope_names() {
             let absent = emulator
                 .delete_event(json!({"spaceId": space_id, "eventId": never}))
                 .await;
-            absent.assert_error(case, 404, "ResourceNotFoundException");
+            absent.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
             assert_eq!(
                 masked(&deleted.message(), &space_id, &event_id),
                 masked(&absent.message(), &space_id, never),
@@ -594,7 +595,7 @@ async fn delete_event_refuses_a_target_the_store_does_not_serve() {
         }
 
         let refused = emulator.delete_event((row.request)(&space_id, &event_id)).await;
-        refused.assert_error(case, 404, "ResourceNotFoundException");
+        refused.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             refused.body["resourceType"],
             json!(row.resource_type),

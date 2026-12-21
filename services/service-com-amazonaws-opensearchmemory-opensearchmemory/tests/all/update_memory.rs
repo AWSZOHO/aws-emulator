@@ -32,6 +32,7 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearchmemory_opensearchmemory::service::date_time_members::DATE_TIME_MEMBERS;
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -858,7 +859,7 @@ async fn a_refused_update_changes_nothing() {
             setup: |_, _, _| {},
             names_the_memory: false,
             still_stored: true,
-            status: 404,
+            status: wire_http_status(404),
             code: "ResourceNotFoundException",
             message: Some(NOT_FOUND_WRITE),
         },
@@ -868,7 +869,7 @@ async fn a_refused_update_changes_nothing() {
             setup: |_, _, _| {},
             names_the_memory: true,
             still_stored: true,
-            status: 404,
+            status: wire_http_status(404),
             code: "ResourceNotFoundException",
             message: Some(NOT_FOUND_WRITE),
         },
@@ -878,7 +879,7 @@ async fn a_refused_update_changes_nothing() {
             setup: |_, _, _| {},
             names_the_memory: true,
             still_stored: true,
-            status: 404,
+            status: wire_http_status(404),
             code: "ResourceNotFoundException",
             message: Some(NOT_FOUND_WRITE),
         },
@@ -888,7 +889,7 @@ async fn a_refused_update_changes_nothing() {
             setup: |emulator, _, _| emulator.defer_indexing(),
             names_the_memory: true,
             still_stored: true,
-            status: 404,
+            status: wire_http_status(404),
             code: "ResourceNotFoundException",
             message: Some(NOT_FOUND_WRITE),
         },
@@ -898,7 +899,7 @@ async fn a_refused_update_changes_nothing() {
             setup: |emulator, space_id, memory_id| emulator.expire_memory(space_id, memory_id),
             names_the_memory: true,
             still_stored: false,
-            status: 404,
+            status: wire_http_status(404),
             code: "ResourceNotFoundException",
             message: Some(NOT_FOUND_WRITE),
         },
@@ -910,7 +911,7 @@ async fn a_refused_update_changes_nothing() {
             },
             names_the_memory: true,
             still_stored: true,
-            status: 409,
+            status: wire_http_status(409),
             code: "ConflictException",
             message: None,
         },
@@ -922,7 +923,7 @@ async fn a_refused_update_changes_nothing() {
             },
             names_the_memory: true,
             still_stored: true,
-            status: 409,
+            status: wire_http_status(409),
             code: "ConflictException",
             message: None,
         },

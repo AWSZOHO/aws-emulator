@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -196,14 +197,7 @@ impl Emulator {
         let started = Instant::now();
         loop {
             let got = self.get_space(space_id).await;
-            if got.status == 404 {
-                assert_eq!(
-                    got.code(),
-                    "ResourceNotFoundException",
-                    "case {case:?}: a purged space must answer ResourceNotFoundException, \
-                     got {}",
-                    got.body
-                );
+            if got.status == wire_http_status(404) && got.code() == "ResourceNotFoundException" {
                 return;
             }
             assert!(
@@ -511,9 +505,9 @@ async fn space_and_event_lifecycle_answers_from_the_store() {
         "case {case:?}: an exhausted listing must hand out no nextToken, got {page}"
     );
 
-    // An unknown space is a 404, never a 501 and never an empty success.
+    // An unknown space is refused, never a 501 and never an empty success.
     let unknown = emulator.get_space("sp-000000000000").await;
-    unknown.assert_error(case, 404, "ResourceNotFoundException");
+    unknown.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
 
     // DeleteSpace starts the delete; the purge is owed by the clock.
     let deleted = emulator
@@ -531,7 +525,7 @@ async fn space_and_event_lifecycle_answers_from_the_store() {
             json!({"spaceId": space_id, "eventId": event_id}),
         )
         .await
-        .assert_error(case, 404, "ResourceNotFoundException");
+        .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
     emulator.poll_until_gone(case, &space_id).await;
     emulator
         .call(
@@ -539,7 +533,7 @@ async fn space_and_event_lifecycle_answers_from_the_store() {
             json!({"spaceId": space_id, "eventId": event_id}),
         )
         .await
-        .assert_error(case, 404, "ResourceNotFoundException");
+        .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
 }
 
 /// Every configuration member a `CreateSpace` request can carry comes back out of
@@ -983,17 +977,17 @@ async fn get_event_checks_the_actor_and_session_it_is_given() {
         (
             "another actor",
             json!({"actorId": "actor2"}),
-            Some(404),
+            Some(wire_http_status(404)),
         ),
         (
             "another session",
             json!({"sessionId": "session2"}),
-            Some(404),
+            Some(wire_http_status(404)),
         ),
         (
             "the right actor in the wrong session",
             json!({"actorId": "actor1", "sessionId": "session2"}),
-            Some(404),
+            Some(wire_http_status(404)),
         ),
     ];
 
@@ -1016,10 +1010,10 @@ async fn get_event_checks_the_actor_and_session_it_is_given() {
     }
 }
 
-/// Every refusal this slice words, as a table: the status and the error code a client
-/// branches on.
+/// Every refusal this slice words, as a table: the status this service puts on the wire
+/// for the error's fault, and the error code a client branches on.
 #[tokio::test]
-async fn refusals_carry_the_modelled_status_and_code() {
+async fn refusals_carry_the_wire_status_and_the_modelled_code() {
     let setup = "refusal setup";
     let emulator = Emulator::new();
     let space_id = emulator.active_space_id(setup, "refusalspace").await;
@@ -1054,14 +1048,14 @@ async fn refusals_carry_the_modelled_status_and_code() {
             "GetSpace on an id nothing minted",
             "GetSpace",
             json!({"spaceId": "sp-000000000000"}),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
             "DeleteSpace on an id nothing minted",
             "DeleteSpace",
             json!({"spaceId": "sp-000000000000"}),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
@@ -1072,14 +1066,14 @@ async fn refusals_carry_the_modelled_status_and_code() {
                 "actorId": "actor1",
                 "payload": structured_payload(json!({"a": 1})),
             }),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
             "GetEvent in a space nothing minted",
             "GetEvent",
             json!({"spaceId": "sp-000000000000", "eventId": "ev-000000000001"}),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
@@ -1090,21 +1084,21 @@ async fn refusals_carry_the_modelled_status_and_code() {
                 "actorId": "actor1",
                 "sessionId": "session1",
             }),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
             "GetEvent for an eventId the space never issued",
             "GetEvent",
             json!({"spaceId": space_id, "eventId": "ev-ffffffffffff"}),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
             "CreateSpace reusing a name the account already holds",
             "CreateSpace",
             json!({"name": "refusalspace"}),
-            409,
+            wire_http_status(409),
             "ConflictException",
         ),
         (
@@ -1115,21 +1109,21 @@ async fn refusals_carry_the_modelled_status_and_code() {
                 "actorId": "actor1",
                 "payload": structured_payload(json!({"a": 1})),
             }),
-            409,
+            wire_http_status(409),
             "ConflictException",
         ),
         (
             "DeleteSpace while the space is still provisioning",
             "DeleteSpace",
             json!({"spaceId": provisioning_id}),
-            409,
+            wire_http_status(409),
             "ConflictException",
         ),
         (
             "GetEvent in a space that is still provisioning",
             "GetEvent",
             json!({"spaceId": provisioning_id, "eventId": "ev-000000000001"}),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
@@ -1140,7 +1134,7 @@ async fn refusals_carry_the_modelled_status_and_code() {
                 "actorId": "actor1",
                 "sessionId": "session1",
             }),
-            404,
+            wire_http_status(404),
             "ResourceNotFoundException",
         ),
         (
@@ -1313,7 +1307,7 @@ async fn client_tokens_replay_the_first_result() {
         .await
         .assert_error(
             "space token with different parameters",
-            409,
+            wire_http_status(409),
             "ConflictException",
         );
 
@@ -1351,7 +1345,7 @@ async fn client_tokens_replay_the_first_result() {
         .await
         .assert_error(
             "event token with a different payload",
-            409,
+            wire_http_status(409),
             "ConflictException",
         );
 
@@ -1372,7 +1366,7 @@ async fn client_tokens_replay_the_first_result() {
         .await
         .assert_error(
             "unsessioned retry cannot replay",
-            409,
+            wire_http_status(409),
             "ConflictException",
         );
 
@@ -1455,7 +1449,7 @@ async fn delete_space_reports_deleting_and_then_purges() {
             json!({"spaceId": space_id, "eventId": event_id}),
         )
         .await
-        .assert_error(case, 404, "ResourceNotFoundException");
+        .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
     emulator
         .call(
             "ListEvents",
@@ -1466,7 +1460,7 @@ async fn delete_space_reports_deleting_and_then_purges() {
             }),
         )
         .await
-        .assert_error(case, 404, "ResourceNotFoundException");
+        .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
     emulator
         .call(
             "CreateEvent",
@@ -1478,7 +1472,7 @@ async fn delete_space_reports_deleting_and_then_purges() {
             }),
         )
         .await
-        .assert_error(case, 409, "ConflictException");
+        .assert_error(case, wire_http_status(409), "ConflictException");
 
     // The purge is owed by the CLOCK: nothing here asks for it.
     emulator.poll_until_gone(case, &space_id).await;
@@ -1511,7 +1505,7 @@ async fn create_space_refuses_past_the_space_quota() {
     emulator
         .call("CreateSpace", json!({"name": "onetoomany"}))
         .await
-        .assert_error(case, 402, "ServiceQuotaExceededException");
+        .assert_error(case, wire_http_status(402), "ServiceQuotaExceededException");
 
     // A delete frees a slot: the quota is a LIVE count of the spaces held, not a
     // monotonic counter.
@@ -1522,7 +1516,7 @@ async fn create_space_refuses_past_the_space_quota() {
     emulator.bring_pending_due();
     emulator.get_space(&ids[0]).await.assert_error(
         case,
-        404,
+        wire_http_status(404),
         "ResourceNotFoundException",
     );
 

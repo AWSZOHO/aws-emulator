@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1016,7 +1017,7 @@ async fn a_space_that_serves_no_events_is_not_found() {
         .await;
     assert_eq!(
         (missing.status, missing.code().as_str()),
-        (404, "ResourceNotFoundException"),
+        (wire_http_status(404), "ResourceNotFoundException"),
         "case {case:?}: a space this store holds no record for is not found, got HTTP {} \
          with body {}",
         missing.status,
@@ -1027,7 +1028,7 @@ async fn a_space_that_serves_no_events_is_not_found() {
     let deleting = seeded.search(json!({"match_all": {}})).await;
     assert_eq!(
         (deleting.status, deleting.code().as_str()),
-        (404, "ResourceNotFoundException"),
+        (wire_http_status(404), "ResourceNotFoundException"),
         "case {case:?}: a space being deleted serves none of its events, got HTTP {} \
          with body {}",
         deleting.status,

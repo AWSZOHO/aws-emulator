@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -527,7 +528,11 @@ async fn update_space_refuses_what_the_model_declares_a_refusal_for() {
     emulator
         .update_space(ABSENT_SPACE_ID, &json!({"eventExpiryDays": 30}))
         .await
-        .assert_error("absent space", 404, "ResourceNotFoundException");
+        .assert_error(
+            "absent space",
+            wire_http_status(404),
+            "ResourceNotFoundException",
+        );
 
     // "A space that is CREATING ... can't be updated." The space is left unsettled, so it
     // is still provisioning.
@@ -541,7 +546,7 @@ async fn update_space_refuses_what_the_model_declares_a_refusal_for() {
     emulator
         .update_space(&creating_id, &json!({"eventExpiryDays": 30}))
         .await
-        .assert_error("creating space", 409, "ConflictException");
+        .assert_error("creating space", wire_http_status(409), "ConflictException");
 
     // "A space that is ... UPDATING ... can't be updated": the second change arrives while
     // the first one is still being applied.
@@ -561,7 +566,7 @@ async fn update_space_refuses_what_the_model_declares_a_refusal_for() {
     emulator
         .update_space(&space_id, &json!({"memoryExpiryDays": 8}))
         .await
-        .assert_error("updating space", 409, "ConflictException");
+        .assert_error("updating space", wire_http_status(409), "ConflictException");
 
     // "A space that is ... DELETING can't be updated."
     emulator.bring_pending_due();
@@ -581,7 +586,7 @@ async fn update_space_refuses_what_the_model_declares_a_refusal_for() {
     emulator
         .update_space(&deleting_id, &json!({"eventExpiryDays": 30}))
         .await
-        .assert_error("deleting space", 409, "ConflictException");
+        .assert_error("deleting space", wire_http_status(409), "ConflictException");
 
     // Everything a resolved configuration can be refused for, against one settled space.
     emulator.bring_pending_due();

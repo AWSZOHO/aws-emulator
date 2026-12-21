@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -771,9 +772,9 @@ async fn a_memory_the_space_does_not_serve_is_left_out() {
         let answered = seeded.search(json!({"match_all": {}})).await;
         assert_eq!(
             (answered.status, answered.code().as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}/{row:?}: expected HTTP 404 ResourceNotFoundException, got {} with \
-             body {}",
+            (wire_http_status(404), "ResourceNotFoundException"),
+            "case {case:?}/{row:?}: expected ResourceNotFoundException at the status this \
+             service answers a client fault with, got {} with body {}",
             answered.status,
             answered.body
         );
@@ -790,9 +791,9 @@ async fn a_memory_the_space_does_not_serve_is_left_out() {
         .await;
     assert_eq!(
         (answered.status, answered.code().as_str()),
-        (404, "ResourceNotFoundException"),
-        "case {case:?}/unknown space: expected HTTP 404 ResourceNotFoundException, got {} with \
-         body {}",
+        (wire_http_status(404), "ResourceNotFoundException"),
+        "case {case:?}/unknown space: expected ResourceNotFoundException at the status this \
+         service answers a client fault with, got {} with body {}",
         answered.status,
         answered.body
     );

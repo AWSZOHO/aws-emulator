@@ -177,13 +177,29 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The HTTP status this service answers a modeled error with, derived from the status
+/// its own error shape declares.
+///
+/// This service speaks `awsJson1_0` (`smithy_query(query="service_info")` ->
+/// `protocols: ["awsJson1_0"]`), a protocol that binds nothing of an operation to the
+/// transport, and its recorded wire answers `ResourceNotFoundException` and
+/// `ConflictException` — annotated `@httpError(404)` and `@httpError(409)` in this
+/// model — with HTTP 400. So this service reports an error's FAULT rather than the exact
+/// code the shape's trait names. The classification itself is the shared one
+/// ([`service_common::awsjson_fault_status::wire_http_status`]), stated once for every
+/// service whose recording shows that awsJson front end; this re-export is how the crate
+/// reads it, so `crate::scaffolded::wire_http_status` is the name the handlers and the
+/// suites here use.
+pub use service_common::awsjson_fault_status::wire_http_status;
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
 pub enum Scaffolded<E> {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
     NotImplemented(NotImplemented),
-    /// A modeled error the operation declares. Renders with the model's own status.
+    /// A modeled error the operation declares. Renders with the status this service puts
+    /// on the wire for that error's fault — see [`wire_http_status`].
     Modeled(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
@@ -282,10 +298,14 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     ///
     /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
     /// retryable, so a client would retry an operation that can never succeed.
+    ///
+    /// A modeled error is reported with the status THIS service puts on the wire for that
+    /// error's fault ([`wire_http_status`]), which on this awsJson protocol is not the
+    /// exact code the shape's `@httpError` trait names.
     fn http_status(&self) -> u16 {
         match self {
             Self::NotImplemented(_) => 501,
-            Self::Modeled(e) => e.http_status(),
+            Self::Modeled(e) => wire_http_status(e.http_status()),
             Self::ValidationException(_) => 400,
         }
     }

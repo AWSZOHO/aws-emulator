@@ -643,9 +643,16 @@ pub fn space_busy(space: &Space) -> ConflictException {
 }
 
 /// The refusal for a space name another space in the account already holds.
+///
+/// `CreateSpace`'s own `name` doc states the rule — "A name for the space, unique within
+/// your account in the Region. If another space already has the name, the request fails
+/// with `ConflictException`" — and the sentence this service answers it with is the fixed
+/// text `A Space named '`, then `' already exists in this account`, with the name taken
+/// from the request and quoted. `resourceId` names the space that already holds it, which
+/// is the resource "that caused the conflict" the member's own doc asks for.
 pub fn duplicate_space_name(name: &str, space_id: &str) -> ConflictException {
     ConflictException {
-        message: format!("A space named {name} already exists in this account in this Region."),
+        message: format!("A Space named '{name}' already exists in this account"),
         resource_id: Some(space_id.to_string()),
         resource_type: Some(SPACE_RESOURCE_TYPE.to_string()),
     }

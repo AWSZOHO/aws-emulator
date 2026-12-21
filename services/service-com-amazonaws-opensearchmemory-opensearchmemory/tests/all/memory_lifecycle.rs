@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearchmemory_opensearchmemory::scaffolded::wire_http_status;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::state as osm_state;
 use service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -424,7 +425,7 @@ async fn create_memory_round_trips_through_get_memory() {
         let unindexed = emulator
             .get_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
             .await;
-        unindexed.assert_error(case, 404, "ResourceNotFoundException");
+        unindexed.assert_error(case, wire_http_status(404), "ResourceNotFoundException");
 
         // Once the clock owes the indexing, the memory reads back out of the store.
         emulator.bring_indexing_due();
@@ -554,7 +555,7 @@ async fn create_memory_client_token_replay_returns_the_same_memory() {
         let field = member.strip_suffix("-key-added").unwrap_or(member);
         request[field] = value;
         let conflicted = emulator.call("CreateMemory", request).await;
-        conflicted.assert_error(member, 409, "ConflictException");
+        conflicted.assert_error(member, wire_http_status(409), "ConflictException");
         assert_eq!(
             conflicted.message(),
             TOKEN_REUSED_MESSAGE,
@@ -725,12 +726,12 @@ async fn create_memory_refuses_a_space_that_cannot_take_it() {
     // The space is still CREATING: `CreateSpace` returns before provisioning finishes.
     write(space_id.clone())
         .await
-        .assert_error("creating", 409, "ConflictException");
+        .assert_error("creating", wire_http_status(409), "ConflictException");
 
     // A space no request ever created.
     write("sp-0123456789ab".to_string())
         .await
-        .assert_error("unknown-space", 404, "ResourceNotFoundException");
+        .assert_error("unknown-space", wire_http_status(404), "ResourceNotFoundException");
 
     emulator.bring_pending_due();
     for (case, status) in [
@@ -740,7 +741,7 @@ async fn create_memory_refuses_a_space_that_cannot_take_it() {
         emulator.force_status(&space_id, status);
         write(space_id.clone())
             .await
-            .assert_error(case, 409, "ConflictException");
+            .assert_error(case, wire_http_status(409), "ConflictException");
     }
 }
 
@@ -857,7 +858,7 @@ async fn get_memory_is_scoped_to_its_actor_and_strategy() {
                 answered.body
             );
         } else {
-            answered.assert_error(row.case, 404, "ResourceNotFoundException");
+            answered.assert_error(row.case, wire_http_status(404), "ResourceNotFoundException");
             assert_eq!(
                 answered.message(),
                 NOT_FOUND_READ,
@@ -873,7 +874,7 @@ async fn get_memory_is_scoped_to_its_actor_and_strategy() {
     let unknown = emulator
         .get_memory(json!({"spaceId": space_id, "memoryId": "mem-000000000000"}))
         .await;
-    unknown.assert_error("unknown-memory", 404, "ResourceNotFoundException");
+    unknown.assert_error("unknown-memory", wire_http_status(404), "ResourceNotFoundException");
     assert_eq!(
         unknown.message(),
         NOT_FOUND_READ,
@@ -949,7 +950,7 @@ async fn memory_expiry_comes_from_the_space_and_purges_the_memory() {
         emulator
             .get_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
             .await
-            .assert_error(case, 404, "ResourceNotFoundException");
+            .assert_error(case, wire_http_status(404), "ResourceNotFoundException");
         assert!(
             emulator.stored_memory(&space_id, &memory_id).is_none(),
             "case {case:?}: an expired memory must be purged from the store"
@@ -1105,7 +1106,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
             request["strategyName"] = json!(strategy_name);
         }
         let answered = emulator.delete_memory(request).await;
-        answered.assert_error(row.case, 404, "ResourceNotFoundException");
+        answered.assert_error(row.case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             answered.message(),
             NOT_FOUND_WRITE,
@@ -1138,7 +1139,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
     let unknown_space = emulator
         .delete_memory(json!({"spaceId": "sp-0000000000ff", "memoryId": memory_id}))
         .await;
-    unknown_space.assert_error("unknown-space", 404, "ResourceNotFoundException");
+    unknown_space.assert_error("unknown-space", wire_http_status(404), "ResourceNotFoundException");
     assert_eq!(
         unknown_space.body.get("resourceType"),
         Some(&json!(osm_state::SPACE_RESOURCE_TYPE)),
@@ -1170,7 +1171,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
     let after_delete = emulator
         .get_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
         .await;
-    after_delete.assert_error("read-after-delete", 404, "ResourceNotFoundException");
+    after_delete.assert_error("read-after-delete", wire_http_status(404), "ResourceNotFoundException");
     assert_eq!(
         after_delete.message(),
         NOT_FOUND_READ,
@@ -1189,7 +1190,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
             "strategyName": "facts",
         }))
         .await;
-    retried.assert_error("retried-delete", 404, "ResourceNotFoundException");
+    retried.assert_error("retried-delete", wire_http_status(404), "ResourceNotFoundException");
     assert_eq!(
         retried.message(),
         NOT_FOUND_WRITE,
@@ -1203,7 +1204,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
     emulator
         .delete_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
         .await
-        .assert_error("space-creating", 404, "ResourceNotFoundException");
+        .assert_error("space-creating", wire_http_status(404), "ResourceNotFoundException");
 }
 
 /// Every reason the memory plane resolves no record for a well-formed request. The one
@@ -1293,7 +1294,7 @@ async fn memory_not_found_refusals_carry_nothing_from_the_request() {
         }
 
         let read = emulator.get_memory(request.clone()).await;
-        read.assert_error(&case, 404, "ResourceNotFoundException");
+        read.assert_error(&case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             read.message(),
             NOT_FOUND_READ,
@@ -1303,7 +1304,7 @@ async fn memory_not_found_refusals_carry_nothing_from_the_request() {
         );
 
         let deleted = emulator.delete_memory(request).await;
-        deleted.assert_error(&case, 404, "ResourceNotFoundException");
+        deleted.assert_error(&case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             deleted.message(),
             NOT_FOUND_WRITE,
