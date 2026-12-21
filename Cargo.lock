@@ -24860,6 +24860,7 @@ dependencies = [
  "noto-sans-mono-bitmap",
  "pdf-extract",
  "pdf-writer",
+ "rayon",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
