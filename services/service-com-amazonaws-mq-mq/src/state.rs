@@ -51,6 +51,8 @@ mod configuration_syntax;
 mod rabbitmq_plane;
 /// The management HTTP API a RabbitMQ broker answers on its console's address.
 mod rabbitmq_management;
+/// Which ARNs address a record this service holds a tag set for.
+mod taggable_resources;
 
 pub use activemq_plane::*;
 pub use broker_configuration::*;
@@ -64,6 +66,7 @@ pub use configuration_document::*;
 pub use configuration_syntax::*;
 pub use rabbitmq_management::*;
 pub use rabbitmq_plane::*;
+pub use taggable_resources::*;
 
 /// Region used for an ARN when the request carries no SigV4 credential scope to
 /// read one from.

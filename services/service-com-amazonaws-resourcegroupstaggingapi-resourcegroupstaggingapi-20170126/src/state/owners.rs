@@ -75,6 +75,7 @@ use service_com_amazonaws_eventbridge_awsevents as owner_events;
 use service_com_amazonaws_glue_awsglue as owner_glue;
 use service_com_amazonaws_kms_trentservice as owner_kms;
 use service_com_amazonaws_lambda_awsgirapiservice as owner_lambda;
+use service_com_amazonaws_mq_mq as owner_mq;
 use service_com_amazonaws_s3_amazons3 as owner_s3;
 use service_com_amazonaws_scheduler_awschronosservice as owner_scheduler;
 use service_com_amazonaws_secretsmanager_secretsmanager as owner_secretsmanager;
@@ -276,6 +277,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
         "kms" => kms(engine, arn, change),
         "lambda" => lambda(engine, arn, change),
         "logs" => logs(engine, arn, change),
+        "mq" => mq(engine, arn, change),
         "s3" => s3(engine, arn, change),
         "scheduler" => scheduler(engine, arn, change),
         "secretsmanager" => secretsmanager(engine, arn, change),
@@ -494,6 +496,24 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
         }
         for table in state.lookup_tables.values() {
             record(table.arn.clone(), table.tags.clone());
+        }
+    }
+    if let Some(state) = owner_mq::state::service_state(engine) {
+        // BOTH record types that service holds a tag set for — a broker and a
+        // configuration — each under the ARN it minted for the resource, which
+        // already carries the Region the resource lives in, so the caller's Region
+        // filter applies to these rows exactly as it does to any other owner's.
+        // There is nothing for the clock to owe this projection: that service
+        // removes a deleted record at once rather than over a span.
+        let state = state.lock();
+        for broker in state.brokers.values() {
+            record(broker.broker_arn.clone(), broker.tags.clone());
+        }
+        for configuration in state.configurations.values() {
+            record(
+                configuration.configuration_arn.clone(),
+                configuration.tags.clone(),
+            );
         }
     }
     if let Some(state) = owner_secretsmanager::state::service_state(engine) {
@@ -1567,6 +1587,66 @@ fn logs<Eng: Send + Sync + 'static>(
     }
     Resolution::Present {
         tags: Some(tags.clone()),
+    }
+}
+
+/// Amazon MQ: a broker, or a configuration, whose tags are that resource's own — the two
+/// record types that service holds a tag set for, which its own `ListTags`, `CreateTags`
+/// and `DeleteTags` address by the ARN it minted. So the set this API reads and writes IS
+/// the set its `ListTags` reports: a configuration created with `Tags` is discoverable
+/// here at once, a tag written here is what its `ListTags` returns, a key untagged here
+/// disappears from it, and a resource deleted there is out of this API's answers with no
+/// untag.
+///
+/// The ARN is resolved by that service's OWN lookup for a tagging `ResourceArn`
+/// ([`owner_mq::state::ComAmazonawsMqMqState::tags_of_mut`], which every one of its tag
+/// operations goes through), so no second copy of the resolution lives here to drift from
+/// it, and an ARN of a taggable kind that service holds no resource for is that ARN's own
+/// per-resource failure carrying ITS not-found identity. An `mq` ARN naming anything else
+/// of that service addresses no tag set of its and stays [`Resolution::Unowned`], the
+/// answer every value no linked owner addresses gets, so [`crate::state`]'s own store
+/// stays its tag home.
+fn mq<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_mq::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    // Whether the ARN addresses a taggable kind of that service at all is that service's
+    // own test, so the kinds this API resolves are the kinds it tags.
+    if !owner_mq::state::addresses_taggable_resource(&arn.arn) {
+        return Resolution::Unowned;
+    }
+    let mut state = state.lock();
+    let Some(held) = state.tags_of_mut(&arn.arn) else {
+        // That service's own refusal for a `ResourceArn` that resolves to nothing:
+        // `NotFoundException` at HTTP 404
+        // (`smithy_query(query="operation", operation="ListTags")` on the mq model),
+        // carrying the sentence it words that failure with.
+        return absent_with_status(
+            404,
+            "NotFoundException",
+            owner_mq::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        );
+    };
+    if let Some(change) = change {
+        // Applied to a COPY first, so a write past either cap leaves the resource's own
+        // tag set exactly as that service held it.
+        let mut merged = held.clone();
+        if let Err(would_hold) = change.apply(&mut merged) {
+            return Resolution::TooManyTags(would_hold);
+        }
+        // That service's own cap on a resource's tag SET, which a write through this API
+        // is held to exactly as a write through its own `CreateTags` is.
+        if merged.len() > owner_mq::state::MAX_TAGS {
+            return Resolution::TooManyTags(merged.len());
+        }
+        *held = merged;
+    }
+    Resolution::Present {
+        tags: Some(held.clone()),
     }
 }
 

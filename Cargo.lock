@@ -22506,6 +22506,7 @@ dependencies = [
  "service-com-amazonaws-glue-awsglue",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-mq-mq",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-scheduler-awschronosservice",
  "service-com-amazonaws-secretsmanager-secretsmanager",
