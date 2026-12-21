@@ -438,6 +438,168 @@ async fn a_configuration_is_reachable_only_in_its_home_region() {
     );
 }
 
+/// RULE: a delete resolves the id it was given in the Region the request was
+/// sent to, exactly as the read does, and a configuration this account holds
+/// none of in THAT Region is refused with the not-found class the operation
+/// models — `@idempotent` makes the call safe to retry, it does not make a
+/// delete of a configuration that is not there a success. The table below spans
+/// what the rule generalises over: whether the id names a configuration
+/// anywhere at all, which Region holds it and which the delete is sent to (both
+/// directions and a third Region that holds none of them), and how the id is
+/// spelled across the published `StorageLensConfigurationId` bounds
+/// (`@length(1, 64)`) and character classes (`@pattern(^[a-zA-Z0-9-_.]+$)`).
+#[tokio::test]
+async fn a_delete_addressed_to_a_region_that_holds_the_id_is_refused() {
+    /// A Region the suite puts no case's configuration in, so a delete can be
+    /// sent to a Region that is neither the configuration's home nor the one
+    /// another copy lives in.
+    const DISTANT_REGION: &str = "eu-west-1";
+
+    struct DeleteCase {
+        case: &'static str,
+        id: String,
+        /// Every Region this configuration was put in — its home Regions.
+        homes: &'static [&'static str],
+        /// The Region the delete is sent to, which holds no configuration
+        /// under `id`.
+        sent_to: &'static str,
+    }
+
+    // The shortest and the longest id the model publishes, and one spelled with
+    // every character class its pattern allows.
+    let cases = [
+        DeleteCase {
+            case: "an id no configuration was ever put under",
+            id: "absent.lens".to_string(),
+            homes: &[],
+            sent_to: REGION,
+        },
+        DeleteCase {
+            case: "the shortest id the model allows, held in another Region",
+            id: "a".to_string(),
+            homes: &[REGION],
+            sent_to: OTHER_REGION,
+        },
+        DeleteCase {
+            case: "the longest id the model allows, held in another Region",
+            id: "l".repeat(64),
+            homes: &[OTHER_REGION],
+            sent_to: REGION,
+        },
+        DeleteCase {
+            case: "an id of every character class, held in two Regions",
+            id: "Lens.Config_2024-7".to_string(),
+            homes: &[REGION, OTHER_REGION],
+            sent_to: DISTANT_REGION,
+        },
+        DeleteCase {
+            case: "an id held only in a Region neither other call names",
+            id: "distant-lens".to_string(),
+            homes: &[DISTANT_REGION],
+            sent_to: OTHER_REGION,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    // Every Region a delete below is sent to holds a configuration of its own,
+    // under a DIFFERENT id: what the refusal turns on is the id resolved in
+    // that Region, not a Region whose store happens to be empty.
+    for region in [REGION, OTHER_REGION, DISTANT_REGION] {
+        put(
+            &emulator,
+            region,
+            &Row {
+                case: "a bystander configuration",
+                id: format!("bystander.{region}"),
+                document: json!({
+                    "id": format!("bystander.{region}"),
+                    "advancedMetricsCategories": ["StorageMetrics"],
+                    "isEnabled": true,
+                }),
+            },
+        )
+        .await;
+    }
+
+    for entry in &cases {
+        let DeleteCase {
+            case,
+            id,
+            homes,
+            sent_to,
+        } = entry;
+        let case = *case;
+        let homes = *homes;
+        let sent_to = *sent_to;
+        let document = json!({
+            "id": id,
+            "advancedMetricsCategories": ["ActivityMetrics"],
+            "isEnabled": true,
+        });
+        for home in homes {
+            put(
+                &emulator,
+                home,
+                &Row {
+                    case,
+                    id: id.clone(),
+                    document: document.clone(),
+                },
+            )
+            .await;
+        }
+
+        let deleted = emulator.delete_storage_lens_configuration(sent_to, id).await;
+        assert_eq!(
+            deleted.status, 404,
+            "case {case:?}: expected a delete sent to {sent_to} to be refused, got {status} \
+             {body}",
+            status = deleted.status,
+            body = deleted.body
+        );
+        assert_eq!(
+            deleted.error_code.as_deref(),
+            Some("NotFoundException"),
+            "case {case:?}: expected the not-found class the operation models, got {code:?}",
+            code = deleted.error_code
+        );
+        assert_eq!(
+            deleted.message(),
+            "The specified Storage Lens configuration does not exist.",
+            "case {case:?}: expected the sentence this service states that class with, got \
+             {message:?}",
+            message = deleted.message()
+        );
+
+        // The refused delete removed nothing: every home Region still answers
+        // with the configuration it holds, and the Region the delete was sent
+        // to still holds its own.
+        for home in homes {
+            let reported = read(&emulator, home, id, case).await;
+            assert_eq!(
+                reported,
+                expected_document(&document, &expected_arn(home, id)),
+                "case {case:?}: expected {home} to still hold its configuration, got {reported}"
+            );
+        }
+        let bystander = expected_arn(sent_to, &format!("bystander.{sent_to}"));
+        let listed = listed(&emulator, sent_to, case).await;
+        assert!(
+            listed
+                .iter()
+                .any(|summary| summary["storageLensArn"] == Value::String(bystander.clone())),
+            "case {case:?}: expected {sent_to} to still list {bystander}, got {listed:?}"
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|summary| summary["id"] != Value::String(id.clone())),
+            "case {case:?}: expected {sent_to} to hold no configuration under {id:?}, got \
+             {listed:?}"
+        );
+    }
+}
+
 /// RULE: a put whose path and body name different configurations is refused —
 /// `storageLensId` "must match the id in storageLensConfiguration" — as is a
 /// listing resumed from a token this service never minted.
