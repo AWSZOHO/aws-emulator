@@ -4983,6 +4983,14 @@ pub(crate) fn return_values(
         BEDROCK_PROMPT | BEDROCK_PROMPT_VERSION | BEDROCK_FLOW_VERSION | BEDROCK_FLOW_ALIAS => {
             bedrock_authoring::row(declared, name, scope, budget, attributes)
         }
+        // Amazon DataZone's own control plane: the governance domain and the project,
+        // environment profile and project profile a domain holds, whose rows live beside each
+        // other ([`datazone`]) rather than inline here.
+        other if crate::state::provisioner::datazone_resources::resource_of(other).is_some() => {
+            datazone::datazone_return_values(
+                other, properties, region, name, scope, budget, attributes,
+            )
+        }
         _ => (name.to_string(), attributes),
     }
 }

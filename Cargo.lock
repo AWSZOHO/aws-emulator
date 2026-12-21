@@ -13636,6 +13636,7 @@ dependencies = [
  "service-com-amazonaws-cognitoidentity-awscognitoidentityservice",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-customerprofiles-customerprofiles-20200815",
+ "service-com-amazonaws-datazone-datazone",
  "service-com-amazonaws-devopsagent-devopsagent",
  "service-com-amazonaws-directconnect-overtureservice",
  "service-com-amazonaws-dlm-dlm-20180112",

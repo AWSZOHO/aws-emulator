@@ -534,6 +534,12 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_inspector2_inspector2::EmulatedService::new(Arc::clone(&engine)),
     );
+    // Amazon DataZone, for the `AWS::DataZone::Domain` and the project, environment profile and
+    // project profile a stack really creates there, so a suite that deploys one reads each
+    // resource back through that service's own wire, by the identity the stack publishes.
+    router.register_service(
+        service_com_amazonaws_datazone_datazone::EmulatedService::new(Arc::clone(&engine)),
+    );
     (router, engine)
 }
 

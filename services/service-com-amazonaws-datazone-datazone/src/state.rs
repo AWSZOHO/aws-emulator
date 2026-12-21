@@ -164,6 +164,13 @@ pub use data_source_runs::*;
 mod environment_blueprints;
 pub use environment_blueprints::*;
 
+/// Environment profiles: the record one blueprint-and-account template an environment is
+/// created from keeps, and the summary a listing renders it with. A concern of its own, so
+/// it lives in its own module beside this one; everything it declares is re-exported here,
+/// so a handler reaches it as `crate::state::…` like the rest of the store.
+mod environment_profiles;
+pub use environment_profiles::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -637,6 +644,12 @@ pub struct Domain {
     /// one stable order and a pagination token can resume from a key. Bounded by
     /// [`MAX_PROJECT_PROFILES_PER_DOMAIN`].
     pub project_profiles: BTreeMap<String, ProjectProfile>,
+    /// The environment profiles created in this domain, keyed by their
+    /// `EnvironmentProfileId` — the identifier `GetEnvironmentProfile` addresses one by and
+    /// an environment is created from — so they go with the domain when it is deleted. A
+    /// `BTreeMap` so every listing iterates in one stable order and a pagination token can
+    /// resume from a key. Bounded by [`MAX_ENVIRONMENT_PROFILES_PER_DOMAIN`].
+    pub environment_profiles: BTreeMap<String, EnvironmentProfile>,
 }
 
 impl Domain {
@@ -4379,6 +4392,7 @@ pub enum ResourceKind {
     Notebook,
     EnvironmentBlueprint,
     ProjectProfile,
+    EnvironmentProfile,
 }
 
 impl ResourceKind {
@@ -4410,6 +4424,7 @@ impl ResourceKind {
             // reported with the generic sentence is.
             Self::EnvironmentBlueprint => "Environment blueprint",
             Self::ProjectProfile => "Project profile",
+            Self::EnvironmentProfile => "Environment profile",
         }
     }
 

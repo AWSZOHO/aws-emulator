@@ -3119,6 +3119,15 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // so a declaration stating another name asks for a different resource.)
             | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION
             | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY
+            // An Amazon DataZone governance DOMAIN and a PROJECT of one are two more:
+            // `UpdateDomain` takes the `identifier` that service minted together with a new
+            // `name`, and `UpdateProject` the domain and the project's own `identifier` with
+            // one — each resource being identified by that minted identifier rather than by
+            // what it is called, so renaming one is a modification of it, not a recreation.
+            // (The two PROFILES are NOT here: this emulator's Amazon DataZone serves no update
+            // of either, so a declaration stating another name asks for a different resource.)
+            | crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN
+            | crate::state::provisioner::datazone_resources::DATAZONE_PROJECT
             // A QUICK SETUP configuration manager is in that same position:
             // `UpdateConfigurationManager` takes the `ManagerArn` that service minted together
             // with a new `Name`, the manager being identified by that ARN rather than by what
@@ -3587,6 +3596,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION,
     crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM,
     crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY,
+    // The Amazon DataZone governance domain, publishing the ARN that control plane builds
+    // around the `DomainId` it mints and that identifier itself; and the three resources a
+    // domain holds, each publishing the identifier that service minted for it, the domain it
+    // was created in and the instant that service recorded it at, the other half of its `Ref`
+    // being the domain its own declaration states.
+    crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN,
+    crate::state::provisioner::datazone_resources::DATAZONE_PROJECT,
+    crate::state::provisioner::datazone_resources::DATAZONE_ENVIRONMENT_PROFILE,
+    crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE,
     // The AWS Direct Connect gateway and resiliency group, each publishing the identifier
     // that service mints for it, inside the ARN its `Ref` returns.
     DIRECT_CONNECT_GATEWAY,
