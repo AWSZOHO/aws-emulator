@@ -38,6 +38,11 @@ const DOCUMENT_READ_METHOD: &str = "GET";
 
 /// The signing name a document URL's credential scope carries: this service's own, because
 /// this emulator is what serves the document the URL names.
+///
+/// The scope is also what the router resolves a presigned fetch BY (the fourth field of
+/// `X-Amz-Credential`), so naming the object store a real Artifact download is served from
+/// would route a fetch of this address to the emulated object store instead — two claimants
+/// for one address, and no document served at the end of it.
 const DOCUMENT_SIGNING_NAME: &str = "artifact";
 
 /// The query field a presigned address carries its credential SCOPE in, beside the five
@@ -58,15 +63,16 @@ pub const QUERY_AUTH_FIELDS: [&str; 6] = [
     ::service_common::sigv4_presentation::PRESIGNED_SIGNATURE,
 ];
 
-/// How long a document URL this service announces stays valid.
+/// How long a document URL this service announces stays valid: the 899-second window AWS
+/// Artifact states in the query-string authorization of every document address it issues.
 ///
-/// AWS documents no window for `documentPresignedUrl` — the member's documentation says
-/// only that it is a presigned URL — so this is the EMULATOR's own choice of window rather
-/// than a claim about the service, and it is well inside the longest a query-string
-/// authorization may state (`MAX_PRESIGNED_WINDOW_SECONDS`). It is long enough for a client
-/// to follow a URL it was just handed and short enough that an address does not outlive the
-/// workflow it was minted for.
-pub const DOCUMENT_URL_TTL: Duration = Duration::from_secs(15 * 60);
+/// The member's own documentation says only that it is a presigned URL, so the window is
+/// not a modelled value — it is a fixed property of the ADDRESS the service hands out, the
+/// same integer on every call and for every kind of document, and well inside the longest a
+/// query-string authorization may state (`MAX_PRESIGNED_WINDOW_SECONDS`). It is SIGNED into
+/// the address ([`presigned_document_url`]), so it is not a field the holder of a URL may
+/// raise or lower: an address stating any other window is one this service did not mint.
+pub const DOCUMENT_URL_TTL: Duration = Duration::from_secs(899);
 
 /// The most query fields a document fetch may carry.
 ///

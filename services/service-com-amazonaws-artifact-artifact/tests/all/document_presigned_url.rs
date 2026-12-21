@@ -10,7 +10,9 @@
 //!    address**: it carries the six query-string-authentication fields — `X-Amz-Algorithm`,
 //!    `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders` and
 //!    `X-Amz-Signature`, exactly one pair each — with the algorithm, the credential scope,
-//!    the signed-header list and a window inside the bound such an address may state;
+//!    the signed-header list and the ONE window this service issues every document address
+//!    under (`ISSUED_WINDOW_SECONDS`), which is a signed field and so the same integer on
+//!    every call whatever the document is;
 //! 2. **the plane behind it serves exactly what it signed**: the address as announced serves
 //!    the stored document, while an address stating PART of a query-string authorization is
 //!    refused `400 AuthorizationQueryParametersError` with the fixed sentence that class
@@ -635,6 +637,97 @@ async fn an_address_this_service_did_not_sign_does_not_verify() {
             served.status,
             served.text()
         );
+    }
+}
+
+/// The window, in seconds, every document address AWS Artifact issues states in its
+/// `X-Amz-Expires`: ONE fixed integer, the same on every call and for every kind of
+/// document, because the member that carries the address
+/// (`GetReport -> GetReportResponse$documentPresignedUrl`,
+/// `smithy_query(query="operation",operation="GetReport")`) documents only that it is
+/// presigned and states no window at all. Written out here rather than read from the crate,
+/// so a changed constant fails this suite instead of redefining what it asserts.
+const ISSUED_WINDOW_SECONDS: u64 = 899;
+
+#[tokio::test]
+async fn every_announced_document_url_states_the_one_issued_window_and_signs_it() {
+    let router = emulator();
+    let rows = announced(&router).await;
+    assert!(
+        rows.len() >= 3,
+        "the rows must span both document planes, got {} of them",
+        rows.len()
+    );
+
+    for row in &rows {
+        let case = &row.case;
+        let url = &row.url;
+
+        // 1. The window the address states is that one integer, whichever plane, document
+        //    and receipt parameter the address belongs to.
+        let stated = field_of(case, url, "X-Amz-Expires");
+        assert_eq!(
+            stated,
+            ISSUED_WINDOW_SECONDS.to_string(),
+            "case {case:?}: expected a stated window of {ISSUED_WINDOW_SECONDS} seconds, got \
+             {stated:?} in {url:?}"
+        );
+
+        // 2. And it is SIGNED: moving it by hand — down as well as up, by one second as
+        //    well as to the longest such an address may state — presents an address this
+        //    service did not mint, so the window is not a field the holder of a URL may
+        //    choose.
+        for moved in [
+            ISSUED_WINDOW_SECONDS - 1,
+            ISSUED_WINDOW_SECONDS + 1,
+            ISSUED_WINDOW_SECONDS * 2,
+            MAX_WINDOW_SECONDS,
+        ] {
+            let case = format!("{case} with its window rewritten to {moved}");
+            let target = target_with(&case, url, "X-Amz-Expires", &moved.to_string());
+            let answer = fetch(&router, &target).await;
+            assert_eq!(
+                answer.status, 403,
+                "case {case:?}: a rewritten window must be refused 403, got {} with {:?}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.element("Code").as_deref(),
+                Some(SIGNATURE_MISMATCH),
+                "case {case:?}: expected the {SIGNATURE_MISMATCH:?} code, got {:?}",
+                answer.text()
+            );
+            assert_eq!(
+                answer.element("Message").as_deref(),
+                Some(SIGNATURE_MISMATCH_MESSAGE),
+                "case {case:?}: expected the signature-mismatch sentence, got {:?}",
+                answer.text()
+            );
+        }
+
+        // 3. The address exactly as issued still serves its document: the window above is
+        //    the one this service signed.
+        let served = fetch(&router, &target_of(case, url)).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: the address as issued must serve its document, got {} with {:?}",
+            served.status,
+            served.text()
+        );
+        assert_eq!(
+            served.content_type, row.content_type,
+            "case {case:?}: expected content type {:?}, got {:?}",
+            row.content_type, served.content_type
+        );
+        if let Some(prefix) = row.begins_with {
+            assert!(
+                served.bytes.starts_with(prefix),
+                "case {case:?}: expected a document beginning {:?}, got {:?}",
+                String::from_utf8_lossy(prefix),
+                String::from_utf8_lossy(&served.bytes[..served.bytes.len().min(16)])
+            );
+        }
     }
 }
 
