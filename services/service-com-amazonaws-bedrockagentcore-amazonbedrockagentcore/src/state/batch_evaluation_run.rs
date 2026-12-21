@@ -24,13 +24,20 @@
 //! list carries. Nothing is inferred from a record that names no session: a group of records
 //! that are not agent spans yields no session at all.
 //!
-//! WHAT IS WRITTEN is a RESULT, not a rating: one event per session per evaluator, carrying the
-//! job that evaluated it, the session it is the result for, the trace its spans belong to, the
-//! log group they were read from and the evaluator it belongs to. NO score, no label and no
-//! verdict of any kind appears in it — a rating is what an EVALUATOR produces and no judge model
-//! runs in this emulator, so the record reports the ABSENCE of one, exactly as `Evaluate` does
-//! for one unit, and for the same reason no per-evaluator summary is reported with the job's
-//! counters.
+//! WHAT IS WRITTEN is a RESULT carrying the RATING one evaluator gave one session: one event per
+//! session per evaluator, with the job that evaluated it, the session, the trace its spans belong
+//! to, the log group they were read from, the evaluator it belongs to and the score it was rated
+//! with — the value, the label that value falls under and the sentence saying what was measured.
+//! No judge model runs in this emulator, so that score is never a model's opinion: it is a
+//! MEASUREMENT over the session's own spans and the ground truth the start stated for it
+//! ([`super::rate_session`]), and the very same measurement is what the job's per-evaluator
+//! summaries are folded from and what the datapoint published into its metrics namespace carries.
+//!
+//! WHERE THE SCORES GO beside the results: one CloudWatch datapoint per score, into the metrics
+//! namespace the start resolved for the job ([`super::publish_evaluation_scores`]) — which is
+//! what a dashboard plots and an alarm is evaluated against, so a run that rated sessions and
+//! published nothing would leave every metrics consumer of batch evaluation reading an empty
+//! namespace. A run that rated no session publishes nothing at all.
 //!
 //! WHERE it is written is the destination the start already resolved
 //! ([`super::resolved_output_config`]): the dedicated results group under the stream of the
@@ -137,15 +144,23 @@ pub struct SpanReading {
 #[must_use]
 pub fn span_reading(message: &str) -> Option<SpanReading> {
     let document: Value = ::serde_json::from_str(message).ok()?;
-    Some(SpanReading {
-        session_id: span_attribute(&document, &SESSION_ATTRIBUTE_NAMES),
-        service_name: span_attribute(&document, &SERVICE_ATTRIBUTE_NAMES),
-        trace_id: span_attribute(&document, &TRACE_ATTRIBUTE_NAMES),
+    Some(span_reading_of(&document))
+}
+
+/// The same reading, of a record already read as the JSON document it is — which is what the run
+/// itself holds, because the SPANS of a session are what its score is measured from
+/// ([`super::rate_session`]) and a record is parsed once for both.
+#[must_use]
+pub fn span_reading_of(document: &Value) -> SpanReading {
+    SpanReading {
+        session_id: span_attribute(document, &SESSION_ATTRIBUTE_NAMES),
+        service_name: span_attribute(document, &SERVICE_ATTRIBUTE_NAMES),
+        trace_id: span_attribute(document, &TRACE_ATTRIBUTE_NAMES),
         is_evaluation_result: document
             .get("name")
             .and_then(Value::as_str)
             .is_some_and(|name| name == RESULT_RECORD_NAME),
-    })
+    }
 }
 
 /// Whether an attribute SPELLED one way is the attribute wanted: the comparison ignores case
@@ -323,15 +338,23 @@ async fn source_log_groups(
     groups
 }
 
-/// One session a run EVALUATED: the session itself, the trace its spans belong to and the log
-/// group they were read from.
+/// One session a run EVALUATED: the session itself, the trace its spans belong to, the log
+/// group they were read from and the spans themselves.
 #[derive(Debug, Clone)]
 struct EvaluatedSession {
     session_id: String,
     /// The trace the session's spans belong to, or `None` where they name none.
     trace_id: Option<String>,
     source_log_group: String,
+    /// The session's own spans, as the group holds them: what its score is MEASURED from
+    /// ([`super::rate_session`]), bounded by [`MAX_SPANS_READ_PER_SESSION`].
+    spans: Vec<Value>,
 }
+
+/// The most spans of ONE session a run keeps to measure that session by. An EMULATOR ceiling: a
+/// long conversation holds more spans than a measurement of what it recorded needs, and the
+/// whole run already holds at most [`MAX_EVENTS_READ_PER_LOG_GROUP`] records per group.
+pub const MAX_SPANS_READ_PER_SESSION: usize = 64;
 
 /// The sessions one run found, each with the trace its spans belong to and the log group they
 /// were read from — in the order the run came across them, which is the order their results are
@@ -354,9 +377,11 @@ async fn discovered_sessions(
             if found.len() >= MAX_SESSIONS_PER_BATCH_EVALUATION {
                 return found;
             }
-            let Some(span) = span_reading(&event.message) else {
+            let Ok(document) = ::serde_json::from_str::<Value>(&event.message) else {
+                // Not a JSON document at all, so no span and no session; see [`span_reading`].
                 continue;
             };
+            let span = span_reading_of(&document);
             if span.is_evaluation_result {
                 // A result this service WROTE is not an agent span, and the session it names
                 // was evaluated rather than recorded by the agent: a job whose results land
@@ -379,14 +404,24 @@ async fn discovered_sessions(
                 continue;
             }
             // One session is evaluated once, however many of its spans the group holds, and it
-            // belongs to the group and the trace its first span was read from.
-            if !found.iter().any(|held| held.session_id == session_id) {
-                found.push(EvaluatedSession {
-                    session_id,
-                    trace_id: span.trace_id.clone(),
-                    source_log_group: group.clone(),
-                });
+            // belongs to the group and the trace its first span was read from — but EVERY span of
+            // it the filter admitted counts towards what the session recorded, which is what its
+            // score is measured from.
+            if let Some(held) = found
+                .iter_mut()
+                .find(|held| held.session_id == session_id)
+            {
+                if held.spans.len() < MAX_SPANS_READ_PER_SESSION {
+                    held.spans.push(document);
+                }
+                continue;
             }
+            found.push(EvaluatedSession {
+                session_id,
+                trace_id: span.trace_id.clone(),
+                source_log_group: group.clone(),
+                spans: vec![document],
+            });
         }
     }
     found
@@ -395,27 +430,29 @@ async fn discovered_sessions(
 /// The result one evaluated session leaves behind under ONE of the job's evaluators, as the log
 /// event it is written as.
 ///
-/// A RESULT, not a rating: the job that evaluated the session, the session, the trace its spans
-/// belong to, the log group they were read from, the evaluator this result belongs to and the
-/// insights the job runs. NO score, NO label and NO verdict of any kind — a rating is what an
-/// EVALUATOR produces and no judge model runs in this emulator, so the record reports the
-/// ABSENCE of one in so many words ([`NO_JUDGE_MODEL_CODE`], [`no_rating_explanation`]) rather
-/// than filling in a number nothing computed. It is exactly the answer `Evaluate` gives for one
-/// unit — the evaluator it was asked for, the context it is about and the code saying why it
-/// carries no rating — in the form a trace record carries.
+/// It carries the RATING that evaluator gave the session ([`super::rate_session`]): the score it
+/// measured, the label that score fell under and the sentence saying what was measured, beside
+/// the job that evaluated the session, the session, the trace its spans belong to, the log group
+/// they were read from, the evaluator the result belongs to and the insights the job runs. The
+/// score is a MEASUREMENT over the session's own spans and the ground truth the start stated for
+/// it — no judge model runs in this emulator, so nothing here is a model's opinion — and the same
+/// rating is what the job's per-evaluator summaries are folded from and what the datapoint
+/// published into its metrics namespace carries.
 ///
 /// It is written as the evaluation-result event of the GenAI convention this service's traces
 /// are in — [`RESULT_RECORD_NAME`], carrying the TRACE the session's spans belong to and an
 /// `attributes` map with the `session.id` and `service.name` of the session, the response it is
-/// the result for, the evaluator it belongs to and the job itself under this service's own
-/// attribute namespace — because a client reading a results group reads these records beside the
-/// spans they were computed from and tells one session's result from another's by those members.
+/// the result for, the evaluator it belongs to, the rating and the job itself under this
+/// service's own attribute namespace — because a client reading a results group reads these
+/// records beside the spans they were computed from and tells one session's result from
+/// another's by those members.
 #[must_use]
 fn result_event(
     job: &super::BatchEvaluationRecord,
     session: &EvaluatedSession,
     evaluator_id: Option<&str>,
     service_name: &str,
+    rated: &super::SessionRating,
 ) -> String {
     let insights: Vec<Value> = job
         .insights
@@ -433,8 +470,9 @@ fn result_event(
             "service.name": service_name,
             "gen_ai.response.id": session.trace_id,
             "gen_ai.evaluation.name": evaluator_id,
-            "error.type": NO_JUDGE_MODEL_CODE,
-            "gen_ai.evaluation.explanation": no_rating_explanation(evaluator_id),
+            "gen_ai.evaluation.score.value": rated.value,
+            "gen_ai.evaluation.score.label": rated.label,
+            "gen_ai.evaluation.explanation": rated.explanation,
             "aws.bedrock_agentcore.evaluation_job.arn": job.batch_evaluation_arn,
             "aws.bedrock_agentcore.evaluation_job.id": job.batch_evaluation_id,
             "aws.bedrock_agentcore.evaluation_job.name": job.name,
@@ -450,33 +488,14 @@ fn result_event(
     .to_string()
 }
 
-/// Why the result carries no rating, stated in the record itself, so a reader of a results group
-/// is never left waiting for a score that is not coming.
-///
-/// The same sentence `Evaluate` reports for a unit nothing judged, about the evaluator the
-/// result belongs to.
-fn no_rating_explanation(evaluator_id: Option<&str>) -> String {
-    match evaluator_id {
-        Some(evaluator_id) => format!(
-            "No judge model runs in this emulator, so evaluator {evaluator_id} rated nothing for \
-             this session."
-        ),
-        None => "No judge model runs in this emulator, so nothing rated this session.".to_string(),
-    }
-}
-
-/// The code the absence of a rating is reported under: the same one `Evaluate` reports for a
-/// unit nothing judged (`crate::ops::evaluate`'s `NoJudgeModelAvailable`), so both surfaces say
-/// the same thing about the same absence.
-const NO_JUDGE_MODEL_CODE: &str = "NoJudgeModelAvailable";
-
 /// What one of these records IS, under the name a trace record carries: the evaluation-result
 /// event of the GenAI convention, which is what a batch evaluation's own results are.
 const RESULT_RECORD_NAME: &str = "gen_ai.evaluation.result";
 
 /// Carry out the run of the batch evaluation job `batch_evaluation_id`: discover the sessions
-/// its data source holds, write one result per session where its output configuration says
-/// they go, and record the sessions it got through on the job itself.
+/// its data source holds, rate each of them with each of the job's evaluators, write one result
+/// per session where its output configuration says the results go, publish one datapoint per
+/// score where it says the metrics go, and record the sessions and the scores on the job itself.
 ///
 /// The START sets this going and does not wait for it — the response is 202 Accepted and the
 /// job's status is the clock's ([`super::BatchEvaluationRecord::status_as_of`]) — so this is a
@@ -489,16 +508,26 @@ const RESULT_RECORD_NAME: &str = "gen_ai.evaluation.result";
 /// what it reads and writes, and the task carrying it is registered on the store
 /// ([`super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::batch_evaluation_runs`]),
 /// so it can be stopped: a delete of the job aborts it.
-pub async fn run_batch_evaluation(
-    state: ::engine::ServiceState<super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState>,
+pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
+    engine: ::std::sync::Arc<Eng>,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
     region: String,
     batch_evaluation_id: String,
     runs: ::std::sync::Arc<::tokio::sync::Semaphore>,
 ) {
+    let Some(state) = super::service_state(&*engine) else {
+        return;
+    };
     let bounded = ::tokio::time::timeout(
         BATCH_EVALUATION_RUN_CEILING,
-        carry_out(&state, &callback, &region, &batch_evaluation_id, &runs),
+        carry_out(
+            &*engine,
+            &state,
+            &callback,
+            &region,
+            &batch_evaluation_id,
+            &runs,
+        ),
     )
     .await;
     if bounded.is_err() {
@@ -518,7 +547,8 @@ pub async fn run_batch_evaluation(
 }
 
 /// The run itself, which [`run_batch_evaluation`] bounds.
-async fn carry_out(
+async fn carry_out<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -579,6 +609,7 @@ async fn carry_out(
     };
     evaluator_ids.truncate(MAX_EVALUATORS_PER_BATCH_EVALUATION);
     let mut results = 0_usize;
+    let mut scores: Vec<super::EvaluationScore> = Vec::new();
     for session in &found {
         let into = if destination.result_destination == super::RESULT_DESTINATION_SOURCE_LOG_GROUP {
             session.source_log_group.clone()
@@ -588,6 +619,11 @@ async fn carry_out(
                 .clone()
                 .unwrap_or_else(|| super::DEFAULT_RESULTS_LOG_GROUP.to_string())
         };
+        // What this session RECORDED, measured against the ground truth the start stated for it:
+        // the one measurement every surface of this score reports, taken once per session per
+        // evaluator ([`super::rate_session`]).
+        let ground_truth =
+            super::ground_truth_for(job.evaluation_metadata.as_ref(), &session.session_id);
         for evaluator_id in &evaluator_ids {
             if results >= MAX_RESULTS_PER_BATCH_EVALUATION {
                 // The product of the two factors is this run's own ceiling: past it the results
@@ -595,12 +631,20 @@ async fn carry_out(
                 break;
             }
             results = results.saturating_add(1);
+            let rated = super::rate_session(&session.spans, ground_truth);
             written.entry(into.clone()).or_default().push(result_event(
                 &job,
                 session,
                 evaluator_id.as_deref(),
                 &service_name,
+                &rated,
             ));
+            scores.push(super::EvaluationScore {
+                session_id: session.session_id.clone(),
+                evaluator_id: evaluator_id.clone(),
+                value: rated.value,
+                label: rated.label.to_string(),
+            });
         }
         // One session's results are one step of this run: handing the runtime back between them
         // is what lets the ceiling above, a cancellation and a shutdown land while a job with
@@ -624,15 +668,32 @@ async fn carry_out(
         }
     }
 
-    // Which sessions the run got through is recorded on the job, so its counters report the
-    // sessions it really evaluated. The record is re-read, because a delete may have removed the
-    // job while the run was reading its sources.
-    let mut store = state.lock();
-    if let Some(held) = store.batch_evaluations.get_mut(batch_evaluation_id) {
-        held.evaluated_sessions = found
-            .into_iter()
-            .map(|session| session.session_id)
-            .collect();
+    // Which sessions the run got through, and what each evaluator rated them, is recorded on the
+    // job, so its counters and its per-evaluator summaries report what the run really evaluated.
+    // The record is re-read, because a delete may have removed the job while the run was reading
+    // its sources: a job that is gone takes no scores and publishes no metrics.
+    let mut recorded = false;
+    {
+        let mut store = state.lock();
+        if let Some(held) = store.batch_evaluations.get_mut(batch_evaluation_id) {
+            held.evaluated_sessions = found
+                .into_iter()
+                .map(|session| session.session_id)
+                .collect();
+            held.scores.clone_from(&scores);
+            recorded = true;
+        }
+    }
+    // The scores reach the metrics namespace the job's output configuration resolved to, which is
+    // where a dashboard and an alarm over this evaluation read them. Published with no store
+    // guard of this service held, because it takes CloudWatch's own.
+    if recorded {
+        super::publish_evaluation_scores(
+            engine,
+            destination.metrics_namespace.as_deref().unwrap_or_default(),
+            &scores,
+            ::std::time::SystemTime::now(),
+        );
     }
 }
 
@@ -791,13 +852,10 @@ mod tests {
     fn a_result_this_service_wrote_is_not_an_agent_span() {
         let result = span_reading(&result_event(
             &a_job(),
-            &EvaluatedSession {
-                session_id: "sess-1".to_string(),
-                trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string()),
-                source_log_group: "/acme/agents".to_string(),
-            },
+            &a_session(),
             Some("Builtin.Helpfulness"),
             "checkout-agent",
+            &crate::state::rate_session(&a_session().spans, None),
         ))
         .expect("a result event reads as a JSON record");
         assert!(
@@ -813,37 +871,38 @@ mod tests {
         );
     }
 
-    /// RULE: the result of a session carries NO rating — no score, no label and no verdict of any
-    /// kind — and reports the ABSENCE of one, naming the evaluator it belongs to, because no
-    /// judge model runs in this emulator.
+    /// RULE: the result of a session carries the RATING the evaluator gave it — the score, the
+    /// label that score falls under and the sentence saying what was measured — beside the
+    /// session and the evaluator it belongs to.
     #[test]
-    fn a_result_carries_no_rating_and_says_why() {
+    fn a_result_carries_the_rating_its_evaluator_gave_the_session() {
+        let session = a_session();
+        let rated = crate::state::rate_session(&session.spans, None);
         let written = result_event(
             &a_job(),
-            &EvaluatedSession {
-                session_id: "sess-1".to_string(),
-                trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string()),
-                source_log_group: "/acme/agents".to_string(),
-            },
+            &session,
             Some("Builtin.Helpfulness"),
             "checkout-agent",
+            &rated,
         );
         let record: Value = ::serde_json::from_str(&written).expect("a JSON record");
         let attributes = &record["attributes"];
-        for rated in [
-            "gen_ai.evaluation.score.value",
-            "gen_ai.evaluation.score.label",
-        ] {
-            assert!(
-                attributes.get(rated).is_none(),
-                "case {rated:?}: expected no rating in a result nothing rated, got {record}"
-            );
-        }
         assert_eq!(
-            attributes["error.type"].as_str(),
-            Some(NO_JUDGE_MODEL_CODE),
-            "case the absence of a rating: expected the result to report that absence, got \
+            attributes["gen_ai.evaluation.score.value"].as_f64(),
+            Some(rated.value),
+            "case the score: expected the result to carry the score it was rated with, got \
              {record}"
+        );
+        assert_eq!(
+            attributes["gen_ai.evaluation.score.label"].as_str(),
+            Some(rated.label),
+            "case the label: expected the result to carry the label that score falls under, got \
+             {record}"
+        );
+        assert_eq!(
+            attributes["gen_ai.evaluation.explanation"].as_str(),
+            Some(rated.explanation.as_str()),
+            "case the explanation: expected the result to say what was measured, got {record}"
         );
         assert_eq!(
             attributes["gen_ai.evaluation.name"].as_str(),
@@ -856,6 +915,20 @@ mod tests {
             Some("sess-1"),
             "case the session: expected the result to name the session it is for, got {record}"
         );
+    }
+
+    /// One discovered session, as a run holds it: the spans it recorded are what its score is
+    /// measured from.
+    fn a_session() -> EvaluatedSession {
+        EvaluatedSession {
+            session_id: "sess-1".to_string(),
+            trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string()),
+            source_log_group: "/acme/agents".to_string(),
+            spans: vec![::serde_json::json!({
+                "name": "invoke_agent",
+                "attributes": {"session.id": "sess-1", "gen_ai.completion": "all done"},
+            })],
+        }
     }
 
     /// A started job, as a result event is written for one.

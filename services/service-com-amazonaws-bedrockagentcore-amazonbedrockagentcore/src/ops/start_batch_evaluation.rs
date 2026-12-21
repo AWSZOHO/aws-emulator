@@ -530,12 +530,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The job RUNS, and this call does not wait for it: the response is 202 Accepted and a
         // client polls `GetBatchEvaluation` for where the run got to. So the run is a task of
         // this process — it reads the agent sessions out of the log groups the data source
-        // names and writes one result per session where the output configuration says they
-        // go, over the in-process callback into this same emulator
+        // names, rates each of them, writes one result per session where the output
+        // configuration says they go, over the in-process callback into this same emulator, and
+        // publishes one datapoint per score into the metrics namespace it resolved to
         // ([`crate::state::run_batch_evaluation`]).
         if ::tokio::runtime::Handle::try_current().is_ok() {
             let run = ::tokio::spawn(crate::state::run_batch_evaluation(
-                state.clone(),
+                ::std::sync::Arc::clone(&self.engine),
                 ctx.callback().clone(),
                 region.clone(),
                 started_id.clone(),

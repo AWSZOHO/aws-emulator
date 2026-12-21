@@ -28,15 +28,17 @@
 //!
 //! WHAT THE JOB ACTUALLY DOES is carried out by its own run ([`super::run_batch_evaluation`]),
 //! which the start sets going: the agent sessions the data source holds are read out of the log
-//! groups the job was pointed at, one result is written per session into the destination the
-//! output configuration resolved to, and the sessions it got through are recorded on the job
-//! ([`BatchEvaluationRecord::evaluated_sessions`]).
+//! groups the job was pointed at, each of them is RATED by each of the job's evaluators
+//! ([`super::rate_session`]), one result per session is written into the destination the output
+//! configuration resolved to, one datapoint per score is published into the metrics namespace it
+//! resolved to, and the sessions it got through and the scores it recorded are kept on the job
+//! ([`BatchEvaluationRecord::evaluated_sessions`], [`BatchEvaluationRecord::scores`]).
 //!
 //! HOW FAR THROUGH ITS SESSIONS a job is follows the same clock: `evaluationResults` carries
 //! the job's PROGRESS counters ([`BatchEvaluationRecord::evaluation_results_as_of`]) — how many
-//! of the sessions it has to evaluate the lifecycle has carried it through — and says nothing
-//! about any session having been RATED, because no judge model runs here, which is why no
-//! per-evaluator summary is reported with them.
+//! of the sessions it has to evaluate the lifecycle has carried it through — beside what its
+//! evaluators MADE of the sessions they rated ([`BatchEvaluationRecord::evaluator_summaries`]),
+//! which is folded from the scores the run itself recorded rather than read off the clock.
 //!
 //! `StopBatchEvaluation` and `DeleteBatchEvaluation` are the two calls that end a job, and
 //! both are decided by the status it is in when they arrive. A stop is accepted only while
@@ -58,7 +60,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     BatchEvaluationSummary, CloudWatchOutputConfig, DataSourceConfig, DatasetExecutionDetails,
-    EvaluationJobResults, EvaluationMetadata, Evaluator, Insight, OutputConfig,
+    EvaluationJobResults, EvaluationMetadata, Evaluator, EvaluatorStatistics, EvaluatorSummary,
+    Insight, OutputConfig,
 };
 
 use super::{
@@ -385,6 +388,13 @@ pub struct BatchEvaluationRecord {
     /// beside [`Self::sessions_to_evaluate`], which is what a dataset run settled before the
     /// job had read anything.
     pub evaluated_sessions: Vec<String>,
+    /// What each evaluator RATED each of those sessions, as the run measured it
+    /// ([`super::rate_session`]): one entry per session per evaluator, in the order the run
+    /// recorded them, and empty for a job whose run has not rated anything yet. The job's
+    /// per-evaluator summaries ([`Self::evaluator_summaries`]) are folded from these, and the
+    /// datapoints published into the job's metrics namespace are the same scores, so the three
+    /// surfaces that report a score cannot disagree.
+    pub scores: Vec<super::EvaluationScore>,
     /// The dataset run this job carries out before it evaluates anything, as the start
     /// RESOLVED it ([`super::resolve_dataset_execution`]): the dataset version its
     /// scenarios come from and the agent runtime version they are sent to, settled at the
@@ -437,6 +447,7 @@ impl BatchEvaluationRecord {
             output_config,
             sessions_to_evaluate,
             evaluated_sessions: Vec::new(),
+            scores: Vec::new(),
             dataset_execution_details,
             tags,
             kms_key_arn,
@@ -517,13 +528,13 @@ impl BatchEvaluationRecord {
     /// read off the same clock its status is ([`Self::status_as_of`]) — nothing is written by
     /// reporting them.
     ///
-    /// These are PROGRESS counters and nothing more: they say how far the run the clock drives
-    /// has got, not that any session was RATED, because no judge model runs in this emulator —
-    /// which is why no per-evaluator summary is reported with them. A job that has not started
-    /// running has taken up none of them; one that is running has them all in progress; one that
-    /// has run to its end has them all completed; and one a stop ended evaluated none of what
-    /// was left, so those sessions were ignored. No session FAILS: a failure is an evaluation
-    /// that ran and could not be rated, and none ran.
+    /// The counters say how far the run the clock drives has got. Beside them the job reports
+    /// what its evaluators MADE of the sessions they rated ([`Self::evaluator_summaries`]), which
+    /// is the run's own record rather than the clock's. A job that has not started running has
+    /// taken up none of its sessions; one that is running has them all in progress; one that has
+    /// run to its end has them all completed; and one a stop ended evaluated none of what was
+    /// left, so those sessions were ignored. No session FAILS: a failure is an evaluation that
+    /// ran and could not be rated, and every session the run reached was rated.
     pub fn evaluation_results_as_of(&self, now: SystemTime) -> EvaluationJobResults {
         let total = self.sessions_of_this_job();
         let (completed, in_progress, ignored) = match self.status_as_of(now) {
@@ -543,8 +554,66 @@ impl BatchEvaluationRecord {
             number_of_sessions_in_progress: Some(in_progress),
             number_of_sessions_failed: Some(0),
             number_of_sessions_ignored: Some(ignored),
-            evaluator_summaries: None,
+            evaluator_summaries: self.evaluator_summaries(),
         }
+    }
+
+    /// What each evaluator of this job made of the sessions it rated: "a list of per-evaluator
+    /// summary statistics" (source: smithy_query query="shape" shape="EvaluationJobResults",
+    /// member `evaluatorSummaries`), one entry per evaluator that rated at least one session.
+    ///
+    /// Each entry is folded from the scores the run recorded ([`Self::scores`]): the mean of them
+    /// is the evaluator's `averageScore`, how many sessions it rated is `totalEvaluated`, and
+    /// `totalFailed` is how many of them it could not rate — none, because a session the run
+    /// reached was measured. `evaluationDimensionName` is left out: it "is set only for
+    /// evaluators that use a multi-dimensional rating scale" (same shape, member
+    /// `evaluationDimensionName`) and every rating here is on one scale.
+    ///
+    /// A job whose run has rated nothing yet reports no summaries at all rather than empty ones.
+    #[must_use]
+    pub fn evaluator_summaries(&self) -> Option<Vec<EvaluatorSummary>> {
+        if self.scores.is_empty() {
+            return None;
+        }
+        // The job's own evaluator order first, so a listing of the summaries reads in the order
+        // the start asked for them; an evaluator the run recorded that the job does not name
+        // (none, for a job that names no evaluator at all) follows.
+        let mut order: Vec<Option<String>> = self
+            .evaluators
+            .iter()
+            .flatten()
+            .map(|evaluator| Some(evaluator.evaluator_id.clone()))
+            .collect();
+        for score in &self.scores {
+            if !order.contains(&score.evaluator_id) {
+                order.push(score.evaluator_id.clone());
+            }
+        }
+        let summaries: Vec<EvaluatorSummary> = order
+            .into_iter()
+            .filter_map(|evaluator_id| {
+                let rated: Vec<f64> = self
+                    .scores
+                    .iter()
+                    .filter(|score| score.evaluator_id == evaluator_id)
+                    .map(|score| score.value)
+                    .collect();
+                if rated.is_empty() {
+                    return None;
+                }
+                let total: f64 = rated.iter().sum();
+                Some(EvaluatorSummary {
+                    evaluator_id,
+                    evaluation_dimension_name: None,
+                    statistics: Some(EvaluatorStatistics {
+                        average_score: Some(total / rated.len() as f64),
+                    }),
+                    total_evaluated: Some(i32::try_from(rated.len()).unwrap_or(i32::MAX)),
+                    total_failed: Some(0),
+                })
+            })
+            .collect();
+        Some(summaries)
     }
 
     /// This job as the modelled `BatchEvaluationSummary`, as of `now`.

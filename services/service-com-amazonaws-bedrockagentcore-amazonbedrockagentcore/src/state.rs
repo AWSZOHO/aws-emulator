@@ -211,6 +211,18 @@ pub use batch_evaluations::*;
 mod batch_evaluation_run;
 pub use batch_evaluation_run::*;
 
+/// What a batch evaluation RATES a session as: [`rate_session`], the measurement of what a
+/// session's spans record against the ground truth the start stated for it, and
+/// [`EvaluationScore`], one score the run recorded.
+mod batch_evaluation_scoring;
+pub use batch_evaluation_scoring::*;
+
+/// Where a batch evaluation's scores are PUBLISHED: [`publish_evaluation_scores`], which appends
+/// one datapoint per score into the metrics namespace the job's output configuration resolved
+/// to.
+mod batch_evaluation_metrics;
+pub use batch_evaluation_metrics::*;
+
 /// The recommendation plane: [`RecommendationRecord`], the job records
 /// `StartRecommendation` writes and `GetRecommendation` reports back.
 mod recommendations;

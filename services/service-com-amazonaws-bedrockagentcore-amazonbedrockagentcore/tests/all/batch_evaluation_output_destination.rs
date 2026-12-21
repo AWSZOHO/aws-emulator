@@ -17,8 +17,8 @@
 //!   evaluate and how many of them it has got through, read off the same clock its status
 //!   comes from — none while it is `PENDING`, all of them in progress while it is running, all
 //!   completed once it has run to its end, and all ignored once a stop has ended it. No
-//!   session fails and no per-evaluator score summary is reported, because no judge model runs
-//!   here;
+//!   session fails, and a job whose run has rated nothing — one this crate's own harness mounts
+//!   no trace source for — reports no per-evaluator score summary at all;
 //! * every timestamp these responses carry is modelled `@timestampFormat("date-time")`, so
 //!   each one is an RFC 3339 date-time STRING rather than the protocol's epoch number.
 //!

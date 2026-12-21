@@ -13,10 +13,11 @@
 //!   running, `IN_PROGRESS` while it is and `COMPLETED` once it has run to its end, so
 //!   reading the job advances nothing and `updatedAt` names the instant of the transition
 //!   that was last due;
-//! * no rating is reported for a job: a rating is an evaluator's output and no judge
-//!   model runs in this emulator, so `evaluationResults`, `insightResults`,
-//!   `failureAnalysisResult`, `userIntentResult`, `executionSummaryResult` and
-//!   `errorDetails` are absent from every read;
+//! * a job whose run RATED nothing — this crate's own harness mounts no trace source for one to
+//!   read, so none of these jobs discovers a session — reports no per-evaluator score summary
+//!   and no insight analysis at all: `insightResults`, `failureAnalysisResult`,
+//!   `userIntentResult`, `executionSummaryResult` and `errorDetails` are absent from every read,
+//!   and `evaluationResults` carries its session counters alone;
 //! * `clientToken` is an `@idempotencyToken`: a replayed token answers with the job it
 //!   already started, while two starts carrying different tokens are two jobs even under
 //!   one `batchEvaluationName`;
@@ -555,8 +556,9 @@ async fn a_started_batch_evaluation_round_trips_through_get_batch_evaluation() {
             }),
             "case {case:?}: expected the session counters of a job with no sessions, got {read:?}"
         );
-        // No judge model and no insight analysis run here, so no cluster, no per-evaluator
-        // score summary and no failure is reported for any job.
+        // This harness mounts no trace source for a job to read, so none of these jobs rates a
+        // session, and no insight analysis runs here either: no cluster, no per-evaluator score
+        // summary and no failure is reported for any of them.
         for name in [
             "insightResults",
             "failureAnalysisResult",

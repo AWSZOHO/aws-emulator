@@ -11,15 +11,16 @@
 //! reports follows from the start instant alone, so a job reaches the same status at the
 //! same moment whether or not anybody reads it.
 //!
-//! No judge model runs in this emulator, so a job carries no RATING: `insightResults`,
-//! `failureAnalysisResult`, `userIntentResult` and `executionSummaryResult` are left out
-//! rather than filled with numbers nothing computed, `errorDetails` is left out because
-//! nothing failed, and the `evaluationResults` this reports carry the job's session counters
-//! (how many of the sessions it has to evaluate it has got through, from the same clock its
-//! status comes off) without the per-evaluator score summaries nothing has computed. (The
-//! on-demand `Evaluate` surface answers one result per unit the REQUEST carries, which it
-//! measures over that request's own span data; a batch job scores a dataset this emulator
-//! holds no evaluation of.)
+//! The `evaluationResults` this reports carry the job's session counters (how many of the
+//! sessions it has to evaluate it has got through, from the same clock its status comes off)
+//! beside the per-evaluator summaries folded from the scores its run recorded
+//! ([`crate::state::BatchEvaluationRecord::evaluator_summaries`]) — those scores being
+//! MEASUREMENTS over each session's own spans and the ground truth the start stated for it
+//! ([`crate::state::rate_session`]), because no judge model runs in this emulator. The insight
+//! analyses are a different thing and nothing computes them here: `insightResults`,
+//! `failureAnalysisResult`, `userIntentResult` and `executionSummaryResult` are left out rather
+//! than filled with numbers nothing computed, and `errorDetails` is left out because nothing
+//! failed.
 //!
 //! ## Shape of an operation
 //!
