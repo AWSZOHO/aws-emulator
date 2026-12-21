@@ -125,6 +125,9 @@ mod sandbox_runs;
 mod sandbox_shell;
 /// The ZIP archive a build's input and its output travel in.
 mod source_archive;
+/// Whether the subnets and security groups a `vpcConfig` names belong to the VPC it names,
+/// as the service that owns them reports it.
+mod vpc_network;
 /// The refusal this service words itself, whose wire identity no operation's modelled
 /// error list expresses.
 pub mod wire_refusals;
@@ -158,6 +161,7 @@ pub use report_references::*;
 pub use resource_policy_document::*;
 pub use runtime_versions::*;
 pub use sandbox_shell::{CommandOutcome, SandboxShell};
+pub use vpc_network::*;
 
 /// The ARN service segment for this service, as `emulator_arn`'s first argument
 /// (`arn:aws:codebuild:<region>:<account>:<resource>`). Taken from the model's
