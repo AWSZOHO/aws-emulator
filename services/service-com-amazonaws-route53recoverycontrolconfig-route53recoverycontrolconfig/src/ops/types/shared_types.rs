@@ -745,16 +745,25 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GatingRule {
     }
 }
 
-/// The values `NetworkType` accepts on the wire.
-pub const NETWORK_TYPE_VALUES: &[&str] = &["DUALSTACK", "IPV4"];
+/// The values `NetworkType` accepts on the wire, in the order the model DECLARES them
+/// (`smithy_query(query="shape",shape="NetworkType")`).
+///
+/// Declaration order, not an order chosen here: a refusal that lists an enumerated type's
+/// admissible values states them in the order the type declares them, which is the order
+/// the request-body validator in front of this service lists them in too
+/// ([`crate::state::network_type_refusal`]). `declared_value_sets_are_in_the_models_order`
+/// pins each of these sets against the model that ships beside this crate.
+pub const NETWORK_TYPE_VALUES: &[&str] = &["IPV4", "DUALSTACK"];
 
+/// The values `RuleType` accepts on the wire, in the order the model declares them
+/// (`smithy_query(query="shape",shape="RuleType")`). See [`NETWORK_TYPE_VALUES`] for why
+/// the order is the model's.
+pub const RULE_TYPE_VALUES: &[&str] = &["ATLEAST", "AND", "OR"];
 
-/// The values `RuleType` accepts on the wire.
-pub const RULE_TYPE_VALUES: &[&str] = &["AND", "ATLEAST", "OR"];
-
-
-/// The values `Status` accepts on the wire.
-pub const STATUS_VALUES: &[&str] = &["DEPLOYED", "PENDING", "PENDING_DELETION"];
+/// The values `Status` accepts on the wire, in the order the model declares them
+/// (`smithy_query(query="shape",shape="Status")`). See [`NETWORK_TYPE_VALUES`] for why the
+/// order is the model's.
+pub const STATUS_VALUES: &[&str] = &["PENDING", "DEPLOYED", "PENDING_DELETION"];
 
 #[cfg(test)]
 mod tests {
@@ -841,6 +850,65 @@ mod tests {
                     member.member_index()
                 );
             }
+        }
+    }
+
+    /// The wire values an enumerated shape DECLARES, in the order the model declares them:
+    /// each member's `smithy.api#enumValue`, or its own name where the model leaves that
+    /// trait off.
+    ///
+    /// Read through the workspace's order-preserving JSON value
+    /// ([`::service_common::ordered_json::Document`]) rather than the general-purpose one,
+    /// whose object re-sorts its members by key unless the whole BUILD resolves an additive
+    /// feature this crate does not ask for — the order is the whole question here.
+    fn declared_values(shape: &str) -> Vec<String> {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model = ::service_common::ordered_json::Document::read(&model)
+            .expect("the model that generated this crate is JSON");
+        let members = model
+            .get("shapes")
+            .and_then(|shapes| shapes.get(&format!("{NAMESPACE}#{shape}")))
+            .and_then(|declared| declared.get("members"))
+            .and_then(::service_common::ordered_json::Document::members)
+            .unwrap_or_else(|| panic!("the model declares {shape} with members"));
+        members
+            .iter()
+            .map(|(name, member)| {
+                member
+                    .get("traits")
+                    .and_then(|traits| traits.get("smithy.api#enumValue"))
+                    .and_then(::service_common::ordered_json::Document::text)
+                    .unwrap_or(name.as_str())
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// RULE: every set of admissible values this module publishes for an enumerated type
+    /// carries that type's values in the order the MODEL declares them — which is the order
+    /// a refusal built from the set lists them in
+    /// ([`crate::state::network_type_refusal`]) and the order the request-body validator's
+    /// own clause lists them in, so this service never publishes one declared set in two
+    /// orders.
+    #[test]
+    fn declared_value_sets_are_in_the_models_order() {
+        // Rows: every enumerated type this module publishes a value set for, each read back
+        // from the shipped model rather than restated here.
+        let cases: [(&str, &[&str]); 3] = [
+            ("NetworkType", NETWORK_TYPE_VALUES),
+            ("RuleType", RULE_TYPE_VALUES),
+            ("Status", STATUS_VALUES),
+        ];
+
+        for (shape, published) in cases {
+            let declared = declared_values(shape);
+            let published: Vec<String> = published.iter().map(|&value| value.to_string()).collect();
+            assert_eq!(
+                published, declared,
+                "case {shape}: expected the model's declared order {declared:?}, got \
+                 {published:?}"
+            );
         }
     }
 }

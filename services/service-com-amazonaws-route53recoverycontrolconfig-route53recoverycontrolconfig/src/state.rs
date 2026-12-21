@@ -1783,9 +1783,9 @@ mod tests {
         // reports it to a handler.
         let base = "https://127.0.0.1:9297";
         // Rows: every ordered pair of the values `NetworkType` declares
-        // (`smithy_query(query="shape",shape="NetworkType")` -> DUALSTACK | IPV4).
-        for from in ["DUALSTACK", "IPV4"] {
-            for to in ["DUALSTACK", "IPV4"] {
+        // (`smithy_query(query="shape",shape="NetworkType")` -> IPV4 | DUALSTACK).
+        for from in ["IPV4", "DUALSTACK"] {
+            for to in ["IPV4", "DUALSTACK"] {
                 let case = format!("{from} -> {to}");
                 let mut record = ClusterRecord {
                     seq: 1,
@@ -1920,15 +1920,17 @@ mod tests {
 
     /// The network-type gate both cluster writers share: a value the model declares is
     /// admitted, and every value outside the declared set is refused with one sentence,
-    /// naming the whole set and quoting the value the request sent.
+    /// naming the whole set in the order the model DECLARES it — the same order the
+    /// request-body validator's own clause lists it in — and quoting the value the request
+    /// sent.
     #[test]
     fn the_network_type_gate_admits_the_declared_set_and_states_one_refusal() {
-        // Rows: every value `NetworkType` declares
-        // (`smithy_query(query="shape",shape="NetworkType")` -> DUALSTACK | IPV4), then
+        // Rows: every value `NetworkType` declares, in the order it declares them
+        // (`smithy_query(query="shape",shape="NetworkType")` -> IPV4 | DUALSTACK), then
         // four forms of a value outside that set — a plausible spelling the model omits, a
         // declared value in the wrong case, a declared value with other characters around
         // it, and the empty string.
-        let declared = ["DUALSTACK", "IPV4"];
+        let declared = ["IPV4", "DUALSTACK"];
         let outside = ["IPV6", "ipv4", "DUALSTACK-ONLY", ""];
 
         for value in declared {
@@ -1943,7 +1945,7 @@ mod tests {
         for value in outside {
             let actual = network_type_refusal(value);
             let expected =
-                Some(format!("NetworkType must be one of DUALSTACK, IPV4, got \"{value}\""));
+                Some(format!("NetworkType must be one of IPV4, DUALSTACK, got \"{value}\""));
             assert_eq!(
                 actual, expected,
                 "case outside the set {value:?}: expected {expected:?}, got {actual:?}"

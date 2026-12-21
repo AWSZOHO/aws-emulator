@@ -26,9 +26,11 @@ use super::recovery_control_lifecycle::{
     STATUS_PENDING,
 };
 
-/// The `NetworkType` values the model declares, via
-/// `smithy_query(query="shape",shape="NetworkType")`: `DUALSTACK | IPV4`.
-const NETWORK_TYPES: &[&str] = &["DUALSTACK", "IPV4"];
+/// The `NetworkType` values the model declares, in the order it declares them — the
+/// sibling suite's one statement of that set
+/// (`smithy_query(query="shape",shape="NetworkType")`: `IPV4 | DUALSTACK`), so this suite
+/// cannot come to state the same set in another order.
+const NETWORK_TYPES: &[&str] = NETWORK_TYPE_VALUES;
 
 /// Call `UpdateCluster` for `cluster_arn` and `network_type`.
 async fn update_cluster(
