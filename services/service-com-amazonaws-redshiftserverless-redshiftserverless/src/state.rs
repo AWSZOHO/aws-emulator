@@ -739,13 +739,16 @@ impl PendingStatus {
 }
 
 /// A stored namespace.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NamespaceRecord {
     /// The resource every reader of this namespace returns, held whole so a get, a list
     /// and a delete all answer exactly what the create stored.
     pub namespace: Namespace,
-    /// Held because the service holds it, and never returned: `Namespace` models no
-    /// password member, so no read can echo it.
+    /// The admin user's CURRENT password — the one the request supplied, or the one the
+    /// service generated into the secret it manages for this namespace
+    /// ([`managed_admin_secret`]) — which is what this namespace's compute authenticates
+    /// that user with ([`workgroup_data_plane`]). Held because the service holds it, and
+    /// never returned: `Namespace` models no password member, so no read can echo it.
     pub admin_user_password: Option<String>,
     /// Whether the caller asked the service to manage the admin password itself.
     pub manage_admin_password: bool,
@@ -754,6 +757,20 @@ pub struct NamespaceRecord {
     pub tags: Vec<Tag>,
     /// The transition the clock owes this namespace, while one is outstanding.
     pub pending_status: Option<PendingStatus>,
+}
+
+/// Written by hand rather than derived: the admin password is a credential and no formatter
+/// writes it.
+impl ::std::fmt::Debug for NamespaceRecord {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("NamespaceRecord")
+            .field("namespace", &self.namespace)
+            .field("manage_admin_password", &self.manage_admin_password)
+            .field("tags", &self.tags)
+            .field("pending_status", &self.pending_status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NamespaceRecord {
@@ -828,7 +845,6 @@ impl WorkgroupRecord {
 /// only while a workgroup on that namespace exists; it then outlives every change to
 /// that compute, which is why the record holds the namespace-derived fields it answered
 /// with rather than looking the namespace up again on each read.
-#[derive(Debug)]
 pub struct SnapshotRecord {
     /// The resource every reader of this snapshot returns, bar the retention countdown
     /// [`reported`](Self::reported) recomputes from the clock.
@@ -837,6 +853,13 @@ pub struct SnapshotRecord {
     pub tags: Vec<Tag>,
     /// The transition the clock owes this snapshot, while one is outstanding.
     pub pending_status: Option<PendingStatus>,
+    /// The admin credential the namespace held when the snapshot was taken, held because
+    /// "Amazon Redshift uses the admin credentials that the namespace or cluster had at the
+    /// time the snapshot was taken": `RestoreFromSnapshot` stakes it on the namespace it
+    /// restores into, whose compute then authenticates the admin user with the credentials
+    /// the secret that namespace reports holds. Never returned — `Snapshot` models no
+    /// password member, so no read can echo it.
+    pub admin_user_password: Option<String>,
     /// When the snapshot was taken, the instant `snapshotRemainingDays` counts down from.
     pub created_at: Instant,
     /// The namespace's DATA as it stood when the snapshot was taken: a copy of the
@@ -847,6 +870,20 @@ pub struct SnapshotRecord {
     /// Behind an `Arc` so a restore can copy FROM it with no state guard held: the
     /// restore clones the handle under the lock, releases the lock, and copies.
     pub data: ::std::sync::Arc<NamespaceData>,
+}
+
+/// Written by hand rather than derived: the admin credential the snapshot carries is a
+/// credential and no formatter writes it.
+impl ::std::fmt::Debug for SnapshotRecord {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("SnapshotRecord")
+            .field("snapshot", &self.snapshot)
+            .field("tags", &self.tags)
+            .field("pending_status", &self.pending_status)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SnapshotRecord {

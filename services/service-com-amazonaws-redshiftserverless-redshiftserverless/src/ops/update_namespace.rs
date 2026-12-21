@@ -23,8 +23,10 @@
 //! The admin password is stored and never returned — `Namespace` models no password
 //! member. Turning `manageAdminPassword` ON mints the Secrets Manager secret holding the
 //! namespace's admin credentials and reports its ARN as `adminPasswordSecretArn`, exactly
-//! as `CreateNamespace` does; turning it OFF releases that secret and leaves the member
-//! absent again. See [`crate::state::managed_admin_secret`].
+//! as `CreateNamespace` does — the password it generated into that secret becoming the
+//! admin user's own, replacing whatever password the namespace held; turning it OFF
+//! releases that secret and leaves the member absent again. See
+//! [`crate::state::managed_admin_secret`].
 //!
 //! The Amazon S3 Tables log-publishing update (`logDestinationType` `s3table`) is NOT
 //! served: publishing system tables needs the S3 Tables resource this emulator does not
@@ -338,7 +340,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Phase 2, with no state guard held: the secret the change above asks for. A failure
         // here has written nothing, so the stored namespace is still the one this call found.
-        let minted_secret_arn = match &secret_change {
+        let (minted_secret_arn, minted_password) = match &secret_change {
             SecretChange::Mint {
                 namespace_id,
                 admin_username,
@@ -357,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .await;
                 match minted {
-                    Ok(secret_arn) => Some(secret_arn),
+                    Ok(minted) => (Some(minted.secret_arn), Some(minted.password)),
                     Err(message) => {
                         return Err(UpdateNamespaceErrorModeled::InternalServerException(
                             InternalServerException { message },
@@ -382,9 +384,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                None
+                (None, None)
             }
-            SecretChange::None => None,
+            SecretChange::None => (None, None),
         };
 
         // Phase 3, under the state guard and with no refusal left to make: the members the
@@ -420,6 +422,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         SecretChange::Mint { .. } => {
                             record.namespace.admin_password_secret_arn =
                                 minted_secret_arn.clone();
+                            // The password generated into that secret is the admin user's
+                            // own from now on — the caller supplied none and the secret is
+                            // the only way to obtain them — so it is staked as this
+                            // namespace's admin credential, which is what its compute
+                            // authenticates that user with. The password the namespace was
+                            // created with is replaced by it, exactly as a request naming
+                            // `adminUserPassword` replaces it.
+                            record.admin_user_password = minted_password.clone();
                         }
                         SecretChange::Release { .. } => {
                             record.namespace.admin_password_secret_arn = None;

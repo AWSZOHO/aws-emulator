@@ -242,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // blocking engine work: holding the store's lock across it would stall every other
         // request to this service. See [`crate::state::restore_namespace_data`].
         let region = crate::state::request_region(ctx);
-        let (snapshot, data, minted, admin_secret_owner) = {
+        let (snapshot, snapshot_admin_password, data, minted, admin_secret_owner) = {
             let mut state = state.lock();
             state.settle_due_transitions();
 
@@ -326,6 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // when the snapshot was taken. The data is taken as a handle, so the copy
             // below needs no guard on the store.
             let snapshot = record.snapshot.clone();
+            let snapshot_admin_password = record.admin_user_password.clone();
             let data = ::std::sync::Arc::clone(&record.data);
 
             // The namespace this restore is for is RESERVED under the same lock that
@@ -335,7 +336,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if minted {
                 state.namespaces.insert(
                     input.namespace_name.clone(),
-                    minted_namespace(&input, &snapshot, &region),
+                    minted_namespace(
+                        &input,
+                        &snapshot,
+                        snapshot_admin_password.clone(),
+                        &region,
+                    ),
                 );
             }
             // A restored namespace that has the service manage its admin password needs the
@@ -355,7 +361,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .clone()
                         .or_else(|| record.namespace.admin_username.clone()),
                 });
-            (snapshot, data, minted, admin_secret_owner)
+            (
+                snapshot,
+                snapshot_admin_password,
+                data,
+                minted,
+                admin_secret_owner,
+            )
         };
 
         // The admin credentials secret the restored namespace is to report, minted the way
@@ -364,6 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `manageAdminPassword` with no secret behind it would promise credentials nothing
         // holds. See [`crate::state::managed_admin_secret`].
         let mut restored_secret_arn = None;
+        let mut restored_password = None;
         if let Some(owner) = &admin_secret_owner {
             match crate::state::managed_admin_secret::mint_namespace_admin_secret(
                 &*self.engine,
@@ -378,7 +391,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await
             {
-                Ok(secret_arn) => restored_secret_arn = Some(secret_arn),
+                Ok(minted) => {
+                    restored_secret_arn = Some(minted.secret_arn);
+                    restored_password = Some(minted.password);
+                }
                 Err(message) => {
                     if minted {
                         state.lock().namespaces.remove(&input.namespace_name);
@@ -450,7 +466,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Only reached if another request deleted the namespace this call had
             // reserved while the data was being copied: the slot was this call's, so the
             // restored namespace is put back rather than the restore refused.
-            .or_insert_with(|| minted_namespace(&input, &snapshot, &region));
+            .or_insert_with(|| {
+                minted_namespace(&input, &snapshot, snapshot_admin_password.clone(), &region)
+            });
 
         // The snapshot's admin credentials replace the namespace's, because "Amazon
         // Redshift uses the admin credentials that the namespace or cluster had at the
@@ -461,6 +479,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         target.namespace.admin_password_secret_arn = restored_secret_arn
             .or_else(|| snapshot.admin_password_secret_arn.clone());
+        // The credentials behind that secret: the password this call generated into the one
+        // it minted, or the admin credential the namespace held when the snapshot was taken,
+        // which travels with the snapshot ([`crate::state::SnapshotRecord::admin_user_password`])
+        // because "Amazon Redshift uses the admin credentials that the namespace or cluster
+        // had at the time the snapshot was taken". Either way the restored namespace's compute
+        // authenticates its admin user with the password its reported secret holds.
+        if let Some(password) = restored_password.or_else(|| snapshot_admin_password.clone()) {
+            target.admin_user_password = Some(password);
+        }
         target.namespace.admin_password_secret_kms_key_id = input
             .admin_password_secret_kms_key_id
             .clone()
@@ -522,6 +549,7 @@ fn namespace_quota_exceeded() -> RestoreFromSnapshotError {
 fn minted_namespace(
     input: &RestoreFromSnapshotInput,
     snapshot: &Snapshot,
+    snapshot_admin_password: Option<String>,
     region: &str,
 ) -> crate::state::NamespaceRecord {
     let namespace_id = crate::state::new_resource_id();
@@ -547,9 +575,12 @@ fn minted_namespace(
     };
     let mut record = crate::state::NamespaceRecord {
         namespace,
-        // The snapshot holds no password: `Snapshot` models none, and the namespace's own
-        // password was never readable.
-        admin_user_password: None,
+        // The admin credential the namespace had when the snapshot was taken, which travels
+        // with the snapshot: `Snapshot` models no password member, so it is never reported,
+        // but the restored namespace's compute has to authenticate its admin user with the
+        // credentials its reported secret holds. A restore that mints a secret of its own
+        // stakes the password it generated over this, in phase 3.
+        admin_user_password: snapshot_admin_password,
         manage_admin_password: input.manage_admin_password.unwrap_or(false),
         tags: Vec::new(),
         pending_status: None,

@@ -19,7 +19,10 @@
 //! (another password, the same one in another case, none at all, the one the
 //! warehouse holds), the operation the credentials are presented through (both
 //! catalogue readers, the single submit and the batch submit), and whether the
-//! secret has since been corrected.
+//! secret has since been corrected. A warehouse whose admin password the control
+//! plane MANAGES is the other end of it: the secret that control plane minted for
+//! the namespace holds that administrator's real credentials, so a call
+//! authorizing with it is authenticated and its statement finishes.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -176,9 +179,9 @@ impl Warehouse {
     /// serves a connection, and a create leaves it in a transient status that
     /// settles on its own with nobody calling.
     async fn create_warehouse(&self) {
-        self.serverless_ok(
-            "the warehouse",
-            "CreateNamespace",
+        self.create_warehouse_named(
+            NAMESPACE,
+            WORKGROUP,
             &json!({
                 "namespaceName": NAMESPACE,
                 "dbName": DATABASE,
@@ -187,10 +190,17 @@ impl Warehouse {
             }),
         )
         .await;
+    }
+
+    /// Create the namespace `create` describes and the workgroup `workgroup` on it, and wait
+    /// until that workgroup reports it is available.
+    async fn create_warehouse_named(&self, namespace: &str, workgroup: &str, create: &Value) {
+        self.serverless_ok("the warehouse", "CreateNamespace", create)
+            .await;
         self.serverless_ok(
             "the warehouse",
             "CreateWorkgroup",
-            &json!({"workgroupName": WORKGROUP, "namespaceName": NAMESPACE}),
+            &json!({"workgroupName": workgroup, "namespaceName": namespace}),
         )
         .await;
         let deadline = Instant::now() + AVAILABLE_DEADLINE;
@@ -199,7 +209,7 @@ impl Warehouse {
                 .serverless_ok(
                     "the warehouse",
                     "GetWorkgroup",
-                    &json!({"workgroupName": WORKGROUP}),
+                    &json!({"workgroupName": workgroup}),
                 )
                 .await;
             if read["workgroup"]["status"] == json!("AVAILABLE") {
@@ -256,9 +266,23 @@ impl Warehouse {
     /// reach a terminal status, and answer the record `DescribeStatement`
     /// reports for it.
     async fn submit(&self, case: &str, operation: &str, secret: &str, sql: &str) -> Value {
+        self.submit_on(case, operation, WORKGROUP, DATABASE, secret, sql)
+            .await
+    }
+
+    /// [`Self::submit`] against the workgroup and database named here.
+    async fn submit_on(
+        &self,
+        case: &str,
+        operation: &str,
+        workgroup: &str,
+        database: &str,
+        secret: &str,
+        sql: &str,
+    ) -> Value {
         let mut request = json!({
-            "WorkgroupName": WORKGROUP,
-            "Database": DATABASE,
+            "WorkgroupName": workgroup,
+            "Database": database,
             "SecretArn": secret,
             "WaitTimeSeconds": 30,
         });
@@ -523,4 +547,141 @@ async fn a_submitted_statement_fails_on_credentials_the_warehouse_refuses() {
              finish, got {served}"
         );
     }
+}
+
+/// The namespace, workgroup, database and administrator of the warehouse whose admin password
+/// the control plane MANAGES — the namespace that supplies its own secret.
+const MANAGED_NAMESPACE: &str = "managed-ns";
+const MANAGED_WORKGROUP: &str = "managed-wg";
+const MANAGED_DATABASE: &str = "managedledger";
+const MANAGED_ADMIN_USER: &str = "pageowner";
+
+/// RULE: a namespace whose admin password Amazon Redshift manages (`manageAdminPassword`)
+/// reports a secret holding that admin user's REAL credentials — the service generated the
+/// password and the caller supplied none, so the secret is the only way to obtain them — and
+/// the warehouse authenticates them. A Data API call authorizing with that very secret is
+/// therefore served: its statement reaches `FINISHED` with no error, and the catalogue it
+/// wrote is readable through the same secret.
+#[tokio::test]
+async fn a_namespaces_own_managed_admin_secret_authenticates_every_data_api_call() {
+    let warehouse = Warehouse::new();
+    warehouse
+        .create_warehouse_named(
+            MANAGED_NAMESPACE,
+            MANAGED_WORKGROUP,
+            &json!({
+                "namespaceName": MANAGED_NAMESPACE,
+                "dbName": MANAGED_DATABASE,
+                "adminUsername": MANAGED_ADMIN_USER,
+                // The credential handling AWS recommends, and the one the console and the CDK
+                // default to: the service manages the admin password.
+                "manageAdminPassword": true,
+            }),
+        )
+        .await;
+
+    // The handle the namespace itself reports, taken exactly as a client takes it.
+    let namespace = warehouse
+        .serverless_ok(
+            "the managed warehouse",
+            "GetNamespace",
+            &json!({"namespaceName": MANAGED_NAMESPACE}),
+        )
+        .await;
+    let secret = namespace["namespace"]["adminPasswordSecretArn"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("a managed-password namespace reports its secret: {namespace}")
+        })
+        .to_string();
+
+    // Each row is a statement submitted through that secret, through both submitting
+    // operations: a database created, and a read of what the warehouse holds.
+    let created_database = "managed_restore_target";
+    let rows = [
+        (
+            "a database created through the managed secret",
+            "ExecuteStatement",
+            format!("CREATE DATABASE {created_database}"),
+        ),
+        (
+            "a query submitted through the managed secret",
+            "BatchExecuteStatement",
+            "SELECT 1".to_string(),
+        ),
+    ];
+    for (case, operation, sql) in rows {
+        let ran = warehouse
+            .submit_on(
+                case,
+                operation,
+                MANAGED_WORKGROUP,
+                MANAGED_DATABASE,
+                &secret,
+                &sql,
+            )
+            .await;
+        assert_eq!(
+            ran["Status"], "FINISHED",
+            "case {case}: {sql} must finish through the namespace's own managed credentials, \
+             got {ran}"
+        );
+        assert_eq!(
+            ran["Error"].as_str(),
+            None,
+            "case {case}: a statement that finished carries no error, got {ran}"
+        );
+    }
+
+    // The same secret authorizes a catalogue read, which names the database the statement
+    // above created beside the one the namespace was provisioned with.
+    let listed = warehouse
+        .data_ok(
+            "the managed secret",
+            "ListDatabases",
+            &json!({
+                "WorkgroupName": MANAGED_WORKGROUP,
+                "Database": MANAGED_DATABASE,
+                "SecretArn": &secret,
+            }),
+        )
+        .await;
+    let databases: Vec<String> = listed["Databases"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|database| database.as_str().unwrap_or_default().to_string())
+        .collect();
+    for expected in [MANAGED_DATABASE, created_database] {
+        assert!(
+            databases.iter().any(|database| database == expected),
+            "the managed secret must list {expected:?}, got {databases:?}"
+        );
+    }
+
+    // The other side of the rule: the same administrator with a password its managed secret
+    // does not hold is still refused, in the backend's own words.
+    let wrong = warehouse
+        .create_secret("warehouse/managed-wrong", MANAGED_ADMIN_USER, ANOTHER_PASSWORD)
+        .await;
+    let refused = warehouse
+        .submit_on(
+            "a password the managed secret does not hold",
+            "ExecuteStatement",
+            MANAGED_WORKGROUP,
+            MANAGED_DATABASE,
+            &wrong,
+            "SELECT 1",
+        )
+        .await;
+    assert_eq!(
+        refused["Status"], "FAILED",
+        "a statement whose credentials the warehouse refuses must fail, got {refused}"
+    );
+    assert_eq!(
+        refused["Error"].as_str(),
+        Some(authentication_failure(MANAGED_ADMIN_USER).as_str()),
+        "the refusal must carry the backend's own fatal line, got {refused}"
+    );
 }

@@ -19,7 +19,9 @@
 //! `manageAdminPassword` has the service manage the namespace's admin credentials: the
 //! create mints the Secrets Manager secret that holds them — a secret this service OWNS,
 //! named under the prefix AWS reserves for it — and reports its ARN as the stored
-//! namespace's `adminPasswordSecretArn`. See
+//! namespace's `adminPasswordSecretArn`. The password it generated into that secret is the
+//! admin user's own, so it is stored as this namespace's admin credential just like one the
+//! request supplied, and the namespace's compute authenticates that user with it. See
 //! [`crate::state::managed_admin_secret`]. A namespace whose password the caller supplied
 //! has no such secret and reports no such member.
 //!
@@ -250,7 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // those credentials is the ARN of that secret, so the secret is created BEFORE the
         // namespace is stored — a namespace reporting an ARN no secret answers for would
         // promise credentials nothing holds.
-        let admin_password_secret_arn = if input.manage_admin_password.unwrap_or(false) {
+        let (admin_password_secret_arn, managed_admin_password) = if input
+            .manage_admin_password
+            .unwrap_or(false)
+        {
             let minted = crate::state::managed_admin_secret::mint_namespace_admin_secret(
                 &*self.engine,
                 ctx,
@@ -264,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await;
             match minted {
-                Ok(secret_arn) => Some(secret_arn),
+                Ok(minted) => (Some(minted.secret_arn), Some(minted.password)),
                 Err(message) => {
                     return Err(CreateNamespaceErrorModeled::InternalServerException(
                         InternalServerException { message },
@@ -273,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         } else {
-            None
+            (None, None)
         };
 
         let namespace = Namespace {
@@ -320,7 +325,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let record = crate::state::NamespaceRecord {
             namespace,
-            admin_user_password: input.admin_user_password,
+            // The admin user's CURRENT credential: the password the request supplied, or the
+            // one the service generated into the secret above for a namespace that hands the
+            // password over. Either way it is what the namespace's compute authenticates that
+            // user with ([`crate::state::workgroup_data_plane`]), because a secret Amazon
+            // Redshift minted for the namespace holds that user's real credentials — it is the
+            // only way a caller can obtain them, no password having been supplied.
+            admin_user_password: input.admin_user_password.or(managed_admin_password),
             manage_admin_password: input.manage_admin_password.unwrap_or(false),
             tags: input.tags.unwrap_or_default(),
             // `NamespaceStatus` models no CREATING, so a create owes no transition.

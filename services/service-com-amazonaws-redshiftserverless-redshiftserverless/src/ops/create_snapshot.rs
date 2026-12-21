@@ -197,14 +197,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // RELEASED at the end of this block, because copying the databases is blocking
         // engine work: holding the store's lock across it would stall every other
         // request to this service. See [`crate::state::capture_namespace_data`].
-        let (namespace, workgroups) = {
+        let (namespace, admin_user_password, workgroups) = {
             let mut state = state.lock();
             state.settle_due_transitions();
 
-            let Some(namespace) = state
+            let Some((namespace, admin_user_password)) = state
                 .namespaces
                 .get(&input.namespace_name)
-                .map(|record| record.namespace.clone())
+                .map(|record| (record.namespace.clone(), record.admin_user_password.clone()))
             else {
                 // The name resolves to nothing: the modelled `ResourceNotFoundException`,
                 // answered with the status this service answers any namespace-name refusal
@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            (namespace, workgroups)
+            (namespace, admin_user_password, workgroups)
         };
 
         // Phase 2, with no state guard held: a snapshot "of all databases in a namespace"
@@ -338,6 +338,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             snapshot,
             tags: input.tags.unwrap_or_default(),
             pending_status: None,
+            // "Amazon Redshift uses the admin credentials that the namespace or cluster had at
+            // the time the snapshot was taken", so the credential travels with the snapshot
+            // beside its data; `Snapshot` models no password member, so no read echoes it.
+            admin_user_password,
             created_at: ::std::time::Instant::now(),
             data: ::std::sync::Arc::new(data),
         };

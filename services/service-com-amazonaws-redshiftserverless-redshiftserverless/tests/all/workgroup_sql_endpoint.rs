@@ -30,6 +30,11 @@
 //! database or names its own, and whether the session is opened in the clear or negotiates
 //! TLS in band on the same connection. Neither address is a value a case names: each case
 //! reads what the workgroup published and dials exactly that.
+//!
+//! WHOSE credentials those are is the same rule read from the other end: a namespace whose
+//! admin password this service MANAGES has the password it generated into the Secrets Manager
+//! secret it reports as that administrator's own, so the pair read back out of that secret is
+//! what the endpoint admits.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,6 +50,10 @@ use super::namespace_workgroup_lifecycle::at;
 /// The admin password every namespace below is created with. A test credential, and the
 /// only place in this suite it appears.
 const ADMIN_PASSWORD: &str = "Pw9xZqEmulator1";
+
+/// The Region every request of this suite is signed for, which is therefore the Region a
+/// secret this service mints for a namespace created through it lives in.
+const REQUEST_REGION: &str = "us-east-1";
 
 /// The address the core binds its listeners on, which is therefore the only address a
 /// client of this suite dials and the host every workgroup of it publishes: this machine's
@@ -81,6 +90,46 @@ impl Emulator {
         Self { router, engine }
     }
 
+    /// The same emulator with Amazon Web Services Secrets Manager mounted beside this
+    /// service on the one shared engine, the way the assembled emulator mounts them: the
+    /// secret a managed-password namespace reports is ITS resource, so the credentials a
+    /// case reads back out of that secret are the ones the account really holds.
+    fn with_secrets_manager() -> Self {
+        let emulator = Self::new();
+        let mut emulator = emulator;
+        emulator.router.register_service(
+            service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService::new(Arc::clone(
+                &emulator.engine,
+            )),
+        );
+        emulator
+    }
+
+    /// A Secrets Manager client over this emulator's own in-process callback, signed for the
+    /// Region [`Self::call`] addresses — the Region a managed secret of a namespace created
+    /// through it lives in.
+    fn secrets_manager(&self) -> ::aws_sdk_secretsmanager::Client {
+        let callback = smithy_server_runtime::EmbeddedEmulator::from_router(self.router.clone());
+        let config = ::aws_sdk_secretsmanager::Config::builder()
+            .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
+            .region(::aws_sdk_secretsmanager::config::Region::new(
+                REQUEST_REGION.to_string(),
+            ))
+            .endpoint_url(format!(
+                "https://secretsmanager.{REQUEST_REGION}.amazonaws.com"
+            ))
+            .credentials_provider(callback.aws_credentials_provider())
+            .http_client(callback.http_client())
+            .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
+            .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
+            .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
+            .stalled_stream_protection(
+                ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
+            )
+            .build();
+        ::aws_sdk_secretsmanager::Client::from_conf(config)
+    }
+
     /// Call `operation` with `body` and answer its HTTP status and parsed JSON body.
     async fn call(&self, operation: &str, body: Value) -> (u16, Value) {
         let request = http::Request::builder()
@@ -90,8 +139,11 @@ impl Emulator {
             .header("x-amz-target", format!("RedshiftServerless.{operation}"))
             .header(
                 "authorization",
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/redshift-serverless/\
-                 aws4_request, SignedHeaders=host, Signature=deadbeef",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDTEST/20260101/{REQUEST_REGION}/redshift-serverless/\
+                     aws4_request, SignedHeaders=host, Signature=deadbeef"
+                ),
             )
             .body(bytes::Bytes::from(
                 serde_json::to_vec(&body).expect("the request body serializes"),
@@ -618,6 +670,218 @@ async fn the_credentials_this_control_plane_issued_log_on_to_the_workgroup() {
         refusal.code, "28P01",
         "case a password nothing issued: expected the authentication SQLSTATE, got {refusal:?}"
     );
+}
+
+/// How a managed-credentials row comes to have its admin password managed by the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagedBy {
+    /// The create itself carries `manageAdminPassword`.
+    Create,
+    /// The create carries a password of the caller's own and a later `UpdateNamespace` hands
+    /// the password over.
+    Update,
+}
+
+/// One managed-credentials row: the namespace whose managed secret is read back, the members
+/// the create names, how management was turned on, and the administrator and database the
+/// session it opens runs as.
+struct ManagedRow {
+    case: &'static str,
+    namespace: &'static str,
+    workgroup: &'static str,
+    /// The create members beyond the required ones: `adminUsername` / `dbName`.
+    members: Value,
+    managed_by: ManagedBy,
+    admin_username: &'static str,
+    database: &'static str,
+}
+
+/// The managed-credentials rows. They differ along what the rule generalises over: whether
+/// management was turned on by the create or by a later `UpdateNamespace`, and whether the
+/// request named the administrator and the first database or left both to the service.
+fn managed_rows() -> Vec<ManagedRow> {
+    vec![
+        ManagedRow {
+            case: "managed from the create, the service's own administrator and database",
+            namespace: "managed-login-default-ns",
+            workgroup: "managed-login-default-wg",
+            members: json!({}),
+            managed_by: ManagedBy::Create,
+            admin_username: state::DEFAULT_ADMIN_USERNAME,
+            database: state::DEFAULT_DB_NAME,
+        },
+        ManagedRow {
+            case: "managed from the create, a namespace naming both",
+            namespace: "managed-login-named-ns",
+            workgroup: "managed-login-named-wg",
+            members: json!({ "adminUsername": "warehouse", "dbName": "analytics" }),
+            managed_by: ManagedBy::Create,
+            admin_username: "warehouse",
+            database: "analytics",
+        },
+        ManagedRow {
+            case: "management handed over by a later update",
+            namespace: "managed-login-update-ns",
+            workgroup: "managed-login-update-wg",
+            members: json!({ "adminUsername": "ledgerowner", "dbName": "ledgerdb" }),
+            managed_by: ManagedBy::Update,
+            admin_username: "ledgerowner",
+            database: "ledgerdb",
+        },
+    ]
+}
+
+/// RULE: for a namespace whose admin password this service MANAGES (`manageAdminPassword`),
+/// the credentials held in the Secrets Manager secret it reports as `adminPasswordSecretArn`
+/// are that admin user's own credentials — the service generated the password, the caller
+/// supplied none, and the secret is the only way to obtain them — so the pair read out of that
+/// secret is admitted on the endpoint the namespace's compute publishes, and a password that
+/// secret does not hold is refused with the protocol's own authentication error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_admin_credentials_this_service_manages_log_on_to_the_workgroup() {
+    for row in managed_rows() {
+        let case = row.case;
+        let emulator = Emulator::with_secrets_manager();
+        let secrets = emulator.secrets_manager();
+
+        let mut create = json!({ "namespaceName": row.namespace });
+        merge(&mut create, &row.members, &["adminUsername", "dbName"]);
+        match row.managed_by {
+            ManagedBy::Create => create["manageAdminPassword"] = json!(true),
+            // The password this namespace holds before management is handed over, which the
+            // generated one then replaces.
+            ManagedBy::Update => create["adminUserPassword"] = json!(ADMIN_PASSWORD),
+        }
+        emulator.ok(case, "CreateNamespace", create).await;
+        emulator
+            .ok(
+                case,
+                "CreateWorkgroup",
+                json!({ "workgroupName": row.workgroup, "namespaceName": row.namespace }),
+            )
+            .await;
+        if row.managed_by == ManagedBy::Update {
+            emulator
+                .ok(
+                    case,
+                    "UpdateNamespace",
+                    json!({ "namespaceName": row.namespace, "manageAdminPassword": true }),
+                )
+                .await;
+        }
+        let workgroup = wait_until_available(&emulator, case, row.workgroup).await;
+        let address = at(&workgroup, "endpoint.address")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let port = at(&workgroup, "endpoint.port")
+            .as_i64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or_default();
+
+        // 1. The handle the namespace reports, and the credentials behind it — taken exactly
+        //    as a client takes them: nothing of the pair below is written by this case.
+        let namespace = emulator
+            .ok(
+                case,
+                "GetNamespace",
+                json!({ "namespaceName": row.namespace }),
+            )
+            .await;
+        let secret_arn = at(&namespace, "namespace.adminPasswordSecretArn")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !secret_arn.is_empty(),
+            "case {case}: a managed-password namespace must report adminPasswordSecretArn, got \
+             {namespace}"
+        );
+        let held = secrets
+            .get_secret_value()
+            .secret_id(&secret_arn)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case}: the secret at {secret_arn} holds no value: {error}")
+            });
+        let document: Value =
+            serde_json::from_str(held.secret_string().unwrap_or_default()).unwrap_or(Value::Null);
+        let user = document["username"].as_str().unwrap_or_default().to_string();
+        let password = document["password"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            user, row.admin_username,
+            "case {case}: expected the secret to hold the namespace's admin user, got {document}"
+        );
+        assert!(
+            !password.is_empty(),
+            "case {case}: expected the secret to hold the generated password, got {document}"
+        );
+
+        // 2. Those credentials log on to the namespace's compute, on its first database, and
+        //    the session runs statements on the workgroup's own engine.
+        let mut session = postgres_login(
+            case,
+            dial_published(case, &emulator, &address, port).await,
+            Transport::Plaintext,
+            &user,
+            &password,
+            Some(row.database),
+        )
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!(
+                "case {case}: the credentials the service manages for this namespace must be \
+                 admitted, got {refusal:?}"
+            )
+        });
+        let named = session
+            .query("SELECT current_database()")
+            .await
+            .unwrap_or_else(|refusal| {
+                panic!("case {case}: the session must run a statement, got {refusal:?}")
+            });
+        assert_eq!(
+            named.only(),
+            Some(row.database),
+            "case {case}: expected the namespace's first database, got {named:?}"
+        );
+
+        // 3. What the secret does NOT hold proves nothing: the password with a character
+        //    appended, and — where management was handed over — the password the create
+        //    carried, which the generated one replaced.
+        let mut refused: Vec<(String, String)> =
+            vec![("a password the secret does not hold".to_string(), format!("{password}x"))];
+        if row.managed_by == ManagedBy::Update {
+            refused.push((
+                "the password the create carried".to_string(),
+                ADMIN_PASSWORD.to_string(),
+            ));
+        }
+        for (why, presented) in refused {
+            let refusal = postgres_login(
+                case,
+                dial_published(case, &emulator, &address, port).await,
+                Transport::Plaintext,
+                &user,
+                &presented,
+                Some(row.database),
+            )
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("case {case}: expected {why} to be refused"));
+            assert_eq!(
+                refusal.code, "28P01",
+                "case {case}: expected {why} to be refused with the authentication SQLSTATE, got \
+                 {refusal:?}"
+            );
+            assert_eq!(
+                refusal.message,
+                format!("password authentication failed for user \"{user}\""),
+                "case {case}: expected the backend's own line for {why}, got {refusal:?}"
+            );
+        }
+    }
 }
 
 /// RULE: the endpoint belongs to the workgroup — two workgroups answer on two addresses,
