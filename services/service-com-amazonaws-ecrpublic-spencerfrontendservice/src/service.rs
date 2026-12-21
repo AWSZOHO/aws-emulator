@@ -71,6 +71,112 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
+/// Every INPUT shape of this service, as the generated schema statics.
+///
+/// What they are read for: a constraint this service's model declares on the ELEMENTS of a
+/// collection member is stated against that MEMBER, carrying the element shape's WHOLE
+/// declared constraint set — and that set is a property of the MODEL, not of the request,
+/// because a refusal carries only the constraints a value actually broke. Codegen attaches a
+/// collection member's element constraints to that member's own schema, so the sets are read
+/// off these shapes; the same shapes also say whether a member is a LIST at all, which a
+/// violation path cannot (the validating walk spells a map entry's key exactly where a list
+/// element's position goes).
+///
+/// ALL of them, not the ones one refusal happens to name: the rule holds for every
+/// constrained collection of every operation. `grep -h 'const INPUT_SCHEMA' src/ops/*.rs`
+/// names exactly these statics; one missing from this list is not a wrong clause, only a
+/// clause stating the constraint that failed rather than the element shape's whole set.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::ASSOCIATE_REPOSITORIES_INPUT_SCHEMA,
+    crate::ops::types::BATCH_CHECK_LAYER_AVAILABILITY_INPUT_SCHEMA,
+    crate::ops::types::BATCH_DELETE_IMAGE_INPUT_SCHEMA,
+    crate::ops::types::COMPLETE_LAYER_UPLOAD_INPUT_SCHEMA,
+    crate::ops::types::CREATE_PREMIUM_REPOSITORY_INPUT_SCHEMA,
+    crate::ops::types::CREATE_REPOSITORY_INPUT_SCHEMA,
+    crate::ops::types::DELETE_PREMIUM_REPOSITORY_INPUT_SCHEMA,
+    crate::ops::types::DELETE_PREMIUM_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::DELETE_REPOSITORY_INPUT_SCHEMA,
+    crate::ops::types::DELETE_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_ENTITLED_IMAGES_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_ENTITLED_IMAGE_TAGS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_ENTITLED_REPOSITORIES_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_IMAGES_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_IMAGE_SCAN_FINDINGS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_IMAGE_TAGS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_PREMIUM_REPOSITORIES_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REGISTRIES_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REPOSITORIES_INPUT_SCHEMA,
+    crate::ops::types::DISASSOCIATE_REPOSITORIES_INPUT_SCHEMA,
+    crate::ops::types::GET_AUTHORIZATION_TOKEN_INPUT_SCHEMA,
+    crate::ops::types::GET_DOWNLOAD_URL_FOR_PUBLISHER_REPORT_INPUT_SCHEMA,
+    crate::ops::types::GET_PREMIUM_REPOSITORY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::GET_PREMIUM_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::GET_REGISTRY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::GET_REPOSITORY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::GET_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::INITIATE_LAYER_UPLOAD_INPUT_SCHEMA,
+    crate::ops::types::LIST_PUBLISHER_REPORTS_INPUT_SCHEMA,
+    crate::ops::types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::PUT_IMAGE_INPUT_SCHEMA,
+    crate::ops::types::PUT_PREMIUM_REPOSITORY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::PUT_PREMIUM_REPOSITORY_PRODUCTS_INPUT_SCHEMA,
+    crate::ops::types::PUT_REGISTRY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::PUT_REPOSITORY_CATALOG_DATA_INPUT_SCHEMA,
+    crate::ops::types::SET_IMAGE_STATUS_INPUT_SCHEMA,
+    crate::ops::types::SET_PREMIUM_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::SET_REPOSITORY_POLICY_INPUT_SCHEMA,
+    crate::ops::types::SET_REPOSITORY_STATE_INPUT_SCHEMA,
+    crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UPLOAD_LAYER_PART_INPUT_SCHEMA,
+];
+
+/// The `$.message` ECR Public answers a refused request with.
+///
+/// WHICH refusals one message states is decided by WHICH validation refused the request, the
+/// same split [`clause`] words the two halves of:
+///
+/// * the service's OWN parameter validation refuses the request by itself — it reads one
+///   parameter, finds it unusable and answers about that one — so a request it refuses is
+///   stated as that single clause, whatever modelled constraint some other member of the
+///   same request also broke;
+/// * the MODELLED constraints are collected by one validating walk, so every one of them is
+///   stated, as its own clause, joined with `; ` — including two requirements of the SAME
+///   member, with that member's expression stated before its bounds
+///   (`service_common::validation_message::in_pattern_first_order`, the shared home of that
+///   order).
+///
+/// A refusal that named no violation has no member to name, so it answers the modelled code
+/// with the error shape's own documented sentence.
+fn refusal_message(violations: &[Violation]) -> String {
+    if violations.is_empty() {
+        return "The specified parameter is invalid. Review the available parameters for the \
+                API request."
+            .to_string();
+    }
+    if let Some(refused) = violations.iter().find_map(own_clause) {
+        return refused;
+    }
+    let mut stated: Vec<String> = Vec::with_capacity(violations.len());
+    for violation in ::service_common::validation_message::in_pattern_first_order(violations) {
+        let clause = clause(violation);
+        // One requirement is stated once: a collection whose ELEMENTS broke two of the
+        // element shape's constraints, and two offending elements of one collection, are the
+        // one clause about that member — it states the whole set either way.
+        if !stated.contains(&clause) {
+            stated.push(clause);
+        }
+    }
+    stated.join("; ")
+}
+
+/// The clause the service's OWN validation states for `violation`, or `None` when that
+/// validation is not what refused this value ([`own_requirement`]).
+fn own_clause(violation: &Violation) -> Option<String> {
+    let parameter = validated_parameter(&violation.path);
+    Some(stated(parameter, &own_requirement(parameter, violation)?))
+}
+
 /// The clause ECR Public states for one refused input member: the member at fault and
 /// the constraint it failed, and NEITHER the rejected value nor a count of its bytes.
 ///
@@ -87,13 +193,48 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// modelled up to 10 KiB and an `imageManifest` up to 4 MiB, so echoing one back makes an
 /// error body as large as the request that caused it.
 ///
+/// TWO validators answer a bad request, and each has its own vocabulary:
+///
+/// * the service's OWN parameter validation ([`own_requirement`]) — the repository name,
+///   the registry id or alias, the image tag — which states the PARAMETER it validates
+///   (the singular name, even when the value arrived as an entry of a list) and its own
+///   sentence, in which `must …` carries no leading `Member`. It is stated in preference
+///   to the modelled constraint a value also broke, because it is the check that refused
+///   the value;
+/// * the MODELLED constraints, which the framework's validating walk reports and which
+///   keep the framework's `Member must …` sentences at the path that walk builds — a
+///   nested member and a member inside a list element included
+///   (`tags.1.member.key`). The one position stated elsewhere is a SCALAR ELEMENT of a
+///   list ([`element_collection`]): that is stated at the LIST MEMBER, carrying the whole
+///   set of constraints the element shape declares inside
+///   `Member must satisfy constraint: [ … ]` ([`element_set`]) rather than the one
+///   constraint this value happened to break, so a caller is told what EVERY entry of
+///   that member has to satisfy. The set is read off the model (the element constraints
+///   codegen attaches to the collection member's schema, [`INPUT_SCHEMAS`]), because a
+///   refusal carries only the constraints that failed.
+///
 /// A violation kind this list does not know ([`ViolationKind`] is `#[non_exhaustive]`)
 /// keeps the framework's own clause, which states the same two facts in its own words.
 /// Same rule, same wording, and the same reasoning as the sibling ECR service
 /// (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/service.rs`);
 /// neither service's private helper is reachable from the other.
 fn clause(violation: &Violation) -> String {
-    // The members whose length rule the service states bare — see [`published_path`].
+    // What the service validates ITSELF is answered by that validation, whatever modelled
+    // constraint the same value also broke.
+    if let Some(refused) = own_clause(violation) {
+        return refused;
+    }
+    // A modelled constraint one ELEMENT of a list broke belongs to the list member, with
+    // the element shape's whole declared set — whatever class the walk reported it under.
+    if let Some(collection) = element_collection(&violation.path) {
+        if let Some(requirement) = element_set(collection, &violation.kind) {
+            return stated(collection, &requirement);
+        }
+    }
+    let member = published_path(&violation.path);
+    // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
+    // keyed on the WIRE member the request carried rather than on the path the service
+    // publishes it under.
     let length_rule = |bound: &str, limit: &dyn std::fmt::Display| {
         if BARE_RULE_PATHS.contains(&violation.path.as_str()) {
             format!("Must have length {bound} than or equal to {limit}")
@@ -111,22 +252,26 @@ fn clause(violation: &Violation) -> String {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
-        // The one requirement NOT worded "Member must …": ECR states a pattern failure by
-        // naming the expression a value has to satisfy, which is the form the recorded
-        // refusal carries. Deliberate — do not "align" it with the arms around it.
-        ViolationKind::Pattern(pattern) => {
-            format!("must satisfy regular expression '{}'", as_stated(pattern))
-        }
+        // The modelled `@pattern`, stated as the framework states one: the expression the
+        // model declares, without the anchoring that makes its match total. The parameters
+        // whose expression this SERVICE checks are stated in its own words instead
+        // ([`own_requirement`]), which is the quoted form.
+        ViolationKind::Pattern(pattern) => ::service_common::validation_message::requirement(
+            ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
+        ),
         ViolationKind::EnumValue(allowed) => {
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
         }
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
         _ => return violation.message(),
     };
-    format!(
-        "Invalid parameter at '{}' failed to satisfy constraint: '{requirement}'",
-        published_path(&violation.path)
-    )
+    stated(member, &requirement)
+}
+
+/// One clause in ECR Public's own template: the parameter at fault and the requirement it
+/// did not satisfy.
+fn stated(member: &str, requirement: &str) -> String {
+    format!("Invalid parameter at '{member}' failed to satisfy constraint: '{requirement}'")
 }
 
 /// The member paths ECR Public publishes under a different spelling from the wire member
@@ -138,21 +283,6 @@ fn clause(violation: &Violation) -> String {
 /// substitution holds for every operation that takes that member and for every value of it.
 const PUBLISHED_PATHS: &[(&str, &str)] = &[("policyText", "PolicyText")];
 
-/// The collections whose refused ENTRY the service names after the parameter it validates
-/// rather than after the position the entry arrived at.
-///
-/// A repository name is validated as a repository name wherever it is carried: a reader
-/// that takes a list of them (`DescribeRepositories$repositoryNames`) states a name outside
-/// the naming grammar the same way the writer that takes one does, so the entry's clause
-/// names `repositoryName` and not `repositoryNames.<n>.member`. Keyed on the collection
-/// member, so every entry of it and every constraint on it state the one published path.
-const PUBLISHED_ELEMENT_PATHS: &[(&str, &str)] = &[("repositoryNames", "repositoryName")];
-
-/// The step a list element contributes to a violation's dotted path, as the framework
-/// spells it (`aws_smithy_schema_server::constraints::path`): the 1-based position, then
-/// the collection step.
-const COLLECTION_STEP: &str = "member";
-
 /// The member paths whose length rule ECR Public states without the leading `Member`.
 ///
 /// The same member as [`PUBLISHED_PATHS`]: the service states the policy document's size
@@ -160,29 +290,178 @@ const COLLECTION_STEP: &str = "member";
 /// `Member must have length …`.
 const BARE_RULE_PATHS: &[&str] = &["policyText"];
 
-/// `path` under the spelling the service publishes for it ([`PUBLISHED_PATHS`]), after an
-/// entry of a collection the service states by its parameter name is resolved to that name
-/// ([`PUBLISHED_ELEMENT_PATHS`]).
+/// `path` under the spelling the service publishes for it ([`PUBLISHED_PATHS`]).
 fn published_path(path: &str) -> &str {
-    let path = element_parameter(path).unwrap_or(path);
     PUBLISHED_PATHS
         .iter()
         .find(|(member, _)| *member == path)
         .map_or(path, |(_, published)| *published)
 }
 
-/// The parameter name an entry of `path` is stated under, when `path` addresses an entry of
-/// a collection in [`PUBLISHED_ELEMENT_PATHS`].
-fn element_parameter(path: &str) -> Option<&'static str> {
-    let (collection, element) = path.split_once('.')?;
-    let (position, step) = element.split_once('.')?;
-    if step != COLLECTION_STEP || !position.chars().all(|digit| digit.is_ascii_digit()) {
+/// The PARAMETER a violation's path names, as the service's own validation names it: the
+/// last member of the path, with an entry of a collection resolved to the singular parameter
+/// that collection carries ([`ELEMENT_PARAMETERS`]).
+///
+/// The service's own validation is of a VALUE, not of a position: a repository name is
+/// validated as a repository name whether the request carried one or a list of them, and an
+/// image tag whether it arrived on a push, on an identifier or on an identifier inside a
+/// list. So the parameter it states is the value's own, and the walk's path to it is not
+/// part of the sentence. (A path whose value the service validates ITSELF nowhere falls
+/// through to the modelled clause, which keeps the walk's whole path.)
+fn validated_parameter(path: &str) -> &str {
+    if let Some(collection) = ::service_common::validation::list_of_element(path) {
+        if let Some((_, parameter)) = ELEMENT_PARAMETERS
+            .iter()
+            .find(|(member, _)| *member == collection)
+        {
+            return parameter;
+        }
+    }
+    path.rsplit_once('.').map_or(path, |(_, member)| member)
+}
+
+/// The collections whose ENTRY the service's own validation names after the singular
+/// parameter that collection carries.
+///
+/// A repository name is validated as a repository name wherever it is carried: a reader
+/// taking a list of them (`DescribeRepositories$repositoryNames`) refuses a name under the
+/// length floor or outside the naming grammar exactly as the writer taking one does, naming
+/// `repositoryName`. Keyed on the collection member, so every entry of it states the one
+/// parameter. A collection NOT listed here carries no value this service validates itself,
+/// and its entries keep the modelled clause.
+const ELEMENT_PARAMETERS: &[(&str, &str)] = &[("repositoryNames", REPOSITORY_NAME_PARAMETER)];
+
+/// The parameter the repository naming rules are stated at.
+const REPOSITORY_NAME_PARAMETER: &str = "repositoryName";
+
+/// The parameters that carry a repository NAME, which the service validates itself whatever
+/// member the request carried it under.
+const REPOSITORY_NAME_PARAMETERS: &[&str] = &[
+    REPOSITORY_NAME_PARAMETER,
+    // `AssociateRepositories$associatedRepositoryName` / `Disassociate…` — the other end of
+    // an association, which is a repository name too.
+    "associatedRepositoryName",
+];
+
+/// The parameter carrying the registry a request addressed, by id or by alias.
+const REGISTRY_PARAMETER: &str = "registryId";
+
+/// The requirement the service's OWN validation of `parameter` states for `violation`, or
+/// `None` where this parameter's value is not one the service validates itself in that class
+/// — which leaves the modelled constraint its own clause.
+///
+/// Each sentence is that validator's, not the framework's: `must …` with no leading `Member`,
+/// and the article the validator itself writes. What each validator checks is its own too —
+/// the repository naming rules are the length FLOOR and the grammar (a name past the ceiling
+/// is refused by the modelled constraint, which states that one), the registry parameter's
+/// are both bounds of an id-or-alias and the shape of an account id, and an image tag's is
+/// the character set a tag is composed of (`crate::state::image_tag`, the one home of that
+/// rule and of the handlers that apply it).
+fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
+    match &violation.kind {
+        ViolationKind::MinLength(min) if REPOSITORY_NAME_PARAMETERS.contains(&parameter) => {
+            Some(format!("must have length greater than or equal to {min}"))
+        }
+        ViolationKind::MinLength(min) if parameter == REGISTRY_PARAMETER => {
+            Some(format!("must have a length greater than or equal to {min}"))
+        }
+        ViolationKind::MaxLength(max) if parameter == REGISTRY_PARAMETER => {
+            Some(format!("must have a length less than or equal to {max}"))
+        }
+        ViolationKind::Pattern(pattern) if OWN_EXPRESSION_PARAMETERS.contains(&parameter) => {
+            Some(format!(
+                "must satisfy regular expression '{}'",
+                as_stated(pattern)
+            ))
+        }
+        _ if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER => {
+            crate::state::image_tag::stated_grammar_requirement(violation.value.as_deref())
+        }
+        _ => None,
+    }
+}
+
+/// The parameters whose EXPRESSION this service checks itself, and so states in its own words
+/// — the quoted form, over the expression as the service writes it ([`as_stated`]).
+///
+/// The identifiers this service MINTS (an upload session, a publisher report) and the account
+/// and repository a request addresses: a request naming one that is not of the right shape is
+/// refused by the service's own reading of it. The registry ALIAS is NOT one of them — its
+/// expression is a modelled constraint, stated as the framework states one — and neither is a
+/// layer digest, whose entries are stated as the element set of the list carrying them.
+const OWN_EXPRESSION_PARAMETERS: &[&str] = &[
+    REPOSITORY_NAME_PARAMETER,
+    "associatedRepositoryName",
+    REGISTRY_PARAMETER,
+    "uploadId",
+    "reportId",
+];
+
+/// The LIST member whose ELEMENT `path` addresses, when it addresses one and that member is
+/// a list this model declares element constraints for.
+///
+/// A path alone cannot decide it: the walk gives a list element its 1-based position and a
+/// map entry the KEY the caller chose, then the same collection step after either, so a key
+/// written in digits is spelled exactly like a position. Which of the two a member is, is a
+/// property of the MODEL ([`INPUT_SCHEMAS`]), so that is what is read — otherwise the shape of
+/// a caller's own key would decide the shape of the refusal.
+fn element_collection(path: &str) -> Option<&str> {
+    let collection = ::service_common::validation::list_of_element(path)?;
+    (!::service_common::validation_message::declares_map_member(INPUT_SCHEMAS, collection))
+        .then_some(collection)
+}
+
+/// The requirement a clause states at a collection member for a constraint its ELEMENTS
+/// broke: every constraint the element shape declares, in the order AWS lists them (the
+/// `@length` ceiling, its floor, the numeric bounds, the `@pattern`, an enumerated set),
+/// nested inside `Member must satisfy constraint: [ … ]`.
+///
+/// Read off the model rather than off the refusal, which carries only the constraints the
+/// value actually broke, and rendered by the shared validation-message home
+/// (`service_common::validation_message`) so the set and its wrapper cannot drift from the
+/// services that state the same set.
+///
+/// `broken` is the constraint the walk DID report, and it is what picks the set when two
+/// operations declare the same member name over different element shapes — `layerDigests`
+/// is a length-bounded digest on the availability batch and a pattern-constrained one on an
+/// upload's completion. A refusal does not say which operation it came from, so the set
+/// stated is the one that DECLARES the constraint this value broke; where the candidates
+/// agree, that is the same set either way. `None` when no handed-over shape declares element
+/// constraints for that member, or when the candidates that declare the broken constraint
+/// still disagree, which leaves the violation its own clause rather than a guessed set.
+///
+/// A `@pattern` is stated the way AWS states an expression inside this set: the model's own
+/// text without the anchors that make its match total (`service_common::validation::
+/// unanchored`), and with every escape the model writes kept — which is NOT the rendering a
+/// clause about a SCALAR member uses ([`as_stated`], which also writes a slash bare). The
+/// CHECK is untouched either way: the validating walk keeps applying the model's expression
+/// as written.
+fn element_set(collection: &str, broken: &ViolationKind) -> Option<String> {
+    let declaring = INPUT_SCHEMAS.iter().filter_map(|schema| {
+        ::service_common::validation_message::element_constraint_set(
+            ::std::slice::from_ref(schema),
+            collection,
+        )
+    });
+    // The sets that declare the constraint this value broke; a member only one shape
+    // declares has exactly one candidate either way.
+    let mut candidates = declaring.filter(|declared| declared.contains(broken));
+    let declared = candidates.next()?;
+    if !candidates.all(|other| other == declared) {
         return None;
     }
-    PUBLISHED_ELEMENT_PATHS
-        .iter()
-        .find(|(member, _)| *member == collection)
-        .map(|(_, published)| *published)
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(|kind| match kind {
+            ViolationKind::Pattern(pattern) => ::service_common::validation_message::requirement(
+                ViolationKind::Pattern(::service_common::validation::unanchored(&pattern)),
+            ),
+            other => ::service_common::validation_message::requirement(other),
+        })
+        .collect();
+    Some(::service_common::validation_message::element_set_requirement(
+        &requirements,
+    ))
 }
 
 /// A `@pattern` expression as ECR Public's OWN validation states it, which differs from the
@@ -321,21 +600,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "InvalidParameterException".to_string(),
-                // Every member at fault, so a caller fixes the request from the message
-                // alone; one refused member is the single-clause case of the same rule.
-                // A refusal that named no violation has no member to name, so it answers
-                // the modelled code with the error shape's own documented sentence.
-                message: if violations.is_empty() {
-                    "The specified parameter is invalid. Review the available parameters \
-                     for the API request."
-                        .to_string()
-                } else {
-                    violations
-                        .iter()
-                        .map(clause)
-                        .collect::<Vec<String>>()
-                        .join("; ")
-                },
+                message: refusal_message(violations),
             }),
             // Authentication is not this service's concern; the framework's 403 wording
             // is already what a caller needs.
@@ -399,14 +664,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let (registry_id, repository_name, asset_id) =
             crate::state::logo_asset_route(req.uri())?;
         let state = crate::state::service_state(&*self.engine)?;
-        // Rendering the STORED bytes is a pure read: the asset is resolved in the registry
-        // the URL this service minted names, against the repository that published it, and
-        // nothing about the registry changes.
+        // The registry the path names is CHECKED against the one registry this process
+        // serves before anything is read, rather than taken as the registry to read in.
+        // What scope can be applied here at all is set by where this seam sits: the router
+        // consults it BEFORE it authenticates anything, so no principal is available to this
+        // method — only the core could hand one over — and the asset plane is anonymous by
+        // design because the published `logoUrl` is fetched by a browser `<img>`, a gallery
+        // preview or a publish pipeline that carries no credential, exactly as the public
+        // gallery serves it. So the narrowing this service CAN apply is applied: the one
+        // registry it serves, the repository that published the asset, and the asset's own
+        // content digest, with a path naming any other registry resolving to nothing without
+        // a lookup.
+        //
+        // Rendering the STORED bytes is a pure read: nothing about the registry changes.
         let logo = {
             let store = state.lock();
-            store
-                .logo_asset(registry_id, repository_name, asset_id)
-                .cloned()
+            if store.is_this_registry(registry_id) {
+                store
+                    .logo_asset(registry_id, repository_name, asset_id)
+                    .cloned()
+            } else {
+                None
+            }
         };
         // An asset-hosting answer, not a modelled API one: the bytes when this registry
         // holds them, and 404 when it does not — a logo it never stored, one a later

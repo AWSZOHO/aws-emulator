@@ -486,11 +486,11 @@ async fn a_logo_path_naming_no_stored_asset_serves_nothing() {
 
     // The rows span the ways a well-formed asset path can name nothing: another
     // repository's, a repository that does not exist, an asset id this registry never
-    // minted, a registry that is not this one (the scope the fetch is read in comes from
-    // the path, so another registry's path resolves to nothing rather than to this
-    // registry's asset), and a path that is no asset path at all (its last segment is no
-    // asset id, so this service does not claim it and the emulator's own front door
-    // answers).
+    // minted, a registry that is not this one (the registry the path names is checked
+    // against the one registry this process serves, so another registry's path resolves to
+    // nothing without a lookup rather than to this registry's asset), and a path that is no
+    // asset path at all (its last segment is no asset id, so this service does not claim it
+    // and the emulator's own front door answers).
     let origin = published_logo_origin(&served, "stored");
     let other = logo_url_on(&origin, "catalog/other", &png(64, 64));
     let unknown = logo_url_on(&origin, name, &png(61, 61));

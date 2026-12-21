@@ -234,6 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The tag an identifier names is held to the grammar this registry admits a tag from
+        // (`crate::state::image_tag`), the same rule wherever a tag arrives: one outside it
+        // names a parameter the API does not take, so it is refused before the repository
+        // is resolved and nothing is written for it.
+        if let Some(message) = crate::state::image_tag::identifier_refusal(&input.image_id) {
+            return Err(invalid_parameter(message));
+        }
+
         // `deprecationPeriodDays` is "required when you set status to DEPRECATED. Don't
         // specify it when you set status to ACTIVE", so the member and the status are
         // read as one pair: each status admits exactly one of the two, and the modelled

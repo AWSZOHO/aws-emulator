@@ -168,7 +168,9 @@ struct TagSetCase {
 
 /// Every tag-set shape the reader generalises over, including both published `ImageTag`
 /// length bounds (len 1..300, from `smithy_query(query="shape", shape="ImageTag")`) and
-/// tag forms the model's unconstrained-pattern `ImageTag` admits.
+/// the tag forms the character set an ECR tag is composed of admits
+/// (`state::image_tag`: letters, digits and the separators `-`, `_` and `.`, which the
+/// model itself does not state).
 fn tag_set_cases() -> Vec<TagSetCase> {
     vec![
         TagSetCase {
@@ -221,14 +223,14 @@ fn tag_set_cases() -> Vec<TagSetCase> {
             images: vec![vec!["x".to_string(), "y".repeat(300)]],
         },
         TagSetCase {
-            case: "tag forms the unconstrained ImageTag pattern admits",
+            case: "tag forms the tag grammar admits",
             repository: "team/forms",
             images: vec![vec![
-                "1.0.0-alpha+build.1".to_string(),
+                "1.0.0-alpha.build.1".to_string(),
                 "UPPER_Case".to_string(),
                 "sha-abc.def_ghi".to_string(),
-                "release/2026".to_string(),
-                "ünïcode".to_string(),
+                "release-2026".to_string(),
+                "0".to_string(),
             ]],
         },
     ]

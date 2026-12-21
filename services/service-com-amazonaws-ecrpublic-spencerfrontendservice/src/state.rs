@@ -47,6 +47,9 @@ pub mod logo_socket;
 /// The repository policy document in the form this service reports it.
 pub mod policy_document;
 
+/// The image TAG this registry admits, and how it states one it does not.
+pub mod image_tag;
+
 /// The PULL a container runtime makes against this gallery: which repository and image a
 /// reference names, and whether this registry holds it.
 pub mod gallery_pull;
@@ -659,13 +662,19 @@ impl StoredRepository {
     /// matches it.
     ///
     /// An identifier may carry a digest, a tag, or both; when it carries both they must
-    /// agree, which is what [`Self::resolve_identifier`]'s `Err` reports.
+    /// agree, which is what [`Self::resolve_identifier`]'s `Err` reports. A tag outside the
+    /// grammar this registry admits a tag from ([`image_tag`]) names no tag at all, so it is
+    /// `Err` before any lookup: no stored tag can be outside that grammar, so matching one
+    /// against the index would only ever report the image as not found.
     pub fn resolve_identifier(
         &self,
         id: &ImageIdentifier,
     ) -> Result<&StoredImage, IdentifierProblem> {
         let by_digest = id.image_digest.as_deref().filter(|d| !d.is_empty());
         let by_tag = id.image_tag.as_deref().filter(|t| !t.is_empty());
+        if by_tag.is_some_and(|tag| !image_tag::admits(tag)) {
+            return Err(IdentifierProblem::InvalidImageTag);
+        }
         match (by_digest, by_tag) {
             (None, None) => Err(IdentifierProblem::MissingDigestAndTag),
             (Some(digest), None) => self
@@ -1007,11 +1016,15 @@ pub fn identifier_description(id: &ImageIdentifier) -> String {
 
 /// Why an [`ImageIdentifier`] names no stored image. Each variant is one of the
 /// `ImageFailureCode` values the model declares, which is how `BatchDeleteImage` reports
-/// it; `DescribeImages` answers the same three cases with its own modelled errors.
+/// it; `DescribeImages` and `SetImageStatus`, which carry no per-entry failure list, answer
+/// the same cases with their own modelled errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentifierProblem {
     /// The identifier carried neither a digest nor a tag.
     MissingDigestAndTag,
+    /// The tag it carried is outside the grammar this registry admits a tag from
+    /// ([`image_tag`]), so it names no tag at all — the `InvalidImageTag` the model declares.
+    InvalidImageTag,
     /// Nothing stored carries that digest or that tag.
     ImageNotFound,
     /// Both were given and the tag points at a different digest.
@@ -1023,6 +1036,7 @@ impl IdentifierProblem {
     pub fn failure_code(self) -> &'static str {
         match self {
             Self::MissingDigestAndTag => "MissingDigestAndTag",
+            Self::InvalidImageTag => "InvalidImageTag",
             Self::ImageNotFound => "ImageNotFound",
             Self::ImageTagDoesNotMatchDigest => "ImageTagDoesNotMatchDigest",
         }
@@ -1034,6 +1048,9 @@ impl IdentifierProblem {
             Self::MissingDigestAndTag => {
                 "Invalid request parameters: both tag and digest cannot be null"
             }
+            Self::InvalidImageTag => {
+                "Invalid request parameters: given tag is not a valid image tag"
+            }
             Self::ImageNotFound => "Requested image not found",
             Self::ImageTagDoesNotMatchDigest => {
                 "Invalid request parameters: given tag does not map to the given digest"
@@ -1044,12 +1061,13 @@ impl IdentifierProblem {
     /// Whether this problem is one the REQUEST states, rather than one the repository's
     /// contents decide.
     ///
-    /// An identifier carrying neither member names no image whatever the registry holds, so
-    /// it is refused while the request's identifiers are being read; the other two are the
-    /// verdict of a lookup against a repository. A batch reports the first kind before the
-    /// second (see `BatchDeleteImage`), so this is what splits the two passes.
+    /// An identifier carrying neither member, and one whose tag is no tag this registry
+    /// admits, name no image whatever the registry holds, so they are reported while the
+    /// request's identifiers are being read; the other two are the verdict of a lookup
+    /// against a repository. A batch reports the first kind before the second (see
+    /// `BatchDeleteImage`), so this is what splits the two passes.
     pub fn states_an_unusable_identifier(self) -> bool {
-        matches!(self, Self::MissingDigestAndTag)
+        matches!(self, Self::MissingDigestAndTag | Self::InvalidImageTag)
     }
 }
 

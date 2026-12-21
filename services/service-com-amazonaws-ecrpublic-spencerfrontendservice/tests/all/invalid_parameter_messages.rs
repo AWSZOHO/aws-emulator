@@ -6,8 +6,8 @@
 //! 400 `InvalidParameterException` whose message is ECR's template filled from the
 //! request — `Invalid parameter at '<member path>' failed to satisfy constraint:
 //! '<the rule>'` — naming the member path and the rule and NOTHING else: not the rejected
-//! value, not a count of its bytes, and not a count of clauses. Several refused members
-//! are several clauses of the one message.
+//! value, not a count of its bytes, and not a count of clauses. A request the service's own
+//! parameter validation refuses is stated as that one parameter alone.
 //!
 //! The table spans the constraint classes the model declares and the members that carry
 //! them — a `@pattern`, both ends of a `@length` on a top-level member and on a nested
@@ -32,6 +32,13 @@ const REPOSITORY_NAME_MAX: usize = 205;
 /// `invalid_parameter_template.rs`).
 const REPOSITORY_NAME_EXPRESSION: &str =
     r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+
+/// The same expression as an ELEMENT constraint set states it: the model's text without the
+/// anchors that make its match total, and with every escape the model writes KEPT — the
+/// rendering a nested set carries, where a clause about a scalar member writes the slash bare
+/// (see `invalid_parameter_template.rs`, which drives both).
+const REPOSITORY_NAME_ELEMENT_EXPRESSION: &str =
+    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
 
 /// `RepositoryDescription`'s modelled maximum (`@length(0..1024)`), reached through
 /// `CreateRepository.catalogData.description`.
@@ -111,8 +118,12 @@ fn refusal_cases() -> Vec<RefusalCase> {
             operation: "CreateRepository",
             body: json!({"repositoryName": TOO_SHORT_NAME}),
             member_path: "repositoryName",
+            // The naming rules are the service's OWN validation, which states its own
+            // sentence: `must …` with no leading `Member` (see
+            // `invalid_parameter_template.rs`, which drives that validation over every
+            // parameter carrying a name).
             requirement: format!(
-                "Member must have length greater than or equal to {REPOSITORY_NAME_MIN}"
+                "must have length greater than or equal to {REPOSITORY_NAME_MIN}"
             ),
             rejected_value: Some(TOO_SHORT_NAME.to_string()),
         },
@@ -154,13 +165,30 @@ fn refusal_cases() -> Vec<RefusalCase> {
             case: "a repository name outside the pattern inside a reader's name list",
             operation: "DescribeRepositories",
             body: json!({"repositoryNames": [bad_name]}),
-            // A repository name is validated as a repository name wherever it is carried,
-            // so the clause names the parameter and not the list position.
+            // A repository name is validated as a repository name wherever it is carried, by
+            // the service's own naming rules, so the clause names the parameter and not the
+            // list position.
             member_path: "repositoryName",
             requirement: format!(
                 "must satisfy regular expression '{REPOSITORY_NAME_EXPRESSION}'"
             ),
             rejected_value: Some(bad_name.to_string()),
+        },
+        RefusalCase {
+            case: "a name list entry past the element ceiling",
+            operation: "DescribeRepositories",
+            body: json!({"repositoryNames": [too_long_name.clone()]}),
+            // The CEILING is the modelled constraint, which for an entry of a list is stated
+            // at the list member carrying the element shape's whole declared set
+            // (`invalid_parameter_template.rs` drives that over every constrained list).
+            member_path: "repositoryNames",
+            requirement: format!(
+                "Member must satisfy constraint: [Member must have length less than or equal \
+                 to {REPOSITORY_NAME_MAX}, Member must have length greater than or equal to \
+                 {REPOSITORY_NAME_MIN}, Member must satisfy regular expression pattern: \
+                 {REPOSITORY_NAME_ELEMENT_EXPRESSION}]"
+            ),
+            rejected_value: Some(too_long_name.clone()),
         },
         RefusalCase {
             case: "a page size under the modelled range",
@@ -290,7 +318,7 @@ async fn every_published_bound_is_accepted_at_the_bound() {
 }
 
 #[tokio::test]
-async fn two_refused_members_are_two_clauses_of_one_message() {
+async fn a_request_refusing_two_members_is_stated_as_one_clause() {
     let router = service();
     let (status, body) = call(
         &router,
@@ -306,21 +334,23 @@ async fn two_refused_members_are_two_clauses_of_one_message() {
         "expected 400 for two refused members, got {status} with {body}"
     );
     let message = error_message(&body);
-    for expected in [
-        clause(
-            "repositoryName",
-            &format!("must satisfy regular expression '{REPOSITORY_NAME_EXPRESSION}'"),
-        ),
-        clause(
-            "catalogData.description",
-            &format!("Member must have length less than or equal to {DESCRIPTION_MAX}"),
-        ),
-    ] {
-        assert!(
-            message.contains(&expected),
-            "expected the message to carry {expected:?}, got {message:?}"
-        );
-    }
+    // The naming rules are the service's OWN validation, which reads the name, finds it
+    // unusable and answers about that parameter alone — so the description's modelled
+    // ceiling, broken by the same request, is not stated beside it.
+    // `invalid_parameter_template.rs` drives both halves: this one, and the modelled
+    // constraints, which are stated together when no own validation refused the request.
+    let expected = clause(
+        "repositoryName",
+        &format!("must satisfy regular expression '{REPOSITORY_NAME_EXPRESSION}'"),
+    );
+    assert_eq!(
+        message, expected,
+        "expected the one clause {expected:?}, got {message:?}"
+    );
+    assert!(
+        !message.contains("catalogData.description"),
+        "expected no clause about a second member, got {message:?}"
+    );
     assert!(
         !message.contains("validation error") && !message.contains("bytes]"),
         "expected clauses alone, got {message:?}"

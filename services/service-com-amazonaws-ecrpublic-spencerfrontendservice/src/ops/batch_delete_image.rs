@@ -215,11 +215,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut failures: Vec<ImageFailure> = Vec::new();
 
         // The request's identifiers are READ first, and only then resolved against the
-        // repository: an entry that names neither a tag nor a digest addresses no image
-        // whatever this repository holds, so it is reported as the request is read — before
-        // every failure a lookup decides. That is the order a batch reports its failures
-        // in, so a caller sees the entries it got wrong ahead of the entries the registry
-        // could not match.
+        // repository: an entry that names neither a tag nor a digest, and one whose tag is
+        // outside the grammar this registry admits a tag from
+        // (`crate::state::image_tag`, reported as the `InvalidImageTag` the model declares),
+        // address no image whatever this repository holds, so they are reported as the
+        // request is read — before every failure a lookup decides. That is the order a batch
+        // reports its failures in, so a caller sees the entries it got wrong ahead of the
+        // entries the registry could not match.
+        //
+        // A batch answers such an entry rather than refusing the whole call: this operation
+        // reports "any failures" per entry, so the entries a caller got right are still
+        // carried out. The operations that take a tag and have no per-entry failure list
+        // refuse the request instead (`crate::state::image_tag`'s module docs set out both
+        // halves); the grammar itself is the one predicate either way.
         for id in &input.image_ids {
             let unusable = repository
                 .resolve_identifier(id)

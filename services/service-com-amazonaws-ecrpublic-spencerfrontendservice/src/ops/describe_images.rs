@@ -206,6 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
+        // An image tag is admitted from the grammar this registry admits a tag from
+        // (`crate::state::image_tag`) wherever a tag arrives, so an identifier naming one
+        // outside that grammar is refused before any repository is read: no stored tag can
+        // be outside it, so such an identifier states a parameter the API does not take
+        // rather than an image this repository happens not to hold.
+        if let Some(message) = input
+            .image_ids
+            .iter()
+            .flatten()
+            .find_map(crate::state::image_tag::identifier_refusal)
+        {
+            return Err(invalid_parameter(message));
+        }
+
         let resume_after = match crate::state::decode_page_token(input.next_token.as_deref()) {
             Ok(resume_after) => resume_after,
             Err(message) => return Err(invalid_parameter(message)),

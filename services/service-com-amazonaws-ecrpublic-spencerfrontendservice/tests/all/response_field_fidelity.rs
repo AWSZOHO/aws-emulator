@@ -350,7 +350,11 @@ async fn a_manifest_list_reports_the_max_size_of_the_images_it_references() {
             "case {case:?}: the row must name {entry_count} children"
         );
         let list = manifest_list(&children);
-        let digest = push(&router, "sizes/lists", &list, Some(case), case).await;
+        // The tag is only a label for the pushed list; it is spelled from the case with the
+        // spaces replaced, because an image tag is admitted from the character set an ECR
+        // tag is composed of (letters, digits, `-`, `_` and `.`) and a space is outside it.
+        let tag = case.replace(' ', "-");
+        let digest = push(&router, "sizes/lists", &list, Some(&tag), case).await;
         let detail = detail_of(&router, "sizes/lists", &digest, case).await;
         assert_eq!(
             detail["imageSizeInBytes"].as_i64(),

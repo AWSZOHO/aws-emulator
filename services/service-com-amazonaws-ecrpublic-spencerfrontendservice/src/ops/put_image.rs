@@ -218,6 +218,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The tag a push applies is held to the grammar this registry admits a tag from
+        // (`crate::state::image_tag`), the same rule wherever a tag arrives: a tag outside
+        // it is refused here, before the store is reached, so no image is stored under a
+        // tag no identifier could name again.
+        if let Some(tag) = input.image_tag.as_deref() {
+            if let Some(message) = crate::state::image_tag::tag_refusal(tag) {
+                return Err(PutImageErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         // An image's identity is the sha256 digest of its manifest, so a digest the
         // caller supplied is a claim about the bytes it sent and is checked against them.
         let digest = crate::state::manifest_digest(&input.image_manifest);

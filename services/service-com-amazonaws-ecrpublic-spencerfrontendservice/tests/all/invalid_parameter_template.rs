@@ -7,9 +7,9 @@
 //! refused with 400 `InvalidParameterException` — the one client-input error this model
 //! declares — whose message is ECR Public's own template over the MEMBER and the RULE
 //! alone: `Invalid parameter at '<member path>' failed to satisfy constraint:
-//! '<requirement>'`, one clause per refused member (joined with `; ` when a request
-//! refuses several), with the rejected value never interpolated and no "N validation
-//! error(s) detected" preamble.
+//! '<requirement>'`, ONE clause for ONE parameter however many members of the request are
+//! at fault, with the rejected value never interpolated and no "N validation error(s)
+//! detected" preamble.
 //!
 //! Both halves of a clause are a deterministic function of the request and the model — the
 //! member's dotted path, and the constraint the value fell outside of — so every row's
@@ -20,6 +20,24 @@
 //! fail (a length floor and ceiling, a pattern, a numeric range, an absent required
 //! member, a collection's entry count), at the top level and nested inside a list
 //! element, over several operations.
+//!
+//! A position inside a COLLECTION is named the way the API names a parameter rather than
+//! the way the validating walk steps into it, which the two tests over collections here
+//! drive:
+//!
+//! * a constraint one ELEMENT of a list broke is stated at the LIST MEMBER, carrying the
+//!   element shape's WHOLE declared constraint set inside `Member must satisfy constraint:
+//!   [ … ]` ([`a_refused_list_element_is_stated_at_the_list_member_over_the_element_s_whole_set`])
+//!   — never at `<list>.<position>.member`, which is no parameter of this API;
+//! * a member of a STRUCTURE inside an element is stated by its own member name
+//!   (`imageIds.1.member.imageTag` is the `imageTag` of an identifier the request listed).
+//!
+//! One member carries a rule the model does not: an image TAG is admitted from the
+//! character set an ECR tag is composed of, and a tag outside it is refused as that
+//! expression rather than as the `@length` the model declares
+//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`]), with the whole
+//! admitted set still stored and read back
+//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]).
 //!
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
@@ -33,12 +51,63 @@
 
 use serde_json::{json, Value};
 
-use crate::repository_image_lifecycle::{call, service};
+use crate::harness::{given_manifest_blobs, image_manifest};
+use crate::repository_image_lifecycle::{call, ok, service};
 
 /// The clause ECR Public states for one refused member.
 fn clause(path: &str, requirement: &str) -> String {
     format!("Invalid parameter at '{path}' failed to satisfy constraint: '{requirement}'")
 }
+
+/// The requirement a clause states at a COLLECTION member for a constraint its ELEMENTS
+/// broke: the element shape's whole declared set, nested.
+fn element_set(requirements: &[&str]) -> String {
+    format!("Member must satisfy constraint: [{}]", requirements.join(", "))
+}
+
+/// The constraint sets this model declares on the ELEMENTS of a list member, each written as
+/// the clauses AWS lists them in: the `@length` ceiling, then its floor, then the `@pattern`
+/// — the expression as the model spells it, without the anchors that make its match total
+/// and with every escape kept.
+///
+/// Source: `smithy_query(query="shape", shape="RepositoryName,BatchedOperationLayerDigest,\
+/// LayerDigest,MarketplaceProductId")` — the element shapes of this model's four
+/// constrained list members (`repositoryNames`, `layerDigests` on either of the two
+/// operations that take one, and `marketplaceProducts`). Each set is a different SHAPE of
+/// set: all three clause kinds, the two length bounds alone, and a pattern alone.
+const REPOSITORY_NAME_ELEMENTS: &[&str] = &[
+    "Member must have length less than or equal to 205",
+    "Member must have length greater than or equal to 2",
+    r"Member must satisfy regular expression pattern: [a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*",
+];
+const BATCHED_LAYER_DIGEST_ELEMENTS: &[&str] = &[
+    "Member must have length less than or equal to 1000",
+    "Member must have length greater than or equal to 0",
+];
+const LAYER_DIGEST_ELEMENTS: &[&str] =
+    &["Member must satisfy regular expression pattern: [a-zA-Z0-9-_+.]+:[a-fA-F0-9]+"];
+const MARKETPLACE_PRODUCT_ELEMENTS: &[&str] = &[
+    "Member must have length less than or equal to 255",
+    "Member must have length greater than or equal to 1",
+    "Member must satisfy regular expression pattern: [A-Za-z0-9_-]+",
+];
+
+/// The expression an image TAG has to satisfy, and the requirement a refusal states for a tag
+/// outside it.
+///
+/// The character set an ECR image tag is composed of — letters, digits and the three
+/// separators — which the model does NOT carry (`smithy_query(query="shape",
+/// shape="ImageTag")` declares `@length(1..300)` and no pattern), so the service's own
+/// grammar is what a refusal names.
+const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
+
+/// The modelled ceiling on an image tag (`smithy_query(query="shape", shape="ImageTag")`),
+/// which is the rule a tag the grammar ADMITS can still break.
+const IMAGE_TAG_MAX: usize = 300;
+
+/// A well-formed upload id, which `CompleteLayerUpload` needs before its `layerDigests` are
+/// read (`smithy_query(query="shape", shape="UploadId")`).
+const AN_UPLOAD_ID: &str = "0123abcd-4567-89ef-0123-456789abcdef";
 
 /// The `$.message` of a request refused with `InvalidParameterException`, asserting the
 /// status and the wire code first.
@@ -100,14 +169,13 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            // `RepositoryName` is `@length(2..205)`.
+            // `RepositoryName` is `@length(2..205)`. The FLOOR is the service's own naming
+            // rule, stated in that validation's words; the ceiling is the modelled
+            // constraint's.
             "a repository name below the length floor",
             "CreateRepository",
             json!({"repositoryName": "a"}),
-            clause(
-                "repositoryName",
-                "Member must have length greater than or equal to 2",
-            ),
+            clause("repositoryName", "must have length greater than or equal to 2"),
         ),
         (
             "a repository name past the length ceiling",
@@ -137,13 +205,15 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            "a repository name outside the pattern inside a reader's name list",
+            // An ELEMENT of a list is stated at the list member, over the element shape's
+            // whole set, for the constraints the MODEL enforces — the table below drives
+            // that rule across every constrained list. The naming rules the service checks
+            // itself are stated at `repositoryName` instead, whichever member carried the
+            // name (see the own-validation table).
+            "a name list entry past the element ceiling",
             "DescribeRepositories",
-            json!({"repositoryNames": ["UPPER_AND!"]}),
-            clause(
-                "repositoryName",
-                &format!("must satisfy regular expression '{repository_pattern}'"),
-            ),
+            json!({"repositoryNames": ["a".repeat(206)]}),
+            clause("repositoryNames", &element_set(REPOSITORY_NAME_ELEMENTS)),
         ),
         (
             // `MaxResults` is `@range(1..1000)`.
@@ -187,26 +257,30 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            // `ImageIdentifier$imageTag` is `@length(1..300)`: a nested member, whose
-            // path names the list, the 1-based element and the member.
+            // `ImageIdentifier$imageTag` is a member of a STRUCTURE inside a list. An empty
+            // tag is outside the character set the service admits a tag from, so the
+            // service's own validation refuses it — at the tag parameter, in its words.
             "an empty image tag inside a list element",
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": [{"imageTag": ""}]}),
             clause(
-                "imageIds.1.member.imageTag",
-                "Member must have length greater than or equal to 1",
+                "imageTag",
+                &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
             ),
         ),
         (
+            // A tag the grammar ADMITS broke the modelled ceiling and nothing else, so that
+            // constraint states it — at the path the validating walk built for the member
+            // of the element it was carried in.
             "an over-long image tag in the second list element",
             "BatchDeleteImage",
             json!({
                 "repositoryName": "probe",
-                "imageIds": [{"imageTag": "ok"}, {"imageTag": "t".repeat(301)}],
+                "imageIds": [{"imageTag": "ok"}, {"imageTag": "t".repeat(IMAGE_TAG_MAX + 1)}],
             }),
             clause(
                 "imageIds.2.member.imageTag",
-                "Member must have length less than or equal to 300",
+                &format!("Member must have length less than or equal to {IMAGE_TAG_MAX}"),
             ),
         ),
         (
@@ -340,49 +414,462 @@ async fn an_absent_required_member_is_stated_as_a_member_that_must_not_be_null()
 }
 
 #[tokio::test]
-async fn a_request_refusing_two_members_states_one_clause_for_each() {
-    // A name that is both below the length floor and outside the pattern, plus a page
-    // size outside the range: three refused members on one request, each stated once.
-    let case = "a name failing two constraints beside a bad page size";
-    let actual = refusal_message(
-        "DescribeImages",
-        json!({"repositoryName": "", "maxResults": 0, "imageIds": [{"imageTag": ""}]}),
-        case,
+async fn a_request_the_service_s_own_validation_refuses_is_stated_as_that_one_clause() {
+    // The service's own parameter validation reads one parameter, finds it unusable and
+    // answers about that one, so a request it refuses is stated as a single clause whatever
+    // modelled constraint another member of the same request also broke. The rows differ
+    // along WHICH parameter that validation refused and what else of the request is at
+    // fault; the clause itself is the one the own-validation table above pins.
+    let repository_pattern =
+        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+    // (case, operation, request, the ONE clause it must be)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a name under the floor beside a bad page size and a bad tag",
+            "DescribeImages",
+            json!({"repositoryName": "", "maxResults": 0, "imageIds": [{"imageTag": ""}]}),
+            clause("repositoryName", "must have length greater than or equal to 2"),
+        ),
+        (
+            "a name outside the grammar beside an over-long description",
+            "CreateRepository",
+            json!({
+                "repositoryName": "Invalid_Name!!probe",
+                "catalogData": {"description": "d".repeat(1025)},
+            }),
+            clause(
+                "repositoryName",
+                &format!("must satisfy regular expression '{repository_pattern}'"),
+            ),
+        ),
+        (
+            "a name outside the grammar beside an empty product list",
+            "CreatePremiumRepository",
+            json!({"repositoryName": "team//app", "marketplaceProducts": []}),
+            clause(
+                "repositoryName",
+                &format!("must satisfy regular expression '{repository_pattern}'"),
+            ),
+        ),
+        (
+            "a registry under the floor beside an over-long digest",
+            "BatchCheckLayerAvailability",
+            json!({
+                "registryId": "x",
+                "repositoryName": "team/app",
+                "layerDigests": ["d".repeat(1001)],
+            }),
+            clause("registryId", "must have a length greater than or equal to 2"),
+        ),
+    ];
+
+    for (case, operation, body, expected) in rows {
+        let actual = refusal_message(operation, body, case).await;
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the one clause {expected:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains("; Invalid parameter at "),
+            "case {case:?}: the service's own validation states one parameter, got {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modelled_constraints_are_stated_together_with_a_member_s_expression_first() {
+    // The modelled constraints are collected by ONE validating walk, so a request breaking
+    // several of them is told about each, as its own clause, joined with `; ` — including two
+    // requirements of the SAME member, whose expression is stated before its bounds. The
+    // rows differ along whether the clauses are two requirements of one member or one each of
+    // two members.
+    let alias_pattern = r"[a-z][a-z0-9]+(?:[._-][a-z0-9]+)*";
+    // (case, operation, request, the clauses in the order the message joins them)
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            // A one-character alias is under the modelled floor AND outside the modelled
+            // expression, which that expression's own `+` makes unmatchable.
+            "both requirements of one member",
+            "DescribeEntitledImages",
+            json!({"registryAlias": "x", "repositoryName": "team/app"}),
+            vec![
+                clause(
+                    "registryAlias",
+                    &format!("Member must satisfy regular expression pattern: {alias_pattern}"),
+                ),
+                clause(
+                    "registryAlias",
+                    "Member must have length greater than or equal to 2",
+                ),
+            ],
+        ),
+        (
+            "one requirement each of two members",
+            "DescribeEntitledImages",
+            json!({
+                "registryAlias": "x".repeat(51),
+                "repositoryName": "team/app",
+                "maxResults": 0,
+            }),
+            vec![
+                clause(
+                    "registryAlias",
+                    "Member must have length less than or equal to 50",
+                ),
+                clause(
+                    "maxResults",
+                    "Member must have value greater than or equal to 1",
+                ),
+            ],
+        ),
+    ];
+
+    for (case, operation, body, clauses) in rows {
+        let actual = refusal_message(operation, body, case).await;
+        let expected = clauses.join("; ");
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_list_element_is_stated_at_the_list_member_over_the_element_s_whole_set() {
+    // (case, operation, request, the list member the clause names, the element set it states)
+    // One row per constrained list member of this model — `repositoryNames`, `layerDigests`
+    // on each of the two operations that take one (whose element shapes declare DIFFERENT
+    // sets, so these rows also pin that one member name is never answered with the other's
+    // set), and `marketplaceProducts` — plus rows differing along which constraint of the
+    // element shape the value broke (a ceiling, a floor, a pattern) and which POSITION in the
+    // list offended: all of which state the one set, because the set is the element shape's
+    // and not the offending value's. A name list is here only for the constraints the MODEL
+    // enforces: the naming rules the service checks itself are stated by that validation
+    // instead
+    // ([`a_parameter_the_service_validates_itself_is_stated_in_that_validation_s_words`]).
+    let rows: Vec<(&str, &str, Value, &str, &[&str])> = vec![
+        (
+            "a name list entry past the element ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["a".repeat(206)]}),
+            "repositoryNames",
+            REPOSITORY_NAME_ELEMENTS,
+        ),
+        (
+            "a second name list entry past the element ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["well-formed", "a".repeat(206)]}),
+            "repositoryNames",
+            REPOSITORY_NAME_ELEMENTS,
+        ),
+        (
+            "a name list entry on the premium reader",
+            "DescribePremiumRepositories",
+            json!({"repositoryNames": ["a".repeat(206)]}),
+            "repositoryNames",
+            REPOSITORY_NAME_ELEMENTS,
+        ),
+        (
+            "a layer digest past the batched element ceiling",
+            "BatchCheckLayerAvailability",
+            json!({"repositoryName": "team/app", "layerDigests": ["d".repeat(1001)]}),
+            "layerDigests",
+            BATCHED_LAYER_DIGEST_ELEMENTS,
+        ),
+        (
+            "a layer digest outside the digest grammar",
+            "CompleteLayerUpload",
+            json!({
+                "repositoryName": "team/app",
+                "uploadId": AN_UPLOAD_ID,
+                "layerDigests": ["not-a-digest"],
+            }),
+            "layerDigests",
+            LAYER_DIGEST_ELEMENTS,
+        ),
+        (
+            "a product id outside the product grammar",
+            "PutPremiumRepositoryProducts",
+            json!({"repositoryName": "team/app", "marketplaceProducts": ["bad product!"]}),
+            "marketplaceProducts",
+            MARKETPLACE_PRODUCT_ELEMENTS,
+        ),
+        (
+            "a second product id past the element ceiling",
+            "PutPremiumRepositoryProducts",
+            json!({
+                "repositoryName": "team/app",
+                "marketplaceProducts": ["prod-1", "p".repeat(256)],
+            }),
+            "marketplaceProducts",
+            MARKETPLACE_PRODUCT_ELEMENTS,
+        ),
+        (
+            "an empty product id on the premium writer",
+            "CreatePremiumRepository",
+            json!({"repositoryName": "team/app", "marketplaceProducts": [""]}),
+            "marketplaceProducts",
+            MARKETPLACE_PRODUCT_ELEMENTS,
+        ),
+    ];
+
+    for (case, operation, body, member, set) in rows {
+        let actual = refusal_message(operation, body, case).await;
+        let expected = clause(member, &element_set(set));
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The walk's own step into an element is what must NOT reach the wire.
+        assert!(
+            !actual.contains(".member"),
+            "case {case:?}: the clause must name no element position, got {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s_words() {
+    // The parameters this service checks with code of its own rather than leaving to the
+    // modelled constraint: the repository NAME (its length floor and the naming grammar), the
+    // registry id-or-alias (its length floor) and the image TAG (the character set it is
+    // composed of, which the tag test below drives on its own). Each states the PARAMETER it
+    // validates — the singular name, even for an entry of a name list — and its own sentence,
+    // in which `must …` carries no leading `Member`.
+    //
+    // (case, operation, request, the parameter named, the requirement stated)
+    let repository_pattern =
+        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+    let name_floor = "must have length greater than or equal to 2";
+    let name_grammar = format!("must satisfy regular expression '{repository_pattern}'");
+    let rows: Vec<(&str, &str, Value, &str, String)> = vec![
+        (
+            "a name under the floor on a writer",
+            "CreateRepository",
+            json!({"repositoryName": "a"}),
+            "repositoryName",
+            name_floor.to_string(),
+        ),
+        (
+            "a name under the floor on a reader",
+            "DescribeImages",
+            json!({"repositoryName": "a"}),
+            "repositoryName",
+            name_floor.to_string(),
+        ),
+        (
+            "a name under the floor inside a reader's name list",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["a"]}),
+            "repositoryName",
+            name_floor.to_string(),
+        ),
+        (
+            "a second name under the floor inside a reader's name list",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["well-formed", "a"]}),
+            "repositoryName",
+            name_floor.to_string(),
+        ),
+        (
+            "a name outside the grammar on a writer",
+            "CreateRepository",
+            json!({"repositoryName": "Bad!Name"}),
+            "repositoryName",
+            name_grammar.clone(),
+        ),
+        (
+            "a name outside the grammar inside a reader's name list",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["Bad!Name"]}),
+            "repositoryName",
+            name_grammar.clone(),
+        ),
+        (
+            "the other end of an association",
+            "AssociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": "Bad!Name",
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            "associatedRepositoryName",
+            name_grammar.clone(),
+        ),
+        (
+            // `RegistryIdOrAlias` is `@length(2..50)`: the registry a batch addressed may be
+            // named by id or by alias, and its floor is the service's own.
+            "a registry id or alias under the floor",
+            "BatchCheckLayerAvailability",
+            json!({
+                "registryId": "x",
+                "repositoryName": "team/app",
+                "layerDigests": ["sha256:0123456789abcdef"],
+            }),
+            "registryId",
+            "must have a length greater than or equal to 2".to_string(),
+        ),
+        (
+            "a registry id or alias under the floor on an upload",
+            "CompleteLayerUpload",
+            json!({
+                "registryId": "x",
+                "repositoryName": "team/app",
+                "uploadId": AN_UPLOAD_ID,
+                "layerDigests": ["sha256:0123456789abcdef"],
+            }),
+            "registryId",
+            "must have a length greater than or equal to 2".to_string(),
+        ),
+    ];
+
+    for (case, operation, body, parameter, requirement) in rows {
+        let actual = refusal_message(operation, body, case).await;
+        let expected = clause(parameter, &requirement);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The modelled constraint's own vocabulary is what this validation does NOT speak.
+        assert!(
+            !actual.contains("'Member must"),
+            "case {case:?}: the service's own validation states no `Member must …` clause, \
+             got {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
+    // The ways a tag falls outside the character set an ECR tag is composed of: a character
+    // no run admits (punctuation, a path separator, a reference separator), whitespace, a
+    // non-ASCII letter, and the empty tag the expression's `+` cannot match — each one
+    // carried by every operation of this API that is handed a tag, since the rule is the
+    // tag's and not the operation's.
+    let outside = [
+        ("the empty tag", String::new()),
+        ("a space between words", "two words".to_string()),
+        ("a reference separator", "repo:tag".to_string()),
+        ("a path separator", "team/app".to_string()),
+        ("a plus", "1.0+build".to_string()),
+        ("a non-ASCII letter", "versión".to_string()),
+        ("a tag of one character outside the set", "!".to_string()),
+    ];
+    let expected = clause(
+        "imageTag",
+        &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
+    );
+
+    for (case, tag) in outside {
+        // (how the tag is carried, the operation that takes it, the request)
+        // Every implemented operation that is handed a tag and can only REFUSE a request it
+        // cannot serve. `BatchDeleteImage` is handed one too, and holds it to the same
+        // grammar, but reports one failure per entry instead of refusing the batch (the
+        // `InvalidImageTag` its model declares, driven in
+        // `batch_delete_image_failure_order.rs`); `DescribeEntitledImages` is scaffolded, so
+        // only the refusal its model-constrained members earn is observable there.
+        let carriers: Vec<(&str, &str, Value)> = vec![
+            (
+                "an identifier list entry",
+                "DescribeImages",
+                json!({"repositoryName": "team/app", "imageIds": [{"imageTag": tag}]}),
+            ),
+            (
+                "the second identifier of a list",
+                "DescribeImages",
+                json!({
+                    "repositoryName": "team/app",
+                    "imageIds": [{"imageTag": "well-formed"}, {"imageTag": tag}],
+                }),
+            ),
+            (
+                "the identifier of a single-image write",
+                "SetImageStatus",
+                json!({
+                    "repositoryName": "team/app",
+                    "repositoryType": "PREMIUM",
+                    "imageId": {"imageTag": tag},
+                    "status": "ACTIVE",
+                }),
+            ),
+            (
+                "the tag a push applies",
+                "PutImage",
+                json!({
+                    "repositoryName": "team/app",
+                    "imageManifest": image_manifest("tag-grammar", 1, &[]),
+                    "imageTag": tag,
+                }),
+            ),
+        ];
+        for (carried, operation, body) in carriers {
+            let label = format!("{case} as {carried}");
+            let actual = refusal_message(operation, body, &label).await;
+            assert_eq!(
+                actual, expected,
+                "case {label:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_form_the_tag_grammar_admits_is_stored_and_read_back() {
+    let router = service();
+    let repository = "tags/admitted";
+    ok(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": repository}),
+        "the repository the admitted tags are pushed into",
     )
     .await;
 
-    // The template is per MEMBER, so the message is the clauses joined — whatever order
-    // the validating walk reports them in.
-    let mut stated: Vec<&str> = actual.split("; ").collect();
-    stated.sort_unstable();
-    let mut expected = [
-        clause(
-            "repositoryName",
-            "Member must have length greater than or equal to 2",
-        ),
-        clause(
-            "repositoryName",
-            &format!(
-                "must satisfy regular expression \
-                 '{}'",
-                r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*"
-            ),
-        ),
-        clause(
-            "maxResults",
-            "Member must have value greater than or equal to 1",
-        ),
-        clause(
-            "imageIds.1.member.imageTag",
-            "Member must have length greater than or equal to 1",
-        ),
+    // The forms the tag grammar admits, differing along WHICH run of the character set the
+    // tag is built from and which separators it carries — the other side of the refusals
+    // above: how the expression is stated changed the message, not which tags are taken.
+    let admitted = [
+        ("lower-case letters", "latest"),
+        ("upper-case letters", "RELEASE"),
+        ("digits alone", "20260101"),
+        ("a hyphen separator", "v1-0"),
+        ("an underscore separator", "v1_0"),
+        ("dot separators", "1.2.3"),
+        ("every separator at once", "Release-2.0_rc1"),
+        ("one character", "v"),
+        ("the modelled ceiling", &"t".repeat(IMAGE_TAG_MAX)),
     ];
-    expected.sort_unstable();
-    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
-    assert_eq!(
-        stated, expected_refs,
-        "case {case:?}: expected one clause per refused member, got {actual:?}"
-    );
+    for (case, tag) in admitted {
+        let manifest = image_manifest(&format!("admitted-{case}"), 1, &[]);
+        given_manifest_blobs(&router, repository, &manifest, case).await;
+        ok(
+            &router,
+            "PutImage",
+            json!({
+                "repositoryName": repository,
+                "imageManifest": manifest,
+                "imageTag": tag,
+            }),
+            case,
+        )
+        .await;
+        let described = ok(
+            &router,
+            "DescribeImages",
+            json!({"repositoryName": repository, "imageIds": [{"imageTag": tag}]}),
+            case,
+        )
+        .await;
+        let tags: Vec<&str> = described["imageDetails"][0]["imageTags"]
+            .as_array()
+            .map(|tags| tags.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            tags.contains(&tag),
+            "case {case:?}: expected the pushed tag to read back, got {described}"
+        );
+    }
 }
 
 /// The `@pattern` each value class this model constrains declares, as the MODEL spells it.
@@ -429,7 +916,11 @@ fn stated_expression(modelled: &str) -> &'static str {
         .unwrap_or_else(|| panic!("{modelled:?} is one of the classes the model constrains"))
 }
 
-/// The requirement a `@pattern` clause states for that class.
+/// The requirement a clause states for each class, in the voice that refuses it: the quoted
+/// form for the parameters this service checks itself, and the framework's
+/// `Member must satisfy regular expression pattern: …` for an expression that is a modelled
+/// constraint alone (the registry ALIAS, which the recordings of this surface state that
+/// way).
 fn pattern_requirement(modelled: &str) -> String {
     format!(
         "must satisfy regular expression '{}'",
@@ -437,21 +928,37 @@ fn pattern_requirement(modelled: &str) -> String {
     )
 }
 
+/// The framework's own requirement for a modelled `@pattern`: the expression without the
+/// anchoring that makes its match total, and with every escape the model writes kept.
+fn modelled_pattern_requirement(modelled: &str) -> String {
+    format!(
+        "Member must satisfy regular expression pattern: {}",
+        modelled
+            .trim_start_matches('^')
+            .trim_end_matches('$')
+    )
+}
+
 #[tokio::test]
 async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_anchors_or_a_slash_escape(
 ) {
-    // (case, operation, request, the member the clause names, the class it fails)
+    // (case, operation, request, the member the clause names, the class it fails, whether
+    // this service checks that expression ITSELF — which decides the voice the clause is in)
     // One row per pattern-constrained class, and for the one class several members target,
-    // one row per KIND of member carrying it: a writer's, a reader's, and an entry of a
-    // reader's list. Every other member of each request is well formed, so each message is
-    // the one clause.
-    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
+    // one row per KIND of member carrying it: a writer's and a reader's. Every other member
+    // of each request is well formed, so each message is the one clause. An ENTRY of a list
+    // is not here: an element's constraints are stated at the list member, over the element
+    // shape's whole set, which
+    // [`a_refused_list_element_is_stated_at_the_list_member_over_the_element_s_whole_set`]
+    // drives over every constrained list of this model, the expression included.
+    let rows: Vec<(&str, &str, Value, &str, &str, bool)> = vec![
         (
             "a repository name on a writer",
             "CreateRepository",
             json!({"repositoryName": "Invalid_Name!!probe"}),
             "repositoryName",
             REPOSITORY_NAME_PATTERN,
+            true,
         ),
         (
             "a repository name on a reader",
@@ -459,13 +966,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"repositoryName": "UPPER/name"}),
             "repositoryName",
             REPOSITORY_NAME_PATTERN,
-        ),
-        (
-            "an entry of a reader's name list",
-            "DescribeRepositories",
-            json!({"repositoryNames": ["Bad!Name"]}),
-            "repositoryName",
-            REPOSITORY_NAME_PATTERN,
+            true,
         ),
         (
             "an upload id",
@@ -477,24 +978,17 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             }),
             "uploadId",
             UPLOAD_ID_PATTERN,
+            true,
         ),
         (
-            "a layer digest inside the list that carries it",
-            "CompleteLayerUpload",
-            json!({
-                "repositoryName": "team/app",
-                "uploadId": "0123abcd-4567-89ef-0123-456789abcdef",
-                "layerDigests": ["not-a-digest"],
-            }),
-            "layerDigests.1.member",
-            LAYER_DIGEST_PATTERN,
-        ),
-        (
+            // The registry ALIAS is model-constrained and nothing else, so its expression is
+            // stated the way the framework states a modelled constraint.
             "a registry alias",
             "DescribeEntitledImages",
             json!({"registryAlias": "Bad_Alias", "repositoryName": "team/app"}),
             "registryAlias",
             REGISTRY_ALIAS_PATTERN,
+            false,
         ),
         (
             "a publisher report id",
@@ -502,6 +996,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"reportId": "NOT-A-REPORT"}),
             "reportId",
             PUBLISHER_REPORT_ID_PATTERN,
+            true,
         ),
         (
             "a registry id",
@@ -509,12 +1004,18 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"registryId": "not-an-account"}),
             "registryId",
             REGISTRY_ID_PATTERN,
+            true,
         ),
     ];
 
-    for (case, operation, body, member, modelled) in rows {
+    for (case, operation, body, member, modelled, checked_by_the_service) in rows {
         let actual = refusal_message(operation, body, case).await;
-        let expected = clause(member, &pattern_requirement(modelled));
+        let requirement = if checked_by_the_service {
+            pattern_requirement(modelled)
+        } else {
+            modelled_pattern_requirement(modelled)
+        };
+        let expected = clause(member, &requirement);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"

@@ -6,12 +6,14 @@
 //! The rule under test: a batch answers with one `failures` entry per request entry it
 //! could not process, carrying the `imageId` members the caller supplied, the
 //! `ImageFailureCode` for what went wrong and the reason fixed for that code — and the
-//! entries the REQUEST itself got wrong (an identifier naming neither a tag nor a digest,
-//! which addresses no image whatever the registry holds) are reported before every entry a
+//! entries the REQUEST itself got wrong (an identifier naming neither a tag nor a digest, and
+//! one whose tag is outside the character set an image tag is composed of, both of which
+//! address no image whatever the registry holds) are reported before every entry a
 //! lookup against the repository could not match, each group in request order. Source for
 //! the shape: `smithy_query(query="operation", operation="BatchDeleteImage")` — `failures`
 //! -> `ImageFailureList` of `ImageFailure{imageId, failureCode, failureReason}`, with
-//! `imageIds` required and `@length(1..100)`.
+//! `imageIds` required and `@length(1..100)`, and `failureCode` -> `ImageFailureCode`, whose
+//! declared values are what the codes below come from.
 //!
 //! The rows differ along what the rule generalises over: which failure codes the batch
 //! carries, the position of each offending entry in the request, how many entries fail, the
@@ -41,6 +43,7 @@ fn absent_digest() -> String {
 fn reason_for(code: &str) -> &'static str {
     match code {
         "MissingDigestAndTag" => "Invalid request parameters: both tag and digest cannot be null",
+        "InvalidImageTag" => "Invalid request parameters: given tag is not a valid image tag",
         "ImageNotFound" => "Requested image not found",
         "ImageTagDoesNotMatchDigest" => {
             "Invalid request parameters: given tag does not map to the given digest"
@@ -153,6 +156,42 @@ fn batch_cases(digest: &str) -> Vec<BatchCase> {
             case: "one entry that resolves and nothing else",
             image_ids: vec![json!({"imageDigest": digest.to_string()})],
             expected: vec![],
+        },
+        BatchCase {
+            // A tag outside the character set an image tag is composed of is no tag this
+            // registry could hold, so the entry is unusable as the request states it — the
+            // `InvalidImageTag` the model declares — rather than an image that was looked
+            // for and not found.
+            case: "a tag outside the tag grammar",
+            image_ids: vec![json!({"imageTag": "team/app"})],
+            expected: vec![("InvalidImageTag", json!({"imageTag": "team/app"}))],
+        },
+        BatchCase {
+            // The tag is unusable whatever else the entry names, so the pair is never
+            // compared: without the grammar the digest half would decide this entry.
+            case: "a tag outside the grammar beside a digest",
+            image_ids: vec![json!({"imageDigest": absent.clone(), "imageTag": "1.0+build"})],
+            expected: vec![(
+                "InvalidImageTag",
+                json!({"imageDigest": absent.clone(), "imageTag": "1.0+build"}),
+            )],
+        },
+        BatchCase {
+            // Unusable entries of both kinds, around entries a lookup decides: the request's
+            // own faults come first, in request order, and a resolving entry moves none of
+            // them.
+            case: "a tag outside the grammar among every other failure class",
+            image_ids: vec![
+                json!({"imageDigest": absent.clone()}),
+                json!({"imageTag": "two words"}),
+                json!({"imageTag": PRESENT_TAG}),
+                json!({}),
+            ],
+            expected: vec![
+                ("InvalidImageTag", json!({"imageTag": "two words"})),
+                ("MissingDigestAndTag", json!({})),
+                ("ImageNotFound", json!({"imageDigest": absent.clone()})),
+            ],
         },
     ]
 }
