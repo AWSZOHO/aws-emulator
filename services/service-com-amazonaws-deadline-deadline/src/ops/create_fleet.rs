@@ -306,6 +306,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 updated_at: None,
                 updated_by: None,
                 active_due_at: Some(::std::time::Instant::now() + crate::state::FLEET_ACTIVE_AFTER),
+                // Nothing has been recommended for a fleet this call has just made: the first
+                // recommendation it is sent is measured against the workers it is running
+                // (`crate::state::take_fleet_size_recommendations`).
+                recommended_worker_count: None,
             },
         );
         if let Some(key) = token {

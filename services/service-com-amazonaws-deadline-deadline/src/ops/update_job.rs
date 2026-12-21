@@ -262,6 +262,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_request(key, &input.job_id, &fingerprint);
         }
 
+        // An update that suspends, requeues, cancels or archives this job's work changes what
+        // is waiting for a worker of every fleet its queue schedules onto, so the fleets whose
+        // owners scale on this service's recommendations are told the size that work now
+        // recommends — the move an asked-for task run status is worked through on the clock
+        // included (`crate::state::publish_fleet_size_recommendations`). Handed on with this
+        // store's guard already given back: a lock of this store is never held while another
+        // service is called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            crate::state::request_region(ctx.parts()),
+            input.farm_id,
+        );
+
         Ok(UpdateJobOutput {})
     }
 }

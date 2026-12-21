@@ -534,6 +534,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_resource(key, &job_id);
         }
 
+        // The work this job queues is a pull on every fleet its queue schedules onto, so the
+        // fleets whose owners scale on this service's recommendations are told the size that
+        // work now recommends. The job's tasks become ready on this store's own CLOCK, so the
+        // evaluation is made from a task that looks again when that move falls due
+        // (`crate::state::publish_fleet_size_recommendations`), with this store's guard already
+        // given back: a lock of this store is never held while another service is called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            region.clone(),
+            input.farm_id.clone(),
+        );
+
         Ok(created(&input.farm_id, &input.queue_id, job_id, &region))
     }
 }

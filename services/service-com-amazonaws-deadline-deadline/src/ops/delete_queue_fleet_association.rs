@@ -248,6 +248,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         queue.fleet_associations.remove(&input.fleet_id);
 
+        // With the association gone this queue's work no longer reaches the fleet, so the size
+        // the fleet is recommended falls back to what its other queues ask of it
+        // (`crate::state::publish_fleet_size_recommendations`). Handed on with this store's
+        // guard already given back: a lock of this store is never held while another service
+        // is called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            crate::state::request_region(ctx.parts()),
+            input.farm_id,
+        );
+
         Ok(DeleteQueueFleetAssociationOutput {})
     }
 }

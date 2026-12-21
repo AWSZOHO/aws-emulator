@@ -264,6 +264,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // What this poll took off the fleet's pending work, and what the worker's report put
+        // back on it, change the size this service recommends for every fleet of the farm whose
+        // owner scales on those recommendations, so the change is published here
+        // (`crate::state::publish_fleet_size_recommendations`) — with the guard already given
+        // back, exactly as the log destinations above are reached.
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            region.clone(),
+            input.farm_id.clone(),
+        );
+
         Ok(UpdateWorkerScheduleOutput {
             assigned_sessions: schedule.assigned_sessions,
             cancel_session_actions: schedule.cancel_session_actions,

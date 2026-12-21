@@ -5,6 +5,12 @@
 //! farm, leaving every member the request leaves out as it was, and refuses with the
 //! modelled 404 when the farm or the fleet the path names is not held.
 //!
+//! An update that leaves a customer-managed fleet scaling on this service's recommendations —
+//! because it switched the fleet's `autoScalingMode`, or moved the window those
+//! recommendations are held inside — leaves that fleet's owner a new recommended size to act
+//! on, which goes onto the account's event bus rather than waiting for a call nobody makes
+//! (`crate::state::fleet_scaling`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -309,6 +315,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(key) = token {
             store.remember_request(key, &input.fleet_id, &fingerprint);
         }
+
+        // What this update leaves the fleet's owner to act on: a fleet whose auto scaling mode
+        // this call switched into event-based scaling, or whose worker-count window it moved,
+        // is recommended a size that is no longer the one it was last recommended, and that
+        // change goes onto the account's event bus rather than waiting for a call nobody makes
+        // (`crate::state::publish_fleet_size_recommendations`). Handed on with this store's
+        // guard already given back: a lock of this store is never held while another service is
+        // called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            crate::state::request_region(ctx.parts()),
+            input.farm_id,
+        );
 
         Ok(UpdateFleetOutput {})
     }

@@ -74,6 +74,11 @@ pub use scheduling::*;
 mod fleet_capabilities;
 pub use fleet_capabilities::*;
 
+/// How many workers a customer-managed fleet is recommended to run, and the event that carries
+/// each change of that recommendation onto the account's event bus.
+mod fleet_scaling;
+pub use fleet_scaling::*;
+
 /// The job entities a worker reads while it runs the work it was assigned.
 mod job_entities;
 pub use job_entities::*;
@@ -900,6 +905,14 @@ pub struct Fleet {
     /// When the clock-owed `CREATE_IN_PROGRESS -> ACTIVE` move comes due; `None` once it
     /// has been materialised. See [`FLEET_ACTIVE_AFTER`].
     pub active_due_at: Option<Instant>,
+    /// The fleet size this service has last RECOMMENDED for this fleet, for a fleet whose
+    /// owner scales it on those recommendations; `None` for a fleet nothing has been
+    /// recommended for yet, and for one whose owner does not scale it that way at all.
+    ///
+    /// Written by the publisher of those recommendations alone and never by a read of the
+    /// fleet, because what it records is which recommendation has already been published —
+    /// see [`take_fleet_size_recommendations`](ComAmazonawsDeadlineDeadlineState::take_fleet_size_recommendations).
+    pub recommended_worker_count: Option<i32>,
 }
 
 impl Fleet {

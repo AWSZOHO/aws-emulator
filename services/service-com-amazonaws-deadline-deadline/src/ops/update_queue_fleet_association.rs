@@ -239,6 +239,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         association.settle_status();
         association.ask_for_status(&input.status, &updated_by);
 
+        // The status of the association decides whether this queue's work reaches the fleet at
+        // all, so the size the fleet is recommended moves with it, and a drain the clock owes
+        // moves it again when that drain falls due
+        // (`crate::state::publish_fleet_size_recommendations`). Handed on with this store's
+        // guard already given back: a lock of this store is never held while another service
+        // is called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            crate::state::request_region(ctx.parts()),
+            input.farm_id,
+        );
+
         Ok(UpdateQueueFleetAssociationOutput {})
     }
 }

@@ -217,6 +217,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stopped_due_at: None,
             });
 
+        // The association is what puts this queue's work on the fleet, so a fleet whose owner
+        // scales on this service's recommendations is told the size that work now recommends
+        // for it (`crate::state::publish_fleet_size_recommendations`), with this store's guard
+        // already given back: a lock of this store is never held while another service is
+        // called.
+        drop(store);
+        crate::state::publish_fleet_size_recommendations(
+            state,
+            ctx.callback().clone(),
+            crate::state::request_region(ctx.parts()),
+            input.farm_id,
+        );
+
         Ok(CreateQueueFleetAssociationOutput {})
     }
 }

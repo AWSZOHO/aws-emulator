@@ -31,6 +31,13 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # so a membership is assigned only to a principal that service holds
 # (`state::member_principals`).
 service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
+# The AWS SDK for Amazon EventBridge, driven over the in-process callback
+# (`OperationContext::callback`): a customer-managed fleet whose owner scales it on this
+# service's recommendations is sent each change of its recommended size as an event on the
+# account's default bus (`state::fleet_scaling`), through the tree's shared client construction
+# (`service_common::eventbridge_client`). Only the generated client is needed — the emulator
+# supplies the transport.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -39,7 +46,10 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# A fleet's recommended size is published when the work that drives it becomes ready, which
+# happens on this store's own clock, from a bounded task that resumes then — so this service's
+# tokio needs the timer driver and the semaphore that caps those tasks (`state::fleet_scaling`).
+tokio = { workspace = true, features = ["sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
