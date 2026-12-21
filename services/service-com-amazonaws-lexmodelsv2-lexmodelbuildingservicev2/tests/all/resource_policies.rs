@@ -77,7 +77,7 @@ fn policy_uri_at_revision(resource_arn: &str, expected_revision_id: Option<&str>
 }
 
 /// `CreateResourcePolicy`: `POST /policy/{resourceArn}`.
-async fn create_policy(
+pub(crate) async fn create_policy(
     router: &MultiServiceRouter,
     resource_arn: &str,
     policy: &Value,

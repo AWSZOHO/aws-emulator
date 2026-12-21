@@ -122,12 +122,12 @@ pub(crate) fn statement(
 }
 
 /// The policy document a read reports, parsed back into JSON.
-fn document(body: &Value) -> Value {
+pub(crate) fn document(body: &Value) -> Value {
     serde_json::from_str(&text(body, "policy")).unwrap_or(Value::Null)
 }
 
 /// The statement the document holds under `statement_id`, or `Null` when it holds none.
-fn held(document: &Value, statement_id: &str) -> Value {
+pub(crate) fn held(document: &Value, statement_id: &str) -> Value {
     document["Statement"]
         .as_array()
         .and_then(|statements| {
