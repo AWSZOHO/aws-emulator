@@ -12,13 +12,13 @@
 //! request validator reports any member's constraint and before anything is looked up — for
 //! every member the operation RESOLVES:
 //!
-//! 1. a value WIDER than the widest id the surface that mints such ids serves — the `@length
-//!    0..256` its target declares for every member but one, and the narrower width the
-//!    persistent-application-UI surface admits — names no resource at all: HTTP 400 in the
-//!    request-validation envelope (`__type` `ValidationException`, a lowercase `message`, no
-//!    `ErrorCode`), stating the member as a validator member path spells it and the value as
-//!    that member's refusals quote one — `<member> '<value>' is not valid.` — whatever ELSE
-//!    the request gets wrong beside it;
+//! 1. a value WIDER than the widest id Amazon EMR admits — [`LONGEST_MINTED_ID`] characters,
+//!    narrower than the `@length 0..256` its target declares — names no resource at all: HTTP
+//!    400 in the request-validation envelope (`__type` `ValidationException`, a lowercase
+//!    `message`, no `ErrorCode`), stating the resource the call is ABOUT — the member as a
+//!    validator member path spells it, or the qualified path of the PAIR an operation names a
+//!    session by — and the value as that member's refusals quote it, `<member> '<value>' is
+//!    not valid.`, whatever ELSE the request gets wrong beside it;
 //! 2. a value INSIDE that width is an identifier, so it reaches the handler, which answers
 //!    about the resource it names or does not hold;
 //! 3. the resource an id names is resolved before the request's other members are judged: a
@@ -59,11 +59,17 @@ const SERVICE_ERROR: &str = "InvalidRequestException";
 /// InstanceFleetId,XmlStringMaxLen256")`). A value that reaches it is no identifier.
 const IDENTIFIER_BOUND: usize = 256;
 
+/// The widest value Amazon EMR admits for an id it minted: RECORDED, and narrower than the
+/// bound above — a value of this width reaches the surface that resolves it and is answered
+/// for the resource it names, while one character more is refused as an id that is not valid,
+/// on the cluster id a step read names and on the persistent-application-UI id alike.
+const LONGEST_MINTED_ID: usize = 130;
+
 /// The widest value the persistent-application-UI surface serves for the id it resolves:
-/// RECORDED, and narrower than that member's modelled bound — a read carrying an id of 130
-/// characters reaches the lookup, and one character more is refused as an id that is not
-/// valid.
-const LONGEST_PERSISTENT_APP_UI_ID: usize = 130;
+/// RECORDED, and the same width every other identifier member of this service admits — a read
+/// carrying an id of 130 characters reaches the lookup, and one character more is refused as
+/// an id that is not valid.
+const LONGEST_PERSISTENT_APP_UI_ID: usize = LONGEST_MINTED_ID;
 
 /// `prefix` padded with the characters an EMR-minted id is drawn from until the whole value
 /// is `characters` long.
@@ -91,6 +97,10 @@ struct Carrier {
     quoted_prefix: &'static str,
     /// The widest value this member's surface serves.
     longest: usize,
+    /// Whether the operation names the resource it is about by the PAIR of a cluster and a
+    /// session, which Amazon EMR reports as one qualified session path rather than by the
+    /// member the unusable value arrived on.
+    qualified_session_path: bool,
     /// The rest of the request: the members the operation needs, and the ones this row
     /// deliberately gets wrong as well.
     beside: Value,
@@ -112,7 +122,8 @@ fn carriers() -> Vec<Carrier> {
             path: "clusterId",
             prefix: "j-",
             quoted_prefix: "j-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({ "InstanceStates": ["STOPPED"] }),
         },
         // The editor id a notebook-execution listing filters by, and the id a persistent
@@ -126,7 +137,8 @@ fn carriers() -> Vec<Carrier> {
             path: "editorId",
             prefix: "e-",
             quoted_prefix: "e-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({}),
         },
         Carrier {
@@ -138,6 +150,7 @@ fn carriers() -> Vec<Carrier> {
             // quotes it back under that prefix.
             quoted_prefix: "j-",
             longest: LONGEST_PERSISTENT_APP_UI_ID,
+            qualified_session_path: false,
             beside: json!({}),
         },
         // An operation whose model declares NO client error of its own: the instance group
@@ -149,7 +162,8 @@ fn carriers() -> Vec<Carrier> {
             path: "instanceGroupId",
             prefix: "ig-",
             quoted_prefix: "ig-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({
                 "ClusterId": "j-ABCDEFGHIJKLM",
                 "AutoScalingPolicy": {
@@ -181,7 +195,8 @@ fn carriers() -> Vec<Carrier> {
             path: "jobFlowId",
             prefix: "j-",
             quoted_prefix: "j-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({
                 "InstanceGroups": [{
                     "InstanceRole": "TASK",
@@ -190,14 +205,17 @@ fn carriers() -> Vec<Carrier> {
                 }],
             }),
         },
-        // A session of a cluster, a Studio and a notebook execution.
+        // A session of a cluster, a Studio and a notebook execution. The session surface
+        // names the resource the call is about by the PAIR of members, so its refusal states
+        // that pair's qualified path rather than the member the value arrived on.
         Carrier {
             operation: "GetSession",
             member: "SessionId",
             path: "sessionId",
             prefix: "is-",
             quoted_prefix: "is-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: true,
             beside: json!({ "ClusterId": "j-ABCDEFGHIJKLM" }),
         },
         Carrier {
@@ -206,7 +224,8 @@ fn carriers() -> Vec<Carrier> {
             path: "studioId",
             prefix: "es-",
             quoted_prefix: "es-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({}),
         },
         Carrier {
@@ -215,7 +234,8 @@ fn carriers() -> Vec<Carrier> {
             path: "notebookExecutionId",
             prefix: "ex-",
             quoted_prefix: "ex-",
-            longest: IDENTIFIER_BOUND - 1,
+            longest: LONGEST_MINTED_ID,
+            qualified_session_path: false,
             beside: json!({}),
         },
     ]
@@ -228,10 +248,11 @@ fn request(carrier: &Carrier, value: &str) -> Value {
     body
 }
 
-/// RULE 1: a value wider than the widest id its member's surface serves is refused by the
-/// request-validation layer, naming the member and quoting the value as that member's
-/// refusals quote one, whatever else the request carries — and the width rows span one past
-/// that width, the modelled bound, one past it and far past it.
+/// RULE 1: a value wider than the widest id Amazon EMR admits is refused by the
+/// request-validation layer, naming the resource the call is about — the member, or the
+/// qualified path of the pair a session is named by — and quoting the value as that member's
+/// refusals quote one, whatever else the request carries. The width rows span one past that
+/// width, the modelled bound, one past it and far past it.
 #[tokio::test]
 async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_member() {
     let emr = Emr::new();
@@ -260,7 +281,12 @@ async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_mem
                 carrier.quoted_prefix,
                 value.strip_prefix(carrier.prefix).unwrap_or(&value)
             );
-            let expected = format!("{} '{quoted}' is not valid.", carrier.path);
+            let expected = if carrier.qualified_session_path {
+                let cluster = carrier.beside["ClusterId"].as_str().unwrap_or_default();
+                format!("sessionId '{cluster}/session/{quoted}' is not valid.")
+            } else {
+                format!("{} '{quoted}' is not valid.", carrier.path)
+            };
             assert_eq!(
                 error_message(&payload),
                 expected,
@@ -323,7 +349,7 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
          expected the profiler backend's own refusal, got {said:?}"
     );
 
-    let cluster_id = id_of_length("j-", IDENTIFIER_BOUND - 1);
+    let cluster_id = id_of_length("j-", LONGEST_MINTED_ID);
     let (status, payload) = emr
         .call("ListInstances", json!({ "ClusterId": &cluster_id }))
         .await;
@@ -373,7 +399,7 @@ async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
         // still told about the resource the call does not name.
         for scoping in [
             "j-ABCDEFGHIJKLM".to_string(),
-            id_of_length("j-", IDENTIFIER_BOUND - 1),
+            id_of_length("j-", LONGEST_MINTED_ID),
         ] {
             let mut body = beside.clone();
             body["ClusterId"] = json!(&scoping);
@@ -390,10 +416,16 @@ async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
             );
         }
 
-        // And scoped by a value OUTSIDE that class — at the bound its member declares, past
-        // it and far past it: with no resource for it to scope, that member is the one the
-        // call is answered for, in the request-validation envelope.
-        for length in [IDENTIFIER_BOUND, IDENTIFIER_BOUND + 1, 4_096] {
+        // And scoped by a value OUTSIDE that class — one past the width Amazon EMR admits,
+        // at the bound its member declares, past it and far past it: with no resource for it
+        // to scope, that member is the one the call is answered for, in the
+        // request-validation envelope.
+        for length in [
+            LONGEST_MINTED_ID + 1,
+            IDENTIFIER_BOUND,
+            IDENTIFIER_BOUND + 1,
+            4_096,
+        ] {
             let scoping = id_of_length("j-", length);
             let mut body = beside.clone();
             body["ClusterId"] = json!(&scoping);
@@ -586,4 +618,145 @@ async fn a_resource_the_request_names_is_resolved_before_its_other_members() {
         "case \"a policy call that resolves\": the attach must answer the group it was \
          given, got {attached}"
     );
+}
+
+/// RULE 1 on the CASE of the value the sentence quotes: Amazon EMR reports a cluster id by
+/// its prefix as sent and its body in the upper case it mints a body in, so the id in the
+/// payload is the id the caller sent, in the one case such an id is written in.
+///
+/// The rows span the two members that carry a cluster id (the cluster a listing names and
+/// the job flow a launch mutation names), the case the request sent the body in (lower,
+/// mixed and the minted upper), and the width (one past the width Amazon EMR admits, at the
+/// member's modelled bound and past it).
+#[tokio::test]
+async fn a_cluster_id_is_quoted_in_the_case_amazon_emr_reports_one_in() {
+    let emr = Emr::new();
+
+    // (the operation, the member, that member as a validator path spells it, the rest of the
+    // request)
+    let carriers: Vec<(&str, &str, &str, Value)> = vec![
+        ("ListBootstrapActions", "ClusterId", "clusterId", json!({})),
+        ("ListInstanceGroups", "ClusterId", "clusterId", json!({})),
+        (
+            "AddInstanceGroups",
+            "JobFlowId",
+            "jobFlowId",
+            json!({
+                "InstanceGroups": [{
+                    "InstanceRole": "TASK",
+                    "InstanceType": "m5.xlarge",
+                    "InstanceCount": 1,
+                }],
+            }),
+        ),
+    ];
+
+    for (operation, member, path, beside) in carriers {
+        for (what, body) in [
+            ("a lower-case body", "ab3d"),
+            ("a mixed-case body", "aB3d"),
+            ("the minted upper-case body", "AB3D"),
+        ] {
+            for length in [
+                LONGEST_MINTED_ID + 1,
+                IDENTIFIER_BOUND,
+                IDENTIFIER_BOUND + 1,
+            ] {
+                let repeats = length.div_ceil(body.len());
+                let sent: String = format!("j-{}", body.repeat(repeats))
+                    .chars()
+                    .take(length)
+                    .collect();
+                let case = format!(
+                    "{operation} with a {member} of {what}, {length} characters long"
+                );
+                let (status, payload) =
+                    emr.call(operation, request_with(&beside, member, &sent)).await;
+                assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+                let reported = format!("j-{}", sent["j-".len()..].to_uppercase());
+                assert_eq!(
+                    error_message(&payload),
+                    format!("{path} '{reported}' is not valid."),
+                    "case {case:?}: expected the id reported in the minted case, got {payload}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE 1 where the resource the call is about is named by a PAIR of members: every
+/// operation that takes a cluster id beside a session id states that pair's qualified path —
+/// `sessionId '<clusterId>/session/<sessionId>' is not valid.` — whichever of the two carried
+/// the value outside the class, each part exactly as the request sent it.
+///
+/// Beside it, the one value that is no such refusal: a session member the request carried
+/// NOTHING in names no session, so the call is answered for the cluster it does name.
+#[tokio::test]
+async fn a_session_is_refused_as_the_pair_that_names_it() {
+    let emr = Emr::new();
+    let session = "is-7K2M9P4Q1R8S3";
+    let cluster = "j-ABCDEFGHIJKLM";
+
+    for operation in ["GetSession", "GetSessionEndpoint", "TerminateSession"] {
+        for length in [
+            LONGEST_MINTED_ID + 1,
+            IDENTIFIER_BOUND,
+            IDENTIFIER_BOUND + 1,
+            4_096,
+        ] {
+            // The unusable value on each member of the pair in turn.
+            for (what, cluster_id, session_id) in [
+                ("its session id", cluster.to_string(), id_of_length("is-", length)),
+                ("its cluster id", id_of_length("j-", length), session.to_string()),
+            ] {
+                let case =
+                    format!("{operation} with {what} {length} characters long");
+                let (status, payload) = emr
+                    .call(
+                        operation,
+                        json!({ "ClusterId": &cluster_id, "SessionId": &session_id }),
+                    )
+                    .await;
+                assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+                assert_eq!(
+                    error_message(&payload),
+                    format!("sessionId '{cluster_id}/session/{session_id}' is not valid."),
+                    "case {case:?}: expected the pair's qualified path, got {payload}"
+                );
+                assert_eq!(
+                    error_code(&payload),
+                    None,
+                    "case {case:?}: the request-validation envelope carries no ErrorCode, \
+                     got {:?}",
+                    error_code(&payload)
+                );
+            }
+        }
+
+        // A session member carried with nothing in it: the cluster the request DOES name is
+        // what the call is answered for, under the cluster surface's own discriminator.
+        let unknown = "j-2Q7XKV0M4ZRTB";
+        let case = format!("{operation} naming no session at all");
+        let (status, payload) = emr
+            .call(operation, json!({ "ClusterId": unknown, "SessionId": "" }))
+            .await;
+        assert_refused(&case, status, &payload, SERVICE_ERROR);
+        assert_eq!(
+            error_message(&payload),
+            format!("Cluster id '{unknown}' is not valid."),
+            "case {case:?}: expected the cluster sentence, got {payload}"
+        );
+        assert_eq!(
+            error_code(&payload).as_deref(),
+            Some("MalformedClusterId"),
+            "case {case:?}: expected the cluster discriminator, got {payload}"
+        );
+    }
+}
+
+/// `beside` with `member` carrying `value`, the request a row of the case table sends.
+fn request_with(beside: &Value, member: &str, value: &str) -> Value {
+    let mut body = beside.clone();
+    body[member] = json!(value);
+    body
 }

@@ -163,16 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The SHAPE of both ids is settled BEFORE any resource is resolved, in the same
         // order and through the same channel the rest of the session surface settles a
         // session reference in: a value no id of that resource is ever drawn from names
-        // nothing the service could hold, so it is a bad REQUEST rather than a bad target.
+        // nothing the service could hold, so it is a bad REQUEST rather than a bad target,
+        // while a session member the request carried NOTHING in names no session to judge
+        // ([`crate::state::malformed_session_id`]).
         if !crate::state::is_cluster_id_shaped(&input.cluster_id) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::malformed_cluster_id_message(&input.cluster_id),
             ));
         }
-        if !crate::state::is_session_id_shaped(&input.session_id) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::malformed_session_id_message(&input.cluster_id, &input.session_id),
-            ));
+        if let Some(message) =
+            crate::state::malformed_session_id(&input.cluster_id, &input.session_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

@@ -984,6 +984,31 @@ pub fn is_cluster_id_shaped(cluster_id: &str) -> bool {
     is_minted_id_shaped(cluster_id)
 }
 
+/// A cluster id as Amazon EMR REPORTS it: the prefix exactly as the request sent it, and
+/// the BODY behind that prefix in the upper case Amazon EMR mints a body in
+/// ([`ComAmazonawsEmrElasticmapreduceState::mint_cluster`] draws one from uppercase base-36
+/// digits).
+///
+/// Recorded behavior: a request whose cluster id carries a LOWER-case body is refused with
+/// that body upper-cased — on the cluster id a listing names and on the job flow id a
+/// launch mutation names alike — so the value the sentence quotes is the id in the one case
+/// such an id is written in rather than the case the request happened to use. Nothing else
+/// of the value changes: its characters, its width and its prefix are the request's own, and
+/// a value with no prefix separator carries no body to report and is quoted as sent.
+pub fn cluster_id_as_amazon_emr_reports_it(cluster_id: &str) -> String {
+    match cluster_id.split_once(ID_PREFIX_SEPARATOR) {
+        Some((prefix, body)) => {
+            format!("{prefix}{ID_PREFIX_SEPARATOR}{}", body.to_ascii_uppercase())
+        }
+        None => cluster_id.to_string(),
+    }
+}
+
+/// What separates the prefix of a minted id from its body: every prefix this service mints
+/// an id with ends in it ([`CLUSTER_ID_PREFIX`], [`SESSION_ID_PREFIX`],
+/// [`PERSISTENT_APP_UI_ID_PREFIX`], [`STUDIO_ID_PREFIX`]).
+const ID_PREFIX_SEPARATOR: char = '-';
+
 /// How a cluster-scoped operation refuses a `ClusterId` that is not a cluster id at all.
 ///
 /// Recorded behavior for the text: Amazon EMR states the MEMBER the value came in on,
@@ -1593,6 +1618,23 @@ pub fn is_session_id_shaped(session_id: &str) -> bool {
 /// wire uses for it.
 pub fn malformed_session_id_message(cluster_id: &str, session_id: &str) -> String {
     format!("sessionId '{cluster_id}/session/{session_id}' is not valid.")
+}
+
+/// The refusal a session-scoped operation answers a `SessionId` whose SHAPE names no session
+/// with ([`malformed_session_id_message`]) — and `None` for a value whose shape that surface
+/// answers for nothing at all.
+///
+/// A member carried with NOTHING in it names no session and no shape either: the request has
+/// named nothing to look up, the same reading the release DESCRIBE makes of a label carried
+/// empty ([`RELEASE_LABEL_EMPTY_MESSAGE`]). Recorded behavior: a session read naming a
+/// cluster the account holds none of beside an EMPTY session id is answered for the CLUSTER —
+/// the resource the request does name — so the session's shape is not what such a call is
+/// refused for, while a non-empty value of another form is refused on its shape ahead of
+/// every lookup.
+pub fn malformed_session_id(cluster_id: &str, session_id: &str) -> Option<String> {
+    let named = !session_id.is_empty();
+    (named && !is_session_id_shaped(session_id))
+        .then(|| malformed_session_id_message(cluster_id, session_id))
 }
 
 /// How many tags one Amazon EMR resource carries at the most.

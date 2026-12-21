@@ -489,11 +489,11 @@ async fn the_session_end_and_endpoint_refuse_what_they_cannot_resolve() {
 
     // Ids no session is ever minted under: `SessionId` is `len 0..256` with no pattern, so
     // the boundary validator passes every one of these to the handler, which refuses the
-    // SHAPE before any session is resolved.
-    let malformed: [(&str, &str); 4] = [
+    // SHAPE before any session is resolved. A member carried with NOTHING in it is not one
+    // of them — it names no session to judge the shape of, so it reaches the lookups below.
+    let malformed: [(&str, &str); 3] = [
         ("another resource's prefix", "j-ZZZZZZZZZZZZZ"),
         ("a bare prefix", "is-"),
-        ("the empty string", ""),
         ("a value of another form", "session/1"),
     ];
 
@@ -563,36 +563,42 @@ async fn the_session_end_and_endpoint_refuse_what_they_cannot_resolve() {
             );
         }
 
-        // A well-formed id the cluster simply carries no session for is refused on the
-        // channel each operation words that class on: recorded behavior gives
-        // `TerminateSession` the request validator's sentence naming the session's
-        // qualified path, while a session READ states the session-id sentence under the
-        // modelled client error, the way `GetSession` does.
-        let case = format!("{operation} with a well-formed id no session carries");
-        let (status, payload) = emr
-            .call(
-                operation,
-                json!({ "ClusterId": with_sessions, "SessionId": UNKNOWN_SESSION_ID }),
-            )
-            .await;
-        let (expected_code, expected_message) = if operation == "TerminateSession" {
-            (
-                VALIDATION_EXCEPTION,
-                format!("sessionId '{with_sessions}/session/{UNKNOWN_SESSION_ID}' is not valid."),
-            )
-        } else {
-            (
-                INVALID_REQUEST_EXCEPTION,
-                format!("Session id '{UNKNOWN_SESSION_ID}' is not valid."),
-            )
-        };
-        assert_refused(&case, status, &payload, expected_code);
-        assert_eq!(
-            message(&case, &payload),
-            expected_message,
-            "case {case:?}: expected the sentence this operation words that class with, \
-             got {payload}"
-        );
+        // An id the cluster carries no session for is refused on the channel each operation
+        // words that class on: recorded behavior gives `TerminateSession` the request
+        // validator's sentence naming the session's qualified path, while a session READ
+        // states the session-id sentence under the modelled client error, the way
+        // `GetSession` does. A well-formed id names none, and so does a member the request
+        // carried nothing in.
+        for (label, session_id) in [
+            ("a well-formed id no session carries", UNKNOWN_SESSION_ID),
+            ("a session member carried with nothing in it", ""),
+        ] {
+            let case = format!("{operation} with {label}");
+            let (status, payload) = emr
+                .call(
+                    operation,
+                    json!({ "ClusterId": with_sessions, "SessionId": session_id }),
+                )
+                .await;
+            let (expected_code, expected_message) = if operation == "TerminateSession" {
+                (
+                    VALIDATION_EXCEPTION,
+                    format!("sessionId '{with_sessions}/session/{session_id}' is not valid."),
+                )
+            } else {
+                (
+                    INVALID_REQUEST_EXCEPTION,
+                    format!("Session id '{session_id}' is not valid."),
+                )
+            };
+            assert_refused(&case, status, &payload, expected_code);
+            assert_eq!(
+                message(&case, &payload),
+                expected_message,
+                "case {case:?}: expected the sentence this operation words that class with, \
+                 got {payload}"
+            );
+        }
     }
 
     // Nothing above moved the session that does exist: it is still live and still the only

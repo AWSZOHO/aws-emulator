@@ -35,15 +35,16 @@
 //! LENGTH. Every identifier shape of this model is bounded by `@length` alone
 //! (`smithy_query(query="shape", shape="ClusterId,InstanceGroupId,InstanceFleetId,SessionId,
 //! XmlStringMaxLen256")`: `len 0..256`), and an id Amazon EMR mints is a short prefixed
-//! token — two letters, a hyphen and a body of base-36 digits — so a value that FILLS the
-//! bound its member declares is longer than any id the service could have minted and names
-//! no resource at all. The recorded refusals are of values at that bound and past it, on
-//! the cluster id a listing of instances names, the persistent-application-UI id a read names
-//! and the editor id a notebook-execution listing filters by, and each is Amazon EMR's own
-//! member-named sentence rather than the validator's
-//! counted envelope — so the class admits a value only BELOW the bound, and the bound is per
-//! member, read off the member's own target or off the width the surface that mints such an
-//! id is recorded admitting ([`IdentifierMember::longest`]).
+//! token — two letters, a hyphen and a body of base-36 digits — so the width this service
+//! admits an id at is NARROWER than the bound the model writes on the member: a value past
+//! that width ([`LONGEST_MINTED_ID`]) is longer than any id the service could have minted and
+//! names no resource at all. The recorded refusals are of values each side of that width and
+//! of values at the modelled bound and past it, on the cluster id a step read, a step listing
+//! and a bootstrap-action listing name, on the persistent-application-UI id a read names and
+//! on the editor id a notebook-execution listing filters by, and each is Amazon EMR's own
+//! member-named sentence rather than the validator's counted envelope — so the class admits a
+//! value only up to that width, which is ONE width for every member of the class
+//! ([`IdentifierMember::longest`]).
 //!
 //! CHARACTERS. An id Amazon EMR mints carries letters, digits and the punctuation a prefixed
 //! token joins them with ([`crate::state::is_minted_id_shaped`]), so a value carrying
@@ -74,8 +75,21 @@
 //!
 //! Nothing else of the request changes: a request carrying no identifier member, and one
 //! whose identifiers are all of the class, travel to the walk exactly as they arrived.
+//!
+//! ## What the sentence states
+//!
+//! The sentence names the resource the call is ABOUT: the member the value arrived on for an
+//! operation that names its resource by one member, and the qualified path of the pair for an
+//! operation that names its resource by two ([`SESSION_PAIR_OPERATIONS`]). The value it
+//! quotes is the value the request sent, in the case Amazon EMR reports an id of that class
+//! in ([`IdentifierMember::quoted`]).
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
+
+// The member a request names a cluster by, as the wire spells it: the member a session's
+// cluster arrives on, and the member a tag operation only SCOPES by, named once for every
+// seam that reads it.
+use super::unenforced_lengths::CLUSTER_ID;
 
 /// One input member that names a resource by its id: the member as the wire spells it, the
 /// widest value the class of ids it carries admits, whether that class's CHARACTER half is
@@ -91,35 +105,45 @@ struct IdentifierMember {
     /// reads the whole shape of its ids itself and words that refusal where it resolves them
     /// (see this module's docs).
     judges_characters: bool,
-    /// How the sentence that refuses a value of this member QUOTES it.
+    /// How the sentence that refuses a value of this member QUOTES it: as the request sent
+    /// it, or in the case and under the prefix Amazon EMR reports an id of this member's
+    /// class in.
     quoted: fn(&str) -> String,
 }
 
-/// The widest value every identifier member but one admits: one character below the
-/// `@length` maximum its target declares (`len 0..256`), the bound the recorded refusals are
-/// of.
-const BELOW_THE_MODELLED_BOUND: usize = 255;
-
-/// The widest value the persistent-application-UI surface admits for the id it resolves.
+/// The widest value an identifier member admits, in characters.
 ///
-/// RECORDED, and narrower than the member's modelled `@length`: that surface reads such an id
-/// as the cluster-prefixed id it derives from ([`as_the_id_it_derives_from`]) and so holds it
-/// to the width that form has — a read carrying an id of 130 characters reaches the lookup
-/// and is answered for the user interface, while 131 and every wider value is refused as an
-/// id that is not valid.
-const LONGEST_PERSISTENT_APP_UI_ID: usize = 130;
+/// RECORDED, and narrower than the `@length` maximum every one of those members' targets
+/// declares (`len 0..256`): a value of THIS width reaches the surface that resolves it and is
+/// answered for the resource it names — the persistent application UI a read of 130
+/// characters resolves none of, the cluster a step read and a bootstrap-action listing of
+/// that width resolve none of — while one character more is refused as an id that is not
+/// valid, on the cluster id those reads name and on the persistent-application-UI id alike.
+/// So it is ONE width for the whole class rather than one per member: Amazon EMR's front end
+/// admits an id of a minted prefix and a body no wider than this, whatever member carries it,
+/// and every value past it names no resource the service could ever hold.
+const LONGEST_MINTED_ID: usize = 130;
 
 /// A value quoted exactly as the request sent it, which is how every identifier member but
-/// one is quoted back.
+/// the cluster-id class is quoted back.
 fn as_sent(value: &str) -> String {
     value.to_string()
 }
 
+/// A cluster id quoted as Amazon EMR REPORTS one
+/// ([`crate::state::cluster_id_as_amazon_emr_reports_it`]).
+fn as_a_cluster_id_is_reported(value: &str) -> String {
+    crate::state::cluster_id_as_amazon_emr_reports_it(value)
+}
+
 /// A persistent-application-UI id quoted as the cluster-prefixed id it derives from, which is
 /// the one derivation that surface's refusals are worded through
-/// ([`crate::state::persistent_app_ui_id_as_the_id_it_derives_from`]).
+/// ([`crate::state::persistent_app_ui_id_as_the_id_it_derives_from`]) — and then as a cluster
+/// id of that form is reported, because that is the id this surface judges it as.
 fn as_the_id_it_derives_from(value: &str) -> String {
-    crate::state::persistent_app_ui_id_as_the_id_it_derives_from(value)
+    as_a_cluster_id_is_reported(&crate::state::persistent_app_ui_id_as_the_id_it_derives_from(
+        value,
+    ))
 }
 
 /// Every input member of this service that names a resource by its id, and whose surface
@@ -142,54 +166,72 @@ fn as_the_id_it_derives_from(value: &str) -> String {
 /// order.
 const IDENTIFIER_MEMBERS: &[IdentifierMember] = &[
     IdentifierMember {
-        member: "ClusterId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        member: CLUSTER_ID,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
-        quoted: as_sent,
+        quoted: as_a_cluster_id_is_reported,
     },
     IdentifierMember {
         member: "JobFlowId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
-        quoted: as_sent,
+        quoted: as_a_cluster_id_is_reported,
     },
     IdentifierMember {
         member: "InstanceGroupId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
         quoted: as_sent,
     },
     IdentifierMember {
         member: "InstanceFleetId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
         quoted: as_sent,
     },
     IdentifierMember {
-        member: "SessionId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        member: SESSION_ID,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
         quoted: as_sent,
     },
     IdentifierMember {
         member: "StudioId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        longest: LONGEST_MINTED_ID,
         judges_characters: false,
         quoted: as_sent,
     },
     IdentifierMember {
         member: "NotebookExecutionId",
-        longest: BELOW_THE_MODELLED_BOUND,
+        longest: LONGEST_MINTED_ID,
         judges_characters: true,
         quoted: as_sent,
     },
     IdentifierMember {
         member: "PersistentAppUIId",
-        longest: LONGEST_PERSISTENT_APP_UI_ID,
+        longest: LONGEST_MINTED_ID,
         judges_characters: true,
         quoted: as_the_id_it_derives_from,
     },
 ];
+
+/// The member a request names a session by, as the wire spells it.
+const SESSION_ID: &str = "SessionId";
+
+/// Every operation whose request names the resource it is ABOUT by a PAIR of identifier
+/// members: the cluster the session runs on and the session itself.
+///
+/// Source: `smithy_query(query="operation", operation="GetSession,GetSessionEndpoint,
+/// TerminateSession")` — each takes a required `ClusterId` beside a required `SessionId`,
+/// and neither member alone names the session the call acts on. Amazon EMR reports that pair
+/// as ONE composite session identifier, so a refusal of either member's value states the
+/// session's qualified path ([`crate::state::malformed_session_id_message`]) rather than the
+/// member the value arrived on — which is the sentence the surface that resolves such a pair
+/// already answers a value outside the session-id shape with, from its own handler.
+///
+/// Every other operation names its resource by ONE member, which is the member its refusals
+/// name.
+const SESSION_PAIR_OPERATIONS: &[&str] = &["GetSession", "GetSessionEndpoint", "TerminateSession"];
 
 /// One identifier member an operation carries to SCOPE another member by rather than to
 /// resolve: the operation, the scoping member, and the member whose target it scopes.
@@ -276,8 +318,8 @@ pub fn refusal_of_an_unusable_identifier(key: &str, req: &RtRequest) -> Option<S
 
 /// The sentence refusing the first identifier member of the request body `object` that the
 /// operation `key` resolves and whose value is outside the class that member's ids are drawn
-/// from — its characters as well as its width — naming the member as a validator member path
-/// spells it and quoting the value as that member's refusals quote one.
+/// from — its characters as well as its width — stating the RESOURCE the call is about the
+/// way the surface that resolves it states one ([`refusal_sentence`]).
 fn unusable_identifier(key: &str, object: &::serde_json::Value) -> Option<String> {
     IDENTIFIER_MEMBERS
         .iter()
@@ -286,13 +328,45 @@ fn unusable_identifier(key: &str, object: &::serde_json::Value) -> Option<String
             let value = object.get(identifier.member)?.as_str()?;
             let outside_the_class = value.chars().count() > identifier.longest
                 || (identifier.judges_characters && !crate::state::is_minted_id_shaped(value));
-            outside_the_class.then(|| {
-                crate::state::malformed_identifier_message(
-                    &as_a_member_path(identifier.member),
-                    &(identifier.quoted)(value),
-                )
-            })
+            outside_the_class.then(|| refusal_sentence(key, identifier, value, object))
         })
+}
+
+/// How a refusal of `value`, arriving on `identifier` of the operation `key`, states what the
+/// request got wrong: the member as a validator member path spells it and the value as that
+/// member's refusals quote one — unless the operation names the resource it is about by a
+/// PAIR of members ([`SESSION_PAIR_OPERATIONS`]), where the pair IS the identifier and the
+/// sentence states its qualified path, whichever of the two members carried the unusable
+/// value.
+fn refusal_sentence(
+    key: &str,
+    identifier: &IdentifierMember,
+    value: &str,
+    object: &::serde_json::Value,
+) -> String {
+    if SESSION_PAIR_OPERATIONS.contains(&key) {
+        return crate::state::malformed_session_id_message(
+            &as_a_cluster_id_is_reported(&member_as_sent(object, CLUSTER_ID)),
+            &member_as_sent(object, SESSION_ID),
+        );
+    }
+    crate::state::malformed_identifier_message(
+        &as_a_member_path(identifier.member),
+        &(identifier.quoted)(value),
+    )
+}
+
+/// The value `object` carries for `member`, exactly as the request sent it, or the rendering
+/// of an absent member ([`crate::state::ABSENT_VALUE`]) for a request that carries no value
+/// of it the member's modelled type can be read from.
+fn member_as_sent(object: &::serde_json::Value, member: &str) -> String {
+    object
+        .get(member)
+        .and_then(::serde_json::Value::as_str)
+        .map_or_else(
+            || crate::state::ABSENT_VALUE.to_string(),
+            ::std::string::ToString::to_string,
+        )
 }
 
 #[cfg(test)]
@@ -309,62 +383,89 @@ mod tests {
 
     /// RULE: a value of an identifier member the operation RESOLVES is refused exactly when
     /// it is outside the class that member's ids are drawn from — wider than the widest id
-    /// that surface mints, or, where that surface reads no shape of its own, carrying a
-    /// character no minted id is drawn from — and the sentence names the member as a
-    /// validator path spells it and quotes the value as that member's refusals quote one; a
+    /// this service admits, or, where that surface reads no shape of its own, carrying a
+    /// character no minted id is drawn from — and the sentence names the resource the call is
+    /// ABOUT, as a validator path spells the member that names it or as the qualified path of
+    /// the PAIR that names it, quoting the value as that member's refusals quote one; a
     /// member the operation only scopes by is not judged at all.
     ///
-    /// The rows span the published bound, one below it, one past it, far past it, the
-    /// narrower width the persistent-application-UI surface admits with one value each side
-    /// of it, characters outside the class (a control character, a tab the member's own
-    /// `@pattern` admits, a character outside the Basic Multilingual Plane) on a member this
-    /// reading judges them for and on one whose own surface does, the members the recorded
-    /// refusals were NOT about (an instance group, an instance fleet, a session, a Studio, a
-    /// notebook execution, a legacy job flow), a member whose own surface reads the whole
-    /// shape of its id instead, the scoping member of both tag operations at the bound and
-    /// past it, a member that carries no identifier at all and a value no string member can
-    /// be read from.
+    /// The rows span the width the class admits with one value each side of it, the modelled
+    /// bound, one past it and far past it, a lower-case body reported in the case such an id
+    /// is written in, both members of a session pair, characters outside the class (a control
+    /// character, a tab the member's own `@pattern` admits, a character outside the Basic
+    /// Multilingual Plane) on a member this reading judges them for and on one whose own
+    /// surface does, the members the recorded refusals were NOT about (an instance group, an
+    /// instance fleet, a Studio, a notebook execution, a legacy job flow), a member whose own
+    /// surface reads the whole shape of its id instead, the scoping member of both tag
+    /// operations at the bound and past it, a member that carries no identifier at all and a
+    /// value no string member can be read from.
     #[test]
     fn an_identifier_outside_its_members_class_is_refused_naming_that_member() {
+        let at_the_width = "Q".repeat(LONGEST_MINTED_ID);
+        let past_the_width = "Q".repeat(LONGEST_MINTED_ID + 1);
         let at_bound = "Q".repeat(256);
-        let below_bound = "Q".repeat(255);
         let past_bound = "Q".repeat(257);
         let far_past = "Q".repeat(4_096);
         // The widest persistent-application-UI id that surface serves, and one character
         // more, each carrying the prefix that surface mints.
-        let widest_ui_id = format!("p-{}", "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 2));
-        let past_the_ui_width = format!("p-{}", "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 1));
-        // 200 three-byte characters: no minted id is drawn from them, whatever the width.
-        let wide = "\u{4e2d}".repeat(200);
+        let widest_ui_id = format!("p-{}", "Q".repeat(LONGEST_MINTED_ID - 2));
+        let past_the_ui_width = format!("p-{}", "Q".repeat(LONGEST_MINTED_ID - 1));
+        // Twenty three-byte characters: inside the width the class admits, so only the
+        // CHARACTER half of the class could refuse it.
+        let wide = "\u{4e2d}".repeat(20);
         // (case, the operation, the member, the value sent, the sentence the refusal states)
         let rows: Vec<(&str, &str, &str, String, Option<String>)> = vec![
             (
-                "a cluster id at the bound",
+                "a cluster id at the width the class admits",
+                "DescribeCluster",
+                "ClusterId",
+                at_the_width.clone(),
+                None,
+            ),
+            (
+                "a cluster id one character past that width",
+                "DescribeCluster",
+                "ClusterId",
+                past_the_width.clone(),
+                Some(format!("clusterId '{past_the_width}' is not valid.")),
+            ),
+            (
+                "a cluster id at the modelled bound",
                 "DescribeCluster",
                 "ClusterId",
                 at_bound.clone(),
                 Some(format!("clusterId '{at_bound}' is not valid.")),
             ),
             (
-                "a cluster id one below the bound",
-                "DescribeCluster",
-                "ClusterId",
-                below_bound.clone(),
-                None,
-            ),
-            (
-                "a cluster id one past the bound",
+                "a cluster id one past the modelled bound",
                 "ListInstances",
                 "ClusterId",
                 past_bound.clone(),
                 Some(format!("clusterId '{past_bound}' is not valid.")),
             ),
             (
-                "a cluster id far past the bound",
+                "a cluster id far past the modelled bound",
                 "DescribeCluster",
                 "ClusterId",
                 far_past.clone(),
                 Some(format!("clusterId '{far_past}' is not valid.")),
+            ),
+            (
+                "a cluster id whose body the request sent in lower case",
+                "ListBootstrapActions",
+                "ClusterId",
+                format!("j-{}", "edge".repeat(64)),
+                Some(format!(
+                    "clusterId 'j-{}' is not valid.",
+                    "EDGE".repeat(64)
+                )),
+            ),
+            (
+                "a job flow id whose body the request sent in lower case",
+                "AddJobFlowSteps",
+                "JobFlowId",
+                format!("j-{}", "q".repeat(300)),
+                Some(format!("jobFlowId 'j-{}' is not valid.", "Q".repeat(300))),
             ),
             (
                 "a cluster id of characters no minted id is drawn from, which the cluster \
@@ -433,7 +534,7 @@ mod tests {
                 past_the_ui_width.clone(),
                 Some(format!(
                     "persistentAppUIId 'j-{}' is not valid.",
-                    "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 1)
+                    "Q".repeat(LONGEST_MINTED_ID - 1)
                 )),
             ),
             (
@@ -470,13 +571,6 @@ mod tests {
                 "InstanceFleetId",
                 past_bound.clone(),
                 Some(format!("instanceFleetId '{past_bound}' is not valid.")),
-            ),
-            (
-                "a session id at the bound",
-                "GetSession",
-                "SessionId",
-                at_bound.clone(),
-                Some(format!("sessionId '{at_bound}' is not valid.")),
             ),
             (
                 "a Studio id at the bound",
@@ -550,6 +644,105 @@ mod tests {
         }
     }
 
+    /// One row of the session-pair table: the case, the operation, the cluster id and the
+    /// session id the request sends (each absent where the request carries none), and the
+    /// sentence the refusal states.
+    type SessionPairRow = (
+        &'static str,
+        &'static str,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+
+    /// RULE: an operation that names the resource it is about by a PAIR of members states
+    /// that pair's qualified path, whichever of the two carried the value outside the class,
+    /// and quotes each part as the request sent it — the cluster id in the case such an id is
+    /// reported in, a member the request carried no value of rendered as the absent value.
+    ///
+    /// The rows span all three operations that take the pair, each side of the width the
+    /// class admits on either member, the modelled bound and past it, and a request that
+    /// names one member of the pair alone.
+    #[test]
+    fn a_session_pair_is_refused_as_one_qualified_path() {
+        let cluster = "j-ABCDEFGHIJKLM";
+        let session = "is-7K2M9P4Q1R8S3";
+        let at_the_width = format!("is-{}", "Z".repeat(LONGEST_MINTED_ID - 3));
+        let past_the_width = format!("is-{}", "Z".repeat(LONGEST_MINTED_ID - 2));
+        let past_bound = "Z".repeat(257);
+        let absent = crate::state::ABSENT_VALUE;
+        // (case, the operation, the cluster id sent, the session id sent, the sentence)
+        let rows: Vec<SessionPairRow> = vec![
+            (
+                "a session read whose session id is at the width the class admits",
+                "GetSession",
+                Some(cluster.to_string()),
+                Some(at_the_width.clone()),
+                None,
+            ),
+            (
+                "a session read whose session id is one character past that width",
+                "GetSession",
+                Some(cluster.to_string()),
+                Some(past_the_width.clone()),
+                Some(format!(
+                    "sessionId '{cluster}/session/{past_the_width}' is not valid."
+                )),
+            ),
+            (
+                "a session endpoint read whose cluster id is past the modelled bound",
+                "GetSessionEndpoint",
+                Some(past_bound.clone()),
+                Some(session.to_string()),
+                Some(format!(
+                    "sessionId '{past_bound}/session/{session}' is not valid."
+                )),
+            ),
+            (
+                "a session termination whose cluster id is past the width the class admits",
+                "TerminateSession",
+                Some(past_the_width.clone()),
+                Some(session.to_string()),
+                Some(format!(
+                    "sessionId '{past_the_width}/session/{session}' is not valid."
+                )),
+            ),
+            (
+                "a session read naming no cluster at all",
+                "GetSession",
+                None,
+                Some(past_bound.clone()),
+                Some(format!(
+                    "sessionId '{absent}/session/{past_bound}' is not valid."
+                )),
+            ),
+            (
+                "a session termination naming no session at all",
+                "TerminateSession",
+                Some(past_bound.clone()),
+                None,
+                Some(format!(
+                    "sessionId '{past_bound}/session/{absent}' is not valid."
+                )),
+            ),
+        ];
+
+        for (case, operation, cluster_id, session_id, expected) in rows {
+            let mut object = ::serde_json::json!({});
+            if let Some(cluster_id) = cluster_id {
+                object[CLUSTER_ID] = ::serde_json::json!(cluster_id);
+            }
+            if let Some(session_id) = session_id {
+                object[SESSION_ID] = ::serde_json::json!(session_id);
+            }
+            let said = unusable_identifier(operation, &object);
+            assert_eq!(
+                said, expected,
+                "case {case:?}: expected {expected:?}, got {said:?}"
+            );
+        }
+    }
+
     /// One row of the scoping table: the case, the operation, the resource the call names
     /// when it names one, the scoping value, and the sentence the refusal states.
     type ScopingRow = (
@@ -565,12 +758,14 @@ mod tests {
     /// resource; a call naming none scopes nothing, so the scoping member is the only
     /// resource id it carries and is judged by the class like any other value of that member.
     ///
-    /// The rows span both tag operations, a resource named and none named, the published
-    /// bound, one below it, one past it and far past it, and a value of the class.
+    /// The rows span both tag operations, a resource named and none named, the width the
+    /// class admits, one past it, the modelled bound, past it and far past it, and a value of
+    /// the class.
     #[test]
     fn a_scoping_identifier_is_judged_only_when_the_call_names_no_resource() {
         let at_bound = "Q".repeat(256);
-        let below_bound = "Q".repeat(255);
+        let at_the_width = "Q".repeat(LONGEST_MINTED_ID);
+        let past_the_width = "Q".repeat(LONGEST_MINTED_ID + 1);
         let past_bound = "Q".repeat(257);
         let far_past = "Q".repeat(4_096);
         let minted = "j-ABCDEFGHIJKLM".to_string();
@@ -626,10 +821,17 @@ mod tests {
                 Some(format!("clusterId '{past_bound}' is not valid.")),
             ),
             (
-                "a tag add naming no resource, scoped one below the bound",
+                "a tag add naming no resource, scoped one past the width the class admits",
                 "AddTags",
                 None,
-                below_bound.clone(),
+                past_the_width.clone(),
+                Some(format!("clusterId '{past_the_width}' is not valid.")),
+            ),
+            (
+                "a tag add naming no resource, scoped at the width the class admits",
+                "AddTags",
+                None,
+                at_the_width.clone(),
                 None,
             ),
             (

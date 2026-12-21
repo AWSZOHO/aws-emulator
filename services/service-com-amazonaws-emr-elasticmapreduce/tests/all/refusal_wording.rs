@@ -401,7 +401,11 @@ async fn an_unoffered_release_label_is_worded_per_operation() {
 /// Session ids no session could ever be minted under. Rows differ along WHY the value is
 /// outside the form a session id has: a character outside the identifier class (a space,
 /// a slash, a control character, punctuation, a tab, a newline), another resource's
-/// prefix, no prefix at all, a bare prefix and the empty string.
+/// prefix, no prefix at all and a bare prefix.
+///
+/// A member carried with NOTHING in it is not one of them: it names no session, so it has
+/// no shape to judge and the call is answered for the resources it does name (see the empty
+/// row each suite carries beside this list).
 ///
 /// `pub(crate)` so a sibling suite refuses the same ids through one list rather than its
 /// own copy.
@@ -423,7 +427,6 @@ pub(crate) const MALFORMED_SESSION_IDS: &[&str] = &[
     "0",
     "is",
     "is-",
-    "",
 ];
 
 /// Session ids that COULD have been minted — the session prefix and a body of letters
@@ -514,6 +517,36 @@ async fn get_session_judges_the_session_ids_shape_before_the_cluster() {
         assert!(
             !said.contains(live.as_str()),
             "case {case:?}: the session sentence names no cluster, got {said:?}"
+        );
+    }
+
+    // Leg three: a session member carried with NOTHING in it names no session, so it is no
+    // shape refusal at all — the call is answered for the resources it does name, the
+    // cluster first and then the session the cluster carries none of.
+    for (label, cluster_id, expected) in [
+        (
+            "an unknown cluster",
+            "j-INVALIDCLUSTERID1".to_string(),
+            "Cluster id 'j-INVALIDCLUSTERID1' is not valid.".to_string(),
+        ),
+        (
+            "the live cluster",
+            live.clone(),
+            "Session id '' is not valid.".to_string(),
+        ),
+    ] {
+        let case = format!("GetSession({label}, no session id at all)");
+        let (status, payload) = emr
+            .call(
+                "GetSession",
+                json!({ "ClusterId": &cluster_id, "SessionId": "" }),
+            )
+            .await;
+        assert_refused(&case, status, &payload, "InvalidRequestException");
+        assert_eq!(
+            message(&case, &payload),
+            expected,
+            "case {case:?}: expected {expected:?}, got {payload}"
         );
     }
 }

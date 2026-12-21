@@ -163,13 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value carrying characters no session id is drawn from names no session on any
         // cluster, so it is a bad REQUEST rather than a bad target, and it is refused as
         // one — `ValidationException`, HTTP 400, naming the session's qualified path —
-        // whether or not the cluster beside it exists. A well-formed id reaches the
-        // lookups below, which is where "no such cluster" and "no such session" are
-        // told apart.
-        if !crate::state::is_session_id_shaped(&input.session_id) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::malformed_session_id_message(&input.cluster_id, &input.session_id),
-            ));
+        // whether or not the cluster beside it exists. A value the request carried
+        // NOTHING in names no session to judge the shape of, so the call is answered for
+        // the cluster it does name ([`crate::state::malformed_session_id`]). A well-formed
+        // id reaches the lookups below, which is where "no such cluster" and "no such
+        // session" are told apart.
+        if let Some(message) =
+            crate::state::malformed_session_id(&input.cluster_id, &input.session_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
