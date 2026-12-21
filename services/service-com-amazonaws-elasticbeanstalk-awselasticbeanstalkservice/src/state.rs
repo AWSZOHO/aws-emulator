@@ -106,6 +106,8 @@ pub mod python_program;
 /// store (an inherent `impl`), which every caller already reaches through the
 /// store itself, so there is no name to re-export.
 pub mod running_environment;
+/// The limit the NAME a configuration option setting is set on is held to.
+pub mod scheduled_action_name;
 pub mod served_requests;
 pub mod stated_cname_prefix;
 pub mod version_deployment;
@@ -155,6 +157,7 @@ pub use platform_build::*;
 pub use platform_catalog::*;
 pub use procfile::*;
 pub use published_addresses::*;
+pub use scheduled_action_name::*;
 pub use served_requests::*;
 pub use stated_cname_prefix::*;
 pub use python_application::*;

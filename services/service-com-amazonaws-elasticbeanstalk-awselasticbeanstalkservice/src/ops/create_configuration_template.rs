@@ -261,6 +261,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "ResourceName: a unique resource name for the option setting. Use it
+        // for a time-based scaling configuration option" — the name of ONE
+        // scheduled action, which the service accepts only up to its own limit,
+        // one character below the member's modelled maximum. Another statement
+        // about the REQUEST, so it is answered beside the bound above and
+        // before anything the request names is resolved
+        // (`crate::state::MAX_SCHEDULED_ACTION_NAME`).
+        if let Some(message) =
+            crate::state::over_long_scheduled_action_name_refusal(requested_settings)
+        {
+            return Err(CreateConfigurationTemplateError::invalid_parameter_value(
+                message,
+            ));
+        }
+
         // "An Elastic Beanstalk configuration template to base this one on":
         // the template is named by `SourceConfiguration$TemplateName`, so a
         // source configuration that names none identifies nothing to copy.

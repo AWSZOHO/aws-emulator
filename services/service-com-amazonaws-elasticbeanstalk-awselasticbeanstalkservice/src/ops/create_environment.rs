@@ -531,6 +531,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // ([`MISSING_PLATFORM_SELECTOR_MESSAGE`]); the check below therefore precedes
         // the application lookup.
 
+        // "ResourceName: a unique resource name for the option setting. Use it
+        // for a time-based scaling configuration option" — the name of ONE
+        // scheduled action, which the service accepts only up to its own limit,
+        // one character below the member's modelled maximum. A statement about
+        // the REQUEST too, so it is answered here, with the same verdict every
+        // operation that writes option settings reads
+        // (`crate::state::MAX_SCHEDULED_ACTION_NAME`).
+        if let Some(message) = crate::state::over_long_scheduled_action_name_refusal(
+            input.option_settings.as_deref().unwrap_or_default(),
+        ) {
+            return Err(CreateEnvironmentError::invalid_parameter_value(message));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEnvironmentError::internal_failure("the Elastic Beanstalk store is unavailable")
         })?;

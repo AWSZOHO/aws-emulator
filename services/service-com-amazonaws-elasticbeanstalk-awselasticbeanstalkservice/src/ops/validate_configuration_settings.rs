@@ -192,6 +192,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::too_many_option_settings_message(input.option_settings.len()),
             ));
         }
+        // The name a setting is set ON is a scheduled action's, which the
+        // service accepts only up to its own limit: a name past it is refused
+        // on the request rather than reported as a value of the option, the
+        // same statement every operation that takes the list answers
+        // (`crate::state::MAX_SCHEDULED_ACTION_NAME`).
+        if let Some(message) =
+            crate::state::over_long_scheduled_action_name_refusal(&input.option_settings)
+        {
+            return Err(ValidateConfigurationSettingsError::invalid_parameter_value(
+                message,
+            ));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ValidateConfigurationSettingsError::internal_failure(

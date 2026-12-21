@@ -201,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::too_many_option_settings_message(options_to_remove.len()),
             ));
         }
+        // The name a setting is set ON is a scheduled action's, which the
+        // service accepts only up to its own limit — the same statement about
+        // the request `CreateConfigurationTemplate` answers here, so a name that
+        // operation refuses is not one an update can write
+        // (`crate::state::MAX_SCHEDULED_ACTION_NAME`).
+        if let Some(message) =
+            crate::state::over_long_scheduled_action_name_refusal(requested_settings)
+        {
+            return Err(UpdateConfigurationTemplateError::invalid_parameter_value(
+                message,
+            ));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateConfigurationTemplateError::internal_failure(

@@ -384,6 +384,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
                 crate::state::too_many_option_settings_message(requested_settings.len()),
             ));
         }
+        // The name a setting is set ON is a scheduled action's, which the
+        // service accepts only up to its own limit — the same statement about
+        // the request every operation that writes option settings answers
+        // (`crate::state::MAX_SCHEDULED_ACTION_NAME`).
+        if let Some(message) =
+            crate::state::over_long_scheduled_action_name_refusal(requested_settings)
+        {
+            return Err(UpdateEnvironmentError::invalid_parameter_value(message));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateEnvironmentError::internal_failure("the Elastic Beanstalk store is unavailable")
