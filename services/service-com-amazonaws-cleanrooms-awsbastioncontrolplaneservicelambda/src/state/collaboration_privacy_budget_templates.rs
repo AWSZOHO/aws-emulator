@@ -24,7 +24,10 @@
 
 use super::*;
 
-use crate::ops::types::{CollaborationPrivacyBudgetTemplate, PrivacyBudgetTemplate};
+use crate::ops::types::{
+    CollaborationPrivacyBudgetTemplate, CollaborationPrivacyBudgetTemplateSummary,
+    PrivacyBudgetTemplate,
+};
 
 /// The one sentence this service states a missing privacy budget template in: the resource
 /// class, the identifier that resolved to nothing, and the scope the lookup was taken in
@@ -84,6 +87,50 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             privacy_budget_type: template.privacy_budget_type.clone(),
             auto_refresh: template.auto_refresh.clone(),
             parameters: template.parameters.clone(),
+        }
+    }
+
+    /// Every privacy budget template of `collaboration_id` in creation order — the order a
+    /// listing pages in, so a token handed out by one call resumes at the same row on the
+    /// next one.
+    ///
+    /// The same scope [`Self::privacy_budget_template_in_collaboration`] resolves one
+    /// template in, so a listing reports exactly the templates the single reads of that
+    /// collaboration serve.
+    pub fn privacy_budget_templates_of_collaboration(
+        &self,
+        collaboration_id: &str,
+    ) -> Vec<&PrivacyBudgetTemplate> {
+        self.privacy_budget_template_order
+            .iter()
+            .filter_map(|id| self.privacy_budget_templates.get(id))
+            .filter(|template| template.collaboration_id == collaboration_id)
+            .collect()
+    }
+
+    /// The modelled `CollaborationPrivacyBudgetTemplateSummary` for a stored template — the
+    /// same projection as [`Self::collaboration_privacy_budget_template_view`], onto the
+    /// summary shape, which carries the template's identity, its creator and its timestamps
+    /// without the parameters that configure the budget.
+    pub fn collaboration_privacy_budget_template_summary(
+        &self,
+        template: &PrivacyBudgetTemplate,
+    ) -> CollaborationPrivacyBudgetTemplateSummary {
+        CollaborationPrivacyBudgetTemplateSummary {
+            id: template.id.clone(),
+            arn: template.arn.clone(),
+            collaboration_id: template.collaboration_id.clone(),
+            collaboration_arn: template.collaboration_arn.clone(),
+            // Read from the one place this service records who holds a membership, exactly
+            // as the full collaboration-scoped view reads it, so a summary cannot report a
+            // different creator than the read of the same template.
+            creator_account_id: match self.membership_owner(&template.membership_id) {
+                Some(account_id) => account_id.to_string(),
+                None => caller_account_id().to_string(),
+            },
+            privacy_budget_type: template.privacy_budget_type.clone(),
+            create_time: template.create_time,
+            update_time: template.update_time,
         }
     }
 }

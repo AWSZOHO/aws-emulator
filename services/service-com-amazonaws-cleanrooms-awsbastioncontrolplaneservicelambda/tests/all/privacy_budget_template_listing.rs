@@ -62,7 +62,10 @@ const MEMBERS_NOT_IN_SUMMARY: [&str; 2] = ["autoRefresh", "parameters"];
 
 /// A collaboration plus the caller's membership in it:
 /// `(collaboration id, membership id, membership arn)`.
-async fn membership_in_new_collaboration(emulator: &Emulator, name: &str) -> (String, String, String) {
+pub(crate) async fn membership_in_new_collaboration(
+    emulator: &Emulator,
+    name: &str,
+) -> (String, String, String) {
     let (status, created) = emulator
         .create_collaboration(minimal_collaboration(name))
         .await;
@@ -98,7 +101,7 @@ async fn membership_in_new_collaboration(emulator: &Emulator, name: &str) -> (St
 
 /// The create request for one `PrivacyBudgetType`: each type's `parameters` union member
 /// carries the parameters of exactly that type.
-fn template_body(privacy_budget_type: &str, membership_arn: &str) -> Value {
+pub(crate) fn template_body(privacy_budget_type: &str, membership_arn: &str) -> Value {
     let parameters = if privacy_budget_type == ALL_PRIVACY_BUDGET_TYPES[0] {
         json!({ "differentialPrivacy": { "epsilon": 5, "usersNoisePerQuery": 20 } })
     } else {
