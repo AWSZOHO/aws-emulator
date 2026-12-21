@@ -1,0 +1,39 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway__bedrock-agentcore__bedrock-agentcore-control.gateway-passthrough-path-outside-role-grant-rejected-by-the-stage
+Issue-Key: apigateway__bedrock-agentcore__bedrock-agentcore-control.gateway-passthrough-path-outside-role-grant-rejected-by-the-stage|_post_until#34|Timeout|time.sleep(min(2 ** attempt, 15))
+Issue-Finder-Service: com.amazonaws.bedrockagentcore#AmazonBedrockAgentCore
+Issue-Trace-Services: com.amazonaws.apigateway#BackplaneControlService com.amazonaws.bedrockagentcore#AmazonBedrockAgentCore com.amazonaws.bedrockagentcorecontrol#AmazonBedrockAgentCoreControl
+Issue-Commit: a64118e26ca499ec9e987c19ba3a566129cb523c
+
+# apigateway__bedrock-agentcore__bedrock-agentcore-control: the gateway HTTP-passthrough path-grant scenario never settles — the check is killed at its 60 s budget with nothing graded
+
+> _Note: this issue was identified against the code base at commit `a64118e26ca499ec9e987c19ba3a566129cb523c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateGatewayTarget
+
+## Description
+One root cause.
+
+Cause 1 of 1: the end-to-end flow "a CUSTOM HTTP-passthrough gateway target signing as the gateway's own IAM role reaches only the IAM-authorized API Gateway stage paths that role is granted" never reaches a verdict against the emulator — the check is killed at the suite's 60 s budget, so none of its assertions (gateway and target readiness, the granted path's 200, the ungranted path's 403 from the stage, and the 200 the same path answers once the grant names it) is graded.
+AWS: Smithy (bedrock-agentcore-control) — CreateGateway (authorizerType AWS_IAM, roleArn) publishes a gatewayUrl and a gatewayId, and GetGateway's status leaves CREATING/UPDATING for READY; CreateGatewayTarget takes targetConfiguration.http.passthrough {endpoint, protocolType} with credentialProviderConfigurations [{credentialProviderType GATEWAY_IAM_ROLE, credentialProvider.iamCredentialProvider {service execute-api, region}}], and GetGatewayTarget's status leaves CREATING/UPDATING/SYNCHRONIZING for READY. For the data plane the recording shows the completed behavior: a SigV4-signed (service bedrock-agentcore) POST to <gatewayUrl host>/<target name>/<path> is forwarded to the configured passthrough endpoint signed as the gateway's role, so a path the role's identity policy grants answers HTTP 200 with the stage's body, and a path it does not grant is refused by the API Gateway stage with HTTP 403 and a body holding exactly one member, Message: "User: arn:<partition>:sts::<account>:assumed-role/<role>/<session> is not authorized to perform: execute-api:Invoke on resource: arn:<partition>:execute-api:<region>:<account>:<apiId>/<stage>/POST/<path> because no identity-based policy allows the execute-api:Invoke action". The fixed text is everything outside the two ARNs; the caller ARN comes from the assumed gateway role and the resource ARN from the stage and path the request addressed. Widening the role's policy to name the path makes the same request answer 200.
+Emulator: the whole scenario hangs — the replay reports only "Error: Check timed out after 60.0s" with no graded assertion, no status and no body for any step. Hypothesis: either the gateway/target status never leaves its transient value (the check polls GetGateway and GetGatewayTarget every 2 s with a 300 s budget) or the signed POST through the published gatewayUrl never answers (the check retries the POST until the expected status), either of which outruns the per-check budget. Two open issues are adjacent but do NOT cover this check: 20261220T165646Z-apigateway-bedrock-agentcore-bedrock-age-apigateway-bedrock-agentcore-bedrock-agentcore-control-the-mcp.md carries only the sibling MCP/CUSTOM forwarding check's replay key, and 20261201T120000Z-bedrock-agentcore-lambda-gateway-http-passthrough-gatewayurl-host-openapi-tools.md is scoped to a Lambda-backed gateway rather than this API Gateway REST-stage path-grant flow.
+Why: a client that puts an HTTP-passthrough gateway target in front of an IAM-authorized REST stage can neither observe the target becoming READY nor get any reply through the gateway — its calls hang instead of returning the stage's 200 or the stage's 403 — so the whole authorization boundary (the gateway signing outbound as its own role, the stage enforcing the role's execute-api:Invoke grant per path) is unobservable, and any wait-for-READY or invoke loop written against AWS blocks indefinitely.
+Fix: the bedrock-agentcore-control gateway and gateway-target lifecycle (the status progression for targetConfiguration.http.passthrough) and the bedrock-agentcore gateway data-plane handler that forwards /<target name>/<path> to the passthrough endpoint with GATEWAY_IAM_ROLE outbound credentials, together with the API Gateway stage's AWS_IAM authorization verdict for the signed caller.
+Traces: apigateway__bedrock-agentcore__bedrock-agentcore-control.gateway-passthrough-path-outside-role-grant-rejected-by-the-stage.
+
+## Evidence
+Expected: the check completes — the gateway settles READY, the passthrough target settles READY, a SigV4-signed POST to <gatewayUrl>/<target>/lobby (the granted path) answers HTTP 200 with the stage's body, a POST to <gatewayUrl>/<target>/vault (ungranted) answers HTTP 403 with a body whose only member is Message, beginning "User: arn:", containing " is not authorized to perform: execute-api:Invoke on resource: arn:" and ending "/<stage>/POST/vault because no identity-based policy allows the execute-api:Invoke action", the granted path still answers 200 after that refusal, and once the role policy is widened to name vault the same POST answers HTTP 200 with the stage's body.
+Actual: [mismatch] apigateway__bedrock-agentcore__bedrock-agentcore-control.gateway-passthrough-path-outside-role-grant-rejected-by-the-stage — "Error: Check timed out after 60.0s". Nothing was graded; no status code, error code or body was produced for any step of the flow.
+(Service-heading note: the suite lists this check under the composite heading apigateway__bedrock-agentcore__bedrock-agentcore-control; get_bootstrap_status reports an empty pending set, so none of apigateway, bedrock-agentcore or bedrock-agentcore-control is awaiting bootstrap.)
+
+## Steps to Reproduce
+1. CreateRestApi (REGIONAL), add resources lobby and vault, each with a POST method of authorizationType AWS_IAM, a MOCK integration and a response template returning {"room": "<leaf>"}; CreateDeployment to stage v1.
+2. CreateRole trusted by bedrock-agentcore.amazonaws.com and attach an inline policy allowing execute-api:Invoke on arn:<partition>:execute-api:<region>:<account>:<apiId>/v1/POST/lobby only.
+3. CreateGateway with authorizerType AWS_IAM and that roleArn; poll GetGateway until the status leaves CREATING/UPDATING and assert READY.
+4. CreateGatewayTarget with targetConfiguration={"http":{"passthrough":{"endpoint":<stage invoke URL>,"protocolType":"CUSTOM"}}} and credentialProviderConfigurations=[{"credentialProviderType":"GATEWAY_IAM_ROLE","credentialProvider":{"iamCredentialProvider":{"service":"execute-api","region":<region>}}}]; poll GetGatewayTarget until the status leaves CREATING/UPDATING/SYNCHRONIZING and assert READY.
+5. SigV4-sign (service bedrock-agentcore) a POST to <gatewayUrl host>/<target name>/lobby and assert HTTP 200 with the stage body; POST to /<target name>/vault and assert the stage's HTTP 403 Message-only body; POST to /lobby again and assert 200.
+6. Widen the role's inline policy to name both lobby and vault, then POST to /<target name>/vault and assert HTTP 200.
+Observed: the replay never reaches a verdict and is killed at the 60 s per-check budget.
