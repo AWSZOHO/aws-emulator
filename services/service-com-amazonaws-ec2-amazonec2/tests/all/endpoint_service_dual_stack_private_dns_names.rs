@@ -7,22 +7,22 @@
 //! the VPC endpoint service"
 //! (`smithy_query(query="doc",shape="ServiceDetail",member="PrivateDnsNames")`), which is
 //! EVERY default public name the service answers on — not the one
-//! `ServiceDetail$PrivateDnsName` reports read twice. One service becomes several names two
-//! ways: the DOMAIN — the host under the domain its own name family names, and the SAME host
+//! `ServiceDetail$PrivateDnsName` reports read twice. One service becomes several names ONE way:
+//! the DOMAIN — the host under the domain its own name family names, and the SAME host
 //! under the dual-stack `api.aws` domain Amazon Web Services serves its APIs on over both
-//! address families, a service whose family is already the `api.aws` one having the one domain
-//! — and the FIPS endpoint, which a service answers at `<service>-fips.<region>.<domain>`
-//! beside its plain name, on each of those domains, unless its own name IS that endpoint's
-//! already. A service whose published set the CATALOGUE records instead (Amazon S3, whose names
+//! address families WHEN it publishes a dual-stack endpoint for the service (the fact the
+//! catalogue records per service, which is also what `SupportedIpAddressTypes` reports), a
+//! service whose family is already the `api.aws` one having the one domain. A
+//! service whose published set the CATALOGUE records instead (Amazon S3, whose names
 //! are the wildcard hosts of the endpoint families it answers on) reports exactly that set. A
 //! service that publishes no default public name at all — a gateway-only service, or one
 //! published with no private DNS — reports neither member.
 //!
 //! The rows span what the rule generalises over: a plain label, a DOTTED label whose host form
-//! is its components reversed (and whose FIPS name carries `-fips` on the service component
-//! next to the Region), a label reachable both through a gateway and through an interface
+//! is its components reversed, a label reachable both through a gateway and through an interface
 //! endpoint, a gateway-only one, one published with no private DNS at all, a label that is
-//! itself a FIPS endpoint's, and the two families named under the `aws.api` / `api.aws` labels
+//! itself a FIPS endpoint's, one Amazon Web Services publishes for IPv4 alone, and the two
+//! families named under the `aws.api` / `api.aws` labels
 //! — each asked about in two Regions of different naming, so nothing about the answer is tied
 //! to one Region or one service.
 
@@ -48,8 +48,10 @@ struct Case {
     /// The DNS host form of its label — the label's dotted components in reverse order — or
     /// `None` for a service that publishes no default public name at all.
     dns_host: Option<&'static str>,
-    /// The host form of its FIPS endpoint, or `None` when the host above IS that endpoint's.
-    fips_host: Option<&'static str>,
+    /// Whether Amazon Web Services publishes a DUAL-STACK endpoint for the service, which is
+    /// what gives its host a second name under the `api.aws` domain — and `false` for a service
+    /// published for IPv4 alone, which answers on its own domain only.
+    dual_stack: bool,
     /// The domain its own name family names.
     family_domain: &'static str,
     /// Every name the CATALOGUE records for the service, with `{region}` standing for the
@@ -59,21 +61,20 @@ struct Case {
 }
 
 /// The services under test.
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
     Case {
         service_name: "com.amazonaws.{region}.logs",
         dns_host: Some("logs"),
-        fips_host: Some("logs-fips"),
+        dual_stack: true,
         family_domain: SERVICE_DOMAIN,
         published: &[],
     },
     // A dotted label: `com.amazonaws.<region>.ecr.dkr` is the service reached at
-    // `dkr.ecr.<region>.…`, and its FIPS endpoint at `dkr.ecr-fips.<region>.…` — the suffix
-    // goes on the SERVICE component, the one next to the Region.
+    // `dkr.ecr.<region>.…`, its host form being the label's components reversed.
     Case {
         service_name: "com.amazonaws.{region}.ecr.dkr",
         dns_host: Some("dkr.ecr"),
-        fips_host: Some("dkr.ecr-fips"),
+        dual_stack: true,
         family_domain: SERVICE_DOMAIN,
         published: &[],
     },
@@ -84,7 +85,7 @@ const CASES: [Case; 8] = [
     Case {
         service_name: "com.amazonaws.{region}.s3",
         dns_host: Some("*.s3"),
-        fips_host: None,
+        dual_stack: true,
         family_domain: SERVICE_DOMAIN,
         published: &[
             "*.s3.{region}.amazonaws.com",
@@ -99,7 +100,7 @@ const CASES: [Case; 8] = [
     Case {
         service_name: "com.amazonaws.{region}.dynamodb",
         dns_host: None,
-        fips_host: None,
+        dual_stack: true,
         family_domain: SERVICE_DOMAIN,
         published: &[],
     },
@@ -107,31 +108,41 @@ const CASES: [Case; 8] = [
     Case {
         service_name: "com.amazonaws.{region}.iot.data",
         dns_host: None,
-        fips_host: None,
+        dual_stack: true,
         family_domain: SERVICE_DOMAIN,
         published: &[],
     },
-    // A label that is itself a FIPS endpoint's: there is no `-fips-fips` name beside it.
+    // A label that is itself a FIPS endpoint's: the name IT publishes is its own host, and no
+    // plain service's set carries one.
     Case {
         service_name: "com.amazonaws.{region}.kms-fips",
         dns_host: Some("kms-fips"),
-        fips_host: None,
+        dual_stack: true,
+        family_domain: SERVICE_DOMAIN,
+        published: &[],
+    },
+    // A service Amazon Web Services publishes for IPv4 alone: no dual-stack endpoint, so the
+    // one name is the one under its own domain.
+    Case {
+        service_name: "com.amazonaws.{region}.finspace",
+        dns_host: Some("finspace"),
+        dual_stack: false,
         family_domain: SERVICE_DOMAIN,
         published: &[],
     },
     Case {
         service_name: "api.aws.{region}.cassandra-streams",
         dns_host: Some("cassandra-streams"),
-        fips_host: Some("cassandra-streams-fips"),
+        dual_stack: true,
         family_domain: DUAL_STACK_DOMAIN,
         published: &[],
     },
     Case {
         service_name: "aws.api.{region}.emr-service-cell01",
         dns_host: Some("emr-service-cell01"),
-        // The Amazon EMR session service cell answers no FIPS endpoint, so the one name is
-        // the one it publishes.
-        fips_host: None,
+        // The Amazon EMR session service cell is published for IPv4 alone, and its own name
+        // family is already the dual-stack domain's, so the one name is the one it publishes.
+        dual_stack: false,
         family_domain: DUAL_STACK_DOMAIN,
         published: &[],
     },
@@ -141,8 +152,9 @@ const CASES: [Case; 8] = [
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
 /// The names the service of `case` must report as assigned to it, in order: the set the
-/// catalogue records for it when it records one, and otherwise each host's own family domain
-/// ahead of its dual-stack one, with the plain host's names ahead of the FIPS endpoint's.
+/// catalogue records for it when it records one, and otherwise its host's own family domain
+/// ahead of the dual-stack one it answers on when Amazon Web Services publishes a dual-stack
+/// endpoint for it.
 fn expected_names(case: Case, region: &str) -> Vec<String> {
     if !case.published.is_empty() {
         return case
@@ -155,16 +167,13 @@ fn expected_names(case: Case, region: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut domains = vec![case.family_domain];
-    if case.family_domain != DUAL_STACK_DOMAIN {
+    if case.family_domain != DUAL_STACK_DOMAIN && case.dual_stack {
         domains.push(DUAL_STACK_DOMAIN);
     }
-    let mut names = Vec::new();
-    for host in [Some(host), case.fips_host].into_iter().flatten() {
-        for domain in &domains {
-            names.push(format!("{host}.{region}.{domain}"));
-        }
-    }
-    names
+    domains
+        .iter()
+        .map(|domain| format!("{host}.{region}.{domain}"))
+        .collect()
 }
 
 /// The body `DescribeVpcEndpointServices` answers in `region` for exactly one service name.
@@ -302,11 +311,16 @@ async fn an_interface_endpoint_answers_on_the_services_first_assigned_name() {
             "case {case:?}: expected the endpoint to be created, got {status} with {body}"
         );
         let names = elements(&body, "dnsName");
-        // The DOMAINS the service answers its default public name on, which is how many entries
+        // The DOMAINS the service answers its DEFAULT public name on, which is how many entries
         // the endpoint carries for it: a name under `amazonaws.com` is answered on its
-        // dual-stack `api.aws` sibling too, while a name already under that domain has the one
-        // domain (the derivation the catalogue reports from).
-        let intercepted = if primary.ends_with(".api.aws") { 1 } else { 2 };
+        // dual-stack `api.aws` sibling too where Amazon Web Services publishes a dual-stack
+        // endpoint for the service, while a name already under that domain, or a service
+        // published for IPv4 alone, has the one domain.
+        let intercepted = if primary.ends_with(".api.aws") || !entry.dual_stack {
+            1
+        } else {
+            2
+        };
         let expected_entries = 2 + intercepted;
         assert_eq!(
             names.len(),

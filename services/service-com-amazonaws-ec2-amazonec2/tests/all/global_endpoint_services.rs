@@ -129,40 +129,40 @@ async fn a_name_of_no_scope_names_no_service() {
 
 /// Rules 3 and 4 over the two name families: a service under `com.amazonaws` publishes its
 /// `amazonaws.com` name AND the dual-stack `api.aws` one, a service already under `api.aws`
-/// publishes names in that one domain, a service that answers a FIPS endpoint publishes that
-/// endpoint's name (`<service>-fips`) beside each of its own, and each service is available in
+/// publishes names in that one domain, a FIPS endpoint is published as an endpoint service of
+/// its own rather than as a name beside a plain service's, and each service is available in
 /// every zone the Region has.
 #[tokio::test]
 async fn a_service_publishes_every_private_dns_name_it_answers_on() {
     let router = emulator();
     // (the case, the service name, the private DNS names it publishes)
-    let cases: [(&str, &str, &[&str]); 3] = [
+    let cases: [(&str, &str, &[&str]); 4] = [
         (
             "a com.amazonaws service",
             "com.amazonaws.us-west-2.access-analyzer",
             &[
                 "access-analyzer.us-west-2.amazonaws.com",
                 "access-analyzer.us-west-2.api.aws",
-                "access-analyzer-fips.us-west-2.amazonaws.com",
-                "access-analyzer-fips.us-west-2.api.aws",
             ],
         ),
         (
             "another com.amazonaws service",
             "com.amazonaws.us-west-2.logs",
-            &[
-                "logs.us-west-2.amazonaws.com",
-                "logs.us-west-2.api.aws",
-                "logs-fips.us-west-2.amazonaws.com",
-                "logs-fips.us-west-2.api.aws",
-            ],
+            &["logs.us-west-2.amazonaws.com", "logs.us-west-2.api.aws"],
+        ),
+        (
+            // The FIPS endpoint of a service is published as an endpoint service of ITS OWN, and
+            // the name it publishes is its own label's host form: this is the one row a `-fips`
+            // host is reported under.
+            "the FIPS endpoint of a com.amazonaws service",
+            "com.amazonaws.us-west-2.kms-fips",
+            &["kms-fips.us-west-2.amazonaws.com", "kms-fips.us-west-2.api.aws"],
         ),
         (
             "a globally scoped aws.api service",
             "aws.api.global.codecatalyst",
             // A service answered from one global estate publishes the name its own SCOPE
-            // carries, not one per Region — and this one answers no FIPS endpoint, which is a
-            // fact of the service the catalogue records, so that one name is the whole set.
+            // carries, not one per Region.
             &["codecatalyst.global.api.aws"],
         ),
     ];

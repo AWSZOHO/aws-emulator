@@ -12,8 +12,9 @@
 //!   catalogue records for that service under the domain its name family names — which is not
 //!   always the host form of its endpoint service label — and "the private DNS names assigned to
 //!   the VPC endpoint service" (`ServiceDetail$PrivateDnsNames`) is every name it answers that
-//!   API on: that name, its dual-stack `api.aws` sibling when the service answers on IPv6, and
-//!   the FIPS pair when the service answers a FIPS endpoint.
+//!   API on: that name and its dual-stack `api.aws` sibling when the service answers on IPv6. A
+//!   FIPS endpoint is published as an endpoint SERVICE of its own, so its host appears as that
+//!   row's own name and never beside a plain service's.
 //! * "The supported IP address types" (`ServiceDetail$SupportedIpAddressTypes`) is exactly the
 //!   address families the catalogue records for that service — so a service Amazon Web Services
 //!   publishes for IPv4 alone is reported on IPv4 alone — and the dual-stack name above is
@@ -72,12 +73,7 @@ const ROWS: &[Row] = &[
         region: "us-west-2",
         service_name: "com.amazonaws.us-west-2.kinesis-streams",
         private_dns_name: Some("kinesis.us-west-2.amazonaws.com"),
-        published: &[
-            "kinesis.us-west-2.amazonaws.com",
-            "kinesis.us-west-2.api.aws",
-            "kinesis-fips.us-west-2.amazonaws.com",
-            "kinesis-fips.us-west-2.api.aws",
-        ],
+        published: &["kinesis.us-west-2.amazonaws.com", "kinesis.us-west-2.api.aws"],
         address_types: DUAL_STACK,
     },
     Row {
@@ -87,12 +83,7 @@ const ROWS: &[Row] = &[
         region: "eu-west-1",
         service_name: "com.amazonaws.eu-west-1.kinesis-firehose",
         private_dns_name: Some("firehose.eu-west-1.amazonaws.com"),
-        published: &[
-            "firehose.eu-west-1.amazonaws.com",
-            "firehose.eu-west-1.api.aws",
-            "firehose-fips.eu-west-1.amazonaws.com",
-            "firehose-fips.eu-west-1.api.aws",
-        ],
+        published: &["firehose.eu-west-1.amazonaws.com", "firehose.eu-west-1.api.aws"],
         address_types: DUAL_STACK,
     },
     Row {
@@ -105,13 +96,11 @@ const ROWS: &[Row] = &[
         published: &[
             "dataplane.rum.us-west-2.amazonaws.com",
             "dataplane.rum.us-west-2.api.aws",
-            "dataplane.rum-fips.us-west-2.amazonaws.com",
-            "dataplane.rum-fips.us-west-2.api.aws",
         ],
         address_types: DUAL_STACK,
     },
     Row {
-        // The Amazon EMR session service cell: one name, no FIPS endpoint, IPv4 only.
+        // The Amazon EMR session service cell: one name, IPv4 only.
         case: "a service published for IPv4 alone",
         region: "us-west-2",
         service_name: "aws.api.us-west-2.emr-service-cell01",
@@ -130,24 +119,40 @@ const ROWS: &[Row] = &[
         address_types: IPV4_ONLY,
     },
     Row {
-        // The plain X-Ray service of the same family, which answers on both families and
-        // publishes the FIPS pair beside its own names.
+        // The plain X-Ray service of the same family, which answers on both families: its own
+        // host in each of the two domains, and nothing of the FIPS service's.
         case: "the dual-stack service of that same family",
         region: "us-west-2",
         service_name: "com.amazonaws.us-west-2.xray",
         private_dns_name: Some("xray.us-west-2.amazonaws.com"),
-        published: &[
-            "xray.us-west-2.amazonaws.com",
-            "xray.us-west-2.api.aws",
-            "xray-fips.us-west-2.amazonaws.com",
-            "xray-fips.us-west-2.api.aws",
-        ],
+        published: &["xray.us-west-2.amazonaws.com", "xray.us-west-2.api.aws"],
         address_types: DUAL_STACK,
     },
     Row {
-        // Amazon CodeCatalyst answers from one global estate and has no FIPS endpoint, so it
+        // Amazon FinSpace: published for IPv4 alone, so the one name it answers on is the one
+        // under its own domain.
+        case: "another service published for IPv4 alone",
+        region: "us-west-2",
+        service_name: "com.amazonaws.us-west-2.finspace",
+        private_dns_name: Some("finspace.us-west-2.amazonaws.com"),
+        published: &["finspace.us-west-2.amazonaws.com"],
+        address_types: IPV4_ONLY,
+    },
+    Row {
+        // The Apache Kafka API of Amazon MSK, published under the `aws.api` family: its own name
+        // is already in the dual-stack domain, so that one name is the whole set, and the FIPS
+        // endpoint of the API is the `kafka-api-fips` service beside it.
+        case: "a service of the aws.api name family",
+        region: "us-west-2",
+        service_name: "aws.api.us-west-2.kafka-api",
+        private_dns_name: Some("kafka-api.us-west-2.api.aws"),
+        published: &["kafka-api.us-west-2.api.aws"],
+        address_types: DUAL_STACK,
+    },
+    Row {
+        // Amazon CodeCatalyst answers from one global estate, so it
         // publishes the one global name — reported from any Region's endpoint.
-        case: "a global service with no FIPS endpoint",
+        case: "a global service",
         region: "us-west-2",
         service_name: "aws.api.global.codecatalyst",
         private_dns_name: Some("codecatalyst.global.api.aws"),
@@ -156,15 +161,12 @@ const ROWS: &[Row] = &[
     },
     Row {
         // A service of the `api.aws` name family: its own name is already in the dual-stack
-        // domain, so it has the one domain, and its FIPS name sits beside it there.
+        // domain, so it has the one domain and the one name.
         case: "a service of the api.aws name family",
         region: "us-west-2",
         service_name: "api.aws.us-west-2.cassandra-streams",
         private_dns_name: Some("cassandra-streams.us-west-2.api.aws"),
-        published: &[
-            "cassandra-streams.us-west-2.api.aws",
-            "cassandra-streams-fips.us-west-2.api.aws",
-        ],
+        published: &["cassandra-streams.us-west-2.api.aws"],
         address_types: DUAL_STACK,
     },
     Row {

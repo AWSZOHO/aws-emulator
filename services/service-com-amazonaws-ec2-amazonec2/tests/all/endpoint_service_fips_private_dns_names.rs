@@ -1,34 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The FIPS counterpart of a published endpoint service's default public DNS name, driven over
-//! the wire the service actually speaks: `ec2Query` (README.md / OPERATIONS.md "Wire
-//! protocol").
+//! Where the FIPS endpoint of a published endpoint service appears, driven over the wire the
+//! service actually speaks: `ec2Query` (README.md / OPERATIONS.md "Wire protocol").
 //!
 //! The rule under test: "the private DNS names assigned to the VPC endpoint service"
 //! (`smithy_query(query="doc",shape="ServiceDetail",member="PrivateDnsNames")`) is EVERY name
-//! the service answers its API on, and one service answers on several because of two
-//! independent facts of Amazon Web Services' naming:
+//! the service answers its API on, which is its own default public name in each DOMAIN it is
+//! named in — a service named under `<host>.<region>.amazonaws.com` answers the same API on its
+//! dual-stack `<host>.<region>.api.aws` name when Amazon Web Services publishes a dual-stack
+//! endpoint for it, while a service whose own name is already under that domain has the one
+//! domain.
 //!
-//! * the DOMAIN — a service named under `<host>.<region>.amazonaws.com` answers the same API on
-//!   its dual-stack `<host>.<region>.api.aws` name, while a service whose own name is already
-//!   under that domain has the one domain;
-//! * the FIPS endpoint — a service answers it at `<service>-fips.<region>.<domain>` beside
-//!   `<service>.<region>.<domain>`, where `<service>` is the component of the host next to the
-//!   Region, unless the service's own name IS that endpoint's.
+//! A FIPS endpoint is NOT one of those names: a service that answers one publishes it as an
+//! endpoint SERVICE of its own — `com.amazonaws.<region>.<service>-fips`, a row of the catalogue
+//! beside the plain service's — and that row reports that endpoint's host as its own name. So no
+//! service's name set carries a name derived from another service's.
 //!
 //! The same DERIVATION answers what an interface endpoint with private DNS on intercepts for
 //! its service, a private hosted zone carrying "a record set for the default public DNS name
-//! for the service" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — but only that DEFAULT name,
-//! on each domain the service answers it: the names its FIPS endpoint answers on are another
-//! endpoint's, so the second test drives the create and counts the entries the endpoint carries
-//! for the service rather than writing the names down twice. The HOST each entry announces is
+//! for the service" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — so the second test drives
+//! the create and counts the entries the endpoint carries for the service rather than writing
+//! the names down twice. The HOST each entry announces is
 //! `vpc_endpoint_announced_dns_entries.rs`'s rule.
 //!
 //! The rows span what the rule generalises over: a one-component label, a DOTTED label whose
-//! host form reverses its components (so the `-fips` suffix lands on the component next to the
-//! Region rather than at the front of the host), a label that already names a FIPS endpoint, a
-//! service of the `api.aws` name family, and a service that publishes no default public name at
-//! all.
+//! host form reverses its components, a label that already names a FIPS endpoint, a service of
+//! the `api.aws` name family, and a service that publishes no default public name at all.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -46,9 +43,8 @@ struct Row {
     published: &'static [&'static str],
     /// How many of those names ONE ENDPOINT's private hosted zones answer: the service's
     /// DEFAULT public name on each domain it answers it — two for a service named under
-    /// `amazonaws.com` (that name and its dual-stack `api.aws` sibling), one for a service whose
-    /// own name is already under `api.aws` — and never the pair its FIPS endpoint answers on,
-    /// which the catalog publishes beside them.
+    /// `amazonaws.com` that also answers its dual-stack name, one for a service whose own name
+    /// is already under `api.aws`.
     intercepted: usize,
 }
 
@@ -57,31 +53,25 @@ const ROWS: [Row; 5] = [
     Row {
         case: "a one-component label",
         service_name: "com.amazonaws.{region}.sqs",
-        published: &[
-            "sqs.{region}.amazonaws.com",
-            "sqs.{region}.api.aws",
-            "sqs-fips.{region}.amazonaws.com",
-            "sqs-fips.{region}.api.aws",
-        ],
+        published: &["sqs.{region}.amazonaws.com", "sqs.{region}.api.aws"],
         intercepted: 2,
     },
     Row {
         // `com.amazonaws.<region>.codeartifact.repositories` is the service reached at
-        // `repositories.codeartifact.<region>.…`, so its FIPS endpoint is
-        // `repositories.codeartifact-fips.<region>.…`.
+        // `repositories.codeartifact.<region>.…`: its host form reverses the dotted label, and
+        // the set it publishes is that host in each domain it is named in.
         case: "a dotted label, whose host form reverses it",
         service_name: "com.amazonaws.{region}.codeartifact.repositories",
         published: &[
             "repositories.codeartifact.{region}.amazonaws.com",
             "repositories.codeartifact.{region}.api.aws",
-            "repositories.codeartifact-fips.{region}.amazonaws.com",
-            "repositories.codeartifact-fips.{region}.api.aws",
         ],
         intercepted: 2,
     },
     Row {
-        // The FIPS endpoint of AWS KMS is published as an endpoint service of its own: it
-        // already names that endpoint, so there is no second FIPS name beside it.
+        // The FIPS endpoint of AWS KMS is published as an endpoint service of its own, and the
+        // name IT publishes is its own label's host form — the one place a `-fips` host is
+        // reported, rather than beside the plain service's name.
         case: "a label that already names a FIPS endpoint",
         service_name: "com.amazonaws.{region}.kms-fips",
         published: &["kms-fips.{region}.amazonaws.com", "kms-fips.{region}.api.aws"],
@@ -90,10 +80,7 @@ const ROWS: [Row; 5] = [
     Row {
         case: "a service of the api.aws name family",
         service_name: "api.aws.{region}.cassandra-streams",
-        published: &[
-            "cassandra-streams.{region}.api.aws",
-            "cassandra-streams-fips.{region}.api.aws",
-        ],
+        published: &["cassandra-streams.{region}.api.aws"],
         intercepted: 1,
     },
     Row {
@@ -136,10 +123,10 @@ async fn published_names(
         .collect()
 }
 
-/// Rule: the catalog reports every name the service answers on — each domain it is named in,
-/// and the FIPS endpoint's name beside its own.
+/// Rule: the catalog reports every name the service answers on — its own host in each domain it
+/// is named in, and no name belonging to another endpoint service, a FIPS endpoint's included.
 #[tokio::test]
-async fn the_catalog_reports_each_services_fips_name_beside_its_own() {
+async fn the_catalog_reports_the_names_the_service_itself_answers_on() {
     let router = super::ec2_query::emulator().0;
 
     for row in &ROWS {
@@ -151,13 +138,23 @@ async fn the_catalog_reports_each_services_fips_name_beside_its_own() {
             reported, expected,
             "case {case:?}: expected the assigned names {expected:?}, got {reported:?}"
         );
+        // A service whose own label does not name a FIPS endpoint publishes no FIPS host at all:
+        // that endpoint, where it exists, is a catalogue row of its own.
+        if !service_name.contains("-fips") {
+            for name in &reported {
+                assert!(
+                    !name.contains("-fips"),
+                    "case {case:?}: a service that is not itself a FIPS endpoint must publish no \
+                     FIPS host, got {reported:?}"
+                );
+            }
+        }
     }
 }
 
 /// Rule: an interface endpoint with private DNS on intercepts the service's DEFAULT public name
 /// on each domain it answers it — one entry per such name beside the endpoint's own regional and
-/// zonal entries — and never the names the service's FIPS endpoint answers on, which the catalog
-/// publishes beside them.
+/// zonal entries.
 #[tokio::test]
 async fn an_interface_endpoint_intercepts_the_services_default_name_on_each_domain() {
     let router = super::ec2_query::emulator().0;

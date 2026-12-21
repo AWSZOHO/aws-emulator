@@ -378,81 +378,81 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
 
 /// "The network performance" the two smallest sizes publish: they burst above their share of
 /// the host's bandwidth up to this ceiling.
-const XEON6_BURST_NETWORK_PERFORMANCE: &str = "Up to 12.5 Gigabit";
+pub(super) const XEON6_BURST_NETWORK_PERFORMANCE: &str = "Up to 12.5 Gigabit";
 
 /// The same figure for the two sizes above them, whose adapter bursts to a wider ceiling.
-const XEON6_WIDER_BURST_NETWORK_PERFORMANCE: &str = "Up to 15 Gigabit";
+pub(super) const XEON6_WIDER_BURST_NETWORK_PERFORMANCE: &str = "Up to 15 Gigabit";
 
 /// The same figure for a size that holds the WHOLE host, which is the host's own bandwidth.
-const XEON6_WHOLE_HOST_NETWORK_PERFORMANCE: &str = "100 Gigabit";
+pub(super) const XEON6_WHOLE_HOST_NETWORK_PERFORMANCE: &str = "100 Gigabit";
 
 /// The size, in GB, of ONE local NVMe device of this hardware generation: a store bigger than
 /// this is more devices of this size, and a size whose share of the host's storage is below it
 /// holds one device of that share.
-const XEON6_LOCAL_DEVICE_GB: i64 = 3_800;
+pub(super) const XEON6_LOCAL_DEVICE_GB: i64 = 3_800;
 
 /// The step the published core counts of a size holding a QUARTER of this host or more go up in
 /// (`VCpuInfo$ValidCores`): its cores sit on hardware enabled two at a time, so the counts it
 /// publishes are the multiples of two from [`XEON6_MINIMUM_PAIRED_CORES`] up.
-const XEON6_PAIRED_CORE_STEP: i32 = 2;
+pub(super) const XEON6_PAIRED_CORE_STEP: i32 = 2;
 
 /// The smallest of those counts: twice the step, the published list of such a size starting at
 /// two groups rather than at one.
-const XEON6_MINIMUM_PAIRED_CORES: i32 = XEON6_PAIRED_CORE_STEP * TWICE_THE_CORE_GROUP;
+pub(super) const XEON6_MINIMUM_PAIRED_CORES: i32 = XEON6_PAIRED_CORE_STEP * TWICE_THE_CORE_GROUP;
 
 /// The step the size that holds HALF the host publishes its cores in: three at a time, the group
 /// this host enables at that width.
-const XEON6_HALF_HOST_CORE_STEP: i32 = 3;
+pub(super) const XEON6_HALF_HOST_CORE_STEP: i32 = 3;
 
 /// And the step the size that holds the WHOLE host publishes, its cores sitting on both of the
 /// host's processor sockets: twice the group the half-host size names.
-const XEON6_WHOLE_HOST_CORE_STEP: i32 = XEON6_HALF_HOST_CORE_STEP * 2;
+pub(super) const XEON6_WHOLE_HOST_CORE_STEP: i32 = XEON6_HALF_HOST_CORE_STEP * 2;
 
 /// Where every one of those published lists STARTS, as a multiple of the step: twice the group
 /// the size enables its cores in, no size publishing a single group on its own.
-const TWICE_THE_CORE_GROUP: i32 = 2;
+pub(super) const TWICE_THE_CORE_GROUP: i32 = 2;
 
 /// The attachments the bare metal size of HALF this host publishes
 /// (`EbsInfo$MaximumEbsAttachments`): the pool its guest shares between its volumes, its
 /// interfaces and its local devices, as "Instance volume limits" publishes it for that size — a
 /// figure of the type rather than a share of the pool its devices leave.
-const HALF_HOST_BARE_METAL_EBS_ATTACHMENTS: i32 = 64;
+pub(super) const HALF_HOST_BARE_METAL_EBS_ATTACHMENTS: i32 = 64;
 
 /// The network performance ceiling, in Gbps, the two smallest sizes reach: the figure behind the
 /// `Up to` of [`XEON6_BURST_NETWORK_PERFORMANCE`], above the share of the host each of them
 /// sustains.
-const XEON6_BURST_GBPS: f64 = 12.5;
+pub(super) const XEON6_BURST_GBPS: f64 = 12.5;
 
 /// The same ceiling for the two sizes above them ([`XEON6_WIDER_BURST_NETWORK_PERFORMANCE`]).
-const XEON6_WIDER_BURST_GBPS: f64 = 15.0;
+pub(super) const XEON6_WIDER_BURST_GBPS: f64 = 15.0;
 
 /// The network bandwidth, in Gbps, the `large` size SUSTAINS under that ceiling: the share of
 /// the host its vCPUs carry at the rate the family's first dedicated size publishes — 15 Gigabit
 /// across the 32 vCPUs of the `8xlarge` — which the published column truncates to three
 /// decimals, and which the `Up to` of its own column does not name.
-const XEON6_LARGE_BASELINE_GBPS: f64 = 0.937;
+pub(super) const XEON6_LARGE_BASELINE_GBPS: f64 = 0.937;
 
 /// The same figure for the `xlarge` step, twice the share above.
-const XEON6_XLARGE_BASELINE_GBPS: f64 = 1.875;
+pub(super) const XEON6_XLARGE_BASELINE_GBPS: f64 = 1.875;
 
 /// The same figure for the `2xlarge` step.
-const XEON6_2XLARGE_BASELINE_GBPS: f64 = 3.75;
+pub(super) const XEON6_2XLARGE_BASELINE_GBPS: f64 = 3.75;
 
 /// The same figure for the `4xlarge` step, the widest size still below the family's dedicated
 /// share.
-const XEON6_4XLARGE_BASELINE_GBPS: f64 = 7.5;
+pub(super) const XEON6_4XLARGE_BASELINE_GBPS: f64 = 7.5;
 
 /// The ENA queues each interface of a size that SHARES this host is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published ladder of this adapter
 /// hands an interface one queue per vCPU up to this many, which is where it stops for every size
 /// up to the `8xlarge`.
-const XEON6_SHARED_HOST_ENA_QUEUES: i32 = 8;
+pub(super) const XEON6_SHARED_HOST_ENA_QUEUES: i32 = 8;
 
 /// The queues one interface of a WIDE size that still shares the host is given — from the
 /// `12xlarge` up — which is twice the count the narrower shares stop at.
-const XEON6_WIDE_SIZE_ENA_QUEUES: i32 = 16;
+pub(super) const XEON6_WIDE_SIZE_ENA_QUEUES: i32 = 16;
 
 /// And the queues one interface of a size whose guest holds the WHOLE adapter is given: the size
 /// that holds the whole host, and each bare metal size, whose guest drives that adapter directly
 /// with no hypervisor between them to hand its queues to another instance.
-const XEON6_FULL_ENA_QUEUES: i32 = 32;
+pub(super) const XEON6_FULL_ENA_QUEUES: i32 = 32;

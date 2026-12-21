@@ -1529,8 +1529,8 @@ pub(crate) fn dns_payload_bound(announced_host: &str, placements: &[EndpointPlac
     const MINTED_ZONE_BYTES: usize = 14;
     let per_entry = MINTED_ZONE_BYTES + announced_host.len();
     // One regional entry, one per zone, and one per name the service publishes — of which there
-    // are at most four, its default public name and that name's dual-stack sibling, and the two
-    // its FIPS endpoint answers on ([`crate::state::endpoint_service_private_dns_names`]).
+    // are at most two, its default public name and that name's dual-stack sibling
+    // ([`crate::state::endpoint_service_private_dns_names`]).
     per_entry.saturating_mul(placements.len().saturating_add(5))
 }
 

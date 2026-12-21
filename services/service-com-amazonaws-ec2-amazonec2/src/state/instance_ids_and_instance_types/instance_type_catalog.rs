@@ -49,6 +49,7 @@ mod eighth_generation_graviton_storage_rows;
 mod eighth_generation_intel_compute_rows;
 mod eighth_generation_intel_memory_storage_rows;
 mod eighth_generation_intel_rows;
+mod eighth_generation_intel_storage_rows;
 mod fifth_generation_intel_block_storage_rows;
 mod fifth_generation_intel_compute_rows;
 mod fifth_generation_intel_memory_rows;
@@ -71,6 +72,7 @@ mod memory_optimized_network_rows;
 mod memory_optimized_nvme_rows;
 mod network_optimized_rows;
 mod neuron_accelerated_rows;
+mod newest_generation_graviton_memory_rows;
 mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
 mod newest_generation_graviton_storage_memory_rows;
@@ -791,15 +793,6 @@ impl PublishedInstanceTypeFacts {
         self
     }
 
-    /// The type's EBS volumes have a limit of their OWN — they are attached to EBS hardware
-    /// of the type's own rather than out of a pool shared with its interfaces and its instance
-    /// store devices — where the published figure itself is not recorded yet, which leaves the
-    /// limit the one the derivation above counts.
-    const fn dedicated_attachment_limit(mut self) -> Self {
-        self.attachment_limit_type = Some(DEDICATED_ATTACHMENT_LIMIT);
-        self
-    }
-
     /// The most network interfaces the type can have attached, where AWS's figure for it is
     /// its own rather than the one its step of the size ladder publishes.
     const fn interfaces(mut self, interfaces: i32) -> Self {
@@ -1185,11 +1178,6 @@ const FLEX_SECOND_ENA_QUEUES_PER_INTERFACE: i32 = 2;
 /// The `BootModeType` value of a type offered the legacy BIOS boot mode alone, which is what a
 /// bare metal size of an x86 family publishes.
 const LEGACY_BIOS_BOOT_MODE: &[&str] = &["legacy-bios"];
-
-/// The Elastic Fabric Adapters (`EfaInfo$MaximumEfaInterfaces`) the newest hardware
-/// generation's whole-host sizes are offered: its adapter carries many more of them than the
-/// single one an earlier generation's largest size publishes.
-const NEWEST_GENERATION_EFA_INTERFACES: i32 = 16;
 
 /// The network bandwidth, in Gbps, of a WHOLE host of the newest AWS Graviton hardware
 /// generation: the figure the "Network performance" column publishes for the size that holds
@@ -2988,100 +2976,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
-    // R9g — memory optimized on the newest AWS Graviton hardware, with no local instance store.
-    // The family's network and EBS bandwidth is CONFIGURABLE, so it publishes the bandwidth
-    // weightings a launch may ask for, which the families whose split is fixed publish none of;
-    // its EBS volumes are attached to EBS hardware of the type's own rather than out of the pool
-    // shared with its interfaces, so every size reports a limit of the `dedicated` kind, and the
-    // figure that limit carries is the 32 volumes published from the smallest size up to the
-    // `12xlarge` — above that the family's published figure is not recorded here yet, so those
-    // rows carry the KIND of the limit without a figure; and its connection tracking applies the
-    // generation's
-    // own, much shorter established-TCP idle timeout. It takes no interface attachment from a
-    // secondary network — so no address at all is available on one — and its guest's packets
-    // cannot be copied under a mirroring session. The Elastic Fabric Adapter is offered on
-    // the two sizes that hold the whole host, each publishing the 16 adapters of this
-    // generation. The remaining figures of the family are not recorded here yet, so each row
-    // carries only what IS published for it and the derivation answers the rest.
-    PublishedInstanceTypeFacts::of("r9g.medium")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.large")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.xlarge")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.2xlarge")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.4xlarge")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.8xlarge")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.12xlarge")
-        .dedicated_ebs_attachments(32)
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.16xlarge")
-        .dedicated_attachment_limit()
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.24xlarge")
-        .dedicated_attachment_limit()
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
-    PublishedInstanceTypeFacts::of("r9g.48xlarge")
-        .dedicated_attachment_limit()
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .efa(NEWEST_GENERATION_EFA_INTERFACES),
-    PublishedInstanceTypeFacts::of("r9g.metal-48xl")
-        .dedicated_attachment_limit()
-        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
-        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .traffic_mirroring(false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .efa(NEWEST_GENERATION_EFA_INTERFACES),
     // Dl2q — inference accelerated, 3rd generation Intel Xeon Scalable (Ice Lake), carrying
     // eight Qualcomm AI100 accelerators of 16 GB each and NO local instance store, with the
     // 100 Gigabit network and the in-transit encryption of that class of adapter. Its EBS
@@ -4769,7 +4663,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// and the eighth generation AMD general purpose family built for frequency and for the network,
 /// and the seventh generation AWS Graviton general purpose family with no local store, and the
 /// block storage optimized general purpose family on the AWS Graviton4 host its compute optimized
-/// sibling is carved out of.
+/// sibling is carved out of, and the memory optimized family on the newest AWS Graviton hardware
+/// with no local store, and the eighth generation Intel general purpose family with local NVMe
+/// devices.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4822,10 +4718,12 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     eighth_generation_graviton_storage_rows::EIGHTH_GENERATION_GRAVITON_STORAGE_INSTANCE_TYPE_FACTS,
     eighth_generation_graviton_network_rows::EIGHTH_GENERATION_GRAVITON_NETWORK_INSTANCE_TYPE_FACTS,
     eighth_generation_intel_compute_rows::EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
+    eighth_generation_intel_storage_rows::EIGHTH_GENERATION_INTEL_STORAGE_INSTANCE_TYPE_FACTS,
     dense_nvme_storage_rows::DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS,
     seventh_generation_graviton_memory_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
     seventh_generation_graviton_memory_storage_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
     newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_memory_rows::NEWEST_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
     block_storage_optimized_graviton_compute_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
     high_frequency_memory_rows::HIGH_FREQUENCY_MEMORY_INSTANCE_TYPE_FACTS,
     eighth_generation_graviton_general_purpose_rows::EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,

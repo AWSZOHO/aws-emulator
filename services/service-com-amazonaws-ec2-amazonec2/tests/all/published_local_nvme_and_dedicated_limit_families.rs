@@ -257,9 +257,9 @@ struct DedicatedLimitRow {
 /// on the figures they share and differ on the ones they do not.
 ///
 /// The rows are five sizes of a memory optimized family on the newest hardware generation,
-/// including both sizes that hold a whole host, and one size of a differently built family the
-/// reports behind this suite never named, which publishes the same attachment limit and the same
-/// tracking default while publishing no bandwidth weighting at all.
+/// including the widest size that holds a whole host, and one size of a differently built family
+/// the reports behind this suite never named, which publishes the same attachment limit and the
+/// same tracking default while publishing no bandwidth weighting at all.
 #[tokio::test]
 async fn dedicated_attachment_limit_rows_are_served_per_instance_type() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -290,18 +290,18 @@ async fn dedicated_attachment_limit_rows_are_served_per_instance_type() {
             efa_interfaces: None,
         },
         DedicatedLimitRow {
-            instance_type: "r9g.48xlarge",
-            maximum_ebs_attachments: None,
+            instance_type: "r9g.16xlarge",
+            maximum_ebs_attachments: Some(48),
             bandwidth_weightings: CONFIGURABLE,
             tcp_established_timeout: 350,
-            efa_interfaces: Some(16),
+            efa_interfaces: None,
         },
         DedicatedLimitRow {
-            instance_type: "r9g.metal-48xl",
-            maximum_ebs_attachments: None,
+            instance_type: "r9g.48xlarge",
+            maximum_ebs_attachments: Some(128),
             bandwidth_weightings: CONFIGURABLE,
             tcp_established_timeout: 350,
-            efa_interfaces: Some(16),
+            efa_interfaces: Some(1),
         },
         DedicatedLimitRow {
             instance_type: "r8ib.large",
