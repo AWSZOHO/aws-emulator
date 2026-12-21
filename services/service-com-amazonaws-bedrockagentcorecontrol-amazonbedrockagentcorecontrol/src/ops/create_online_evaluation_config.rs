@@ -223,6 +223,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The results of an evaluation are written where the caller asks, EXCEPT inside the
+        // namespace this service holds its own groups in: that namespace is the service's, so a
+        // create naming a group under it is refused and nothing is persisted. A create has no
+        // configuration yet, so there is no own service-managed default group to except — the
+        // identifier it is named for is minted by this call
+        // (`crate::state::names_reserved_output_log_group`).
+        if crate::state::names_reserved_output_log_group(input.output_config.as_ref(), None) {
+            return Err(
+                CreateOnlineEvaluationConfigErrorModeled::ValidationException(
+                    crate::state::reserved_output_log_group_validation_failed(),
+                )
+                .into(),
+            );
+        }
+
         // The evaluation this configuration describes RUNS AS the role the caller names, so
         // the role is resolved against this account's IAM before anything is written — the
         // same gate every write of this service that stores an execution role applies
@@ -240,6 +255,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateOnlineEvaluationConfigErrorModeled::ValidationException(
                     crate::state::evaluation_execution_role_validation_failed(),
+                )
+                .into(),
+            );
+        }
+
+        // The evaluation READS agent traces from the log groups the data source configuration
+        // names, so every name it carries is resolved against the account's CloudWatch Logs
+        // before anything is written: a create naming a group that is not there is refused, and
+        // no configuration and no group of that name come into existence
+        // (`crate::state::source_log_groups_are_absent`). Settled BEFORE the store is locked,
+        // for the same reason the role is.
+        if crate::state::source_log_groups_are_absent(ctx, &region, Some(&input.data_source_config))
+            .await
+        {
+            return Err(
+                CreateOnlineEvaluationConfigErrorModeled::ValidationException(
+                    crate::state::source_log_groups_validation_failed(),
                 )
                 .into(),
             );

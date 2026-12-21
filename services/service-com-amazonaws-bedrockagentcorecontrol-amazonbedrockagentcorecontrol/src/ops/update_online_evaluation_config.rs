@@ -222,6 +222,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An update that names a results group is held to the same rule as the create: the
+        // service's own namespace is not the caller's to write into. The ONE group inside it
+        // this configuration may name is its own service-managed default group, which is what
+        // "apart from this configuration's own service-managed default group" excepts.
+        if crate::state::names_reserved_output_log_group(
+            input.output_config.as_ref(),
+            Some(&crate::state::evaluation_results_log_group(
+                &input.online_evaluation_config_id,
+            )),
+        ) {
+            return Err(
+                UpdateOnlineEvaluationConfigErrorModeled::ValidationException(
+                    crate::state::reserved_output_log_group_validation_failed(),
+                )
+                .into(),
+            );
+        }
+
         // An update that replaces the execution role resolves the role it would store
         // against this account's IAM before anything is written — the same gate
         // `CreateOnlineEvaluationConfig` applies to the role it stores, because the
@@ -235,6 +253,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        }
+
+        // An update that replaces the data source resolves the source log groups it would store
+        // the way the create resolves the ones it stores: the evaluation reads traces from
+        // whichever groups the configuration ends up naming, so a change naming a group that is
+        // not there is refused and the stored configuration is left exactly as it was.
+        if crate::state::source_log_groups_are_absent(
+            ctx,
+            &region,
+            input.data_source_config.as_ref(),
+        )
+        .await
+        {
+            return Err(
+                UpdateOnlineEvaluationConfigErrorModeled::ValidationException(
+                    crate::state::source_log_groups_validation_failed(),
+                )
+                .into(),
+            );
         }
 
         // The store work is done inside a block, so the guard is RELEASED before the call into

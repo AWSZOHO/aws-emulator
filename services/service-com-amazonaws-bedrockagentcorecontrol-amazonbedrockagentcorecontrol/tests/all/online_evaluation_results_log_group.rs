@@ -214,21 +214,55 @@ fn reported_results_group(body: &Value) -> Option<&str> {
     body["outputConfig"]["cloudWatchConfig"]["logGroupName"].as_str()
 }
 
-/// The CloudWatch Logs data source a configuration reads agent traces from, as the one
-/// `DataSourceConfig` union member the model declares.
-fn data_source() -> Value {
+/// The CloudWatch Logs data source a configuration in `region` reads agent traces from, as the
+/// one `DataSourceConfig` union member the model declares.
+fn data_source(region: &str) -> Value {
     json!({"cloudWatchLogs": {
         "serviceNames": ["agentservice"],
-        "logGroupNames": ["/aws/agentcore/traces"]
+        "logGroupNames": [source_group(region)]
     }})
 }
 
-/// A create body carrying `output_config` where it names one.
-fn create_body(name: &str, output_config: Option<Value>) -> Value {
+/// The group a row signed for `region` reads its agent traces from. A write resolves the source
+/// groups it names where the REQUEST's own Region holds them before it is accepted, so each
+/// Region's rows read from a group of their own, held in that Region
+/// (`online_evaluation_log_group_resolution` pins that rule).
+fn source_group(region: &str) -> String {
+    format!("/aws/agentcore/traces/{region}")
+}
+
+/// Hold the source group the rows signed for `region` read from, through CloudWatch Logs' own
+/// front door.
+async fn given_source_group(router: &MultiServiceRouter, case: &str, region: &str) {
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/logs/aws4_request, \
+         SignedHeaders=host, Signature=abc"
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://logs.{region}.amazonaws.com/"))
+        .header("authorization", authorization)
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", "Logs_20140328.CreateLogGroup")
+        .body(Bytes::from(
+            serde_json::to_vec(&json!({"logGroupName": source_group(region)}))
+                .expect("the request body serializes"),
+        ))
+        .expect("a well-formed request");
+    let answer = Answer::of(router.dispatch(request).await);
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected HTTP 200 from CreateLogGroup in {region}, got {} ({})",
+        answer.status, answer.body
+    );
+}
+
+/// A create body for a configuration in `region`, carrying `output_config` where it names one.
+fn create_body(name: &str, region: &str, output_config: Option<Value>) -> Value {
     let mut body = json!({
         "onlineEvaluationConfigName": name,
         "rule": {"samplingConfig": {"samplingPercentage": 100.0}},
-        "dataSourceConfig": data_source(),
+        "dataSourceConfig": data_source(region),
         "evaluators": [{"evaluatorId": "Builtin.Helpfulness"}],
         "evaluationExecutionRoleArn": EXECUTION_ROLE,
         "enableOnCreate": false
@@ -355,13 +389,16 @@ fn rows() -> Vec<Row> {
 #[tokio::test]
 async fn a_created_config_reports_and_holds_its_results_log_group() {
     let router = router();
+    given_source_group(&router, "the source group the rows read from", REGION).await;
+    // One row is signed for another Region, whose rows read from that Region's own group.
+    given_source_group(&router, "the source group of the other Region's row", "us-west-2").await;
 
     for row in rows() {
         let case = row.case;
         let created = create_config(
             &router,
             row.region,
-            &create_body(row.name, row.output_config.clone()),
+            &create_body(row.name, row.region, row.output_config.clone()),
         )
         .await;
         assert_eq!(
@@ -434,12 +471,14 @@ async fn a_created_config_reports_and_holds_its_results_log_group() {
 async fn only_a_dedicated_destination_takes_a_group_in_the_reserved_namespace() {
     let router = router();
     let case = "the reserved namespace";
+    given_source_group(&router, case, REGION).await;
 
     let at_source = create_config(
         &router,
         REGION,
         &create_body(
             "reservedAtSource",
+            REGION,
             Some(json!({"cloudWatchConfig": {
                 "resultDestination": SOURCE,
                 "logGroupName": "/aws/agentcore/traces"
@@ -452,7 +491,8 @@ async fn only_a_dedicated_destination_takes_a_group_in_the_reserved_namespace() 
         "case {case:?}: expected HTTP 202 for the source-destination create, got {} ({})",
         at_source.status, at_source.body
     );
-    let dedicated = create_config(&router, REGION, &create_body("reservedDefaulted", None)).await;
+    let dedicated =
+        create_config(&router, REGION, &create_body("reservedDefaulted", REGION, None)).await;
     assert_eq!(
         dedicated.status, 202,
         "case {case:?}: expected HTTP 202 for the defaulted create, got {} ({})",
@@ -477,10 +517,11 @@ async fn only_a_dedicated_destination_takes_a_group_in_the_reserved_namespace() 
 async fn each_config_takes_its_own_service_managed_group() {
     let router = router();
     let case = "two configurations";
+    given_source_group(&router, case, REGION).await;
 
     let mut groups = Vec::new();
     for name in ["ownGroupFirst", "ownGroupSecond"] {
-        let created = create_config(&router, REGION, &create_body(name, None)).await;
+        let created = create_config(&router, REGION, &create_body(name, REGION, None)).await;
         assert_eq!(
             created.status, 202,
             "case {case:?} ({name}): expected HTTP 202, got {} ({})",
@@ -516,11 +557,13 @@ async fn each_config_takes_its_own_service_managed_group() {
 async fn an_update_resolves_the_results_destination_too() {
     let router = router();
     let case = "an updated destination";
+    given_source_group(&router, case, REGION).await;
     let created = create_config(
         &router,
         REGION,
         &create_body(
             "updatedDestination",
+            REGION,
             Some(json!({"cloudWatchConfig": {
                 "resultDestination": SOURCE,
                 "logGroupName": "/aws/agentcore/traces"

@@ -198,12 +198,13 @@ pub fn online_evaluation_config_status_conflict(
 }
 
 /// The namespace this service holds every log group it creates for an online evaluation
-/// under, and the path segment inside it that holds the groups an evaluation's RESULTS are
-/// written to.
-///
-/// The namespace is the service-reserved `/aws/bedrock-agentcore/evaluations/` prefix a
-/// caller-named group may not be under, "apart from this configuration's own service-managed
-/// default group" (`smithy_query doc shape=CloudWatchOutputConfig member=logGroupName`).
+/// under: the service-reserved `/aws/bedrock-agentcore/evaluations/` prefix a caller-named
+/// group may not be under, "apart from this configuration's own service-managed default group"
+/// (`smithy_query doc shape=CloudWatchOutputConfig member=logGroupName`).
+pub const EVALUATION_LOG_GROUP_NAMESPACE: &str = "/aws/bedrock-agentcore/evaluations/";
+
+/// The path inside [`EVALUATION_LOG_GROUP_NAMESPACE`] that holds the groups an evaluation's
+/// RESULTS are written to.
 ///
 /// RECORDED BEHAVIOUR: the model names that namespace but states no generated name, and the
 /// service-managed default group an online evaluation configuration's results are written to
@@ -211,6 +212,145 @@ pub fn online_evaluation_config_status_conflict(
 /// service writes into its own namespace, and the caller names no part of it.
 pub const EVALUATION_RESULTS_LOG_GROUP_PREFIX: &str =
     "/aws/bedrock-agentcore/evaluations/results/";
+
+/// How a write states that the results group it was told to write to is inside the namespace
+/// the SERVICE owns.
+///
+/// The sentence is FIXED: it names the member whose value was refused and the reserved prefix,
+/// both of which are the service's own, and echoes no value of the request — the remedy is to
+/// name a group outside the namespace, whatever was sent.
+const RESERVED_OUTPUT_LOG_GROUP_MESSAGE_SUFFIX: &str =
+    "must not be under the service-reserved namespace";
+
+/// The member path a caller names the results group in, as the refusal spells it.
+const OUTPUT_LOG_GROUP_MEMBER: &str = "outputConfig.cloudWatchConfig.logGroupName";
+
+/// The modelled validation error for a results log group inside the reserved namespace.
+///
+/// `reason` is [`VALIDATION_REASON_FIELD_VALIDATION_FAILED`] — one member of the request
+/// carries a value the service will not take — and there is no `fieldList`, because the
+/// sentence already names that member in full.
+pub fn reserved_output_log_group_validation_failed() -> ValidationException {
+    ValidationException {
+        message: format!(
+            "{OUTPUT_LOG_GROUP_MEMBER} {RESERVED_OUTPUT_LOG_GROUP_MESSAGE_SUFFIX} \
+             '{EVALUATION_LOG_GROUP_NAMESPACE}'."
+        ),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// Whether the output configuration `requested` names a results log group the caller may not
+/// have: one inside the service's reserved namespace that is not `own_results_group`, the
+/// configuration's OWN service-managed default group.
+///
+/// `own_results_group` is `None` for a write that has no configuration yet — a create mints
+/// the identifier the default group is named for, so no caller can name it — and the
+/// configuration's own group ([`evaluation_results_log_group`]) for a write that changes one,
+/// which is the "apart from this configuration's own service-managed default group" the member
+/// documents.
+///
+/// An empty value is the member's modelled default and means "no log group", so it names
+/// nothing inside the namespace.
+pub fn names_reserved_output_log_group(
+    requested: Option<&OutputConfig>,
+    own_results_group: Option<&str>,
+) -> bool {
+    let Some(named) = requested.and_then(|config| config.cloud_watch_config.log_group_name.as_deref())
+    else {
+        return false;
+    };
+    !named.is_empty()
+        && named.starts_with(EVALUATION_LOG_GROUP_NAMESPACE)
+        && own_results_group != Some(named)
+}
+
+/// How a write states that a source log group it was told to read agent traces from is not
+/// there.
+///
+/// RECORDED BEHAVIOUR: the member is a plain list of names, so the model states no rule for it;
+/// the service resolves every name before accepting the write. The sentence is FIXED and
+/// quotes no name back — it says only that at least one of them is absent, whichever and
+/// however many they were.
+const SOURCE_LOG_GROUPS_ABSENT_MESSAGE: &str = "One or more specified log groups do not exist";
+
+/// The modelled validation error for a write naming a source log group that does not exist.
+///
+/// `reason` is [`VALIDATION_REASON_FIELD_VALIDATION_FAILED`] — the request names groups that
+/// are not there — and there is no `fieldList`: the sentence states the whole fault and the
+/// remedy (create the groups, or name ones that exist) does not depend on which entry it was.
+pub fn source_log_groups_validation_failed() -> ValidationException {
+    ValidationException {
+        message: SOURCE_LOG_GROUPS_ABSENT_MESSAGE.to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The most source log groups one write can name, and so the most lookups resolving them can
+/// cost: `logGroupNames` is `@length max 10`
+/// (`smithy_query shape=CloudWatchLogsInputConfig`), which the framework's constraint walk
+/// refuses a longer list with before `handle` runs — pinned by the suite
+/// `online_evaluation_log_group_resolution`. Stated here as well so the walk below is bounded by
+/// a constant in this module too, whatever reaches it.
+const MAX_SOURCE_LOG_GROUPS: usize = 10;
+
+/// The source log groups a write names BY NAME, which is what has to resolve to a log group
+/// this account holds ([`source_log_groups_are_absent`]).
+///
+/// `logGroupNames` is "The list of CloudWatch log group names to monitor for agent traces", so
+/// each entry names ONE group; `logGroupNamePrefixes` is the alternative that matches "log
+/// groups by prefix" (`smithy_query shape=CloudWatchLogsInputConfig`), which names no group of
+/// its own and so resolves to nothing to check. An empty entry names no group either.
+///
+/// At most [`MAX_SOURCE_LOG_GROUPS`] of them: the member publishes that maximum and the
+/// framework refuses a longer list, so the bound is the modelled one rather than a truncation
+/// this service invented.
+pub fn named_source_log_groups(data_source: Option<&DataSourceConfig>) -> Vec<&str> {
+    let Some(DataSourceConfig::cloudWatchLogs(cloud_watch)) = data_source else {
+        return Vec::new();
+    };
+    cloud_watch
+        .log_group_names
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|named| !named.is_empty())
+        .take(MAX_SOURCE_LOG_GROUPS)
+        .collect()
+}
+
+/// Whether CloudWatch Logs answered that a source log group this write names is NOT there.
+///
+/// An online evaluation READS agent traces from the groups its data source configuration names,
+/// so those groups are resolved when the configuration is WRITTEN: a request naming one that is
+/// not there is refused with the operation's modelled validation error and nothing is
+/// persisted. Each name is put to the account's own CloudWatch Logs through the tree's ONE
+/// reading of whether that service holds a group in a Region
+/// (`service_common::cloudwatch_logs::log_group_is_absent`), which is also what makes a group of
+/// the same name in another Region no source for an evaluation in this one.
+///
+/// `false` means the request may be written, which that reading answers for every case where
+/// nothing is KNOWN — an emulator with no CloudWatch Logs to ask, or an answer that could not be
+/// read — because a refusal has to be grounded in what the owning service said. One absent name
+/// settles it, so the walk stops there. Call it with NO state guard held: it awaits.
+///
+/// BOUNDED by the modelled maximum of source log groups ([`MAX_SOURCE_LOG_GROUPS`]), so one
+/// write costs at most that many lookups whatever it names.
+pub async fn source_log_groups_are_absent(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    data_source: Option<&DataSourceConfig>,
+) -> bool {
+    for named in named_source_log_groups(data_source) {
+        if ::service_common::cloudwatch_logs::log_group_is_absent(ctx, region, named).await {
+            return true;
+        }
+    }
+    false
+}
 
 /// The `ResultDestination` a configuration's results are written to a DEDICATED results log
 /// group under — "`DEDICATED_LOG_GROUP` (default) – Writes results to a dedicated result log
@@ -684,6 +824,8 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
 mod tests {
     use super::*;
 
+    use crate::ops::types::CloudWatchLogsInputConfig;
+
     /// The namespace the results prefix sits inside, and the segment of it that holds the
     /// groups results are written to — spelled out here rather than read off the constant
     /// under test, so a drift in either is a failing test.
@@ -822,6 +964,203 @@ mod tests {
                 expected_group: Some("/aws/agentcore/traces"),
             },
         ]
+    }
+
+    /// One write's output configuration, the configuration's own service-managed group where it
+    /// has one, and whether the results group it names is one the caller may not have.
+    struct ReservedCase {
+        case: &'static str,
+        named: Option<&'static str>,
+        /// `true` for a write that changes a configuration, which excepts that configuration's
+        /// OWN service-managed group; `false` for one that has no configuration yet.
+        own_group: bool,
+        refused: bool,
+    }
+
+    /// What a results group can be with respect to the reserved namespace: outside it, inside
+    /// it, exactly the namespace, inside its results segment but another configuration's,
+    /// this configuration's own, absent, and empty.
+    fn reserved_cases() -> Vec<ReservedCase> {
+        vec![
+            ReservedCase {
+                case: "a group outside the reserved namespace",
+                named: Some("/acme/evaluations/results"),
+                own_group: false,
+                refused: false,
+            },
+            ReservedCase {
+                case: "a group whose name only shares the namespace's leading path",
+                named: Some("/aws/bedrock-agentcore/evaluations-of-mine"),
+                own_group: false,
+                refused: false,
+            },
+            ReservedCase {
+                case: "a group directly inside the reserved namespace",
+                named: Some("/aws/bedrock-agentcore/evaluations/mine"),
+                own_group: false,
+                refused: true,
+            },
+            ReservedCase {
+                case: "a group deep inside the reserved namespace",
+                named: Some("/aws/bedrock-agentcore/evaluations/team/a/results"),
+                own_group: false,
+                refused: true,
+            },
+            ReservedCase {
+                case: "a group inside the namespace's own results segment",
+                named: Some("/aws/bedrock-agentcore/evaluations/results/someone-0123456789"),
+                own_group: false,
+                refused: true,
+            },
+            ReservedCase {
+                case: "this configuration's own service-managed group",
+                named: None,
+                own_group: true,
+                refused: false,
+            },
+            ReservedCase {
+                case: "no group at all",
+                named: None,
+                own_group: false,
+                refused: false,
+            },
+            ReservedCase {
+                case: "the member's empty default, which names no group",
+                named: Some(""),
+                own_group: false,
+                refused: false,
+            },
+        ]
+    }
+
+    /// RULE: a write may not send an online evaluation's results to a log group inside the
+    /// namespace this service reserves for itself — whatever the name under it — apart from
+    /// that configuration's own service-managed default group.
+    #[test]
+    fn a_results_group_inside_the_reserved_namespace_is_refused() {
+        for (id_case, config_id) in config_ids() {
+            let own = evaluation_results_log_group(&config_id);
+            for ReservedCase {
+                case,
+                named,
+                own_group,
+                refused,
+            } in reserved_cases()
+            {
+                // A row that stands for the configuration's own group names exactly it; the
+                // except applies only where the write changes a configuration that HAS one.
+                let named = match (named, own_group) {
+                    (_, true) => Some(own.clone()),
+                    (Some(named), false) => Some(named.to_string()),
+                    (None, false) => None,
+                };
+                let requested = named.map(|named| OutputConfig {
+                    cloud_watch_config: CloudWatchOutputConfig {
+                        log_group_name: Some(named),
+                        metrics_namespace: None,
+                        result_destination: RESULT_DESTINATION_DEDICATED_LOG_GROUP.to_string(),
+                    },
+                });
+                let own_results_group = own_group.then_some(own.as_str());
+                let answered =
+                    names_reserved_output_log_group(requested.as_ref(), own_results_group);
+
+                assert_eq!(
+                    answered, refused,
+                    "case {id_case:?}/{case:?}: expected refused={refused}, got {answered} for \
+                     {requested:?}"
+                );
+            }
+        }
+    }
+
+    /// A data source naming `log_group_names` and `log_group_name_prefixes`.
+    fn data_source(names: Option<&[&str]>, prefixes: Option<&[&str]>) -> DataSourceConfig {
+        DataSourceConfig::cloudWatchLogs(CloudWatchLogsInputConfig {
+            log_group_names: names
+                .map(|names| names.iter().map(|name| (*name).to_string()).collect()),
+            log_group_name_prefixes: prefixes
+                .map(|prefixes| prefixes.iter().map(|name| (*name).to_string()).collect()),
+            service_names: vec!["agentservice".to_string()],
+        })
+    }
+
+    /// RULE: the source log groups a write has to resolve are the ones it names BY NAME — a
+    /// prefix matches groups rather than naming one, and an empty entry names none.
+    #[test]
+    fn the_source_groups_to_resolve_are_the_ones_named_by_name() {
+        // (case, the data source the write carried, the names it has to resolve)
+        let rows: Vec<(&str, Option<DataSourceConfig>, Vec<&str>)> = vec![
+            ("no data source at all", None, Vec::new()),
+            (
+                "one named group",
+                Some(data_source(Some(&["/acme/agents/one"]), None)),
+                vec!["/acme/agents/one"],
+            ),
+            (
+                "several named groups",
+                Some(data_source(
+                    Some(&["/acme/agents/one", "/acme/agents/two", "/acme/agents/three"]),
+                    None,
+                )),
+                vec!["/acme/agents/one", "/acme/agents/two", "/acme/agents/three"],
+            ),
+            (
+                "the maximum the member admits",
+                Some(data_source(
+                    Some(&[
+                        "g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9",
+                    ]),
+                    None,
+                )),
+                vec!["g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9"],
+            ),
+            (
+                "prefixes instead of names",
+                Some(data_source(None, Some(&["/acme/agents/"]))),
+                Vec::new(),
+            ),
+            (
+                "a name beside a prefix",
+                Some(data_source(
+                    Some(&["/acme/agents/one"]),
+                    Some(&["/acme/agents/"]),
+                )),
+                vec!["/acme/agents/one"],
+            ),
+            (
+                "the member's empty list",
+                Some(data_source(Some(&[]), None)),
+                Vec::new(),
+            ),
+            (
+                // The framework refuses a list past `logGroupNames`' published maximum before a
+                // handler sees it (pinned end to end by the
+                // `online_evaluation_log_group_resolution` suite), so this row only shows the
+                // walk itself stays bounded by that maximum whatever reaches it.
+                "a list past the published maximum",
+                Some(data_source(
+                    Some(&[
+                        "g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10", "g11",
+                    ]),
+                    None,
+                )),
+                vec!["g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9"],
+            ),
+            (
+                "an empty entry, which names no group",
+                Some(data_source(Some(&["", "/acme/agents/one"]), None)),
+                vec!["/acme/agents/one"],
+            ),
+        ];
+
+        for (case, requested, expected) in rows {
+            let answered = named_source_log_groups(requested.as_ref());
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected the names {expected:?} to be resolved, got {answered:?}"
+            );
+        }
     }
 
     /// RULE, through the one derivation every write and read of a configuration reports: a
