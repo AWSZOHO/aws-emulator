@@ -235,25 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        if store.gateway_count() >= crate::state::MAX_STORED_GATEWAYS {
-            tracing::info!(
-                operation = "CreateGateway",
-                region = %region,
-                created_by = %created_by,
-                outcome = "refused",
-                reason = "store ceiling",
-                "refused a create at this emulator's gateway-store ceiling"
-            );
-            return Err(CreateGatewayErrorModeled::ValidationException(ValidationException {
-                error_code: None,
-                message: Some(format!(
-                    "This emulator stores at most {} gateways and already holds that many; \
-                     delete one before creating another.",
-                    crate::state::MAX_STORED_GATEWAYS
-                )),
-            })
-            .into());
-        }
+        // This emulator's own store ceiling, asked and answered where every bounded store of
+        // this service asks it, so one condition has one answer.
+        crate::state::BoundedStore::Gateways.admits_another(
+            store.gateway_count(),
+            "CreateGateway",
+            &region,
+            &created_by,
+            CreateGatewayErrorModeled::ValidationException,
+        )?;
         // The activation is spent by the create that redeems it, so the same key cannot
         // activate a second gateway. It is consumed only once every refusal above has been
         // ruled out, so a create this emulator declines leaves the activation pending for

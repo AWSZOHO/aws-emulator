@@ -147,6 +147,13 @@
 //! tagging operations, `tests/all/request_body_rules_precede_the_arn_gate.rs` for every
 //! operation that has such a rule).
 //!
+//! One condition this service refuses is a fact of neither the request's body nor its
+//! ARNs but of the STORE: this emulator keeps a bounded number of the records a caller's
+//! calls mint ([`BoundedStore`]), and a call that would write one past that ceiling is
+//! refused rather than served. Both operations that grow a store ask that one question
+//! here ([`BoundedStore::admits_another`]), under the guard spanning their own write, so
+//! one condition keeps one answer across the service.
+//!
 //! A hypervisor also carries its PROPERTY MAPPINGS ([`StoredPropertyMappings`]) — the
 //! VMware-to-Amazon tag mappings and the IAM role they are applied with. They live on
 //! the hypervisor record rather than in a map beside it, because that is the resource
@@ -3197,10 +3204,10 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
                 .resume_after(token, resource_type, region, filters)
                 .map(Some)
                 .ok_or_else(|| {
-                    crate::scaffolded::Scaffolded::Modeled(into_modeled(ValidationException {
-                        error_code: None,
-                        message: Some(PAGE_TOKEN_INVALID_MESSAGE.to_string()),
-                    }))
+                    uncoded_validation_refusal(
+                        PAGE_TOKEN_INVALID_MESSAGE.to_string(),
+                        into_modeled,
+                    )
                 }),
         }
     }
@@ -3969,6 +3976,156 @@ pub fn invalid_request_parameters<E>(
         error_code: Some(INVALID_PARAMETER.to_string()),
         message: Some(INVALID_PARAMETER_MESSAGE.to_string()),
     }))
+}
+
+/// The service-common `ValidationException` with NO `ErrorCode` member, carrying
+/// `message`, in the error channel of whichever operation refused the request.
+///
+/// The shape half of every refusal this service states no code for — a `NextToken` no
+/// listing of this service issued
+/// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`]) and a
+/// store that already holds every record it keeps ([`BoundedStore::admits_another`]) — so
+/// the shape, the ABSENCE of the member and the status the shape's own `@httpError`
+/// declares are decided in one place and each condition states only its own sentence. A
+/// refusal that does carry a code names the condition in it, and is composed by the
+/// constructor of that condition ([`invalid_request_parameters`],
+/// [`resolve_resource_arn`], [`MissingResource::refusal`]).
+///
+/// `into_modeled` is the caller's own `ValidationException` variant — each operation has
+/// its own generated error enum, which is the only part of a refusal that is per operation.
+fn uncoded_validation_refusal<E>(
+    message: String,
+    into_modeled: impl FnOnce(ValidationException) -> E,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::Modeled(into_modeled(ValidationException {
+        error_code: None,
+        message: Some(message),
+    }))
+}
+
+/// One store of this emulator that a caller's own calls GROW, record by record, for the
+/// life of the process — and so the one condition this service refuses that is a fact of
+/// the STORE rather than of anything the request carries.
+///
+/// A ceiling is this emulator's own bound and not an AWS quota ([`MAX_STORED_GATEWAYS`],
+/// [`MAX_STORED_HYPERVISORS`]), and the operation that would have written the record past
+/// it is refused rather than served. The two operations that grow a store answered that
+/// condition with the same four parts written out twice — the count against the ceiling,
+/// the record of the refusal, the modelled shape with no `ErrorCode` member, and a sentence
+/// stating the ceiling and naming no member — so the parts are decided here instead
+/// ([`Self::admits_another`]), as [`MissingResource::refusal`] is the one place a missing
+/// resource's refusal is composed and [`resolve_resource_arn`] the one place an
+/// unidentifiable ARN's is. What a caller passes is the store, what it HOLDS and who the
+/// call is attributed to; the words the two sentences differ in are this type's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundedStore {
+    /// The gateway store `CreateGateway` grows, bounded at [`MAX_STORED_GATEWAYS`].
+    Gateways,
+    /// The hypervisor store `ImportHypervisorConfiguration` grows, bounded at
+    /// [`MAX_STORED_HYPERVISORS`].
+    Hypervisors,
+}
+
+impl BoundedStore {
+    /// The largest number of records this store keeps.
+    pub fn ceiling(self) -> usize {
+        match self {
+            Self::Gateways => MAX_STORED_GATEWAYS,
+            Self::Hypervisors => MAX_STORED_HYPERVISORS,
+        }
+    }
+
+    /// What this store holds, as the sentence COUNTS them.
+    fn records(self) -> &'static str {
+        match self {
+            Self::Gateways => "gateways",
+            Self::Hypervisors => "hypervisors",
+        }
+    }
+
+    /// What the call a ceiling refuses would have done, as the sentence tells a caller what
+    /// to delete a record before doing again.
+    fn admitted_act(self) -> &'static str {
+        match self {
+            Self::Gateways => "creating",
+            Self::Hypervisors => "importing",
+        }
+    }
+
+    /// The one record this store holds, as the refusal record names the store by.
+    fn record(self) -> &'static str {
+        match self {
+            Self::Gateways => "gateway",
+            Self::Hypervisors => "hypervisor",
+        }
+    }
+
+    /// The call a ceiling refuses, as the refusal record names it.
+    fn refused_call(self) -> &'static str {
+        match self {
+            Self::Gateways => "a create",
+            Self::Hypervisors => "an import",
+        }
+    }
+
+    /// The whole `ValidationException$Message` a request this store cannot admit another
+    /// record for is refused with: the ceiling it was refused at and what to do about it.
+    ///
+    /// It names NO member and echoes no value of the request, because the condition is a
+    /// fact of the store and not of anything the caller sent — which is what tells a client
+    /// the refusal is not about its request. The sentence is the emulator's own, as the
+    /// bound it states is: AWS words no refusal for this condition, having no such ceiling.
+    pub fn ceiling_message(self) -> String {
+        format!(
+            "This emulator stores at most {} {} and already holds that many; \
+             delete one before {} another.",
+            self.ceiling(),
+            self.records(),
+            self.admitted_act()
+        )
+    }
+
+    /// Whether this store, holding `held` records, admits ANOTHER — and how the call that
+    /// would have written it is refused where it does not.
+    ///
+    /// The one place that refusal is decided, so the two operations that grow a store
+    /// cannot answer one condition two ways: the gate, the record of the outcome
+    /// (attributed to the same `region` and `created_by` every other outcome of the calling
+    /// operation is attributed to), and [`Self::ceiling_message`] — answered with the shape
+    /// every uncoded refusal of this service is answered with
+    /// ([`uncoded_validation_refusal`]), at the 400 that shape's `@httpError` declares.
+    /// `held` is read by the caller under the guard that spans its own write, so two
+    /// concurrent calls cannot both pass a gate only one of them should.
+    ///
+    /// `into_modeled` is the caller's own `ValidationException` variant — each operation has
+    /// its own generated error enum, which is the only part of the refusal that is per
+    /// operation, exactly as for [`resolve_resource_arn`] and [`MissingResource::refusal`].
+    pub fn admits_another<E>(
+        self,
+        held: usize,
+        operation: &'static str,
+        region: &str,
+        created_by: &str,
+        into_modeled: impl FnOnce(ValidationException) -> E,
+    ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+        if held < self.ceiling() {
+            return Ok(());
+        }
+        tracing::info!(
+            operation,
+            region = %region,
+            created_by = %created_by,
+            outcome = "refused",
+            reason = "store ceiling",
+            "refused {} at this emulator's {}-store ceiling",
+            self.refused_call(),
+            self.record()
+        );
+        Err(uncoded_validation_refusal(
+            self.ceiling_message(),
+            into_modeled,
+        ))
+    }
 }
 
 /// One `[a-zA-Z-0-9]+` ARN segment, as the modelled `GatewayArn` pattern spells it.

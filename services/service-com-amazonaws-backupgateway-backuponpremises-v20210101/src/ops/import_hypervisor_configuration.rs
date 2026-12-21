@@ -211,30 +211,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it, so a refusal is attributed to a principal exactly as a mint is.
         let created_by = crate::state::request_created_by(ctx.parts());
 
-        if store.hypervisor_count() >= crate::state::MAX_STORED_HYPERVISORS {
-            // Not an AWS quota: the emulator's own store ceiling, refused the way the
-            // sibling `CreateGateway` refuses its own (`MAX_STORED_GATEWAYS`) so one
-            // service answers one way for the one condition.
-            tracing::info!(
-                operation = "ImportHypervisorConfiguration",
-                region = %region,
-                created_by = %created_by,
-                outcome = "refused",
-                reason = "store ceiling",
-                "refused an import at this emulator's hypervisor-store ceiling"
-            );
-            return Err(ImportHypervisorConfigurationErrorModeled::ValidationException(
-                ValidationException {
-                    error_code: None,
-                    message: Some(format!(
-                        "This emulator stores at most {} hypervisors and already holds \
-                         that many; delete one before importing another.",
-                        crate::state::MAX_STORED_HYPERVISORS
-                    )),
-                },
-            )
-            .into());
-        }
+        // Not an AWS quota: the emulator's own store ceiling, asked and answered where every
+        // bounded store of this service asks it, so one service answers one way for the one
+        // condition.
+        crate::state::BoundedStore::Hypervisors.admits_another(
+            store.hypervisor_count(),
+            "ImportHypervisorConfiguration",
+            &region,
+            &created_by,
+            ImportHypervisorConfigurationErrorModeled::ValidationException,
+        )?;
 
         // The record is read back OUT of the store after the insert, so the ARN below is
         // the key the store now holds — not a string built from this request. The import
