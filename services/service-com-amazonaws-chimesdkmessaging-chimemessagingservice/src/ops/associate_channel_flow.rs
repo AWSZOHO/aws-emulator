@@ -215,6 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
 
+        // The instant an accepted association is written at, taken before the store is
+        // locked so every member this request writes carries the one instant.
+        let now = crate::state::now_millis();
+
         let mut store = state.lock();
         // The channel flow's own app instance, read before the channel is taken for
         // writing so one lookup of each resource serves the whole handler.
@@ -252,8 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One channel, one channel flow: the stored association is REPLACED, so a second
         // `AssociateChannelFlow` leaves the channel associated with the flow it named and
-        // with no trace of the one before it.
-        channel.channel_flow_arn = Some(input.channel_flow_arn);
+        // with no trace of the one before it. The write lands on `ChannelFlowArn`, a member
+        // of the `Channel` projection, so this call is the channel's most recent update and
+        // its `LastUpdatedTimestamp` is this instant from now on
+        // ([`crate::state::ChannelRecord::set_channel_flow`]).
+        channel.set_channel_flow(Some(input.channel_flow_arn), now);
 
         Ok(AssociateChannelFlowOutput)
     }

@@ -1636,6 +1636,20 @@ impl ChannelRecord {
         }
     }
 
+    /// Write the channel flow this channel carries — `Some` for an association, `None` for
+    /// its removal — and record the write as the channel's most recent one.
+    ///
+    /// `ChannelFlowArn` is a member of the `Channel` projection this record reports
+    /// ([`Self::to_channel`]) and `LastUpdatedTimestamp` is "the time at which a channel was
+    /// last updated", so an accepted write to ANY member of that projection is the instant
+    /// the channel reports as its last update from then on — the rule `UpdateChannel` and
+    /// `PutChannelExpirationSettings` follow for the members they write, stated once here
+    /// for the two operations that write this one.
+    pub fn set_channel_flow(&mut self, channel_flow_arn: Option<String>, now: i64) {
+        self.channel_flow_arn = channel_flow_arn;
+        self.last_updated_millis = now;
+    }
+
     /// The modelled `ChannelSummary` this record describes, as `ListChannels` returns it,
     /// for the `caller` the response is answered to.
     ///

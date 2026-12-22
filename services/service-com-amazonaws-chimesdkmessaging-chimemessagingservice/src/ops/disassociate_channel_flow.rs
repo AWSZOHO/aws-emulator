@@ -211,6 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
 
+        // The instant an accepted removal is written at, taken before the store is locked
+        // so every member this request writes carries the one instant.
+        let now = crate::state::now_millis();
+
         let mut store = state.lock();
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is this service's one answer for such an ARN.
@@ -232,7 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE,
             ));
         }
-        channel.channel_flow_arn = None;
+        // Removing the association WRITES the channel's `ChannelFlowArn`, a member of the
+        // `Channel` projection, so this call is the channel's most recent update and its
+        // `LastUpdatedTimestamp` is this instant from now on
+        // ([`crate::state::ChannelRecord::set_channel_flow`]).
+        channel.set_channel_flow(None, now);
 
         Ok(DisassociateChannelFlowOutput)
     }
