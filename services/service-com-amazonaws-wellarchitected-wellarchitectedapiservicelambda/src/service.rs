@@ -98,6 +98,19 @@ pub mod lens_content_validation;
 /// with — the one form every response of this service carries, success or failure.
 pub mod error_type_locator;
 
+/// The DOWNLOAD of one Organizational Report's data artifact — the presigned address
+/// `GetAgentOrganizationalReportData` hands out, which the model binds no operation to.
+pub mod organizational_report_data;
+
+/// Superseded: the routes whose `@required` query member a request may leave out are now
+/// read off every operation's own `@http` binding ([`EmulatedService::addressed_operation`]),
+/// which covers them all rather than the one this module listed.
+pub mod required_query;
+
+/// Superseded with [`required_query`]: such a request is served by the operation its path
+/// publishes, through the same [`ModelledValidation`] wrapper every other request passes.
+pub mod query_member_refusals;
+
 use error_type_locator::{with_error_type_locator, ErrorTypeLocatorDefinition};
 
 /// The `com-amazonaws-wellarchitected-wellarchitectedapiservicelambda` emulated service: the generated [`ServiceDefinition`] plus
@@ -113,6 +126,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operation, and the `@http` route each of them publishes. Built once here, never per
     /// request.
     operations: OperationTables,
+    /// The route that serves the artifact of an Organizational Report at the presigned
+    /// address `GetAgentOrganizationalReportData` hands out for it. Claimed through
+    /// [`Service::override_operation`], which hands it the requests it claims; it holds the
+    /// same shared engine the operations do, so the address and the bytes at it come from
+    /// one store.
+    organizational_report_data: organizational_report_data::OrganizationalReportDataRoute<Eng>,
 }
 
 /// The tables [`register`] fills, one entry per modelled operation.
@@ -138,8 +157,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: ErrorTypeLocatorDefinition::new(crate::ServiceDefinition::new(engine)),
+            entry: ErrorTypeLocatorDefinition::new(crate::ServiceDefinition::new(Arc::clone(
+                &engine,
+            ))),
             operations: modelled_validation_table::<Eng>(),
+            organizational_report_data:
+                organizational_report_data::OrganizationalReportDataRoute::new(engine),
         }
     }
 
@@ -386,6 +409,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The DOWNLOAD of an Organizational Report's data artifact, which the generated table
+        // cannot serve: the model binds no operation to that path, because the artifact is
+        // what a `GetAgentOrganizationalReportDataResponse` member points at rather than an
+        // API call (see [`organizational_report_data`]).
+        if self
+            .organizational_report_data
+            .claims(req, self.entry.identity().signing_name())
+            .is_some()
+        {
+            return Some(&self.organizational_report_data as &dyn ErasedOperation);
+        }
         // Serve every modelled operation through its [`ModelledValidation`] wrapper, so
         // a request this service refuses before the handler runs is stated in the
         // service's OWN modelled `ValidationException` instead of the framework's
@@ -450,11 +484,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// runs is answered in its own modelled `ValidationException` rather than the
 /// framework's generic envelope.
 ///
-/// Zero-sized: the wrapper holds no engine and no operation. It carries the operation
-/// TYPE, which is all it needs — the input shape to read the request into and the input
-/// `Schema` to validate it against — and delegates a valid request to the one operation
-/// instance the generated routing table built from the shared engine. There is
-/// therefore no second instance of any operation and no second store.
+/// It holds no engine and no operation: a valid request is delegated to the one operation
+/// instance the generated routing table built from the shared engine, so there is no second
+/// instance of any operation and no second store.
+///
+/// What it carries is the operation's TYPE, which is all it needs — the input shape to read
+/// the request into and the input `Schema` to validate it against. The answer itself is
+/// compiled once for the whole service ([`answered`]), so only the reading of one operation's
+/// input is instantiated per operation.
 struct ModelledValidation<Op> {
     operation: PhantomData<fn() -> Op>,
 }
@@ -542,10 +579,10 @@ fn answered<'r>(
 /// The wire error code of this service's `ValidationException` — the `__type` /
 /// `x-amzn-errortype` a client matches on, and the same name a handler-returned one
 /// carries.
-const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
+pub(crate) const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
 /// `ValidationException`'s modelled `@httpError`.
-const VALIDATION_EXCEPTION_STATUS: u16 = 400;
+pub(crate) const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 
 /// Record the refusal answered above as the operation row the framework sequence would
 /// have recorded, so a refused request is not a hole in the telemetry series: the same
@@ -912,10 +949,15 @@ const TOO_LONG_FIELD_DIAGNOSTIC: &str = "Value is too long";
 
 /// The diagnostic a member whose value is outside the set its enumerated type publishes
 /// carries.
-const NOT_PERMITTED_FIELD_DIAGNOSTIC: &str = "Value is not a permitted value";
+///
+/// `pub(crate)` because a HANDLER of one of these surfaces words the same finding for a value
+/// it re-reads itself (defence in depth for a caller that builds an input directly), and the
+/// two must read alike.
+pub(crate) const NOT_PERMITTED_FIELD_DIAGNOSTIC: &str = "Value is not a permitted value";
 
 /// The diagnostic a member the shape requires and the request does not carry carries.
-const REQUIRED_FIELD_DIAGNOSTIC: &str = "Field is required";
+/// `pub(crate)` for the reason [`NOT_PERMITTED_FIELD_DIAGNOSTIC`] gives.
+pub(crate) const REQUIRED_FIELD_DIAGNOSTIC: &str = "Field is required";
 
 /// The diagnostic the class of constraint `kind` names states, or `None` for a class these
 /// surfaces publish no diagnostic for.

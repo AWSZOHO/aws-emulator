@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAgentOrganizationalReportData
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAgentOrganizationalReportData`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAgentOrganizationalReportData::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Retrieves the data artifact for a completed Organizational Report as a short-lived
+//! presigned S3 URL": the report the request's `reportId` names is resolved in the store,
+//! and a report the clock has made ready is answered with the address its artifact is
+//! downloaded from in the `format` asked for, plus the instant that address stops
+//! verifying. The address, the bytes at it and the three encodings live in
+//! `crate::state` ([`crate::state::organizational_report_data_url`]); nothing here writes,
+//! beyond the deletions the retention had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -25,7 +24,7 @@
 //! [`crate::state::service_state`] and read and write it through the guard it hands back:
 //!
 //! ```ignore
-//!     let state = crate::state::service_state(&*self.engine)
+//!     let state = crate::state::service_state(&*self.engine, ctx.parts())
 //!         .ok_or(/* a modelled server error */)?;
 //!     state.lock().your_field = /* ... */;
 //! ```
@@ -153,18 +152,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAgentOrganizationalReportData` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAgentOrganizationalReportDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAgentOrganizationalReportData"))
+        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(|| {
+            GetAgentOrganizationalReportDataErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the Well-Architected Tool Organizational Report store is \
+                              unavailable"
+                        .to_string(),
+                },
+            )
+        })?;
+
+        // `format` is `@required` and targets the `OrganizationalReportFormat` enum, so a
+        // request that carries no value for it, and one whose value that enum does not
+        // publish, are each refused by the boundary walk before this handler runs — named as
+        // one `Fields` diagnostic per offending member, the envelope the surfaces of this
+        // plane state such a refusal in (`crate::service`). Defence in depth for a caller
+        // that builds the input directly: a format naming no published encoding has no
+        // artifact to address, so it is refused here in that same envelope rather than
+        // reaching an address this service publishes nothing at.
+        if !ORGANIZATIONAL_REPORT_FORMAT_VALUES.contains(&input.format.as_str()) {
+            return Err(
+                GetAgentOrganizationalReportDataErrorModeled::ValidationException(
+                    crate::state::field_diagnostics_exception(&[(
+                        crate::state::ORGANIZATIONAL_REPORT_FORMAT_MEMBER.to_string(),
+                        unpublished_format_diagnostic(&input.format).to_string(),
+                    )]),
+                )
+                .into(),
+            );
+        }
+
+        let now = std::time::SystemTime::now();
+        let region = {
+            let mut store = state.lock();
+
+            // "Reports are retained for 90 days from creation, after which they are
+            // automatically deleted": the deletions the clock had already made due are
+            // performed before the id is resolved, so a report past its retention is as
+            // absent here as one that was never created — the write a reporting operation is
+            // allowed to make, because it was owed at this instant whether or not anybody
+            // called.
+            store.purge_expired_organizational_reports(now);
+
+            // "Identifier of the report whose data is being retrieved": an id that names no
+            // report this account holds in this Region has no artifact to report, which is
+            // the 404 this operation models.
+            let Some(record) = store.organizational_report(&input.report_id) else {
+                return Err(
+                    GetAgentOrganizationalReportDataErrorModeled::ResourceNotFoundException(
+                        crate::state::organizational_report_not_found(&input.report_id),
+                    )
+                    .into(),
+                );
+            };
+
+            // The artifact is "the data artifact for a COMPLETED Organizational Report", and
+            // the pipeline writes it in the state before the last one
+            // (`OrganizationalReportState$COMPRESSING`), so a report the clock has not
+            // finished materialising has nothing to hand out yet. The refusal names the
+            // state the report IS in, which is what a caller polls on.
+            if !record.is_ready(now) {
+                let state_in_force = record.state(now);
+                return Err(
+                    GetAgentOrganizationalReportDataErrorModeled::ValidationException(
+                        crate::state::unstated_reason_exception(format!(
+                            "The Organizational Report with ID {} is in state \
+                             {state_in_force} and its data is available only in state {}.",
+                            input.report_id,
+                            crate::state::ORGANIZATIONAL_REPORT_COMPLETED,
+                        )),
+                    )
+                    .into(),
+                );
+            }
+            store.region().to_string()
+        };
+
+        // The address the artifact is downloaded from, presigned against the endpoint this
+        // request reached, and the instant it stops verifying — which is exactly what
+        // `expiresAt` reports, so the two members a client reads cannot disagree. A request
+        // this emulator cannot sign would announce an address that verifies nowhere, so it is
+        // this operation's modelled server error instead.
+        let (download_url, expires_at) = crate::state::organizational_report_data_url(
+            ctx,
+            &region,
+            &input.report_id,
+            &input.format,
+        )
+        .ok_or_else(|| {
+            GetAgentOrganizationalReportDataErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the download location for the Organizational Report's data \
+                              could not be signed"
+                        .to_string(),
+                },
+            )
+        })?;
+
+        Ok(GetAgentOrganizationalReportDataOutput {
+            download_url,
+            expires_at: ::aws_smithy_types::DateTime::from(expires_at),
+        })
+    }
+}
+
+/// Which constraint class a `format` this service publishes no encoding for broke: a member
+/// the request did not carry at all arrives as no value, and anything else is a value the
+/// `OrganizationalReportFormat` enum does not publish.
+///
+/// The two diagnostics are the ones the request boundary of this plane states for those
+/// classes (`crate::service`), so a finding this handler raises reads exactly like the one
+/// that boundary raises for the same member.
+fn unpublished_format_diagnostic(format: &str) -> &'static str {
+    if format.is_empty() {
+        crate::service::REQUIRED_FIELD_DIAGNOSTIC
+    } else {
+        crate::service::NOT_PERMITTED_FIELD_DIAGNOSTIC
     }
 }

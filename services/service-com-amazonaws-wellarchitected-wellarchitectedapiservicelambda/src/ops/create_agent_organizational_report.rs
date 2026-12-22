@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAgentOrganizationalReport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAgentOrganizationalReport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAgentOrganizationalReport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Creates an Organizational Report, which is an asynchronously-materialized,
+//! point-in-time snapshot of recommendations across all Agent Profiles within the caller's
+//! AWS Organization": the create records the snapshot the organization's agent
+//! recommendations make at THIS instant, narrowed by the filters it carried, and answers
+//! the id it minted for it with the state the clock has it in. The pipeline that
+//! materialises it, the retention it is held for and the artifact it is downloaded as live
+//! in `crate::state` beside the record.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +165,251 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAgentOrganizationalReport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAgentOrganizationalReportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAgentOrganizationalReport"))
+        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(|| {
+            CreateAgentOrganizationalReportErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the Well-Architected Tool Organizational Report store is \
+                              unavailable"
+                        .to_string(),
+                },
+            )
+        })?;
+
+        // Defence in depth for a caller that builds the input directly: every enumerated
+        // member of `OrganizationalReportFilters` is already refused outside its published
+        // set by the boundary walk before this handler runs. It is kept so a report is never
+        // STORED — and never snapshot — under a filter naming a value the enums do not
+        // publish.
+        if let Some(exception) = unpublished_filter_value_exception(input.filters.as_ref()) {
+            return Err(
+                CreateAgentOrganizationalReportErrorModeled::ValidationException(exception).into(),
+            );
+        }
+
+        // What makes two creates THE SAME request: the scope they take the snapshot over and
+        // the label they take it under. The token itself is not part of it — it is what
+        // identifies the retry.
+        let fingerprint = crate::state::parameter_fingerprint(&serde_json::json!({
+            "filters": input.filters.as_ref().map(filters_fingerprint),
+            "label": &input.label,
+        }));
+        let now = std::time::SystemTime::now();
+
+        let mut store = state.lock();
+
+        // "Reports are retained for 90 days from creation, after which they are
+        // automatically deleted": the deletions the clock has already made due are performed
+        // before this request reads or meters anything, so a report past its retention frees
+        // its share of the quota whether or not anybody read it in between.
+        store.purge_expired_organizational_reports(now);
+
+        // "The operation is idempotent on the caller-supplied clientToken. Two create calls
+        // sharing the same token within the service's idempotency window return the same
+        // reportId": a retry answers the report the original request created rather than
+        // taking a second snapshot. A token spent on DIFFERENT parameters is not that retry,
+        // which is the `ConflictException` this operation models; a token whose report is no
+        // longer held names nothing to replay, so the next request carrying it acts afresh.
+        let remembered = input.client_token.as_deref().and_then(|client_token| {
+            store
+                .create_agent_organizational_report_tokens
+                .get(client_token)
+                .cloned()
+        });
+        if let Some(remembered) = remembered {
+            let replayed = store
+                .organizational_report(&remembered.report_id)
+                .map(|record| report_output(record, now));
+            match replayed {
+                Some(output) if remembered.fingerprint == fingerprint => return Ok(output),
+                Some(_) => {
+                    return Err(
+                        CreateAgentOrganizationalReportErrorModeled::ConflictException(
+                            crate::state::idempotency_token_conflict(
+                                crate::state::ORGANIZATIONAL_REPORT_RESOURCE_TYPE,
+                                remembered.report_id,
+                                input.client_token.as_deref().unwrap_or_default(),
+                            ),
+                        )
+                        .into(),
+                    );
+                }
+                None => {
+                    if let Some(client_token) = input.client_token.as_deref() {
+                        store
+                            .create_agent_organizational_report_tokens
+                            .forget(client_token);
+                    }
+                }
+            }
+        }
+
+        // Reports are metered per account and Region, and this operation models
+        // `ServiceQuotaExceededException` for the case. Refusing here is also what keeps the
+        // store bounded: every record carries the snapshot it captured.
+        if store.organizational_reports.len() >= crate::state::MAX_ORGANIZATIONAL_REPORTS {
+            let region = store.region().to_string();
+            return Err(
+                CreateAgentOrganizationalReportErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "Account {} already holds the maximum of {} Organizational \
+                             Reports in Region {region}",
+                            ::engine::emulator_account_id(),
+                            crate::state::MAX_ORGANIZATIONAL_REPORTS,
+                        ),
+                        resource_id: None,
+                        resource_type: Some(
+                            crate::state::ORGANIZATIONAL_REPORT_RESOURCE_TYPE.to_string(),
+                        ),
+                        // `QuotaCode` and `ServiceCode` are modelled `@required`. The service
+                        // code is this service's own signing name; the model publishes no
+                        // numeric Service Quotas code for this quota, so the quota is named
+                        // by what it meters.
+                        quota_code: "OrganizationalReportsPerAccount".to_string(),
+                        service_code: crate::state::ARN_NAMESPACE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The recommendations of a generation whose analysis the clock has finished exist
+        // from that instant, so they are recorded before the snapshot is taken: a report
+        // created after a generation completed covers that generation's findings whether or
+        // not anybody polled it in between.
+        store.materialise_due_agent_recommendations(now);
+
+        // The snapshot itself, taken HERE: "a point-in-time snapshot of recommendations
+        // across all Agent Profiles", narrowed by the filters the request carried. It is held
+        // on the record, so what the artifact reports is what the organization looked like at
+        // this instant rather than what it looks like when the artifact is downloaded.
+        let rows = store.organizational_report_rows(input.filters.as_ref());
+        let report_id = store.mint_organizational_report_id();
+        let record = crate::state::OrganizationalReportRecord {
+            report_id: report_id.clone(),
+            label: input.label,
+            filters: input.filters,
+            created_at: now,
+            rows,
+            fingerprint: fingerprint.clone(),
+        };
+        let output = report_output(&record, now);
+        store.organizational_reports.insert(report_id.clone(), record);
+        if let Some(client_token) = input.client_token {
+            store.create_agent_organizational_report_tokens.remember(
+                client_token,
+                crate::state::CreateAgentOrganizationalReportToken {
+                    report_id,
+                    fingerprint,
+                },
+            );
+        }
+
+        Ok(output)
     }
 }
+
+/// The stored report as this operation answers it: the id it was minted under and the
+/// "lifecycle state of the report at the moment the create call returned", which is the
+/// state the clock has it in as of `now`.
+fn report_output(
+    record: &crate::state::OrganizationalReportRecord,
+    now: std::time::SystemTime,
+) -> CreateAgentOrganizationalReportOutput {
+    CreateAgentOrganizationalReportOutput {
+        report_id: record.report_id.clone(),
+        state: record.state(now).to_string(),
+    }
+}
+
+/// The request's `filters` as a JSON value, for `parameter_fingerprint`: every member in one
+/// fixed order, so two creates fingerprint alike exactly when they take the snapshot over
+/// the same scope.
+fn filters_fingerprint(filters: &OrganizationalReportFilters) -> serde_json::Value {
+    serde_json::json!({
+        "accountIds": &filters.account_ids,
+        "createdAtRange": filters.created_at_range.as_ref().map(window_fingerprint),
+        "organizationalUnitIds": &filters.organizational_unit_ids,
+        "pillars": &filters.pillars,
+        "priorities": &filters.priorities,
+        "recommendationTypes": &filters.recommendation_types,
+        "statuses": &filters.statuses,
+        "updatedAtRange": filters.updated_at_range.as_ref().map(window_fingerprint),
+    })
+}
+
+/// One `TimeWindow` of those filters as a JSON value: both bounds as the epoch seconds they
+/// name, so two creates naming the same window fingerprint alike.
+fn window_fingerprint(window: &TimeWindow) -> serde_json::Value {
+    serde_json::json!({
+        "from": window.from.as_ref().map(::aws_smithy_types::DateTime::secs),
+        "to": window.to.as_ref().map(::aws_smithy_types::DateTime::secs),
+    })
+}
+
+/// One enumerated member of the request's filters, as
+/// [`unpublished_filter_value_exception`] judges it: the member it is reported under, the
+/// values the request carried for it, and the set its enum publishes.
+type EnumeratedFilter<'filters> = (&'static str, Option<&'filters Vec<String>>, &'static [&'static str]);
+
+/// The refusal for filters whose enumerated members carry a value their enum does not
+/// publish, or `None` when every one of them does — one finding per offending member, in the
+/// envelope the surfaces of this plane state a per-field refusal in (`crate::service`), which
+/// is also the envelope the boundary walk states it in before this handler runs.
+fn unpublished_filter_value_exception(
+    filters: Option<&OrganizationalReportFilters>,
+) -> Option<ValidationException> {
+    let filters = filters?;
+    let members: [EnumeratedFilter<'_>; 4] = [
+        (
+            FILTERS_PILLARS_MEMBER,
+            filters.pillars.as_ref(),
+            PILLAR_VALUES,
+        ),
+        (
+            FILTERS_RECOMMENDATION_TYPES_MEMBER,
+            filters.recommendation_types.as_ref(),
+            RECOMMENDATION_TYPE_VALUES,
+        ),
+        (
+            FILTERS_STATUSES_MEMBER,
+            filters.statuses.as_ref(),
+            RECOMMENDATION_STATUS_VALUES,
+        ),
+        (
+            FILTERS_PRIORITIES_MEMBER,
+            filters.priorities.as_ref(),
+            PRIORITY_VALUES,
+        ),
+    ];
+    let findings: Vec<(String, String)> = members
+        .into_iter()
+        .filter(|(_, named, values)| {
+            named.is_some_and(|named| named.iter().any(|value| !values.contains(&value.as_str())))
+        })
+        .map(|(member, _, _)| {
+            (
+                member.to_string(),
+                crate::service::NOT_PERMITTED_FIELD_DIAGNOSTIC.to_string(),
+            )
+        })
+        .collect();
+    (!findings.is_empty()).then(|| crate::state::field_diagnostics_exception(&findings))
+}
+
+/// The member a pillar finding of the request's filters names
+/// (`OrganizationalReportFilters$pillars`, reached through `…Request$filters`), as the path
+/// `ValidationExceptionField$Name` reports for a member inside a structure.
+const FILTERS_PILLARS_MEMBER: &str = "filters.pillars";
+
+/// The member a recommendation-type finding of those filters names
+/// (`OrganizationalReportFilters$recommendationTypes`). See [`FILTERS_PILLARS_MEMBER`].
+const FILTERS_RECOMMENDATION_TYPES_MEMBER: &str = "filters.recommendationTypes";
+
+/// The member a status finding of those filters names
+/// (`OrganizationalReportFilters$statuses`). See [`FILTERS_PILLARS_MEMBER`].
+const FILTERS_STATUSES_MEMBER: &str = "filters.statuses";
+
+/// The member a priority finding of those filters names
+/// (`OrganizationalReportFilters$priorities`). See [`FILTERS_PILLARS_MEMBER`].
+const FILTERS_PRIORITIES_MEMBER: &str = "filters.priorities";

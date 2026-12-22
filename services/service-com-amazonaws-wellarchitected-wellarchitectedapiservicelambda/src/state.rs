@@ -157,6 +157,15 @@ mod timestamps;
 mod resource_policies;
 mod shares;
 mod agents;
+/// Superseded: the per-field refusal envelope this plane states is now built where every
+/// other refusal of this service is ([`refusals::field_diagnostics_exception`]).
+mod agent_field_validation;
+/// The ORGANIZATIONAL REPORTS of the agent plane: the asynchronous snapshot a create
+/// records, the pipeline the clock walks it through and the retention it is held for.
+mod organizational_reports;
+/// WHERE one Organizational Report's artifact is downloaded from, what a fetch of that
+/// address answers, and the three formats it is written in.
+mod organizational_report_artifact;
 mod profiles;
 /// WHICH questions of a lens review the associated profile PRIORITIZES — the mapping from
 /// the profile template's choices onto the pillars a review is weighed by.
@@ -172,6 +181,8 @@ pub use workload::*;
 pub use profiles::*;
 pub use profile_priorities::*;
 pub use agents::*;
+pub use organizational_reports::*;
+pub use organizational_report_artifact::*;
 pub use shares::*;
 pub use refusals::*;
 pub use prose_patterns::*;
@@ -4826,6 +4837,21 @@ pub struct ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// this past that product — and [`Self::remove_agent_profile`] drops a deleted
     /// profile's recommendations with its generations, which is what keeps that bound real.
     pub agent_recommendations: HashMap<String, BTreeMap<String, AgentRecommendationRecord>>,
+    /// Every stored Organizational Report, keyed by the `UUID` the create minted for it —
+    /// the only identifier the modelled report operations take for one
+    /// (`GetAgentOrganizationalReport`, `DeleteAgentOrganizationalReport` and the two data
+    /// routes all bind `reportId` as the URI label). A `BTreeMap` because report-id order
+    /// is the stable order a listing pages over, exactly as the agent resources above are
+    /// held.
+    ///
+    /// Bounded by [`MAX_ORGANIZATIONAL_REPORTS`], which the create meters against: each
+    /// record carries the snapshot it captured, so the map's growth is what that ceiling
+    /// holds.
+    pub organizational_reports: BTreeMap<String, OrganizationalReportRecord>,
+    /// `CreateAgentOrganizationalReport`'s `clientToken` -> what the original request
+    /// created. Caller input keys it, so it is a BOUNDED [`TokenLedger`].
+    pub create_agent_organizational_report_tokens:
+        TokenLedger<CreateAgentOrganizationalReportToken>,
     /// The account's global settings — what `UpdateGlobalSettings` records and
     /// `GetGlobalSettings` reports. One set per account, so a singleton rather than a
     /// map, and `Default` (every member unrecorded) is the account before any write.

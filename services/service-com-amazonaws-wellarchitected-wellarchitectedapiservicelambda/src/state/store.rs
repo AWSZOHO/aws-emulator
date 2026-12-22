@@ -176,8 +176,9 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
 
     /// The next candidate id in the dashed form the modelled `UUID` pattern requires,
     /// from [`Self::next_hex_id`]'s 32 hex characters. The callers above are what check a
-    /// candidate against the resources they mint for.
-    fn next_uuid(&mut self) -> String {
+    /// candidate against the resources they mint for — including the ones in this store's
+    /// sibling modules, which is why it is reachable from them.
+    pub(super) fn next_uuid(&mut self) -> String {
         let hex = self.next_hex_id();
         format!(
             "{}-{}-{}-{}-{}",

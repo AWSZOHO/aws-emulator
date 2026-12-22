@@ -36,6 +36,16 @@ pub(crate) struct Answer {
     pub(crate) error_type_header: String,
 }
 
+/// What one download of an address this service presigned answered: its status, the media
+/// type it was served under, and the bytes themselves — a document rather than a modelled
+/// response, so nothing here parses them.
+#[derive(Debug)]
+pub(crate) struct Downloaded {
+    pub(crate) status: u16,
+    pub(crate) content_type: String,
+    pub(crate) body: Vec<u8>,
+}
+
 /// The Region this harness signs every request in — the credential scope in
 /// [`Client::send`]'s `authorization` header, which is how a handler learns a request's
 /// Region. Named so a fixture that has to build an ARN itself puts it in the Region a
@@ -197,6 +207,31 @@ impl Client {
 
     pub(crate) async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> Answer {
         self.send_in(SIGNED_REGION, method, uri, body).await
+    }
+
+    /// Follow an ABSOLUTE URL this emulator presigned, the way a client follows one: a bare
+    /// `GET` of the address itself, with no `Authorization` header and no body — a presigned
+    /// request carries its credential in the query the signer wrote.
+    ///
+    /// The answer is kept as the BYTES it carried and the media type it was served under,
+    /// because what sits at such an address is a document rather than a modelled response.
+    pub(crate) async fn download(&self, url: &str) -> Downloaded {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(url)
+            .body(bytes::Bytes::new())
+            .expect("a download request builds");
+        let response = self.router.dispatch(request).await;
+        Downloaded {
+            status: response.status().as_u16(),
+            content_type: response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string(),
+            body: response.into_body().to_vec(),
+        }
     }
 
     /// The same request, signed for `region` instead of [`SIGNED_REGION`] — for a suite

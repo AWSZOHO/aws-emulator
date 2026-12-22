@@ -306,9 +306,10 @@ async fn a_value_outside_a_members_length_is_refused_with_the_length_diagnostic(
         assert_field_diagnostics(case, &answer, &one_field(member, diagnostic));
     }
 
-    // ON each published bound the value is not refused. Every operation of this plane is
-    // still scaffolded, so "not refused" is its 501 — what matters is that the boundary let
-    // it through.
+    // ON each published bound the value is not refused: the boundary lets it through to the
+    // handler, which answers whatever that operation answers — the 501 channel for one still
+    // scaffolded, its own success or refusal for one that is implemented. What matters here
+    // is that the answer is not this plane's field-validation refusal.
     for (case, method, uri, body) in [
         (
             "label/at-the-minimum",
@@ -336,8 +337,8 @@ async fn a_value_outside_a_members_length_is_refused_with_the_length_diagnostic(
         ),
     ] {
         let answer = client.send(method, &uri, body).await;
-        assert_eq!(
-            answer.status, 501,
+        assert_ne!(
+            answer.error_code, "ValidationException",
             "case {case:?}: a value on the published bound must reach the handler, got {answer:?}"
         );
     }
@@ -578,8 +579,9 @@ async fn fields_carries_one_entry_per_offending_member() {
 }
 
 /// A request this plane can serve is NOT refused: the refusals above are about the values,
-/// not about the requests. Every operation of the plane is still scaffolded, so a request
-/// that satisfies every modelled constraint reaches the 501 channel.
+/// not about the requests. A request that satisfies every modelled constraint reaches the
+/// handler, which answers whatever that operation answers — the 501 channel for one still
+/// scaffolded, its own success or resource refusal for one that is implemented.
 #[tokio::test]
 async fn a_request_that_satisfies_every_constraint_reaches_the_handler() {
     let client = Client::new();
@@ -626,8 +628,8 @@ async fn a_request_that_satisfies_every_constraint_reaches_the_handler() {
         ),
     ] {
         let answer = client.send(method, &uri, body).await;
-        assert_eq!(
-            answer.status, 501,
+        assert_ne!(
+            answer.error_code, "ValidationException",
             "case {case:?}: a well-formed request must reach the handler, got {answer:?}"
         );
     }
