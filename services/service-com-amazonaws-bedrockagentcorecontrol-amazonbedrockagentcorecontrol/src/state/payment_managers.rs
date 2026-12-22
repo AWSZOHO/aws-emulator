@@ -11,7 +11,8 @@
 use super::*;
 
 use crate::ops::types::{
-    CreatePaymentManagerOutput, GetPaymentManagerOutput, UpdatePaymentManagerOutput,
+    CreatePaymentManagerOutput, GetPaymentManagerOutput, PaymentManagerSummary,
+    UpdatePaymentManagerOutput,
 };
 
 /// The modelled not-found error for a payment manager this account does not hold,
@@ -299,6 +300,30 @@ impl PaymentManagerRecord {
             status: created.status,
             tags: created.tags,
             kms_key_arn: created.kms_key_arn,
+        }
+    }
+
+    /// This payment manager as the row `ListPaymentManagers` carries: every member
+    /// `PaymentManagerSummary` declares, read off the SAME record every other read of
+    /// the manager answers from, so a listing and a read cannot disagree about its
+    /// configuration or its status.
+    ///
+    /// The summary shape declares neither the authorizer configuration, the tags nor the
+    /// workload identity the manager holds, so those stay with a read of the manager
+    /// itself; it does declare the description, which `CreatePaymentManagerResponse`
+    /// leaves out.
+    pub fn summary(&self, now: SystemTime) -> PaymentManagerSummary {
+        PaymentManagerSummary {
+            payment_manager_arn: self.payment_manager_arn.clone(),
+            payment_manager_id: self.payment_manager_id.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            authorizer_type: self.authorizer_type.clone(),
+            role_arn: self.role_arn.clone(),
+            status: self.status_at(now).to_string(),
+            created_at: Some(timestamp(self.created_at)),
+            last_updated_at: timestamp(self.updated_at),
+            kms_key_arn: self.kms_key_arn.clone(),
         }
     }
 }
