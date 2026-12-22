@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListInferenceRecommendationsJobSteps
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListInferenceRecommendationsJobSteps`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the SUBTASKS of the recommendation job
+//! `CreateInferenceRecommendationsJob` stored in `crate::state` under the requested
+//! `JobName` — one `BENCHMARK` step per endpoint the job's own load test put under test —
+//! and refuses a job name this account holds none of with the modelled `ResourceNotFound`.
+//! This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListInferenceRecommendationsJobSteps::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The supported subtasks are benchmarks, which evaluate the performance of your model on
+//! different instance types", so a step is one benchmark of the job's run: it carries the
+//! job's own name, the status that benchmark is in, and the details the benchmark recorded —
+//! the metrics its invocations measured, the endpoint and production variant the traffic went
+//! to, and the instants the run was between. A job whose benchmark has not reported yet, and
+//! one whose run never put an endpoint under test at all, report no subtask rather than one
+//! nothing ran; the condition that stopped such a run is the JOB's `FailureReason`, which its
+//! own reader reports. `EndpointMetrics` is the measurement taken on an endpoint the CALLER
+//! already held (`crate::state::InferenceRecommendationsJob::endpoints_under_test`), the same
+//! rule `DescribeInferenceRecommendationsJob$EndpointPerformances` follows.
 //!
 //! ## Shape of an operation
 //!
@@ -133,6 +140,13 @@ impl<Eng> ListInferenceRecommendationsJobSteps<Eng> {
     }
 }
 
+/// `RecommendationStepType`'s only member — "BENCHMARK: Evaluate the performance of your
+/// model on different instance types" — which is the kind of subtask an Inference Recommender
+/// job performs. Named here so neither the filter nor the reported step compares a bare string
+/// literal; the accepted SET is the generated `RECOMMENDATION_STEP_TYPE_VALUES` slice, so the
+/// refusal stays in step with the model.
+const STEP_TYPE_BENCHMARK: &str = "BENCHMARK";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListInferenceRecommendationsJobSteps<Eng>
 {
@@ -150,18 +164,186 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListInferenceRecommendationsJobSteps` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListInferenceRecommendationsJobStepsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListInferenceRecommendationsJobSteps"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Both filters are enum-valued, and the accepted SET is the generated slice, so a
+        // refusal stays in step with the model rather than with a transcription of it.
+        if let Some(status) = input.status.as_deref() {
+            if !RECOMMENDATION_JOB_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "Status must be one of {}; got \"{status}\".",
+                    RECOMMENDATION_JOB_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+        if let Some(step_type) = input.step_type.as_deref() {
+            if !RECOMMENDATION_STEP_TYPE_VALUES.contains(&step_type) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StepType must be one of {}; got \"{step_type}\".",
+                    RECOMMENDATION_STEP_TYPE_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(job) = store.inference_recommendations_jobs.get_mut(&input.job_name) else {
+            // A reader of the job's OWN records — this listing reports the subtasks of that
+            // job's run — words an absent job with the account it looked in, the way the job's
+            // describe does.
+            return Err(
+                ListInferenceRecommendationsJobStepsErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(
+                            crate::state::inference_recommendations_job_not_found_for_account(
+                                &input.job_name,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The only write a reporting call makes: the move out of `PENDING` the clock already
+        // owed. It was due at the job's stored instant whether or not anybody listed its
+        // subtasks, so a `Status` filter selects the status a describe would report at the
+        // same instant rather than a stale one.
+        let job_arn = job.arn.clone();
+        let settled = job.settle_status(now);
+
+        // Every benchmark of one job belongs to the one run that job performed, so the status
+        // a subtask is in is the job's own; the subtasks themselves are the endpoints that run
+        // put under test, in the order it tested them.
+        let step_status = job.status.clone();
+        let selected: Vec<&crate::state::InferenceRecommendation> = job
+            .recommendations
+            .iter()
+            .filter(|_| {
+                // "A filter to return benchmarks of a specified status" and "a filter to
+                // return details about the specified type of subtask": an absent filter
+                // selects every subtask.
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == step_status)
+                    && input
+                        .step_type
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == STEP_TYPE_BENCHMARK)
+            })
+            .collect();
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                // The boundary is the benchmark the page stopped at, named by the id its own
+                // recommendation carries — unique within the job and stable across reads — so
+                // a token resolved against a freshly computed result set lands on the same
+                // subtask.
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|id| {
+                        selected
+                            .iter()
+                            .position(|measured| measured.recommendation_id == id)
+                    })
+                    .ok_or_else(|| {
+                        // The crate's one wording for a token it cannot resolve, so every
+                        // paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or a
+        // larger `MaxResults` still cannot make one call serialise every subtask of a job. The
+        // token below is emitted whenever anything is left, so a paginating client walks the
+        // full result set exactly once either way.
+        let start = start.min(selected.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(selected.len());
+        let page = &selected[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < selected.len() => {
+                Some(crate::state::encode_page_token(&last.recommendation_id))
+            }
+            _ => None,
+        };
+
+        // Which endpoints under test were the CALLER's own, which is what decides whether a
+        // measurement is also that endpoint's own reported performance.
+        let existing = job.endpoints_under_test();
+        // The instants the job's benchmark ran between: it starts when the job is accepted and
+        // is over when the job completes, the same two the job's own reader reports.
+        let invocation_start_time = Some(crate::state::timestamp(job.creation_time));
+        let invocation_end_time = job.completion_time.map(crate::state::timestamp);
+        let steps: Vec<InferenceRecommendationsJobStep> = page
+            .iter()
+            .map(|measured| InferenceRecommendationsJobStep {
+                step_type: STEP_TYPE_BENCHMARK.to_string(),
+                job_name: job.name.clone(),
+                status: step_status.clone(),
+                inference_benchmark: Some(RecommendationJobInferenceBenchmark {
+                    // `Metrics` is optional and the values it carries are documented as ones
+                    // that may be unavailable, so a benchmark whose invocations measured
+                    // nothing carries none of them rather than a number nothing produced.
+                    metrics: measured.measured.map(|measurement| RecommendationMetrics {
+                        max_invocations: Some(measurement.invocations_per_minute),
+                        model_latency: Some(measurement.latency_millis),
+                        ..RecommendationMetrics::default()
+                    }),
+                    // The measurement taken on an endpoint the caller already held. Both
+                    // members of `InferenceMetrics` are required, so a benchmark that measured
+                    // nothing reports no endpoint metrics either.
+                    endpoint_metrics: measured
+                        .measured
+                        .filter(|_| existing.contains(measured.endpoint_name.as_str()))
+                        .map(|measurement| InferenceMetrics {
+                            max_invocations: measurement.invocations_per_minute,
+                            model_latency: measurement.latency_millis,
+                        }),
+                    endpoint_configuration: Some(EndpointOutputConfiguration {
+                        endpoint_name: measured.endpoint_name.clone(),
+                        variant_name: measured.variant_name.clone(),
+                        // The ML compute the test ran on, where the endpoint under test named
+                        // one; `InstanceType` is optional, so a test on a variant that named
+                        // none reports none.
+                        instance_type: (!measured.instance_type.is_empty())
+                            .then(|| measured.instance_type.clone()),
+                        initial_instance_count: None,
+                        serverless_config: None,
+                    }),
+                    model_configuration: ModelConfiguration::default(),
+                    // "The reason why a benchmark failed": this benchmark was performed, so
+                    // there is no such reason. A run that performed none reports no subtask at
+                    // all, and what stopped it is the job's own `FailureReason`.
+                    failure_reason: None,
+                    invocation_start_time,
+                    invocation_end_time,
+                }),
+            })
+            .collect();
+        drop(store);
+
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &job_arn, ctx);
+        }
+        Ok(ListInferenceRecommendationsJobStepsOutput {
+            // The member is always present, the empty list included: a job whose run put
+            // nothing under test answers an empty list rather than omitting the member.
+            steps: Some(steps),
+            next_token,
+        })
     }
 }

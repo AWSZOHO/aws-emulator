@@ -42,7 +42,10 @@ const FEATURES: usize = 3;
 const TERMINAL_TRAINING_STATUSES: [&str; 3] = ["Completed", "Failed", "Stopped"];
 
 /// Train a model and deploy it behind the endpoint `name`, and answer the execution role.
-async fn given_served_endpoint(emulator: &Emulator, name: &str, case: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that needs a model really served reaches it through this one
+/// helper rather than a copy of it.
+pub(crate) async fn given_served_endpoint(emulator: &Emulator, name: &str, case: &str) -> String {
     let role_arn = emulator
         .given_role("sagemaker-benchmark-role", Some(&read_and_write()))
         .await;

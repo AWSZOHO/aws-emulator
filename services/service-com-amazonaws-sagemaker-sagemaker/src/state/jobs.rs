@@ -1553,16 +1553,23 @@ pub const MAX_RECOMMENDATION_JOB_DURATION_IN_SECONDS: i32 = 18_000;
 /// (`RecommendationJobName`/`InferenceRecommendationsJobName`), so the identifier is the
 /// one the caller sent — unquoted — and a consumer correlates the refusal with its own
 /// input. Stated once here so the surfaces that report over a job cannot word the same
-/// fact differently. The job's own READER words it differently, and says so:
+/// fact differently. A READER of the job's own records words it differently, and says so:
 /// [`inference_recommendations_job_not_found_for_account`].
 pub fn inference_recommendations_job_not_found(job_name: &str) -> String {
     format!("Inference recommendations job {job_name} was not found.")
 }
 
-/// How `DescribeInferenceRecommendationsJob` states that the job it was asked to report
-/// is not there: the same entity and the requested `JobName`, qualified by the ACCOUNT
-/// the lookup was made in — a recommendation job is an account-scoped resource, and the
-/// reader of the job itself names the account it looked in.
+/// How a READER of a recommendation job's own records states that the job it was asked to
+/// report is not there: the same entity and the requested `JobName`, qualified by the ACCOUNT
+/// the lookup was made in — a recommendation job is an account-scoped resource, and a reader
+/// of the job itself names the account it looked in.
+///
+/// Both readers of the job's own records word it this way —
+/// `DescribeInferenceRecommendationsJob`, which reports the job, and
+/// `ListInferenceRecommendationsJobSteps`, which reports the subtasks of that same job's run —
+/// so a client reads one sentence whichever of them it called; a surface that reports over a
+/// job it does not own words the same fact without an account
+/// ([`inference_recommendations_job_not_found`]).
 ///
 /// The account is the emulator's own canonical account id, the one every ARN this service
 /// mints carries, so the sentence names the account the caller's request really resolved
@@ -1708,25 +1715,36 @@ impl InferenceRecommendationsJob {
         self.run = Some(outcome);
     }
 
-    /// The measurements this job took on an endpoint the CALLER already held, which
-    /// `EndpointPerformances` reports: "the performance results from running an Inference
-    /// Recommender job on an existing endpoint".
+    /// The endpoints the CALLER already held that this job put under test, read off the job's
+    /// OWN input configuration: `RecommendationJobInputConfig$Endpoints` is "existing customer
+    /// endpoints on which to run an Inference Recommender job".
     ///
-    /// Which endpoints those are is the job's OWN input configuration:
-    /// `RecommendationJobInputConfig$Endpoints` is "existing customer endpoints on which to run
-    /// an Inference Recommender job", so a measurement taken on one of them is that endpoint's
-    /// performance, while one taken on an endpoint the job deployed for a test of its own
-    /// ([`crate::state::benchmark_endpoint_name`]) is not an existing endpoint's and is reported
-    /// only as the recommendation it is.
+    /// A measurement taken on one of them is that endpoint's own performance; one taken on an
+    /// endpoint the job deployed for a test of its own
+    /// ([`crate::state::benchmark_endpoint_name`]) is not an existing endpoint's. Named once
+    /// here so every surface that reports a measurement against an endpoint the caller holds —
+    /// `DescribeInferenceRecommendationsJob$EndpointPerformances` and
+    /// `RecommendationJobInferenceBenchmark$EndpointMetrics` — decides it the same way.
     #[must_use]
-    pub fn endpoint_performances(&self) -> Vec<&InferenceRecommendation> {
-        let existing: BTreeSet<&str> = self
-            .input_config
+    pub fn endpoints_under_test(&self) -> BTreeSet<&str> {
+        self.input_config
             .endpoints
             .iter()
             .flatten()
             .filter_map(|endpoint| endpoint.endpoint_name.as_deref())
-            .collect();
+            .collect()
+    }
+
+    /// The measurements this job took on an endpoint the CALLER already held, which
+    /// `EndpointPerformances` reports: "the performance results from running an Inference
+    /// Recommender job on an existing endpoint".
+    ///
+    /// Which endpoints those are is [`Self::endpoints_under_test`]; a measurement taken on an
+    /// endpoint the job deployed for a test of its own is reported only as the recommendation
+    /// it is.
+    #[must_use]
+    pub fn endpoint_performances(&self) -> Vec<&InferenceRecommendation> {
+        let existing = self.endpoints_under_test();
         self.recommendations
             .iter()
             .filter(|measured| existing.contains(measured.endpoint_name.as_str()))
