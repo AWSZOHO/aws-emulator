@@ -151,6 +151,26 @@ impl Ses {
         Self { router, engine }
     }
 
+    /// The same emulator with Amazon SNS and AWS Key Management Service mounted beside this
+    /// service on the ONE engine, for a suite whose subject is the KEY an SNS topic seals its
+    /// messages under: the topic, the key and the key's own policy are all created through
+    /// those services' own APIs, which this one reaches through the in-process callback.
+    pub(crate) fn with_sns_and_kms() -> Self {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_sns_amazonsimplenotificationservice::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(
+            service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+        );
+        Self { router, engine }
+    }
+
     /// The same emulator with AWS Identity and Access Management mounted beside this
     /// service on the ONE engine, for a suite whose subject is a ROLE this service acts as:
     /// the role's trust policy is created and read through the IAM API, which this service

@@ -69,6 +69,12 @@ const RECEIVE_POLLS: usize = 20;
 /// How long one `ReceiveMessage` waits for a message to become available.
 const WAIT_TIME_SECONDS: u32 = 1;
 
+/// The ONE notification pointing an event destination at a topic publishes to that topic:
+/// the validation that tells a client SESv2 can publish to it. Written out here, so the suite
+/// pins the sentence rather than reading it back from the code under test.
+pub(crate) const TOPIC_VALIDATION_MESSAGE: &str =
+    "Successfully validated SNS topic for Amazon SES event publishing.";
+
 /// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`), which must answer 200.
 async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
@@ -197,6 +203,41 @@ async fn given_destination(
         })),
     )
     .await;
+}
+
+/// Take the ONE validation notification pointing a destination at a topic publishes to it off
+/// the queue at `url`, asserting that is what arrived.
+///
+/// Establishing an SNS event destination VALIDATES the topic it publishes to by publishing to
+/// it, so a queue subscribed to that topic holds one message of its own before any send is
+/// made. The cases below are about the EVENTS a send produces, so the validation is taken off
+/// the queue here — which is also what pins that it arrives at all, exactly once.
+pub(crate) async fn take_topic_validation(router: &MultiServiceRouter, case: &str, url: &str) {
+    let arrived = received(router, case, url, 1).await;
+    assert_eq!(
+        arrived.len(),
+        1,
+        "case {case:?}: pointing a destination at the topic must publish one validation \
+         notification to it, got {arrived:?}"
+    );
+    let body = arrived[0]["Body"].as_str().unwrap_or_default();
+    let envelope: Value = serde_json::from_str(body).unwrap_or_else(|error| {
+        panic!("case {case:?}: the body is no SNS envelope ({error}): {body}")
+    });
+    assert_eq!(
+        envelope["Message"].as_str(),
+        Some(TOPIC_VALIDATION_MESSAGE),
+        "case {case:?}: expected the topic-validation notification, got {envelope}"
+    );
+    if let Some(handle) = arrived[0]["ReceiptHandle"].as_str() {
+        sqs(
+            router,
+            case,
+            "DeleteMessage",
+            &json!({"QueueUrl": url, "ReceiptHandle": handle}),
+        )
+        .await;
+    }
 }
 
 /// Switch the destination `name` of `set` on, leaving everything else about it as it was.
@@ -411,6 +452,9 @@ async fn an_accepted_sends_events_advance_the_subscribed_queue_and_are_received_
         let set = "watched-events";
         given_configuration_set(&router, case, set).await;
         given_destination(&router, case, set, "events", &topic, true, matching).await;
+        // Pointing the destination at the topic validated it with one notification of its
+        // own, which is taken off the queue so that what follows is this send's events.
+        take_topic_validation(&router, case, &url).await;
 
         // Nothing has been sent, so the queue is empty — the depth a consumer polls starts at
         // zero rather than at nothing.
@@ -509,6 +553,10 @@ async fn a_destination_that_is_off_leaves_its_queue_empty_while_another_one_deli
     given_configuration_set(&router, case, set).await;
     given_destination(&router, case, set, "off", &watched_topic, false, matching).await;
     given_destination(&router, case, set, "on", &control_topic, true, matching).await;
+    // Each destination validated the topic it was pointed at, whether it is on or off: the
+    // validation is about the TOPIC rather than about the events the destination matches.
+    take_topic_validation(&router, case, &watched).await;
+    take_topic_validation(&router, case, &control).await;
 
     let first = send(&router, case, set, TAKES_THE_MESSAGE).await;
     // The enabled destination's queue holds this send's delivery event, so the publication

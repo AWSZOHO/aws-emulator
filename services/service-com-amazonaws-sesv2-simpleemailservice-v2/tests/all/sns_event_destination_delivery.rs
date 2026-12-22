@@ -17,6 +17,11 @@
 //! the send answered, the sender, the recipients, the headers and the set's own message tag);
 //! and every other destination receives nothing.
 //!
+//! Noted alongside: a topic carries whatever is published to it, and an email event is not
+//! the only thing this service publishes to one — pointing an event destination at a topic
+//! VALIDATES that topic with exactly one notification of its own, which the last case is about
+//! and which the event cases read past.
+//!
 //! The table spans what the rule generalises over: which events the send's recipients produce
 //! (acceptance only, a delivery, a failure, a complaint, several at once), how many recipients
 //! one send has and whether they react differently, which event types the destination matches
@@ -97,6 +102,12 @@ const SETTLED_READS: usize = 64;
 /// The name every destination below is attached under: one destination per set, so the name
 /// is not what a row varies.
 const DESTINATION_NAME: &str = "sns-gate";
+
+/// The ONE notification pointing an event destination at a topic publishes to that topic:
+/// the validation that tells a client this service can publish to it. Written out here, so
+/// the suite pins the sentence rather than reading it back from the code under test.
+const TOPIC_VALIDATION_MESSAGE: &str =
+    "Successfully validated SNS topic for Amazon SES event publishing.";
 
 /// The configuration set a row expecting NO event is read against: its own destination is on
 /// and matches the acceptance, so the events of a send made through it are the proof that the
@@ -562,9 +573,9 @@ impl Emulator {
         message_id
     }
 
-    /// Every message waiting on the queue at `url` right now, as the document each body
-    /// carries.
-    async fn received(&self, case: &str, url: &str) -> Vec<Value> {
+    /// Every message body waiting on the queue at `url` right now, as the topic published
+    /// it: the subscription asks for raw delivery, so a body is exactly one `Message`.
+    async fn received_bodies(&self, case: &str, url: &str) -> Vec<String> {
         let answered = self
             .sqs(
                 case,
@@ -577,9 +588,24 @@ impl Emulator {
             .cloned()
             .unwrap_or_default()
             .iter()
-            .map(|message| {
-                let body = message["Body"].as_str().unwrap_or_default();
-                serde_json::from_str::<Value>(body).unwrap_or_else(|error| {
+            .map(|message| message["Body"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// Every EMAIL EVENT waiting on the queue at `url` right now, as the document each body
+    /// carries.
+    ///
+    /// A topic carries whatever is published to it, and an email event is not the only thing
+    /// this service publishes to one: pointing an event destination at a topic validates it
+    /// with one notification of its own ([`TOPIC_VALIDATION_MESSAGE`]), which is a plain
+    /// sentence rather than an event document and is asserted by the case that is about it.
+    async fn received(&self, case: &str, url: &str) -> Vec<Value> {
+        self.received_bodies(case, url)
+            .await
+            .into_iter()
+            .filter(|body| body != TOPIC_VALIDATION_MESSAGE)
+            .map(|body| {
+                serde_json::from_str::<Value>(&body).unwrap_or_else(|error| {
                     panic!("case {case:?}: a published event is not JSON ({error}): {body:?}")
                 })
             })
@@ -949,4 +975,100 @@ async fn only_the_enabled_destination_of_a_set_receives_the_events() {
         );
         ::tokio::task::yield_now().await;
     }
+}
+
+/// The bodies the queue holds once `wanted` many are all there, and then once what it holds
+/// has settled — the raw counterpart of [`settled_documents`], for the notification that is a
+/// sentence rather than an event document.
+async fn settled_bodies(
+    emulator: &Emulator,
+    case: &str,
+    url: &str,
+    wanted: usize,
+) -> Vec<String> {
+    let mut held: Vec<String> = Vec::new();
+    for _ in 0..READS_WHILE_PUBLISHING {
+        if held.len() >= wanted {
+            break;
+        }
+        held.extend(emulator.received_bodies(case, url).await);
+        ::tokio::task::yield_now().await;
+    }
+    for _ in 0..SETTLED_READS {
+        ::tokio::task::yield_now().await;
+        let again = emulator.received_bodies(case, url).await;
+        assert!(
+            again.is_empty(),
+            "case {case:?}: the topic kept publishing: {again:?} on top of {held:?}"
+        );
+    }
+    held
+}
+
+#[tokio::test]
+async fn pointing_a_destination_at_a_topic_publishes_one_validation_notification_to_it() {
+    // Establishing an SNS event destination VALIDATES the topic it publishes to, and that
+    // validation is a publish: the topic a destination is newly pointed at receives exactly
+    // one message carrying the validation sentence, and a subscriber of that topic is where
+    // a client sees it. It is published once per topic the destination is pointed at — by
+    // the create that attaches it and by an update that moves it onto another topic — and not
+    // again by an update that leaves the destination on the topic it already published to.
+    let case = "a destination attached, then moved onto a second topic, then updated in place";
+    let set = "validated-topic-set";
+    let matching: &[&str] = &["SEND"];
+    let emulator = Emulator::new();
+    let first_topic = emulator.given_topic(case, "first-events").await;
+    let second_topic = emulator.given_topic(case, "second-events").await;
+    let first_url = emulator
+        .given_subscribed_queue(case, "first-events-queue", &first_topic)
+        .await;
+    let second_url = emulator
+        .given_subscribed_queue(case, "second-events-queue", &second_topic)
+        .await;
+
+    // The create validates the topic its definition named, and that topic alone.
+    emulator
+        .given_destination(case, set, true, matching, &first_topic)
+        .await;
+    let validated = settled_bodies(&emulator, case, &first_url, 1).await;
+    assert_eq!(
+        validated,
+        vec![TOPIC_VALIDATION_MESSAGE.to_string()],
+        "case {case:?}: attaching the destination must publish exactly one validation \
+         notification to {first_topic:?}, got {validated:?}"
+    );
+    let untouched = settled_bodies(&emulator, case, &second_url, 0).await;
+    assert!(
+        untouched.is_empty(),
+        "case {case:?}: no destination publishes to {second_topic:?} yet, got {untouched:?}"
+    );
+
+    // Moving the destination onto the second topic validates THAT topic, once, and publishes
+    // nothing to the topic it left.
+    emulator
+        .update_destination(case, set, true, matching, &second_topic)
+        .await;
+    let moved = settled_bodies(&emulator, case, &second_url, 1).await;
+    assert_eq!(
+        moved,
+        vec![TOPIC_VALIDATION_MESSAGE.to_string()],
+        "case {case:?}: moving the destination must publish exactly one validation \
+         notification to {second_topic:?}, got {moved:?}"
+    );
+    let left_behind = settled_bodies(&emulator, case, &first_url, 0).await;
+    assert!(
+        left_behind.is_empty(),
+        "case {case:?}: the topic the destination left must receive nothing, got {left_behind:?}"
+    );
+
+    // An update that leaves the destination on the topic it already publishes to validates
+    // nothing new: the same topic is not newly pointed at.
+    emulator
+        .update_destination(case, set, false, matching, &second_topic)
+        .await;
+    let again = settled_bodies(&emulator, case, &second_url, 0).await;
+    assert!(
+        again.is_empty(),
+        "case {case:?}: an update that keeps the same topic must publish nothing, got {again:?}"
+    );
 }

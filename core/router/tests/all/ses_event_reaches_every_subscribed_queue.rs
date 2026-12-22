@@ -39,7 +39,8 @@ use crate::cloudwatch_alarm_action_reaches_its_subscribed_queue::{
 };
 use crate::query_wire::element;
 use crate::ses_delivery_event_advances_the_subscribed_queue::{
-    assert_message_members, depth, depth_reaching, published_event, received, TAKES_THE_MESSAGE,
+    assert_message_members, depth, depth_reaching, published_event, received,
+    take_topic_validation, TAKES_THE_MESSAGE,
 };
 use crate::ses_send_events_reach_a_subscribed_queue::{
     given_configuration_set, given_verified_sender, router, send, REGION,
@@ -169,6 +170,12 @@ async fn every_queue_subscribed_to_the_destinations_topic_holds_each_published_e
         }
         given_verified_sender(&router, &engine, case).await;
         given_configuration_set(&router, case, &topic, true, matching).await;
+        // Pointing the destination at the topic validated it with one notification of its
+        // own, which every subscriber of that topic receives: it is taken off each queue
+        // here, so what follows is this case's events.
+        for url in &urls {
+            take_topic_validation(&router, case, url).await;
+        }
 
         // Nothing has been sent, so every subscriber is empty — the depth a consumer polls
         // starts at zero rather than at nothing.

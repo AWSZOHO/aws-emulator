@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{element, form_encode};
+use crate::ses_delivery_event_advances_the_subscribed_queue::TOPIC_VALIDATION_MESSAGE;
 
 /// CloudWatch's `X-Amz-Target` prefix and its signing name (`sigv4Name: monitoring`).
 const CLOUDWATCH_TARGET_PREFIX: &str = "GraniteServiceVersion20100801";
@@ -255,8 +256,14 @@ pub(crate) async fn given_queue_subscribed_to(
     url
 }
 
-/// Take every notification waiting on the queue at `url`, as the alarm documents SNS
-/// enveloped, deleting what it hands over so a later leg reads only what arrived since.
+/// Take every notification DOCUMENT waiting on the queue at `url`, as the publisher SNS
+/// enveloped it, deleting everything it reads so a later leg reads only what arrived since.
+///
+/// A topic carries whatever is published to it, and ONE publisher of this emulator publishes a
+/// plain sentence rather than a document: SESv2 validates a topic an event destination is
+/// pointed at with exactly [`TOPIC_VALIDATION_MESSAGE`]. That one message is taken off the
+/// queue and not reported here — the suites whose subject it is assert it themselves — while
+/// every OTHER message still has to carry a notification document.
 pub(crate) async fn drain(
     router: &MultiServiceRouter,
     case: &str,
@@ -283,9 +290,11 @@ pub(crate) async fn drain(
             panic!("case {case:?}: the body is not the SNS envelope ({error}): {body}")
         });
         let inner = envelope["Message"].as_str().unwrap_or_default();
-        notifications.push(serde_json::from_str(inner).unwrap_or_else(|error| {
-            panic!("case {case:?}: the message is not an alarm notification ({error}): {inner}")
-        }));
+        if inner != TOPIC_VALIDATION_MESSAGE {
+            notifications.push(serde_json::from_str(inner).unwrap_or_else(|error| {
+                panic!("case {case:?}: the message is not a notification document ({error}): {inner}")
+            }));
+        }
         if let Some(handle) = message["ReceiptHandle"].as_str() {
             sqs(
                 router,

@@ -148,6 +148,13 @@ pkcs1 = { version = "0.7", features = ["pkcs8"] }
 # `Content$Charset` a send states is read against (`state::send_validation`) — the
 # standard's own naming rather than a list of charset names kept in this crate.
 encoding_rs = "0.8"
+# AWS Key Management Service, which HOLDS the key an SNS event destination's topic seals every
+# published message under: whether that key's own policy lets this service seal one at all is a
+# fact about KMS's own store rather than about this service, so it is resolved against that
+# store in the one shared engine (`state::event_publication::topic_key`) — through KMS's own
+# resolution of a key identifier, the way Amazon SNS resolves the same topic attribute before it
+# accepts a publish — instead of being assumed.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -163,6 +170,12 @@ hex = { workspace = true }
 # authorization suite, because the topic an event destination names is created and given
 # its access policy through the SNS API the handler reads it through.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# The AWS SDK for KMS, used by the suite about the KEY a destination topic seals its messages
+# under: the key and its key policy are created through the KMS API over the same in-process
+# hop every other setup here uses, while the handler itself resolves the key in that service's
+# own store. TEST-ONLY; the KMS service crate itself is a dependency of this crate already,
+# because that store is where the handler reads the key.
+aws-sdk-kms = { version = "1", default-features = false }
 # The AWS SDK for IAM, used by that suite's setup to create those roles over the same
 # in-process hop the handler asks IAM about them through.
 aws-sdk-iam = { version = "1", default-features = false }

@@ -180,25 +180,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A destination this service may not publish to is one the request cannot
         // establish: the refusal is the authorization failure the destination's own
         // resource policy answered, lifted into this operation's input error.
-        if let Some(refusal) =
-            crate::state::event_publication::destination_refusal(ctx, &definition, &set_name).await
+        if let Some(refusal) = crate::state::event_publication::destination_refusal(
+            ctx,
+            &*self.engine,
+            &definition,
+            &set_name,
+        )
+        .await
         {
             return Err(bad_request(refusal));
         }
 
-        let mut store = state.lock();
-        // Read again under the lock the write is made under: the decision above released
-        // it, so what the store says about this attach is resolved rather than assumed.
-        if let Some(refusal) = store_refusal(&store, &set_name, &destination_name) {
-            return Err(refusal);
+        // The topic this attach points the destination at, which is what establishing it
+        // VALIDATES once the destination is stored. Taken before the definition is moved
+        // into the record.
+        let validated_topic = definition
+            .sns_destination
+            .as_ref()
+            .map(|sns| sns.topic_arn.clone());
+
+        {
+            let mut store = state.lock();
+            // Read again under the lock the write is made under: the decision above released
+            // it, so what the store says about this attach is resolved rather than assumed.
+            if let Some(refusal) = store_refusal(&store, &set_name, &destination_name) {
+                return Err(refusal);
+            }
+            let Some(set) = store.configuration_sets.get_mut(&set_name) else {
+                return Err(set_not_found(&set_name));
+            };
+            set.event_destinations.insert(
+                destination_name.clone(),
+                EventDestinationRecord::new(&destination_name, definition),
+            );
         }
-        let Some(set) = store.configuration_sets.get_mut(&set_name) else {
-            return Err(set_not_found(&set_name));
-        };
-        set.event_destinations.insert(
-            destination_name.clone(),
-            EventDestinationRecord::new(&destination_name, definition),
-        );
+
+        // The topic the destination now publishes to is validated by a publish to it, made
+        // with the store's guard released: it is an in-process call into the service that
+        // holds the topic.
+        if let Some(topic_arn) = &validated_topic {
+            crate::state::event_publication::publish_topic_validation(ctx, topic_arn).await;
+        }
 
         // `CreateConfigurationSetEventDestinationResponse` carries no members: the
         // stored destination is read back with `GetConfigurationSetEventDestinations`.

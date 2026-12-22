@@ -174,29 +174,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it what an existing destination publishes to: the refusal is the authorization
         // failure the destination's own resource policy answered, and the stored
         // definition is left as it was.
-        if let Some(refusal) =
-            crate::state::event_publication::destination_refusal(ctx, &definition, &set_name).await
+        if let Some(refusal) = crate::state::event_publication::destination_refusal(
+            ctx,
+            &*self.engine,
+            &definition,
+            &set_name,
+        )
+        .await
         {
             return Err(bad_request(refusal));
         }
 
-        let mut store = state.lock();
-        // Read again under the lock the write is made under: the decision above released
-        // it, so the resources the request addresses are resolved rather than assumed.
-        if let Some(refusal) = missing_resource(&store, &set_name, &destination_name) {
-            return Err(refusal);
-        }
-        let Some(destination) = store
-            .configuration_sets
-            .get_mut(&set_name)
-            .and_then(|set| set.event_destinations.get_mut(&destination_name))
-        else {
-            return Err(not_found(crate::state::event_destination_does_not_exist(
-                &set_name,
-                &destination_name,
-            )));
+        // The topic this update points the destination at, which is what establishing it
+        // VALIDATES — but only where it is not the topic the destination was already
+        // publishing to, which an update validates nothing new about. Taken before the
+        // definition is moved into the record.
+        let new_topic = definition
+            .sns_destination
+            .as_ref()
+            .map(|sns| sns.topic_arn.clone());
+
+        let previous_topic = {
+            let mut store = state.lock();
+            // Read again under the lock the write is made under: the decision above released
+            // it, so the resources the request addresses are resolved rather than assumed.
+            if let Some(refusal) = missing_resource(&store, &set_name, &destination_name) {
+                return Err(refusal);
+            }
+            let Some(destination) = store
+                .configuration_sets
+                .get_mut(&set_name)
+                .and_then(|set| set.event_destinations.get_mut(&destination_name))
+            else {
+                return Err(not_found(crate::state::event_destination_does_not_exist(
+                    &set_name,
+                    &destination_name,
+                )));
+            };
+            let previous_topic = destination
+                .sns_destination
+                .as_ref()
+                .map(|sns| sns.topic_arn.clone());
+            destination.replace_definition(definition);
+            previous_topic
         };
-        destination.replace_definition(definition);
+
+        // A destination moved onto another topic validates that topic by publishing to it,
+        // with the store's guard released: it is an in-process call into the service that
+        // holds the topic.
+        if let Some(topic_arn) = new_topic.filter(|topic| previous_topic.as_deref() != Some(topic))
+        {
+            crate::state::event_publication::publish_topic_validation(ctx, &topic_arn).await;
+        }
 
         // `UpdateConfigurationSetEventDestinationResponse` carries no members: the
         // stored destination is read back with `GetConfigurationSetEventDestinations`.

@@ -19,6 +19,11 @@
 //! ([`::service_common::iam_authorization`]) over the topic's own `Policy` attribute as the
 //! topic itself reports it, rather than by a reading of this service's own.
 //!
+//! A topic that SEALS what is published to it puts a second authority over the same publish:
+//! the KEY's own policy has to admit this service the operations that seal one message, which is
+//! [`topic_key`] — a topic whose key withholds them is as unpublishable as one whose access
+//! policy denies the publish, and is refused the same way.
+//!
 //! A `KinesisFirehoseDestination` instead names a ROLE this service sends the events under
 //! (`KinesisFirehoseDestination$IamRoleArn`), so for that kind the question is whether the
 //! role's trust policy admits this service's assume at all — [`firehose`].
@@ -66,13 +71,16 @@ pub mod notification;
 /// What the recipients of an accepted message do with it, and what the suppression list
 /// gains because of it.
 pub mod outcome;
+/// The key an SNS destination's topic seals its messages under, and whether it lets this
+/// service publish to that topic at all.
+pub mod topic_key;
 
 /// The service principal this service publishes a configuration set's events as: the
 /// identity a destination's own policy decides the publish for.
-const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
+pub(crate) const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
 
 /// The ARN namespace of Amazon SNS, whose topics are the destination kind decided here.
-const SNS_ARN_NAMESPACE: &str = "sns";
+pub(crate) const SNS_ARN_NAMESPACE: &str = "sns";
 
 /// The IAM action publishing an event to a topic performs on that topic. An action name is
 /// matched case-insensitively, so the spelling decides only the wording of a refusal.
@@ -84,10 +92,10 @@ const POLICY_ATTRIBUTE: &str = "Policy";
 /// The condition key naming the resource a cross-service request came FROM — the
 /// configuration set whose events the destination receives — which is what a topic policy
 /// may scope a statement by.
-const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+pub(crate) const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
 
 /// The condition key naming the ACCOUNT that resource belongs to.
-const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+pub(crate) const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 
 /// The same account under the key a topic's own generated policy uses for it.
 const SOURCE_OWNER_CONDITION_KEY: &str = "aws:SourceOwner";
@@ -103,8 +111,12 @@ const SOURCE_OWNER_CONDITION_KEY: &str = "aws:SourceOwner";
 /// `configuration_set_name` is the set the destination is attached to, which is what the
 /// publish comes FROM; the ARN of that set and the account it belongs to are the condition
 /// keys the request carries.
-pub async fn destination_refusal(
+///
+/// `engine` is the one shared engine this service is mounted on, which is where the KMS store a
+/// topic's own encryption key is resolved in lives ([`topic_key`]).
+pub async fn destination_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
+    engine: &Eng,
     definition: &crate::ops::types::EventDestinationDefinition,
     configuration_set_name: &str,
 ) -> Option<String> {
@@ -114,7 +126,7 @@ pub async fn destination_refusal(
     if let Some(refusal) = firehose::role_refusal(ctx, definition).await {
         return Some(refusal);
     }
-    topic_refusal(ctx, definition, configuration_set_name).await
+    topic_refusal(ctx, engine, definition, configuration_set_name).await
 }
 
 /// The authorization failure the SNS destination `definition` names refuses this service's
@@ -122,8 +134,9 @@ pub async fn destination_refusal(
 /// at all. Every other destination kind an event destination may carry is reached through a
 /// grant of its own (a bus policy, a project's own permissions), and nothing is invented
 /// for one this emulator cannot read.
-async fn topic_refusal(
+async fn topic_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
+    engine: &Eng,
     definition: &crate::ops::types::EventDestinationDefinition,
     configuration_set_name: &str,
 ) -> Option<String> {
@@ -132,31 +145,101 @@ async fn topic_refusal(
     // for the field: it ends up in the endpoint the in-process call is addressed at, so a
     // value that is no Region label names no topic this can read.
     let region = ::service_common::arn::region_of(topic_arn, SNS_ARN_NAMESPACE)?;
-    let policy = topic_policy(&sns_client(ctx.callback(), region), topic_arn).await?;
+    let attributes = topic_attributes(&sns_client(ctx.callback(), region), topic_arn).await?;
 
     let scope = super::CallerScope::of(ctx.parts());
     let source_arn = super::configuration_set_arn(&scope.region, configuration_set_name);
-    let context = [
-        (SOURCE_ARN_CONDITION_KEY.to_string(), source_arn),
-        (
-            SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
-            scope.account_id.to_string(),
-        ),
-        (
-            SOURCE_OWNER_CONDITION_KEY.to_string(),
-            scope.account_id.to_string(),
-        ),
-    ];
-    let principals = [SES_SERVICE_PRINCIPAL.to_string()];
-    let request =
-        ::service_common::iam_authorization::Request::new(PUBLISH_ACTION, topic_arn, &principals)
-            .with_context(&context);
-    if ::service_common::iam_authorization::resource_decision(&policy, &request)
-        != ::service_common::iam_authorization::Decision::Denied
-    {
-        return None;
+    if let Some(policy) = attributes.get(POLICY_ATTRIBUTE) {
+        let context = [
+            (SOURCE_ARN_CONDITION_KEY.to_string(), source_arn.clone()),
+            (
+                SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
+                scope.account_id.to_string(),
+            ),
+            (
+                SOURCE_OWNER_CONDITION_KEY.to_string(),
+                scope.account_id.to_string(),
+            ),
+        ];
+        let principals = [SES_SERVICE_PRINCIPAL.to_string()];
+        let request = ::service_common::iam_authorization::Request::new(
+            PUBLISH_ACTION,
+            topic_arn,
+            &principals,
+        )
+        .with_context(&context);
+        if ::service_common::iam_authorization::resource_decision(policy, &request)
+            == ::service_common::iam_authorization::Decision::Denied
+        {
+            return Some(publish_denied(topic_arn));
+        }
     }
-    Some(publish_denied(topic_arn))
+    // A topic the account has put on a KMS key seals every message published to it, so the
+    // key's own policy and the grants on it decide this publish too — asked of KMS, whose
+    // sentence for the refusal is what an operator reads beside the topic.
+    let master_key_id = attributes
+        .get(topic_key::KMS_MASTER_KEY_ID_ATTRIBUTE)
+        .map(String::as_str)
+        .unwrap_or_default();
+    if let Some(reason) =
+        topic_key::key_withholds_publish(engine, region, master_key_id, &source_arn)
+    {
+        ::tracing::debug!(
+            topic_arn,
+            reason = %reason,
+            "an event destination's topic key does not let this service seal a published event"
+        );
+        return Some(topic_key::key_access_denied(topic_arn));
+    }
+    None
+}
+
+/// The sentence Amazon SES publishes to an SNS topic an event destination is newly pointed at:
+/// the ONE validation notification that tells a client this service can publish to the topic.
+pub const TOPIC_VALIDATION_MESSAGE: &str =
+    "Successfully validated SNS topic for Amazon SES event publishing.";
+
+/// Publish the validation notification to the topic `topic_arn`.
+///
+/// Establishing an SNS event destination VALIDATES the topic it publishes to, and that
+/// validation is itself a publish: a subscriber of the topic receives exactly one message
+/// carrying [`TOPIC_VALIDATION_MESSAGE`], which is a client's evidence that the destination it
+/// just configured works. It is made once per topic a destination is newly pointed at — by the
+/// create that attaches the destination, and by an update that moves an existing destination
+/// onto another topic — and not again for an update that leaves the destination on the topic it
+/// was already publishing to, which validates nothing new.
+///
+/// A topic this call cannot reach — one of another account, one nothing created, or one whose
+/// ARN names no Region — takes nothing, which is logged: the destination was accepted before
+/// the notification existed, exactly as a published email event is.
+///
+/// Call it with no store of this service locked: the publish is an in-process call into the
+/// service that holds the topic.
+pub async fn publish_topic_validation(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    topic_arn: &str,
+) {
+    let Some(region) = ::service_common::arn::region_of(topic_arn, SNS_ARN_NAMESPACE) else {
+        ::tracing::debug!(
+            topic_arn,
+            "an event destination's topic ARN names no Region, so no validation notification is \
+             published to it"
+        );
+        return;
+    };
+    let published = sns_client(ctx.callback(), region)
+        .publish()
+        .topic_arn(topic_arn)
+        .message(TOPIC_VALIDATION_MESSAGE)
+        .send()
+        .await;
+    if let Err(error) = published {
+        ::tracing::debug!(
+            topic_arn,
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "an event destination's topic did not take the validation notification"
+        );
+    }
 }
 
 /// How this service words the refusal of a destination whose topic does not let it publish:
@@ -171,19 +254,20 @@ pub fn publish_denied(topic_arn: &str) -> String {
     )
 }
 
-/// The `Policy` the topic `topic_arn` reports, or `None` when it reports none at all —
-/// which includes a topic this call could not read, where there is nothing to decide.
-async fn topic_policy(client: &::aws_sdk_sns::Client, topic_arn: &str) -> Option<String> {
+/// The attributes the topic `topic_arn` reports — its access policy and the key it seals its
+/// messages under among them — or `None` for a topic this call could not read at all, where
+/// there is nothing to decide.
+async fn topic_attributes(
+    client: &::aws_sdk_sns::Client,
+    topic_arn: &str,
+) -> Option<::std::collections::HashMap<String, String>> {
     let answered = client
         .get_topic_attributes()
         .topic_arn(topic_arn)
         .send()
         .await;
     match answered {
-        Ok(answer) => answer
-            .attributes()
-            .and_then(|attributes| attributes.get(POLICY_ATTRIBUTE))
-            .cloned(),
+        Ok(answer) => answer.attributes().cloned(),
         Err(error) => {
             ::tracing::debug!(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
