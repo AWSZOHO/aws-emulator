@@ -76,6 +76,7 @@ use ::aws_smithy_schema_server::{missing_member, DeserializableStruct};
 use super::{
     Amount, AvailableLimits, BrowserSessionSummary, CodeInterpreterSessionSummary,
     GetBrowserSessionOutput, GetCodeInterpreterSessionOutput, PaymentSession, PaymentSessionSummary,
+    SaveBrowserSessionProfileOutput,
     SessionLimits, StartBrowserSessionOutput, StartCodeInterpreterSessionOutput,
     StopBrowserSessionOutput, StopCodeInterpreterSessionOutput, UpdateBrowserStreamOutput,
     PublishedDateFilter, WebSearchResult,
@@ -784,6 +785,82 @@ pub static STOP_BROWSER_SESSION_OUTPUT_SCHEMA: &Schema = &StopBrowserSessionOutp
 
 impl SerializableStruct for StopBrowserSessionOutput {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&Self::M_BROWSER_IDENTIFIER, self.browser_identifier.as_str())?;
+        s.write_string(&Self::M_SESSION_ID, self.session_id.as_str())?;
+        s.write_timestamp(&Self::M_LAST_UPDATED_AT, &self.last_updated_at)?;
+        Ok(())
+    }
+}
+
+impl SaveBrowserSessionProfileOutput {
+    pub const M_PROFILE_IDENTIFIER: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#SaveBrowserSessionProfileResponse$profileIdentifier",
+            NS,
+            "profileIdentifier",
+        ),
+        ShapeType::String,
+        "profileIdentifier",
+        0,
+    );
+
+    pub const M_BROWSER_IDENTIFIER: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#SaveBrowserSessionProfileResponse$browserIdentifier",
+            NS,
+            "browserIdentifier",
+        ),
+        ShapeType::String,
+        "browserIdentifier",
+        1,
+    );
+
+    pub const M_SESSION_ID: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#SaveBrowserSessionProfileResponse$sessionId",
+            NS,
+            "sessionId",
+        ),
+        ShapeType::String,
+        "sessionId",
+        2,
+    );
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_LAST_UPDATED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#SaveBrowserSessionProfileResponse$lastUpdatedAt",
+            NS,
+            "lastUpdatedAt",
+        ),
+        ShapeType::Timestamp,
+        "lastUpdatedAt",
+        3,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#SaveBrowserSessionProfileResponse",
+            NS,
+            "SaveBrowserSessionProfileResponse",
+        ),
+        ShapeType::Structure,
+        &[
+            &Self::M_PROFILE_IDENTIFIER,
+            &Self::M_BROWSER_IDENTIFIER,
+            &Self::M_SESSION_ID,
+            &Self::M_LAST_UPDATED_AT,
+        ],
+    );
+}
+
+pub static SAVE_BROWSER_SESSION_PROFILE_OUTPUT_SCHEMA: &Schema =
+    &SaveBrowserSessionProfileOutput::SCHEMA;
+
+impl SerializableStruct for SaveBrowserSessionProfileOutput {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&Self::M_PROFILE_IDENTIFIER, self.profile_identifier.as_str())?;
         s.write_string(&Self::M_BROWSER_IDENTIFIER, self.browser_identifier.as_str())?;
         s.write_string(&Self::M_SESSION_ID, self.session_id.as_str())?;
         s.write_timestamp(&Self::M_LAST_UPDATED_AT, &self.last_updated_at)?;

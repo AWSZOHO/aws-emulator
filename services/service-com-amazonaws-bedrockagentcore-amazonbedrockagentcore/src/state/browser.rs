@@ -243,9 +243,10 @@ pub struct BrowserSessionRecord {
     /// time-to-live, and the documented effect of a stop is that it cannot be restarted.
     pub stopped_at: Option<SystemTime>,
     /// The `clientToken` of each call this session has already served, with the instant
-    /// that call answered with: both `StopBrowserSession` and `UpdateBrowserStream` are
-    /// `@idempotent` with an `@idempotencyToken` `clientToken`, so a replayed token
-    /// answers with the call it already performed rather than conflicting with it.
+    /// that call answered with: `StopBrowserSession`, `UpdateBrowserStream` and
+    /// `SaveBrowserSessionProfile` are each `@idempotent` with an `@idempotencyToken`
+    /// `clientToken`, so a replayed token answers with the call it already performed rather
+    /// than performing or conflicting with it a second time.
     /// Bounded by [`MAX_IDEMPOTENT_CALL_TOKENS_PER_SESSION`].
     pub idempotent_calls: BTreeMap<(BrowserSessionCall, String), SystemTime>,
     /// The value [`ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::next_seq`]
@@ -395,6 +396,16 @@ impl BrowserSessionRecord {
         self.record_call(BrowserSessionCall::StreamUpdate, client_token, now);
     }
 
+    /// Record that this session's browser state was saved into a browser profile at
+    /// `now`, as `SaveBrowserSessionProfile` does.
+    ///
+    /// A save reads the session and writes the PROFILE, so nothing of the session itself
+    /// changes: what is kept here is only the `clientToken` that save answered under, so a
+    /// replay of it answers with the save it already performed.
+    pub fn record_profile_save(&mut self, now: SystemTime, client_token: Option<&str>) {
+        self.record_call(BrowserSessionCall::ProfileSave, client_token, now);
+    }
+
     /// The instant the `call` this `client_token` already performed answered with, or
     /// `None` when this token has performed none of that call.
     pub fn replayed_call(
@@ -442,6 +453,8 @@ pub enum BrowserSessionCall {
     Stop,
     /// `UpdateBrowserStream`.
     StreamUpdate,
+    /// `SaveBrowserSessionProfile`.
+    ProfileSave,
 }
 
 impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
@@ -661,4 +674,16 @@ pub fn browser_session_not_active(session_id: &str) -> String {
         "Browser session {session_id} is not active. Start a new session or provide a valid \
          session ID"
     )
+}
+
+/// How this service words the `ValidationException` a PROFILE SAVE gets when the browser
+/// session it names is no longer running: `Browser session <sessionId> is not active`, with
+/// the session taken from the request as the sentence's only variable part.
+///
+/// The ACTION surface states that same condition and then what the caller does next
+/// ([`browser_session_not_active`]); this one states the condition alone. Both sentences
+/// stand here, beside the status they are read off, so the surface a refusal comes from is
+/// what chooses between them rather than each handler wording its own.
+pub fn browser_session_not_active_for_profile_save(session_id: &str) -> String {
+    format!("Browser session {session_id} is not active")
 }

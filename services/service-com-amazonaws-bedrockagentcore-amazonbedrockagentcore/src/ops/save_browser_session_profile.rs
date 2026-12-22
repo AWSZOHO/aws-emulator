@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SaveBrowserSessionProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SaveBrowserSessionProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Saves one ACTIVE browser session's state into a browser profile: the profile records
+//! which session of which browser was saved into it and when, and that record is what the
+//! component owning browser profiles — the AgentCore control plane — reports from its own
+//! read of the profile, so the save and that read cannot disagree.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SaveBrowserSessionProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The call resolves outside-in: the profile the URI addresses, then the browser the body
+//! names, then that browser's session, and finally whether the session is still running —
+//! "the session must be active when saving the profile", so a session a stop has
+//! terminated or whose time-to-live has run out no longer addresses a session any browser
+//! state can be captured from and nothing is written. The resolutions and their sentences
+//! live in [`crate::state`], shared with every other operation that addresses the same
+//! resources.
 //!
 //! ## Shape of an operation
 //!
@@ -137,7 +140,11 @@ pub enum SaveBrowserSessionProfileErrorModeled {
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    // Carries [`ValidationRefusal`] rather than the derived shape: a session that is no
+    // longer active is a refusal NO request member is at fault for, so the body is
+    // `message` alone, with nothing for `reason` to classify (see
+    // `crate::ops::types::validation_refusal`).
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -191,18 +198,171 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SaveBrowserSessionProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SaveBrowserSessionProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SaveBrowserSessionProfile"))
+        // Request metadata is not read by this operation: every member it needs is
+        // bound into `input` by the centralized request walk.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SaveBrowserSessionProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the shared engine does not carry this service's state".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+
+        // The profile is the resource this request ADDRESSES — it is the operation's
+        // `@httpLabel` — and it is owned by the control plane, so it is resolved there and
+        // first: an identifier naming no profile, or one whose deletion has been accepted,
+        // is refused before anything is looked for among the browser's sessions.
+        if let Err(unavailable) =
+            crate::state::resolve_browser_profile(&*self.engine, &input.profile_identifier, now)
+        {
+            return Err(profile_refusal(unavailable).into());
+        }
+
+        // A session is addressed BY its browser, and a browser is the control plane's
+        // resource too: a browser this emulator does not hold is what the next refusal
+        // names, before anything is looked for among its sessions.
+        if let Err(unavailable) =
+            crate::state::resolve_browser(&*self.engine, &input.browser_identifier)
+        {
+            return Err(match unavailable {
+                crate::state::BrowserUnavailable::NotFound(message) => {
+                    SaveBrowserSessionProfileErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                }
+                crate::state::BrowserUnavailable::StoreUnavailable(message) => {
+                    SaveBrowserSessionProfileErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(message),
+                        },
+                    )
+                }
+            }
+            .into());
+        }
+
+        // What the SESSION half of the call decides, under a guard RELEASED with the
+        // block: the profile store is taken next, and no store is held locked while
+        // another is taken.
+        {
+            let store = state.lock();
+            let session = store
+                .browser_session(&input.browser_identifier, &input.session_id)
+                .ok_or_else(|| {
+                    SaveBrowserSessionProfileErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            // The session is the resource addressed and the only one named:
+                            // the browser it was looked for on is not part of this message.
+                            message: Some(crate::state::resource_not_found_message(
+                                crate::state::NotFoundResource::Session,
+                                &input.session_id,
+                            )),
+                        },
+                    )
+                })?;
+
+            // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
+            // the model documents that a token matching an earlier request is ignored
+            // rather than refused: answer with the save that token already performed, so a
+            // retried save neither writes the profile a second time nor conflicts with
+            // itself once the session it came from has since terminated.
+            if let Some(already) = input.client_token.as_deref().and_then(|token| {
+                session.replayed_call(crate::state::BrowserSessionCall::ProfileSave, token)
+            }) {
+                return Ok(SaveBrowserSessionProfileOutput {
+                    profile_identifier: input.profile_identifier.clone(),
+                    browser_identifier: session.browser_identifier.clone(),
+                    session_id: session.session_id.clone(),
+                    last_updated_at: crate::state::reported_instant(already),
+                });
+            }
+
+            // "The session must be active when saving the profile": a session a stop has
+            // terminated, or whose time-to-live has run out, is `TERMINATED` and cannot be
+            // restarted, so the `sessionId` no longer addresses a session any browser state
+            // can be captured from. That is a request member that addresses nothing rather
+            // than a state the caller can resolve and retry, so it is the modelled
+            // `ValidationException`, worded as this surface words a browser session that
+            // is no longer running
+            // ([`crate::state::browser_session_not_active_for_profile_save`]).
+            if session.status_as_of(now) == crate::state::BROWSER_SESSION_TERMINATED {
+                return Err(SaveBrowserSessionProfileErrorModeled::ValidationException(
+                    ValidationRefusal::unclassified(
+                        crate::state::browser_session_not_active_for_profile_save(
+                            &input.session_id,
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // The save itself: the profile is the only resource it CHANGES, and it is changed
+        // in the component that owns profiles, so a read of the profile there reports this
+        // session as the one whose state it last holds. The session is the SOURCE of that
+        // state and is not re-configured by the save, so its own `profileConfiguration` —
+        // the profile it was started under — stays as it was.
+        let last_updated_at = crate::state::record_browser_session_save(
+            &*self.engine,
+            &input.profile_identifier,
+            &input.browser_identifier,
+            &input.session_id,
+            now,
+        )
+        .map_err(profile_refusal)?;
+
+        // Only a save that happened is recorded against its `clientToken`, so a replay of
+        // a token whose call was refused is resolved on its own merits.
+        if let Some(session) = state
+            .lock()
+            .browser_session_mut(&input.browser_identifier, &input.session_id)
+        {
+            session.record_profile_save(now, input.client_token.as_deref());
+        }
+
+        Ok(SaveBrowserSessionProfileOutput {
+            profile_identifier: input.profile_identifier.clone(),
+            browser_identifier: input.browser_identifier.clone(),
+            session_id: input.session_id.clone(),
+            // The instant the PROFILE was last updated, read off the profile this save
+            // just wrote, so the response and that record cannot disagree.
+            last_updated_at: crate::state::reported_instant(last_updated_at),
+        })
+    }
+}
+
+/// Which modelled error carries each refusal of the browser profile a save addresses
+/// ([`crate::state::BrowserProfileUnavailable`]), with the sentence that state resolution
+/// worded.
+fn profile_refusal(
+    unavailable: crate::state::BrowserProfileUnavailable,
+) -> SaveBrowserSessionProfileErrorModeled {
+    match unavailable {
+        crate::state::BrowserProfileUnavailable::NotFound(message) => {
+            SaveBrowserSessionProfileErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(message),
+                },
+            )
+        }
+        crate::state::BrowserProfileUnavailable::BeingDeleted(message) => {
+            SaveBrowserSessionProfileErrorModeled::ConflictException(ConflictException {
+                message: Some(message),
+            })
+        }
+        crate::state::BrowserProfileUnavailable::StoreUnavailable(message) => {
+            SaveBrowserSessionProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(message),
+                },
+            )
+        }
     }
 }

@@ -302,6 +302,12 @@ pub use browser_actions::*;
 mod browser_recording;
 pub use browser_recording::*;
 
+/// What a browser session SAVES into a browser profile: the resolution of the profile a
+/// save addresses, and the write that records the save on it in the component that owns
+/// browser profiles.
+mod browser_profiles;
+pub use browser_profiles::*;
+
 /// The long-term memory extraction plane: [`ExtractionJobUnit`], the units of extraction
 /// work a memory container holds, derived from the messages its events carry.
 mod extraction_jobs;
@@ -2659,6 +2665,9 @@ pub enum NotFoundResource {
     /// A browser, addressed by `browserIdentifier`: the tool the service provides or a
     /// browser the control plane created.
     Browser,
+    /// A browser PROFILE, addressed by `profileIdentifier`: the persistent browser data a
+    /// session saves into, which the control plane created.
+    BrowserProfile,
     /// A batch evaluation job, addressed by `batchEvaluationId`.
     BatchEvaluation,
     /// A recommendation job, addressed by `recommendationId` — which the sentence names by
@@ -2686,6 +2695,7 @@ impl NotFoundResource {
             Self::EventRead | Self::EventDelete => "Event",
             Self::CustomEvaluator => "Custom evaluator",
             Self::Browser => "Browser",
+            Self::BrowserProfile => "Browser profile",
             Self::BatchEvaluation => "Batch Evaluation",
             Self::Recommendation => "Recommendation",
             Self::PaymentSession => "Payment session",
