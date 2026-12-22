@@ -624,6 +624,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "EmrServerless",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon EMR on EKS' SDK names it `EmrContainers` — that model's own `sdkId` (`EMR
+    // containers`, `smithy_query(query="service_info")` on that service's model) written as one
+    // word with only each part's initial capitalised, exactly as Amazon EMR's and Amazon EMR
+    // Serverless' above are, and neither its signing name (`emr-containers`) nor the
+    // `EMRContainers` its resource type is spelled with. It words the PROXIED shape, naming the
+    // error code the call was refused with and closing with the proxy it was made through,
+    // exactly as Amazon EC2's and Amazon ECS's below do. The one type this emulator provisions
+    // over this signing name is that service's
+    // ([`crate::state::provisioner::emr_containers_virtual_clusters`]).
+    (
+        crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_SIGNING_NAME,
+        "EmrContainers",
+        SdkDiagnostic::Proxied,
+    ),
     ("es", "OpenSearch", SdkDiagnostic::Attempts),
     // Amazon EventBridge's SDK names it `EventBridge` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is neither its

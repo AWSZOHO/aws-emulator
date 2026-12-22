@@ -194,6 +194,11 @@ impl Provisioner {
             Self::EmrServerlessApplication => {
                 describe_emr_serverless_application(ctx, region, physical_resource_id).await
             }
+            // Amazon EMR on EKS' own read of the virtual cluster, by the id that service minted
+            // for it.
+            Self::EmrContainersVirtualCluster => {
+                describe_emr_containers_virtual_cluster(ctx, region, physical_resource_id).await
+            }
             Self::IamRole => describe_role(ctx, region, physical_resource_id).await,
             Self::IamInstanceProfile => {
                 describe_instance_profile(ctx, region, physical_resource_id).await

@@ -1306,6 +1306,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
             crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION_REPLACEMENT_PROPERTIES
         }
+        // An Amazon EMR on EKS virtual cluster keeps EVERYTHING its create made it with: the
+        // container provider it registers a namespace of and the security configuration it runs
+        // under are members of `CreateVirtualCluster`, while `UpdateVirtualCluster` takes only
+        // the virtual cluster's scheduler configuration
+        // (`smithy_query(query="operation",operation="UpdateVirtualCluster")` on that service's
+        // model) — so a declaration restating either asks for a DIFFERENT virtual cluster. (Its
+        // `Name` is in that position too, which [`name_is_create_only`] already holds every type
+        // to.)
+        crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
+            crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER_REPLACEMENT_PROPERTIES
+        }
         // A Kinesis Video stream's encryption key is fixed when that service makes the stream:
         // `KmsKeyId` is a member of `CreateStream` and of no call that reconfigures a stream, so
         // a declaration restating it asks for a different stream. A signaling channel's own TYPE

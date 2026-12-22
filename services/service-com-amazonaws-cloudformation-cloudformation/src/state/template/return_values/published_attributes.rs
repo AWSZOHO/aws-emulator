@@ -547,6 +547,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
             emr_serverless_applications::EMRSERVERLESS_APPLICATION_ATTRIBUTES
         }
+        // The Amazon EMR on EKS virtual cluster, publishing the two values that service decides
+        // for it: the `id` it minted — which is also what `Ref` returns — and the ARN it built
+        // around that id.
+        crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
+            crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER_ATTRIBUTES
+        }
         // The Agent Registry registry and the record inside one, each publishing the values that
         // control plane reports for it: the ARN it minted, the id inside that ARN — and, for a
         // record, the ARN of the registry holding it — beside the status it reports the resource

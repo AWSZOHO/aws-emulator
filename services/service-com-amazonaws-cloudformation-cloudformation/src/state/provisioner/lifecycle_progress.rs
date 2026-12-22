@@ -1341,6 +1341,14 @@ impl Provisioner {
             Self::HealthImagingDatastore => {
                 health_imaging_datastore_removal(ctx, region, physical_resource_id).await
             }
+            // `DeleteVirtualCluster` leaves a virtual cluster `TERMINATING` — the state in which
+            // "the virtual cluster is being deleted" — and Amazon EMR on EKS goes on answering
+            // for the id until it reports it `TERMINATED`, the terminal state of a deleted one,
+            // so the deletion is finished once that service reports it there
+            // ([`emr_containers_virtual_clusters::emr_containers_virtual_cluster_removal`]).
+            Self::EmrContainersVirtualCluster => {
+                emr_containers_virtual_cluster_removal(ctx, region, physical_resource_id).await
+            }
             // `DeleteDirectory` leaves the directory `Deleting` — the modelled stage it is
             // reported in while its servers are decommissioned — so it is still there when the
             // delete answers and the deletion is finished once Directory Service no longer

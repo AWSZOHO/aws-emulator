@@ -995,6 +995,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::EMR::Step",
     "AWS::EMR::Studio",
     "AWS::EMR::StudioSessionMapping",
+    // Amazon EMR on EKS. The virtual cluster is created in the owning service
+    // (`super::provisioner::emr_containers_virtual_clusters`), which mints the id every later
+    // call on one takes.
+    crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER,
     // Amazon EMR Serverless
     "AWS::EMRServerless::Application",
     // Amazon ElastiCache

@@ -379,6 +379,12 @@ service-com-amazonaws-amp-amazonprometheusservice = { workspace = true }
 # fails — and the add-on and the node group the stack published are read back through that
 # service's own wire.
 service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
+# Amazon EMR on EKS, which OWNS the `AWS::EMRContainers::VirtualCluster` a stack really creates
+# there (`state::provisioner::emr_containers_virtual_clusters`). It is mounted by ONE suite's own
+# router (`emr_containers_virtual_cluster_provisioning`), which reads the virtual cluster back
+# through that service's own wire beside the Amazon EKS cluster it is registered against —
+# deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-emrcontainers-awschicagowebservice = { workspace = true }
 # Neptune Analytics, for the `AWS::NeptuneGraph::Graph` and the
 # `AWS::NeptuneGraph::GraphSnapshot` of one a stack really creates there
 # (`state::provisioner::neptune_graphs`): a suite that deploys one must have its owning

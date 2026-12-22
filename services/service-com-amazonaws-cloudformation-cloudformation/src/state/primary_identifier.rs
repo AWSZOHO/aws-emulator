@@ -304,6 +304,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION => {
             crate::state::provisioner::emr_serverless_applications::EMRSERVERLESS_APPLICATION_ID_ATTRIBUTE
         }
+        // An Amazon EMR on EKS virtual cluster, identified by the `id` that service minted for it
+        // ("Ref returns the ID of the virtual cluster") — the `id` every call of that service on
+        // a virtual cluster takes; its own `Name` is only what the virtual cluster is called, and
+        // that member's pattern admits characters the id's does not.
+        crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
+            crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER_ID_ATTRIBUTE
+        }
         // An Agent Registry registry and the record inside one, each identified by the ARN that
         // control plane minted for it ("Ref returns the registry ARN" / "the record ARN") — one
         // of the two forms every `RegistryIdentifier` and `RecordIdentifier` of that service

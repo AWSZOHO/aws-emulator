@@ -2050,6 +2050,14 @@ impl Provisioner {
             Self::EmrServerlessApplication => {
                 retag_emr_serverless_application(ctx, region, resource, declared, propagated).await
             }
+            // A virtual cluster's tags are Amazon EMR on EKS' own `TagResource` and
+            // `UntagResource`: `CreateVirtualCluster`'s `tags` map applies to the virtual cluster
+            // that call creates, and `UpdateVirtualCluster` carries no tags at all, so this is
+            // where the set a virtual cluster is to end up carrying is reconciled.
+            Self::EmrContainersVirtualCluster => {
+                retag_emr_containers_virtual_cluster(ctx, region, resource, declared, propagated)
+                    .await
+            }
             // A domain's tag set is carried by `UpdateDomain`'s own `Tags` member, which
             // REPLACES the map the domain holds: `CreateDomain`'s applies to the domain that
             // call creates, and the configuration update leaves tags alone, so this is where

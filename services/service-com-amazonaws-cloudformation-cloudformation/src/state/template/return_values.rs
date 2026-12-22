@@ -947,6 +947,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // type's `Ref` returns and the `applicationId` every later call on the application takes,
         // so the identity in force is the one it answered.
         || resource_type == emr_serverless_applications::EMRSERVERLESS_APPLICATION
+        // An Amazon EMR on EKS VIRTUAL CLUSTER is one more: `CreateVirtualCluster` takes the name
+        // the virtual cluster is called by and the container provider it registers a namespace of
+        // and no identifier at all, answering the `id` that service minted — a value whose own
+        // pattern (`^[0-9a-z]+$`) no name CloudFormation computes need even be inside. That id is
+        // what the type's `Ref` returns and the `id` every later call on the virtual cluster
+        // takes, so the identity in force is the one it answered.
+        || resource_type
+            == crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER
         // The Agent Registry REGISTRY and the RECORD inside one are two more: `CreateRegistry`
         // takes the registry's name and its configuration and no identifier at all, answering the
         // `registryArn` that service minted — whose resource path carries the 12-to-16 character

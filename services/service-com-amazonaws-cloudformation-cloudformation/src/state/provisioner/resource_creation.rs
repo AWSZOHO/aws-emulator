@@ -94,6 +94,12 @@ impl Provisioner {
             Self::EmrServerlessApplication => {
                 create_emr_serverless_application(ctx, region, resource, propagated).await
             }
+            // `AWS::EMRContainers::VirtualCluster` publishes `Tags`, and `CreateVirtualCluster`
+            // takes a tag MAP of its own, so a virtual cluster a stack creates carries the tags
+            // CloudFormation gives it beside the ones the declaration asks for.
+            Self::EmrContainersVirtualCluster => {
+                create_emr_containers_virtual_cluster(ctx, region, resource, propagated).await
+            }
             Self::EcrPublicRepository => {
                 create_public_repository(ctx, region, resource, propagated).await
             }
