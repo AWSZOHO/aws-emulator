@@ -238,6 +238,53 @@ impl TargetNaming {
         }
     }
 
+    /// The member of the request that states the QUALIFIER of the resource this naming
+    /// addresses, for a naming whose resource may be addressed AT a version or an alias;
+    /// `None` for every naming whose resource carries no qualifier at all.
+    ///
+    /// A `FunctionName` names "the Lambda function, version, or alias": "you can append a
+    /// version number or alias to any of the formats"
+    /// (`smithy_query(query="shape",shape="NamespacedFunctionName",model_path="services/
+    /// service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
+    /// com-amazonaws-lambda-awsgirapiservice.json")`), and the request may state that
+    /// qualifier in a member of its OWN instead — "specify a version or alias to invoke a
+    /// published version of the function"
+    /// (`smithy_query(query="doc",shape="InvocationRequest",member="Qualifier")` on that
+    /// same model). Both name the one resource the call acts on, and that resource is what
+    /// the access request is over ([`Self::qualified`]).
+    pub(super) fn qualifier_member(self) -> Option<&'static str> {
+        match self {
+            Self::FunctionName => Some(QUALIFIER_MEMBER),
+            Self::Arn
+            | Self::ArnOrMintedName
+            | Self::Named { .. }
+            | Self::Global { .. }
+            | Self::QueueUrl
+            | Self::EveryResource => None,
+        }
+    }
+
+    /// `resource` AT the qualifier `qualifier` the request stated for it, and `resource`
+    /// itself where the request stated none.
+    ///
+    /// The resource a call addressing a version or an alias acts on is that version or
+    /// that alias — AWS Lambda publishes `lambda:InvokeFunction` over a function, a
+    /// function alias and a function version alike — so a grant written for one alias
+    /// authorizes exactly the calls that address it, whichever of the two places the
+    /// request wrote the qualifier in. A value that already named the function AT a
+    /// qualifier carries it on the ARN already ([`Self::arn_of`]), and a request whose two
+    /// halves name two different qualifiers is the invoked operation's own to refuse
+    /// rather than a resource invented here.
+    pub(super) fn qualified(self, resource: String, qualifier: Option<&str>) -> String {
+        let (Self::FunctionName, Some(qualifier)) = (self, qualifier) else {
+            return resource;
+        };
+        match names_a_qualified_function(&resource) {
+            true => resource,
+            false => format!("{resource}:{qualifier}"),
+        }
+    }
+
     /// The Region the call acting on `named` is ADDRESSED to, for an addressing form
     /// that carries the service's own ENDPOINT; `None` for one that does not.
     ///
@@ -323,6 +370,28 @@ pub(super) const ARN_PREFIX: &str = "arn:";
 /// The resource-type label a function's ARN and the partial forms of a `FunctionName`
 /// write before the function's own name.
 pub(super) const FUNCTION_RESOURCE_TYPE_PREFIX: &str = "function:";
+
+/// The member a Lambda request states the VERSION or ALIAS it addresses in, beside the
+/// `FunctionName` that may carry one itself
+/// (`smithy_query(query="doc",shape="InvocationRequest",member="Qualifier",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
+/// com-amazonaws-lambda-awsgirapiservice.json")`), named in that model's own PascalCase.
+pub(super) const QUALIFIER_MEMBER: &str = "Qualifier";
+
+/// Whether the function ARN `resource` already names a VERSION or an ALIAS of the
+/// function rather than the function itself.
+///
+/// A qualifier is written as a further field after the function's own name
+/// (`arn:<partition>:lambda:<region>:<account>:function:<name>:<qualifier>`), so an ARN
+/// carrying one has a colon inside the resource field beyond the resource-type label.
+/// `false` for every value that is no function ARN of that service at all, which carries
+/// no qualifier of a function either.
+fn names_a_qualified_function(resource: &str) -> bool {
+    ::service_common::arn::parse(resource)
+        .filter(|parsed| parsed.vendor == LAMBDA_NAMESPACE)
+        .and_then(|parsed| parsed.resource.strip_prefix(FUNCTION_RESOURCE_TYPE_PREFIX))
+        .is_some_and(|named| named.contains(':'))
+}
 
 /// The integrations whose request names the resource their call acts on.
 ///
@@ -1043,6 +1112,22 @@ impl TargetResource {
         }
         let path: Vec<&str> = self.member.split(MEMBER_PATH_SEPARATOR).collect();
         named_at(request, &path, self.default)
+    }
+
+    /// The QUALIFIER `request` states for the resource it addresses — a version or an
+    /// alias of it — and `None` where it states none, and for an entry whose resource
+    /// carries no qualifier at all ([`TargetNaming::qualifier_member`]).
+    ///
+    /// Read through the ONE reader of a member these tables name ([`named_at`]), so the
+    /// qualifier is read exactly as the member naming the resource itself is: ignoring
+    /// case, and taking nothing from a member the request carries as something other than
+    /// text.
+    #[must_use]
+    pub fn qualifier_in(&self, request: &Value) -> Option<String> {
+        let member = self.named.qualifier_member()?;
+        named_at(request, &[member], None)
+            .into_iter()
+            .find(|stated| !stated.is_empty())
     }
 }
 

@@ -1854,6 +1854,10 @@ pub fn access_requests(call: &Call, request: &Value, region: &str) -> Vec<(Strin
     // ([`Call::action`]), unless the entry states the permission that operation
     // PUBLISHES instead.
     let action = targets.action.map_or_else(|| call.action(), str::to_string);
+    // The QUALIFIER the request states for the resource it addresses, where that resource
+    // is one a call may address AT a version or an alias: such a call acts on that version
+    // or that alias, so the access request is over it ([`TargetResource::qualifier_in`]).
+    let qualifier = targets.qualifier_in(&input);
     let mut asked: Vec<(String, String)> = Vec::new();
     for named in targets.every_named_in(&input) {
         // What the value spells is the entry's own fact ([`TargetNaming`]): a NAME is the
@@ -1863,6 +1867,10 @@ pub fn access_requests(call: &Call, request: &Value, region: &str) -> Vec<(Strin
         let Some(resource) = targets.named.arn_of(&named, region) else {
             continue;
         };
+        // A resource the request addressed at a version or an alias is that version or
+        // that alias, whichever of the two places the request wrote the qualifier in
+        // ([`TargetNaming::qualified`]).
+        let resource = targets.named.qualified(resource, qualifier.as_deref());
         // A state machine is named by an unqualified ARN, a version ARN or an alias ARN
         // alike — three ways of naming ONE state machine to run — so the resource such a
         // call is taken on is the state machine itself, read the way this service's own

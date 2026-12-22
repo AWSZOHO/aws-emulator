@@ -1394,6 +1394,136 @@ fn an_access_request_is_the_action_and_the_resource_the_request_names() {
     }
 }
 
+/// A call that addresses its resource AT a version or an ALIAS is subject to the access
+/// request over that version or that alias, whichever of the two places the request wrote
+/// the qualifier in: the member that names the resource may carry it, and the request's own
+/// qualifier member may state it instead.
+///
+/// The rows span what the rule generalises over: where the qualifier is written (on the
+/// name, in the request's own member, in neither, in both), the FORM the resource is named
+/// by beside it (the bare name, the partial ARN, the full ARN), the kind of qualifier (an
+/// alias name, a published version number, the unpublished version's own label), the
+/// SPELLING the member is written in (the integration's own PascalCase and the invoked
+/// model's), a qualifier the request carries as something other than text or as nothing at
+/// all, and an integration whose resource carries no qualifier, where such a member names
+/// nothing.
+#[test]
+fn an_access_request_is_over_the_qualifier_the_request_states_for_its_resource() {
+    let region = "us-west-2";
+    let function_arn = ::engine::emulator_arn(LAMBDA_NAMESPACE, region, "function:handler");
+    let queue_arn = ::engine::emulator_arn(SQS_NAMESPACE, region, "orders");
+    let at = |qualifier: &str| format!("{function_arn}:{qualifier}");
+    let invoke_function = "lambda:InvokeFunction";
+    let rows: [AccessRow; 14] = [
+        (
+            "the alias stated in the request's own qualifier member, the function by ARN",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": function_arn.clone(), "Qualifier": "blue"}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            "the same, the function named by its bare name",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler", "Qualifier": "blue"}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            "the same, the function named by its partial ARN",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({
+                "FunctionName": "000000000000:function:handler",
+                "Qualifier": "blue",
+            }),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            "the alias appended to the name instead, which names the same alias",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": at("blue")}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            "the same alias appended to the bare name",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler:blue"}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            // A published version is a resource of its own, exactly as an alias is.
+            "a published version stated in the qualifier member",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler", "Qualifier": "3"}),
+            Some((invoke_function, at("3"))),
+        ),
+        (
+            "the unpublished version's own label, which the member admits",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler", "Qualifier": "$LATEST"}),
+            Some((invoke_function, at("$LATEST"))),
+        ),
+        (
+            // The AWS SDK family writes the invoked model's own spelling of the member,
+            // and the member is read ignoring case either way.
+            "the qualifier as the invoked model's wire form spells it",
+            "arn:aws:states:::aws-sdk:lambda:invoke",
+            ::serde_json::json!({"functionName": "handler", "qualifier": "blue"}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            // Two qualifiers that disagree are the invoked operation's own to refuse,
+            // rather than a third resource invented here: the name's own stands.
+            "both places stating a qualifier",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler:blue", "Qualifier": "green"}),
+            Some((invoke_function, at("blue"))),
+        ),
+        (
+            "neither place stating one, which is the function itself",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler"}),
+            Some((invoke_function, function_arn.clone())),
+        ),
+        (
+            "an empty qualifier, which states none",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler", "Qualifier": ""}),
+            Some((invoke_function, function_arn.clone())),
+        ),
+        (
+            "a qualifier the request carries as something other than text",
+            "arn:aws:states:::lambda:invoke",
+            ::serde_json::json!({"FunctionName": "handler", "Qualifier": 3}),
+            Some((invoke_function, function_arn.clone())),
+        ),
+        (
+            // The `Resource` names the function itself, so the invocation's EVENT is the
+            // document the state built and no member of it qualifies anything.
+            "a function named by the Resource, its event carrying a qualifier member",
+            "arn:aws:lambda:us-west-2:000000000000:function:handler",
+            ::serde_json::json!({"Qualifier": "blue"}),
+            Some((invoke_function, function_arn)),
+        ),
+        (
+            // A queue is one resource with no version or alias of its own, so such a
+            // member names nothing about the resource the call acts on.
+            "a send to a queue whose request carries a qualifier member",
+            "arn:aws:states:::sqs:sendMessage",
+            ::serde_json::json!({"QueueUrl": queue_arn.clone(), "Qualifier": "blue"}),
+            Some(("sqs:SendMessage", queue_arn)),
+        ),
+    ];
+
+    for (case, resource, request, expected) in rows {
+        let call = read(resource).expect("every row names a call");
+        let asked = access_request(&call, &request, region);
+        let expected = expected.map(|(action, named)| (action.to_string(), named));
+        assert_eq!(
+            asked, expected,
+            "case {case:?}: expected {expected:?}, got {asked:?}"
+        );
+    }
+}
+
 /// A call whose request carries one unit of work per resource is subject to ONE access
 /// request per resource it names, in the order the request writes them — and the same
 /// resource named twice asks for nothing further.

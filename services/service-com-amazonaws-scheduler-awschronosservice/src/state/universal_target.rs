@@ -113,7 +113,9 @@ const FIRST_ERROR_STATUS: u16 = 400;
 /// well-formed JSON, passed to the target […] the input must be a well-formed JSON" — so a
 /// stated payload is resolved against the operation's request too: one that does not carry
 /// every member that request requires could never be made, and the write is refused naming
-/// the members it is missing ([`missing_request_fields`]). `input` is `Target$Input` as the
+/// the members it is missing ([`missing_request_fields`]); and one that asks to be invoked
+/// in a MODE this service never invokes a target in is refused on that
+/// ([`invocation_mode_violation`]). `input` is `Target$Input` as the
 /// write states it, and `None` where the write states none — there is then no request
 /// document to resolve, and nothing is claimed about it. That the payload is a JSON DOCUMENT
 /// at all is the rule beside this one ([`super::target_input_document`]).
@@ -173,6 +175,13 @@ pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Opti
     // on a schedule whose every occurrence could only fail. That the payload is a JSON
     // DOCUMENT at all is the rule beside this one ([`super::target_input_document`]), which
     // every target handed a document is held to and which both writing operations apply.
+    //
+    // The same reading settles the INVOCATION MODE such a request may ask for: this
+    // service makes the call one way, so a payload asking for the other names a call it
+    // never makes ([`invocation_mode_violation`]).
+    if let Some(violation) = invocation_mode_violation(service, api, input) {
+        return Some(violation);
+    }
     missing_request_fields(service, api, input?).map(|missing| missing_fields(&missing))
 }
 
@@ -198,6 +207,94 @@ fn invalid_universal_target(service: &str, api: &str) -> String {
 /// the fact is stated under ([`synchronous_api`]).
 fn unsupported_api(api: &str) -> String {
     format!("{INVALID_REQUEST_JSON} Reason {api} API is not supported.")
+}
+
+/// The ARN namespace of the service whose invocation carries the MODE it is made in, read
+/// off the one statement of that service's wire facts this tree has
+/// ([`integration::APIS`]) rather than off the value the target was written with.
+const LAMBDA_ARN_NAMESPACE: &str = "lambda";
+
+/// That service's own name for the operation one occurrence of such a target makes, as its
+/// model declares it.
+const LAMBDA_INVOKE_OPERATION: &str = "Invoke";
+
+/// The member of that operation's request that states WHICH WAY the function is invoked
+/// (`smithy_query(query="doc",shape="InvocationRequest",member="InvocationType",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
+/// com-amazonaws-lambda-awsgirapiservice.json")`), named as that request document names it.
+const INVOCATION_TYPE_MEMBER: &str = "InvocationType";
+
+/// The one value of that member that invokes the function ASYNCHRONOUSLY: "`Event` —
+/// invoke the function asynchronously […] the API response only includes a status code",
+/// beside the two that do not — the synchronous `RequestResponse`, which keeps "the
+/// connection open until the function returns a response", and `DryRun`, which runs
+/// nothing at all (`smithy_query(query="shape",shape="InvocationType")` on that same
+/// model).
+const ASYNCHRONOUS_INVOCATION_TYPE: &str = "Event";
+
+/// Refuse a universal target whose request asks for an invocation this service does not
+/// make, and answer `None` for every other pair and payload.
+///
+/// EventBridge Scheduler invokes a universal target ASYNCHRONOUSLY — it makes the call at
+/// the occurrence and there is no caller of its own waiting for the answer, which is the
+/// same fact [`synchronous_api`] refuses a synchronously served OPERATION on. Where the
+/// invoked operation takes the invocation's MODE as a member of its own request, that
+/// member is therefore not free: the only mode a schedule's call carries is the
+/// asynchronous one ([`ASYNCHRONOUS_INVOCATION_TYPE`]), so a payload stating any other
+/// names a call this service never makes and the write is refused rather than stored on a
+/// schedule whose every occurrence could only fail.
+///
+/// WHICH operation that is, is read where this tree states those services' wire facts
+/// ([`integration::aws_sdk_call`]), so the pair is judged on the operation it RESOLVES to
+/// rather than on the spelling the target was written with: the service field is an SDK
+/// service id and the operation field that SDK's own name, and the fact is about AWS
+/// Lambda's `Invoke`, whose `InvocationType` is the member AWS's own sentence names.
+///
+/// `input` is `Target$Input` as the write states it, and `None` where it states none —
+/// there is then no request document to read a mode out of, and a schedule naming none is
+/// invoked the one way this service invokes anything.
+fn invocation_mode_violation(service: &str, api: &str, input: Option<&str>) -> Option<String> {
+    let input = input?;
+    if !names_the_asynchronous_invocation(service, api) {
+        return None;
+    }
+    // A payload past the SIZE this service takes is refused by the bound on that size
+    // ([`super::MAX_TARGET_INPUT_BYTES`]), exactly as [`missing_request_fields`] leaves one.
+    if input.len() > super::MAX_TARGET_INPUT_BYTES {
+        return None;
+    }
+    let carried: Value = ::serde_json::from_str(input).ok()?;
+    // The member is read ignoring CASE, as every member of a universal target's request
+    // document is: the spellings a request may write it in differ from the model's own in
+    // case alone.
+    let stated = carried.as_object()?.iter().find_map(|(member, value)| {
+        member
+            .eq_ignore_ascii_case(INVOCATION_TYPE_MEMBER)
+            .then_some(value)
+    })?;
+    let stated = stated.as_str()?;
+    (stated != ASYNCHRONOUS_INVOCATION_TYPE).then(synchronous_invocation)
+}
+
+/// Whether the pair `service`/`api` names the operation whose request states the mode the
+/// invocation is made in — AWS Lambda's `Invoke` — resolved against the one statement of
+/// those services' wire facts this tree has rather than compared as text.
+fn names_the_asynchronous_invocation(service: &str, api: &str) -> bool {
+    integration::aws_sdk_call(service, api).is_ok_and(|call| {
+        call.api.namespace == LAMBDA_ARN_NAMESPACE && call.operation == LAMBDA_INVOKE_OPERATION
+    })
+}
+
+/// How this service states a request that asks for the function to be invoked and
+/// ANSWERED: the family's own sentence about the `RequestJson`, and the mode a schedule's
+/// call is made in instead, named by the member that states it and the value that asks for
+/// it.
+fn synchronous_invocation() -> String {
+    format!(
+        "{INVALID_REQUEST_JSON} Reason Synchronous invocation type is not supported, please \
+         use {INVOCATION_TYPE_MEMBER} parameter with value {ASYNCHRONOUS_INVOCATION_TYPE} to \
+         invoke Lambda asynchronously."
+    )
 }
 
 /// Whether `api` is an operation of `service` whose only effect is its own ANSWER.
