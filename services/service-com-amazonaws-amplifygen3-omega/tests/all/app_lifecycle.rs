@@ -1109,6 +1109,135 @@ async fn an_absent_app_is_named_in_the_refusal_message() {
     }
 }
 
+/// RULE: a refusal about an environment of an app this account does hold states the
+/// resource class, the name the REQUEST carried, quoted, the state it reports — not
+/// found, or already in use — and the app the environment was addressed in; the two
+/// names are its only variable parts, whichever operation addressed the environment.
+///
+/// The rows differ along everything the rule generalises over: which operation addressed
+/// the environment (a read, an update, the four access-control routes, and the create
+/// that would add one), and the name it carried (a one-character name, a name with
+/// digits and hyphens, one with an underscore, and one of `EnvironmentName`'s published
+/// maximum length of 40 — `smithy_query(query="shape", shape="EnvironmentName")`). The
+/// last row goes one past that bound, where the refusal is the boundary's, not this one.
+#[tokio::test]
+async fn an_environment_is_named_in_the_refusal_message() {
+    let router = emulator();
+    const APP: &str = "env-refusals";
+    create_app(&router, &minimal_app(APP)).await.ok("the app");
+
+    let longest = "e".repeat(40);
+    let names: [&str; 5] = ["absent", "e", "env-2024-staging", "Mixed_Case_Env", &longest];
+
+    for name in names {
+        let expected = format!("Environment with name '{name}' not found in app '{APP}'");
+        let rows: Vec<(String, Reply)> = vec![
+            (
+                format!("GetEnvironment {name}"),
+                get_environment(&router, APP, name).await,
+            ),
+            (
+                format!("UpdateEnvironment {name}"),
+                send(
+                    &router,
+                    "PATCH",
+                    &format!("/apps/{APP}/environments/{name}"),
+                    REGION,
+                    Some(&json!({"EnvironmentRolePermissionMode": DEFAULT_PERMISSION_MODE})),
+                )
+                .await,
+            ),
+            (
+                format!("GetAccessControl {name}"),
+                send(
+                    &router,
+                    "GET",
+                    &format!("/apps/{APP}/environments/{name}/access-control"),
+                    REGION,
+                    None,
+                )
+                .await,
+            ),
+            (
+                format!("EnableAccessControl {name}"),
+                send(
+                    &router,
+                    "POST",
+                    &format!("/apps/{APP}/environments/{name}/access-control"),
+                    REGION,
+                    Some(&json!({})),
+                )
+                .await,
+            ),
+            (
+                format!("UpdateAccessControl {name}"),
+                send(
+                    &router,
+                    "PATCH",
+                    &format!("/apps/{APP}/environments/{name}/access-control"),
+                    REGION,
+                    Some(&json!({})),
+                )
+                .await,
+            ),
+            (
+                format!("DisableAccessControl {name}"),
+                send(
+                    &router,
+                    "DELETE",
+                    &format!("/apps/{APP}/environments/{name}/access-control"),
+                    REGION,
+                    None,
+                )
+                .await,
+            ),
+        ];
+        for (case, reply) in rows {
+            reply.refused(&case, 404, "ResourceNotFoundException");
+            let actual = reply.message();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // The same name, now created: the create reports the ARN, and a SECOND create of
+        // it conflicts, naming the environment and the app it is already in.
+        let case = format!("CreateEnvironment {name}");
+        let body = json!({
+            "EnvironmentName": name,
+            "EnvironmentRoleArn": role_arn(APP, name),
+        });
+        create_environment(&router, APP, &body).await.ok(&case);
+        let reply = create_environment(&router, APP, &body).await;
+        let case = format!("a second CreateEnvironment of {name}");
+        reply.refused(&case, 409, "ConflictException");
+        let actual = reply.message();
+        let expected = format!("Environment with name '{name}' already exists in app '{APP}'");
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // And the environment now resolves: the refusals above were about the NAME, not
+        // about the route.
+        get_environment(&router, APP, name)
+            .await
+            .ok(&format!("GetEnvironment {name} after the create"));
+    }
+
+    // One past `EnvironmentName`'s maximum: the length constraint settles the request at
+    // the boundary, so the answer is the 400 and never the not-found sentence.
+    let too_long = "e".repeat(41);
+    let reply = get_environment(&router, APP, &too_long).await;
+    reply.refused("GetEnvironment on a 41-character name", 400, "ValidationException");
+    let actual = reply.message();
+    assert!(
+        !actual.contains("not found in app"),
+        "case GetEnvironment on a 41-character name: expected the length refusal, got \
+         {actual:?}"
+    );
+}
+
 /// `DeleteApp` removes the app AND the environments it holds, so the next caller finds
 /// none of it — and deleting it twice is refused the second time, because there is
 /// nothing left to address.

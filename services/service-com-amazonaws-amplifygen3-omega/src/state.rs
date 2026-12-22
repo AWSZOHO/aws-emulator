@@ -973,8 +973,12 @@ pub fn app_not_found_message(app_name: &str) -> String {
 
 /// The `ResourceNotFoundException` message for an environment name the app that was
 /// asked for does not have.
+///
+/// An environment lives inside an app, so the sentence names the resource class, quotes
+/// the name the request carried, states that it was not found and names the app it was
+/// looked for in; the two names are its only variable parts.
 pub fn environment_not_found_message(app_name: &str, environment_name: &str) -> String {
-    format!("The app {app_name} has no environment named {environment_name}.")
+    format!("Environment with name '{environment_name}' not found in app '{app_name}'")
 }
 
 /// The `ResourceNotFoundException` message for an environment that has no access control
@@ -1006,9 +1010,10 @@ pub fn app_exists_message(app_name: &str) -> String {
 }
 
 /// The `ConflictException` message for a `CreateEnvironment` naming an environment the
-/// app already has.
+/// app already has: the resource class, the member's own value, quoted, the state that
+/// conflicts, and the app the environment was addressed in.
 pub fn environment_exists_message(app_name: &str, environment_name: &str) -> String {
-    format!("The app {app_name} already has an environment named {environment_name}.")
+    format!("Environment with name '{environment_name}' already exists in app '{app_name}'")
 }
 
 /// The `ValidationException` message for a build setting a request leaves with nothing in
