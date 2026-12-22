@@ -21,10 +21,16 @@
 //!
 //! The rows differ along what the rule generalises over: the NAME the accumulators are
 //! assigned under (two names the library binds functions to, and two it binds nothing
-//! to), how many items sit under the partition key, and what page size the query asks
+//! to), how many items sit under the partition key, what page size the query asks
 //! for — including a count the page size divides exactly, which pages once more for the
 //! empty last page DynamoDB's own `LastEvaluatedKey` rule asks for, and a page size
-//! larger than the whole partition, which pages once.
+//! larger than the whole partition, which pages once — and the DIRECTION the index is
+//! walked in: "by default, the sort order is ascending. To reverse the order, set the
+//! ScanIndexForward parameter to false" (`Query$ScanIndexForward`).
+//!
+//! Every row WRITES its items in an order that is neither of the two a page can report
+//! ([`seeding_order`]), so the sequence the accumulator ends up holding is the one the
+//! query walked rather than the one the partition happened to be filled in.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -212,12 +218,14 @@ impl Chain {
 }
 
 /// One row: the case, the name the accumulators are assigned under, how many items sit
-/// under the row's own partition key, and the page size the query asks for.
+/// under the row's own partition key, the page size the query asks for, and whether the
+/// index is walked forward.
 struct Row {
     case: &'static str,
     accumulator: &'static str,
     items: usize,
     limit: usize,
+    forward: bool,
 }
 
 /// The per-page `Count` sequence a partition of `items` read at `Limit` `limit` answers.
@@ -247,16 +255,49 @@ fn seeded_keys(items: usize) -> Vec<String> {
     (1..=items).map(|at| format!("line-{at:02}")).collect()
 }
 
+/// The sort keys of one partition in the order they are WRITTEN: the two ends of the
+/// sequence interleaved, which is neither the ascending order a forward page reports nor
+/// the descending order a reversed one does.
+///
+/// A partition filled in the order a page reports cannot tell a result ORDERED by the sort
+/// key from one carrying the items in the order they were stored, so the keys go in
+/// shuffled and every assertion below is about the order the query walked.
+fn seeding_order(items: usize) -> Vec<String> {
+    let keys = seeded_keys(items);
+    let mut written = Vec::with_capacity(keys.len());
+    let (mut front, mut back) = (0usize, keys.len());
+    while front < back {
+        back -= 1;
+        written.push(keys[back].clone());
+        if front < back {
+            written.push(keys[front].clone());
+            front += 1;
+        }
+    }
+    written
+}
+
+/// The sort keys a partition of `items` reports when its index is walked in the direction
+/// `forward`: "query results are always sorted by the sort key value" (`Query`), ascending
+/// unless the request reverses it.
+fn walked_keys(items: usize, forward: bool) -> Vec<String> {
+    let mut keys = seeded_keys(items);
+    if !forward {
+        keys.reverse();
+    }
+    keys
+}
+
 /// A JSONata state machine that reads one partition of the table a page at a time,
 /// appending each page's sort keys and its `Count` to variables named `<accumulator>`
 /// and `<accumulator>_counts`, and feeding `LastEvaluatedKey` back as
 /// `ExclusiveStartKey` until the answer carries none.
-fn paging_definition(accumulator: &str, partition: &str, limit: usize) -> Value {
+fn paging_definition(accumulator: &str, partition: &str, limit: usize, forward: bool) -> Value {
     let counts = format!("{accumulator}_counts");
     let request = format!(
         "{{% $merge([{{'TableName': '{TABLE}', 'KeyConditionExpression': 'pk = :pk', \
-         'ExpressionAttributeValues': {{':pk': {{'S': '{partition}'}}}}, 'Limit': {limit}}}, \
-         $resume]) %}}"
+         'ExpressionAttributeValues': {{':pk': {{'S': '{partition}'}}}}, 'Limit': {limit}, \
+         'ScanIndexForward': {forward}}}, $resume]) %}}"
     );
     // The two accumulators and the key the next page resumes from, which the state
     // machine seeds empty and the `Task` state assigns on every page.
@@ -321,7 +362,7 @@ fn paging_definition(accumulator: &str, partition: &str, limit: usize) -> Value 
 }
 
 /// A paged `aws-sdk:dynamodb:query` workflow accumulates every item of the partition
-/// exactly once, in ascending sort-key order, whatever its accumulator is named.
+/// exactly once, in the order the query walks it, whatever its accumulator is named.
 #[tokio::test]
 async fn a_paged_query_accumulates_each_item_once_under_any_variable_name() {
     let chain = Chain::new();
@@ -335,6 +376,16 @@ async fn a_paged_query_accumulates_each_item_once_under_any_variable_name() {
             accumulator: "keys",
             items: 5,
             limit: 2,
+            forward: true,
+        },
+        Row {
+            // The same partition and page size read the other way round, so the order the
+            // accumulator holds is the one the query walked and not the partition's own.
+            case: "the index walked backwards, five items at a time of two",
+            accumulator: "keys",
+            items: 5,
+            limit: 2,
+            forward: false,
         },
         Row {
             // A page size that divides the partition exactly, so the workflow asks for
@@ -343,25 +394,37 @@ async fn a_paged_query_accumulates_each_item_once_under_any_variable_name() {
             accumulator: "gathered",
             items: 4,
             limit: 2,
+            forward: true,
+        },
+        Row {
+            // A page size that divides the partition exactly, walked backwards: the empty
+            // last page is asked for whichever way the index is read.
+            case: "the index walked backwards, four items at a time of two",
+            accumulator: "gathered",
+            items: 4,
+            limit: 2,
+            forward: false,
         },
         Row {
             case: "a second name the library binds a function to, three items at a time of one",
             accumulator: "count",
             items: 3,
             limit: 1,
+            forward: true,
         },
         Row {
             case: "a page size larger than the whole partition",
             accumulator: "collected",
             items: 2,
             limit: 7,
+            forward: true,
         },
     ];
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
         let partition = format!("order-{index}");
-        for key in seeded_keys(row.items) {
+        for key in seeding_order(row.items) {
             chain
                 .ddb(
                     "PutItem",
@@ -376,7 +439,7 @@ async fn a_paged_query_accumulates_each_item_once_under_any_variable_name() {
             .settled(
                 case,
                 &format!("paged-{index}"),
-                &paging_definition(row.accumulator, &partition, row.limit),
+                &paging_definition(row.accumulator, &partition, row.limit, row.forward),
             )
             .await;
         assert_eq!(
@@ -389,10 +452,12 @@ async fn a_paged_query_accumulates_each_item_once_under_any_variable_name() {
             .and_then(Value::as_str)
             .map(|text| serde_json::from_str(text).expect("the output is JSON"))
             .unwrap_or_else(|| panic!("case {case:?}: expected an output in {described:?}"));
+        let walked = walked_keys(row.items, row.forward);
         assert_eq!(
             output.get("keys"),
-            Some(&json!(seeded_keys(row.items))),
-            "case {case:?}: expected each seeded sort key once in ascending order, got {output}"
+            Some(&json!(walked)),
+            "case {case:?}: expected each seeded sort key once in the order the query walks \
+             ({walked:?}), got {output}"
         );
         assert_eq!(
             output.get("counts"),
