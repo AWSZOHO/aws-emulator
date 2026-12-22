@@ -125,22 +125,43 @@ pub struct DkimState {
     pub tokens: Vec<String>,
     /// How DKIM was configured.
     pub origin: DkimOrigin,
-    /// `[Easy DKIM]` the key length of the key pair in use, when SES owns the key.
-    pub signing_key_length: Option<String>,
+    /// `[Easy DKIM]` the key length of the key pair IN USE, when SES owns the key.
+    ///
+    /// "The key length of the DKIM key pair in use": the length of the pair SES has
+    /// GENERATED for the identity, which stands until SES generates another one. A
+    /// request that names a key length names the length of the pair to be generated
+    /// next ([`Self::next_signing_key_length`]) and leaves the pair in use alone, so
+    /// the two members part company between a key-length change and the generation
+    /// that carries it out. `None` where SES has generated no pair at all: an identity
+    /// with no DKIM configuration, and a domain whose pair the caller owns.
+    pub current_signing_key_length: Option<String>,
+    /// `[Easy DKIM]` the key length of the FUTURE key pair to be generated, when SES
+    /// owns the key.
+    ///
+    /// "The key length of the future DKIM key pair to be generated": the length the
+    /// identity's next pair is generated at, which a key-length change writes and
+    /// nothing else moves.
+    pub next_signing_key_length: Option<String>,
 }
 
 impl DkimState {
     /// Easy DKIM for a domain: SES owns the key pair, publishes three CNAME tokens
     /// and waits for them to appear in the domain's DNS.
     pub fn easy_dkim(domain: &str, key_length: Option<String>) -> Self {
+        // `DkimSigningKeyLength` has two values; SES generates 2048-bit keys
+        // unless the request asks for the other one.
+        let generated_at =
+            Some(key_length.unwrap_or_else(|| EASY_DKIM_DEFAULT_KEY_LENGTH.to_string()));
         Self {
             signing_enabled: true,
             status: SesStatus::Pending,
             tokens: easy_dkim_tokens(domain),
             origin: DkimOrigin::AwsSes,
-            // `DkimSigningKeyLength` has two values; SES generates 2048-bit keys
-            // unless the request asks for the other one.
-            signing_key_length: Some(key_length.unwrap_or_else(|| "RSA_2048_BIT".to_string())),
+            // Configuring Easy DKIM is where SES GENERATES the identity's key pair, so
+            // the length it is generated at is both the one in use from here on and the
+            // one the next pair would be generated at, until a request names another.
+            current_signing_key_length: generated_at.clone(),
+            next_signing_key_length: generated_at,
         }
     }
 
@@ -152,7 +173,8 @@ impl DkimState {
             status: SesStatus::Pending,
             tokens: vec![selector.to_string()],
             origin: DkimOrigin::External,
-            signing_key_length: None,
+            current_signing_key_length: None,
+            next_signing_key_length: None,
         }
     }
 
@@ -164,7 +186,8 @@ impl DkimState {
             status: SesStatus::NotStarted,
             tokens: Vec::new(),
             origin: DkimOrigin::AwsSes,
-            signing_key_length: None,
+            current_signing_key_length: None,
+            next_signing_key_length: None,
         }
     }
 
@@ -192,6 +215,11 @@ impl DkimState {
 /// request has named a length for the next one, so the member reports the shortest
 /// length `DkimSigningKeyLength` publishes rather than a length nothing chose.
 pub const DKIM_BASE_SIGNING_KEY_LENGTH: &str = "RSA_1024_BIT";
+
+/// The key length SES generates an Easy-DKIM key pair at when the request that asked
+/// for the setup named none: the Easy-DKIM default, which `DkimSigningKeyLength`
+/// publishes as its longer value.
+pub const EASY_DKIM_DEFAULT_KEY_LENGTH: &str = "RSA_2048_BIT";
 
 /// The `BehaviorOnMxFailure` a custom MAIL FROM configuration takes when the
 /// request that set it named none: SES then sends the mail using its own domain
@@ -729,17 +757,20 @@ impl EmailIdentityRecord {
             signing_attributes_origin: Some(self.dkim.origin.as_str().to_string()),
             // "[Easy DKIM] The key length of the future DKIM key pair to be
             // generated": the length SES would generate this identity's next pair
-            // at, which is the length its Easy-DKIM key is configured at until a
-            // request names another. SES reports the member for every identity, so
-            // one it holds no Easy-DKIM key configuration for reports the service's
-            // base length ([`DKIM_BASE_SIGNING_KEY_LENGTH`]).
+            // at, which a key-length change writes and nothing else moves. SES
+            // reports the member for every identity, so one it holds no Easy-DKIM
+            // key configuration for reports the service's base length
+            // ([`DKIM_BASE_SIGNING_KEY_LENGTH`]).
             next_signing_key_length: Some(
                 self.dkim
-                    .signing_key_length
+                    .next_signing_key_length
                     .clone()
                     .unwrap_or_else(|| DKIM_BASE_SIGNING_KEY_LENGTH.to_string()),
             ),
-            current_signing_key_length: self.dkim.signing_key_length.clone(),
+            // "[Easy DKIM] The key length of the DKIM key pair in use": the length of
+            // the pair SES has generated for the identity, reported for exactly the
+            // identities it has generated one for.
+            current_signing_key_length: self.dkim.current_signing_key_length.clone(),
             // SES generated the Easy DKIM key pair when it configured DKIM for the
             // identity, which is exactly when it published a token set of its own;
             // with BYODKIM the caller owns the key, so SES generated none, and an
@@ -803,6 +834,27 @@ impl EmailIdentityRecord {
             self.next_check_due_at = now
                 .checked_add(VERIFICATION_PROBE_INTERVAL)
                 .unwrap_or(now);
+            // What that search does to a DKIM setup SES has not looked for the records
+            // of yet: "NOT_STARTED - the DKIM verification process hasn't been initiated
+            // for the domain" is the state a freshly configured setup is in, and
+            // "PENDING - the verification process was initiated, but Amazon SES hasn't
+            // yet detected the DKIM records in the DNS configuration for the domain" is
+            // what INITIATING it leaves — so the search that first looks for the records
+            // of the setup is what moves the one state to the other. It reads `SUCCESS`
+            // only where this search FINDS those records ([`Self::dkim_records_found_at`],
+            // which the publication pass keeps in agreement with the account's own DNS)
+            // and the identity they prove is verified: a setup whose records nothing has
+            // found yet — a configuration that replaced the token set or the method — is
+            // one SES is still looking for, however the identity was verified before.
+            if self.dkim.status == SesStatus::NotStarted && !self.dkim.tokens.is_empty() {
+                let records_found = self.dkim_records_found_at.is_some()
+                    && self.verification_status == SesStatus::Success;
+                self.dkim.status = if records_found {
+                    SesStatus::Success
+                } else {
+                    SesStatus::Pending
+                };
+            }
         }
         if self.verification_status == SesStatus::Pending
             && self.verification_move_owed
@@ -845,53 +897,27 @@ impl EmailIdentityRecord {
         self.identity_kind != IdentityKind::Domain || dns_zone_can_exist(identity_domain(&self.name))
     }
 
-    /// Whether the LAST search of this identity's DNS records failed to find them.
-    ///
-    /// Every value the model's `VerificationError` publishes is a reading of one DNS
-    /// lookup ("the queried hostname does not exist", "the queried hostname exists but
-    /// does not have the requested type of DNS record"), so what decides whether there
-    /// is a reason to report is the state of the search, not the state of the
-    /// verification: a search has run at all only once one has been materialised
-    /// ([`Self::last_checked_at`]), and it failed only while the records it looks for
-    /// are not there.
-    ///
-    /// False therefore for an identity no search has run for yet, for one whose records
-    /// the search FOUND ([`Self::dkim_records_found_at`]), for one whose verification
-    /// completed — SES verified the identity, so nothing failed to verify it — and for
-    /// one whose verification was never initiated (`NOT_STARTED`), which SES is
-    /// searching no zone for. True while the records are not found, whether the
-    /// identity is still waiting on them (`PENDING`) or its verification has ended in
-    /// failure.
-    pub(super) fn dkim_search_failed(&self) -> bool {
-        self.last_checked_at.is_some()
-            && self.dkim_records_found_at.is_none()
-            && !matches!(
-                self.verification_status,
-                SesStatus::Success | SesStatus::NotStarted
-            )
-    }
-
     /// The modelled `VerificationInfo` view of the search for this identity's DNS
-    /// records: when it last ran, when it last succeeded, and the reason the last one
-    /// failed while it is failing.
+    /// records: when it last ran, when it last succeeded, and the reason the identity
+    /// could not be verified once that search has failed to verify it.
     ///
-    /// `ErrorType` is "the reason for the failure describing why Amazon SES was not
-    /// able to successfully verify the identity", and each value it can take states
-    /// what one lookup of the records answered — so it is reported once a search HAS
-    /// run and has not found them ([`Self::dkim_search_failed`]), which is the state a
-    /// domain waiting on records nobody published is in, and not only once the
-    /// verification itself has ended in failure. An identity no search has run for, one
-    /// whose records were found and one whose verification completed report none:
-    /// nothing has failed to find anything. Which reason it is is the reading of a
-    /// failed lookup this name answers ([`dkim_lookup_error`]). No `SOARecord`: SES
-    /// reports the start-of-authority record it read out of the zone, and nothing here
-    /// reads a zone.
+    /// `ErrorType` is "the reason for the FAILURE describing why Amazon SES was not
+    /// able to successfully verify the identity", so it is reported beside a
+    /// verification that HAS failed — the two states the model states a failure in,
+    /// `FAILED` ("the verification process failed") and `TEMPORARY_FAILURE`
+    /// ([`SesStatus::is_failure`]) — and beside no other: an identity SES is still
+    /// looking for the records of has failed at nothing yet, however many searches have
+    /// run without finding them, and neither has one whose verification completed or
+    /// was never initiated. Which reason it is is the reading of a failed lookup this
+    /// name answers ([`dkim_lookup_error`]). No `SOARecord`: SES reports the
+    /// start-of-authority record it read out of the zone, and nothing here reads a zone.
     pub fn verification_info(&self) -> crate::ops::types::VerificationInfo {
         crate::ops::types::VerificationInfo {
             last_checked_timestamp: self.last_checked_at.map(::aws_smithy_types::DateTime::from),
             last_success_timestamp: self.last_success_at.map(::aws_smithy_types::DateTime::from),
             error_type: self
-                .dkim_search_failed()
+                .verification_status
+                .is_failure()
                 .then(|| dkim_lookup_error(identity_domain(&self.name)).to_string()),
             soa_record: None,
         }

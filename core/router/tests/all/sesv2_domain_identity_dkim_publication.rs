@@ -24,9 +24,10 @@
 //! carries the value SES names, and whether the zone that carries it is one the public DNS
 //! can see at all. The domain names are this suite's own; the rule names none.
 //!
-//! Where the search stands is also what `VerificationInfo$ErrorType` reports: a search that
-//! has not found the records answers a reason a client can diagnose the stalled setup by,
-//! and one that found them answers none.
+//! `VerificationInfo$ErrorType` is "the reason for the failure describing why Amazon SES was
+//! not able to successfully verify the identity", so neither a verification still running on
+//! records nobody published nor one the search completed reports a reason: a failure is what
+//! there is a reason for.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -472,15 +473,15 @@ async fn a_domain_identity_is_verified_only_once_its_easy_dkim_records_are_publi
                     "case {case:?}: read {read_number} must report the verification still \
                      PENDING, got {read}"
                 );
-                // The search ran and did not find the records SES is waiting for, so the
-                // read tells a client diagnosing the stalled setup WHY — while the
-                // verification itself is still running.
-                assert!(
-                    read["VerificationInfo"]["ErrorType"]
-                        .as_str()
-                        .is_some_and(|reason| !reason.is_empty()),
-                    "case {case:?}: read {read_number} must report the reason the search for \
-                     the records failed, got {read}"
+                // `VerificationInfo$ErrorType` is "the reason for the failure describing
+                // why Amazon SES was not able to successfully verify the identity", so
+                // while the verification is still running there is no failure to give a
+                // reason for, however many searches have come back without the records.
+                assert_eq!(
+                    read["VerificationInfo"].get("ErrorType"),
+                    None,
+                    "case {case:?}: read {read_number} must report no reason while the \
+                     verification is still running, got {read}"
                 );
             }
         }

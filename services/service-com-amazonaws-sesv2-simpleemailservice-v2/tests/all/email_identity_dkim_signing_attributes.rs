@@ -12,12 +12,23 @@
 //!   `SigningAttributesOrigin` states — `AWS_SES`, where SES owns the key pair and
 //!   publishes the records, or `EXTERNAL`, where the caller's own key signs — and the
 //!   configuration it writes is the one every later read of that identity reports: the
-//!   status, the token set and the publishing zone the response states are the same three
-//!   the identity's read states, and they are the same three a create states for an
-//!   identity configured that way. The Easy DKIM token set belongs to the DOMAIN, so
-//!   reconfiguring an Easy DKIM setup keeps the records its owner was told to publish,
-//!   while a caller-owned setup's token set is the selector that names the caller's public
-//!   key — and only a setup whose keys SES publishes reports a publishing zone at all.
+//!   token set and the publishing zone the response states are the ones the identity's read
+//!   states, and they are the ones a create states for an identity configured that way. The
+//!   Easy DKIM token set belongs to the DOMAIN, so reconfiguring an Easy DKIM setup keeps
+//!   the records its owner was told to publish, while a caller-owned setup's token set is
+//!   the selector that names the caller's public key — and only a setup whose keys SES
+//!   publishes reports a publishing zone at all.
+//! * The setup the call configures is a key pair SES has not looked for the records of yet,
+//!   so the DKIM verification it reports is `NOT_STARTED` ("the DKIM verification process
+//!   hasn't been initiated for the domain") and becomes `PENDING` ("the verification process
+//!   was initiated, but Amazon SES hasn't yet detected the DKIM records") once SES's search
+//!   for those records has run — which is what a client driving the documented progression
+//!   publishes the new records on.
+//! * A key length the call names is the FUTURE pair's: `NextSigningKeyLength` is "the key
+//!   length of the future DKIM key pair to be generated" and `CurrentSigningKeyLength` "the
+//!   key length of the DKIM key pair in use", so a change writes the next length and leaves
+//!   the pair in use — and the length it was generated at — alone, while configuring Easy
+//!   DKIM for an identity SES holds no pair for generates one at the length the call names.
 //! * A private key a caller supplies has to be one SES can sign with: "the private key must
 //!   use 1024 or 2048-bit RSA encryption, and must be encoded using base64 encoding", so a
 //!   key of another algorithm, a key of another length and bytes that are no key at all are
@@ -35,8 +46,10 @@
 //! the identity lookup can miss.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::DKIM_SIGNING_KEY_LENGTH_VALUES;
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
-    easy_dkim_tokens, email_identity_not_found, identity_key, BYO_DKIM_SIGNING_ATTRIBUTES_INVALID,
+    easy_dkim_tokens, email_identity_not_found, identity_key, SesStatus,
+    BYO_DKIM_SIGNING_ATTRIBUTES_INVALID, ComAmazonawsSesv2SimpleemailserviceV2State,
     DKIM_BASE_SIGNING_KEY_LENGTH, DKIM_PUBLICATION_HOST,
 };
 
@@ -157,6 +170,9 @@ struct Accepted {
     origin: &'static str,
     /// `DkimAttributes$NextSigningKeyLength` afterwards.
     next_key_length: &'static str,
+    /// `DkimAttributes$CurrentSigningKeyLength` afterwards, and `None` where SES holds no
+    /// generated key pair for the identity and so reports no length in use.
+    current_key_length: Option<&'static str>,
     /// `DkimAttributes$Tokens` afterwards.
     tokens: Tokens,
 }
@@ -176,6 +192,7 @@ fn accepted() -> Vec<Accepted> {
             // The create generated the pair at the Easy DKIM default, and a request that
             // names no key length changes none.
             next_key_length: "RSA_2048_BIT",
+            current_key_length: Some("RSA_2048_BIT"),
             tokens: Tokens::EasyDkimOfTheDomain,
         },
         Accepted {
@@ -191,6 +208,9 @@ fn accepted() -> Vec<Accepted> {
             ses_owns_the_key: true,
             origin: "AWS_SES",
             next_key_length: "RSA_1024_BIT",
+            // The pair SES generated at the create is still the pair in use: the shorter
+            // length is the one the NEXT pair is generated at.
+            current_key_length: Some("RSA_2048_BIT"),
             tokens: Tokens::EasyDkimOfTheDomain,
         },
         Accepted {
@@ -211,6 +231,9 @@ fn accepted() -> Vec<Accepted> {
             ses_owns_the_key: true,
             origin: "AWS_SES",
             next_key_length: "RSA_2048_BIT",
+            // The create generated this identity's pair at the shorter length, so that is
+            // the pair still in use after the change.
+            current_key_length: Some("RSA_1024_BIT"),
             tokens: Tokens::EasyDkimOfTheDomain,
         },
         Accepted {
@@ -233,6 +256,7 @@ fn accepted() -> Vec<Accepted> {
             // SES held no Easy DKIM key for this identity, so the pair it now generates is
             // generated at the Easy DKIM default length.
             next_key_length: "RSA_2048_BIT",
+            current_key_length: Some("RSA_2048_BIT"),
             tokens: Tokens::EasyDkimOfTheDomain,
         },
         Accepted {
@@ -255,6 +279,7 @@ fn accepted() -> Vec<Accepted> {
             // SES generated no key pair for a caller-owned setup, so it reports no key
             // length in use and the service's base length as the next one.
             next_key_length: DKIM_BASE_SIGNING_KEY_LENGTH,
+            current_key_length: None,
             tokens: Tokens::TheSelector(SELECTOR),
         },
         Accepted {
@@ -275,6 +300,7 @@ fn accepted() -> Vec<Accepted> {
             ses_owns_the_key: false,
             origin: "EXTERNAL",
             next_key_length: DKIM_BASE_SIGNING_KEY_LENGTH,
+            current_key_length: None,
             tokens: Tokens::TheSelector(SELECTOR),
         },
         Accepted {
@@ -305,6 +331,7 @@ fn accepted() -> Vec<Accepted> {
             ses_owns_the_key: false,
             origin: "EXTERNAL",
             next_key_length: DKIM_BASE_SIGNING_KEY_LENGTH,
+            current_key_length: None,
             tokens: Tokens::TheSelector(SELECTOR),
         },
     ]
@@ -329,12 +356,12 @@ async fn the_write_and_every_later_read_report_the_configuration_it_wrote() {
             written.status, written.body
         );
 
-        // SES has a new key pair to find the records of, so the configuration starts
-        // where a freshly configured one starts.
+        // SES has a key pair it has not looked for the records of yet, so the DKIM
+        // verification of the setup this call configured has not been initiated.
         assert_eq!(
             member(&written.body, "DkimStatus").as_deref(),
-            Some("PENDING"),
-            "case {label:?}: expected the configuration to be waiting on its records, got {}",
+            Some("NOT_STARTED"),
+            "case {label:?}: expected the configured setup's detection not to have started, got {}",
             written.body
         );
 
@@ -360,8 +387,10 @@ async fn the_write_and_every_later_read_report_the_configuration_it_wrote() {
             written.body
         );
 
-        // ...and the read reports the same three facts, beside the method and the key
-        // length the write configured: one configuration, however it is asked for.
+        // ...and the read reports the same facts, beside the method and the key lengths the
+        // write configured: one configuration, however it is asked for. Its status has moved
+        // on, because SES has since looked for the records of the setup the write
+        // configured and has not found them.
         let read_back = read(&ses, case.identity).await;
         assert_eq!(
             read_back.status, 200,
@@ -376,6 +405,7 @@ async fn the_write_and_every_later_read_report_the_configuration_it_wrote() {
                 list(&attributes, "Tokens"),
                 member(&attributes, "SigningAttributesOrigin"),
                 member(&attributes, "NextSigningKeyLength"),
+                member(&attributes, "CurrentSigningKeyLength"),
             ),
             (
                 Some("PENDING".to_string()),
@@ -383,6 +413,7 @@ async fn the_write_and_every_later_read_report_the_configuration_it_wrote() {
                 expected_tokens.clone(),
                 Some(case.origin.to_string()),
                 Some(case.next_key_length.to_string()),
+                case.current_key_length.map(str::to_string),
             ),
             "case {label:?}: expected the read to report the configuration the write made, \
              got {attributes}"
@@ -395,12 +426,16 @@ async fn the_write_and_every_later_read_report_the_configuration_it_wrote() {
             (
                 member(&again, "SigningHostedZone"),
                 list(&again, "Tokens"),
-                member(&again, "SigningAttributesOrigin")
+                member(&again, "SigningAttributesOrigin"),
+                member(&again, "NextSigningKeyLength"),
+                member(&again, "CurrentSigningKeyLength"),
             ),
             (
                 expected_zone,
                 expected_tokens,
-                Some(case.origin.to_string())
+                Some(case.origin.to_string()),
+                Some(case.next_key_length.to_string()),
+                case.current_key_length.map(str::to_string),
             ),
             "case {label:?}: expected the same configuration on a second read, got {again}"
         );
@@ -677,6 +712,227 @@ async fn an_identity_the_account_does_not_hold_has_no_dkim_configuration_to_writ
         answer.error_code(),
         answer.body
     );
+}
+
+#[tokio::test]
+async fn a_key_length_change_schedules_the_next_pair_and_leaves_the_one_in_use() {
+    // Every pairing of the length an identity's Easy-DKIM pair was GENERATED at with the
+    // length a later change asks for, over the catalog of lengths the model publishes
+    // (`DkimSigningKeyLength`, which this crate states once as
+    // `DKIM_SIGNING_KEY_LENGTH_VALUES`), plus the change that names no length at all. The
+    // pair in use is the one SES generated, so it is the same through every change; the
+    // length the NEXT pair is generated at is whatever the last change named.
+    let requested_lengths: Vec<Option<&str>> = DKIM_SIGNING_KEY_LENGTH_VALUES
+        .iter()
+        .copied()
+        .map(Some)
+        .chain([None])
+        .collect();
+    for generated_at in DKIM_SIGNING_KEY_LENGTH_VALUES {
+        for requested in &requested_lengths {
+            let label = format!("generated at {generated_at}, changed to {requested:?}");
+            let identity = format!(
+                "{}-to-{}.example.com",
+                generated_at.to_lowercase().replace('_', "-"),
+                requested.unwrap_or("nothing").to_lowercase().replace('_', "-")
+            );
+            let ses = Ses::new();
+            let created = create(
+                &ses,
+                json!({
+                    "EmailIdentity": identity,
+                    "DkimSigningAttributes": { "NextSigningKeyLength": generated_at },
+                }),
+            )
+            .await;
+            assert_eq!(
+                created.status, 200,
+                "case {label:?}: expected the identity to be created, got {} with {}",
+                created.status, created.body
+            );
+            // The create is where SES generated the pair, so both lengths are the one it
+            // was generated at.
+            let at_create = dkim(&created);
+            assert_eq!(
+                (
+                    member(&at_create, "CurrentSigningKeyLength"),
+                    member(&at_create, "NextSigningKeyLength"),
+                ),
+                (
+                    Some(generated_at.to_string()),
+                    Some(generated_at.to_string())
+                ),
+                "case {label:?}: expected the generated pair's length as both the one in use \
+                 and the next one, got {at_create}"
+            );
+
+            let attributes = match requested {
+                Some(length) => json!({ "NextSigningKeyLength": length }),
+                None => json!({}),
+            };
+            let written = configure(
+                &ses,
+                &identity,
+                json!({
+                    "SigningAttributesOrigin": "AWS_SES",
+                    "SigningAttributes": attributes,
+                }),
+            )
+            .await;
+            assert_eq!(
+                written.status, 200,
+                "case {label:?}: expected the change to be accepted, got {} with {}",
+                written.status, written.body
+            );
+            // The change configured a pair SES has not looked for the records of yet.
+            assert_eq!(
+                member(&written.body, "DkimStatus").as_deref(),
+                Some("NOT_STARTED"),
+                "case {label:?}: expected the configured setup's detection not to have \
+                 started, got {}",
+                written.body
+            );
+
+            // A change that names no length changes none, so the next pair is still the
+            // one the identity was already scheduled for.
+            let expected_next = requested.unwrap_or(generated_at);
+            let after = dkim(&read(&ses, &identity).await);
+            assert_eq!(
+                (
+                    member(&after, "CurrentSigningKeyLength"),
+                    member(&after, "NextSigningKeyLength"),
+                    member(&after, "Status"),
+                ),
+                (
+                    Some(generated_at.to_string()),
+                    Some(expected_next.to_string()),
+                    Some("PENDING".to_string()),
+                ),
+                "case {label:?}: expected the pair in use to be unchanged at {generated_at} \
+                 with {expected_next} scheduled next, got {after}"
+            );
+
+            // And a second change moves the next length again while the pair in use stays
+            // exactly where it was: nothing has generated another one.
+            let again = configure(
+                &ses,
+                &identity,
+                json!({
+                    "SigningAttributesOrigin": "AWS_SES",
+                    "SigningAttributes": { "NextSigningKeyLength": generated_at },
+                }),
+            )
+            .await;
+            assert_eq!(
+                again.status, 200,
+                "case {label:?}: expected the second change to be accepted, got {} with {}",
+                again.status, again.body
+            );
+            let settled = dkim(&read(&ses, &identity).await);
+            assert_eq!(
+                (
+                    member(&settled, "CurrentSigningKeyLength"),
+                    member(&settled, "NextSigningKeyLength"),
+                ),
+                (
+                    Some(generated_at.to_string()),
+                    Some(generated_at.to_string())
+                ),
+                "case {label:?}: expected the pair in use to be unchanged after a second \
+                 change, got {settled}"
+            );
+        }
+    }
+}
+
+/// Record that the search of the account's DNS has FOUND the Easy-DKIM records of
+/// `identity` and that the identity they prove is verified — the state the publication pass
+/// and the clock leave an identity in once its owner has published what SES told it to
+/// publish. The records themselves live in the DNS service's store, which the cross-service
+/// suite drives (`core/router/tests/all/sesv2_domain_identity_dkim_publication.rs`); here the
+/// outcome of that search is written directly, so a single-service case can ask what a
+/// reconfiguration does to a setup whose records ARE there.
+fn record_the_records_as_found(ses: &Ses, identity: &str) {
+    let state = ses
+        .engine
+        .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
+    let mut store = state.lock();
+    let record = store
+        .identities
+        .get_mut(&identity_key(identity))
+        .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"));
+    record.dkim_records_found_at = Some(::std::time::SystemTime::now());
+    record.verification_status = SesStatus::Success;
+    record.verified_for_sending = true;
+    record.dkim.status = SesStatus::Success;
+}
+
+#[tokio::test]
+async fn a_change_is_detected_again_only_where_the_configured_records_are_published() {
+    // The other side of the NOT_STARTED rule, for a domain whose records the search has
+    // already FOUND: the status the next search reports is what that search sees. An Easy
+    // DKIM key-length change leaves the token set alone, so the records SES looks for are
+    // the ones it has found and the setup reads `SUCCESS` again; a change of METHOD gives
+    // SES a different record set, which nothing has found yet, so the setup is back to
+    // `PENDING` whatever the identity's own verification says.
+    const ROTATED: &str = "found.rotated.example.com";
+    const REPLACED: &str = "found.replaced.example.com";
+
+    for (identity, attributes, expected) in [
+        (
+            ROTATED,
+            json!({
+                "SigningAttributesOrigin": "AWS_SES",
+                "SigningAttributes": { "NextSigningKeyLength": "RSA_1024_BIT" },
+            }),
+            "SUCCESS",
+        ),
+        (
+            REPLACED,
+            json!({
+                "SigningAttributesOrigin": "EXTERNAL",
+                "SigningAttributes": {
+                    "DomainSigningSelector": SELECTOR,
+                    "DomainSigningPrivateKey": rsa_private_key(
+                        ::aws_lc_rs::rsa::KeySize::Rsa2048,
+                    ),
+                },
+            }),
+            "PENDING",
+        ),
+    ] {
+        let ses = Ses::new();
+        let created = create(&ses, json!({ "EmailIdentity": identity })).await;
+        assert_eq!(
+            created.status, 200,
+            "case {identity:?}: expected the identity to be created, got {} with {}",
+            created.status, created.body
+        );
+        record_the_records_as_found(&ses, identity);
+
+        let written = configure(&ses, identity, attributes).await;
+        assert_eq!(
+            written.status, 200,
+            "case {identity:?}: expected the configuration to be accepted, got {} with {}",
+            written.status, written.body
+        );
+        // Whatever the records show, the call itself has initiated nothing yet.
+        assert_eq!(
+            member(&written.body, "DkimStatus").as_deref(),
+            Some("NOT_STARTED"),
+            "case {identity:?}: expected the configured setup's detection not to have \
+             started, got {}",
+            written.body
+        );
+
+        let after = dkim(&read(&ses, identity).await);
+        assert_eq!(
+            member(&after, "Status").as_deref(),
+            Some(expected),
+            "case {identity:?}: expected the search that has now run to report {expected}, \
+             got {after}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -19,11 +19,10 @@
 //!   `PENDING` state its MX search begins in, and disabling the configuration takes both
 //!   members away again.
 //! * `VerificationInfo$ErrorType` is "the reason for the failure describing why Amazon
-//!   SES was not able to successfully verify the identity", and every value it can take
-//!   states what one DNS lookup answered, so a read reports it once a search HAS run and
-//!   has not found the records — while the identity is still waiting on them as much as
-//!   once its verification has ended in failure — and reports none for an identity whose
-//!   verification completed.
+//!   SES was not able to successfully verify the identity", so a read reports it beside a
+//!   verification that HAS failed — in both states the model states a failure in — and
+//!   reports none while SES is still looking for the records, however many searches have
+//!   run without finding them, nor for an identity whose verification completed.
 //!
 //! The rows span what the rules generalise over: both identity kinds, a second-level
 //! name, subdomains several labels deep and mixed-case spellings, each state the
@@ -304,7 +303,7 @@ async fn a_completed_verification_reports_no_error_type() {
 }
 
 #[tokio::test]
-async fn a_search_that_has_not_found_the_records_reports_why() {
+async fn a_verification_that_failed_reports_why_and_one_still_running_does_not() {
     // `(the identity, the reading of a failed lookup its name answers)`: `HOST_NOT_FOUND`
     // for a name no DNS zone can cover ("the queried hostname does not exist"),
     // `TYPE_NOT_FOUND` for a name under a zone that may exist ("the queried hostname
@@ -318,13 +317,17 @@ async fn a_search_that_has_not_found_the_records_reports_why() {
         ("Mail.Nowhere.INVALID", "HOST_NOT_FOUND"),
     ];
     // Every state in which the records the search looks for are not there: the identity
-    // still waiting on them, and both states the model states a failure in.
+    // still waiting on them, and both states the model states a failure in. "The reason
+    // for the FAILURE describing why Amazon SES was not able to successfully verify the
+    // identity" is reported in the two failures and in no other state — a verification
+    // still under way has concluded nothing there is a reason for.
     for status in [
         SesStatus::Pending,
         SesStatus::Failed,
         SesStatus::TemporaryFailure,
     ] {
-        for (identity, expected) in names {
+        for (identity, reading) in names {
+            let expected = status.is_failure().then_some(*reading);
             let ses = Ses::new();
             ses.create(identity).await;
             ses.hold_verification_in(identity, status);
@@ -336,11 +339,14 @@ async fn a_search_that_has_not_found_the_records_reports_why() {
                     read.info()
                         .get("ErrorType")
                         .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
+                        .map(str::to_string)
                 ),
-                (status.as_str().to_string(), expected.to_string()),
-                "case ({identity:?}, {:?}): expected the failed search to report {expected}, got {:?}",
+                (
+                    status.as_str().to_string(),
+                    expected.map(str::to_string)
+                ),
+                "case ({identity:?}, {:?}): expected the read to report {expected:?} as the \
+                 reason, got {:?}",
                 status.as_str(),
                 read.body
             );

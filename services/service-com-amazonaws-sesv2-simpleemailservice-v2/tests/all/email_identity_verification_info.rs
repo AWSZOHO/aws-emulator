@@ -9,19 +9,19 @@
 //!
 //! The rule these cases pin: a domain identity is verified by records published in
 //! that domain's own DNS zone, so every read of one reports where the search for
-//! those records stands — when it last ran, when it last succeeded, and the reason the
-//! last one failed. `ErrorType` is "the reason for the failure describing why Amazon
-//! SES was not able to successfully verify the identity", and every value it can take
-//! states what one DNS lookup answered, so it is reported once a search HAS run and
-//! has not found the records — while the identity is still `PENDING` and not sending —
-//! and reported for no identity a search has not run for, whose records the search
-//! found, or whose verification completed. Which reading it is is the model's two
+//! those records stands — when it last ran, when it last succeeded, and the reason
+//! the identity could not be verified. `ErrorType` is "the reason for the FAILURE
+//! describing why Amazon SES was not able to successfully verify the identity", so it
+//! is reported beside a verification that has failed and beside no other: while SES is
+//! still looking, it has concluded nothing, however many searches have run without
+//! finding the records, and an identity whose verification completed or was never
+//! initiated has failed at nothing either. Which reading it is is the model's two
 //! readings of a failed lookup: `HOST_NOT_FOUND` ("the queried hostname does not
 //! exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the queried hostname
 //! exists but does not have the requested type of DNS record") for a name under a zone
 //! that may exist, and the two never collapse to one value. A name no DNS zone can
 //! cover never finishes verifying — the search keeps answering "no such name" — so its
-//! verification fails once the window SES searches in runs out, with the same reading
+//! verification fails once the window SES searches in runs out, with that reading
 //! beside it. Every identity has a verification state to report, so the object itself
 //! is always there; an identity no zone was searched for carries it with every member
 //! unset. The half where the lookup FINDS the records needs the account's own DNS to
@@ -242,8 +242,8 @@ const DOMAIN_CASES: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn a_pending_verification_reports_the_reason_the_last_search_failed() {
-    for (identity, expected) in DOMAIN_CASES {
+async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had() {
+    for (identity, _) in DOMAIN_CASES {
         let ses = Ses::new();
         let created = ses.create(identity).await;
         assert_eq!(
@@ -259,20 +259,22 @@ async fn a_pending_verification_reports_the_reason_the_last_search_failed() {
             "case {identity:?}: expected the identity to be readable, got {} {:?}",
             read.status, read.body
         );
-        // A search has run and has not found the records, so the read carries the
-        // reading that search answered with — while the verification is still running
-        // and the identity cannot send.
+        // A search has run and has not found the records, but SES is still looking: it
+        // has not concluded that it was unable to verify the identity, so there is no
+        // reason to report while the verification is running and the identity cannot
+        // send.
         assert_eq!(
             (
                 read.text("VerificationStatus"),
-                read.error_type(),
+                read.info().get("ErrorType").cloned(),
                 read.body
                     .get("VerifiedForSendingStatus")
                     .and_then(Value::as_bool)
                     .unwrap_or(true)
             ),
-            ("PENDING".to_string(), expected.to_string(), false),
-            "case {identity:?}: expected the pending verification to report {expected}, got {:?}",
+            ("PENDING".to_string(), None, false),
+            "case {identity:?}: expected no reason reported while the verification is still \
+             running, got {:?}",
             read.body
         );
         // "An object that contains information about the start of authority (SOA)
@@ -312,11 +314,12 @@ async fn a_pending_verification_reports_the_reason_the_last_search_failed() {
 }
 
 #[tokio::test]
-async fn a_search_that_has_not_run_reports_no_reason() {
-    // The other half of the same rule: `ErrorType` states what one lookup answered, so
-    // an identity no lookup has run for has no reason to report. (The half where the
-    // lookup FINDS the records needs the account's DNS to carry them, which is the
-    // cross-service suite's.)
+async fn a_search_that_has_run_without_finding_the_records_reports_no_reason_either() {
+    // The other half of the same rule: what decides whether there is a reason to report
+    // is the verification having FAILED, not how many searches have run without finding
+    // the records — so neither a read before SES has looked at all nor one after a search
+    // that did not find them carries a reason. (The half where the lookup FINDS the
+    // records needs the account's DNS to carry them, which is the cross-service suite's.)
     for (identity, _) in DOMAIN_CASES {
         let ses = Ses::new();
         ses.create(identity).await;
@@ -334,13 +337,14 @@ async fn a_search_that_has_not_run_reports_no_reason() {
             unrun.info()
         );
 
-        // And once a search HAS run, the same read carries the reason it failed.
+        // And once a search HAS run, the read reports that search and still no reason.
         ses.make_search_due(identity);
         let after = ses.get(identity).await;
         assert!(
-            after.info().get("ErrorType").is_some()
+            after.info().get("ErrorType").is_none()
                 && after.stamp("LastCheckedTimestamp").is_some(),
-            "case {identity:?}: expected the search that has now run to report its reason, got {:?}",
+            "case {identity:?}: expected the search that has now run to report itself and no \
+             reason, got {:?}",
             after.info()
         );
     }

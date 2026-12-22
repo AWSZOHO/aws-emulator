@@ -104,7 +104,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{DkimOrigin, DkimState, IdentityKind};
+use crate::state::{DkimOrigin, DkimState, IdentityKind, SesStatus};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -201,7 +201,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // A read of the table reports settled statuses; do the same here so this write
         // lands on the same record a read would have reported.
-        store.settle(::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        store.settle(now);
 
         let Some(record) = store.identity_in_mut(&region, &input.email_identity) else {
             // This call ADDRESSES the DKIM signing configuration of one identity of the
@@ -238,10 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The requested setup REPLACES the one the identity carried: "change from using
         // no DKIM authentication to using Easy DKIM", "from using Easy DKIM to using
         // BYODKIM", "from using BYODKIM to using Easy DKIM", or a new Easy DKIM key
-        // length. Either way SES has a new key pair to find records for, so the setup
-        // starts where a freshly configured one starts — `PENDING`, "the verification
-        // process was initiated, but it hasn't completed yet".
-        let configured = requested.configured(&record.dkim, &crate::state::identity_key(&record.name));
+        // length. Either way the setup SES signs with from here on is a key pair it has
+        // not looked for the records of yet, so the DKIM verification of that setup
+        // "hasn't been initiated" — `NOT_STARTED` — and SES initiates it by looking for
+        // them, which is the search this record already owes
+        // ([`crate::state::EmailIdentityRecord::settle`] moves the status on once that
+        // search has run). A client driving the documented progression therefore sees
+        // the records of the new setup still to be detected rather than a detection
+        // already under way for a pair it has published nothing for.
+        let mut configured =
+            requested.configured(&record.dkim, &crate::state::identity_key(&record.name));
+        configured.status = SesStatus::NotStarted;
         // A setup whose origin or token set has changed is a DIFFERENT set of records to
         // look for, so the search for them starts over and the pass that resolves the
         // identity's verification against the account's own DNS
@@ -251,14 +259,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.dkim_records_found_at = None;
         }
         record.dkim = configured;
+        // The detection of the newly configured setup is owed from HERE rather than at
+        // the cadence the previous setup's search had reached, so the first read after
+        // this call reports a search that has looked for the new setup's records.
+        record.next_check_due_at = now;
 
         // Reported from the record this call just wrote, through the ONE projection
         // every operation that reports an identity's DKIM configuration goes through
         // ([`crate::state::EmailIdentityRecord::dkim_attributes`], which is what
         // `crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::dkim_attributes_of`
         // resolves to for a domain identity) — so the status, the tokens and the
-        // publishing zone this response states are the ones the create stated and the
-        // ones every later read states.
+        // publishing zone this response states are the ones the record now carries and
+        // the ones a read made in the same breath states.
         let attributes = record.dkim_attributes();
         let output = PutEmailIdentityDkimSigningAttributesOutput {
             dkim_status: attributes.status,
@@ -414,13 +426,34 @@ impl RequestedSetup {
     /// that names the caller's public key.
     fn configured(&self, current: &DkimState, key: &str) -> DkimState {
         let mut configured = match self {
-            // The length the pair is generated at is the one the request names, and the
-            // one the identity's Easy DKIM key is already configured at when it names
+            // The length the NEXT pair is generated at is the one the request names, and
+            // the one the identity's Easy DKIM key is already scheduled at when it names
             // none — a request that says nothing about the key length changes none.
-            Self::EasyDkim { key_length } => DkimState::easy_dkim(
-                key,
-                key_length.clone().or_else(|| current.signing_key_length.clone()),
-            ),
+            Self::EasyDkim { key_length } => {
+                let mut easy_dkim = DkimState::easy_dkim(
+                    key,
+                    key_length
+                        .clone()
+                        .or_else(|| current.next_signing_key_length.clone()),
+                );
+                // "[Easy DKIM] The key length of the DKIM key pair IN USE" against "the
+                // key length of the FUTURE DKIM key pair to be generated": a key length
+                // this call names is the future pair's, so an identity SES already holds
+                // a generated pair for goes on signing with THAT pair, at THAT length,
+                // until a new one is generated — only the length the next pair is
+                // generated at moves. An identity SES holds no pair for (one whose DKIM
+                // was never configured, or whose pair the caller owns) is one it
+                // generates a pair for here, so the length it generates at is the one in
+                // use from now on.
+                if current.current_signing_key_length.is_some() {
+                    easy_dkim
+                        .current_signing_key_length
+                        .clone_from(&current.current_signing_key_length);
+                }
+                easy_dkim
+            }
+            // The caller's own pair is what signs from here on, and its length is not a
+            // length SES generated an Easy-DKIM pair at, so SES reports none in use.
             Self::ByoDkim { selector } => DkimState::byo_dkim(selector),
         };
         // WHETHER messages from the identity are signed is `PutEmailIdentityDkimAttributes`'
