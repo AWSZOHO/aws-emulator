@@ -208,6 +208,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for SignatureVersion2Surface<En
 /// authentication off, which hands out none and verifies no request: there is nothing to
 /// check a signature against, and refusing here would make this one surface demand a
 /// credential the rest of the emulator does not.
+///
+/// EVERY credential field is read through [`named`], the one reader of a credential
+/// parameter on this wire: a field the request carries empty states nothing, so the request
+/// is judged as the request it is — one that stated no version, named no hash, named no key
+/// or carried no signature — rather than faulted on a value it never stated. That is the
+/// same reading [`presents_its_own_credential`] takes of the very same fields, so the two
+/// cannot disagree about what a request presents.
 pub fn refusal_for(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<QueryApiError> {
     let accepted = ctx.callback().credentials();
     if accepted.is_empty() {
@@ -218,7 +225,7 @@ pub fn refusal_for(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<QueryA
         return None;
     }
     let parameters = QueryParameters::of(req);
-    if let Some(version) = parameters.value(SIGNATURE_VERSION_PARAMETER).map(str::trim) {
+    if let Some(version) = named(&parameters, SIGNATURE_VERSION_PARAMETER) {
         if version != SIGNATURE_VERSION {
             return Some(envelope::invalid_parameter_value(
                 SIGNATURE_VERSION_PARAMETER,
@@ -227,10 +234,7 @@ pub fn refusal_for(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<QueryA
             ));
         }
     }
-    let method = parameters
-        .value(SIGNATURE_METHOD_PARAMETER)
-        .map(str::trim)
-        .unwrap_or(HMAC_SHA256);
+    let method = named(&parameters, SIGNATURE_METHOD_PARAMETER).unwrap_or(HMAC_SHA256);
     if !SIGNATURE_METHODS.contains(&method) {
         return Some(envelope::invalid_parameter_value(
             SIGNATURE_METHOD_PARAMETER,

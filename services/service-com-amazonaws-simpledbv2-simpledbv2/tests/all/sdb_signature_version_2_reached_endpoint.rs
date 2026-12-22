@@ -108,9 +108,6 @@ pub(crate) fn signed_fields(
     secret: &str,
     parameters: &[(&str, &str)],
 ) -> Vec<(String, String)> {
-    use ::base64::Engine as _;
-    use ::hmac::Mac as _;
-
     let mut fields: Vec<(String, String)> = parameters
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
@@ -120,7 +117,25 @@ pub(crate) fn signed_fields(
     fields.push(("SignatureVersion".to_string(), "2".to_string()));
     fields.push(("SignatureMethod".to_string(), hash.to_string()));
     fields.push(("Timestamp".to_string(), "2026-01-01T00:00:00Z".to_string()));
-    let mut canonical = fields.clone();
+    let signature = signature_of(host, hash, secret, &fields);
+    fields.push(("Signature".to_string(), signature));
+    fields
+}
+
+/// The signature a client computes over `fields` EXACTLY as it will send them, hashed the
+/// way `hash` names — the computation [`signed_fields`] does once it has added the
+/// credential parameters a conforming client adds, and the one a suite spanning credential
+/// fields a client writes ITSELF signs its own field list with.
+pub(crate) fn signature_of(
+    host: &str,
+    hash: &str,
+    secret: &str,
+    fields: &[(String, String)],
+) -> String {
+    use ::base64::Engine as _;
+    use ::hmac::Mac as _;
+
+    let mut canonical = fields.to_vec();
     canonical.sort_by(|(left, _), (right, _)| left.cmp(right));
     let encode =
         |text: &str| ::percent_encoding::utf8_percent_encode(text, CANONICAL_UNRESERVED).to_string();
@@ -130,7 +145,7 @@ pub(crate) fn signed_fields(
         .collect::<Vec<String>>()
         .join("&");
     let string_to_sign = format!("POST\n{host}\n/\n{query}");
-    let signature = match hash {
+    match hash {
         HMAC_SHA1 => {
             let mut mac =
                 <::hmac::Hmac<::sha1::Sha1> as ::hmac::Mac>::new_from_slice(secret.as_bytes())
@@ -145,9 +160,7 @@ pub(crate) fn signed_fields(
             mac.update(string_to_sign.as_bytes());
             ::base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
         }
-    };
-    fields.push(("Signature".to_string(), signature));
-    fields
+    }
 }
 
 /// `parameters` signed for `host` with the credential `credential` describes, and posted
