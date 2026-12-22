@@ -394,3 +394,151 @@ pub fn log_file_name(engine: &str) -> &'static str {
         .find(|(family, _)| engine.starts_with(family))
         .map_or("error/engine.log", |(_, name)| *name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One hour of the clock, the span an hourly rotation puts in one generation.
+    const HOUR: i64 = SECONDS_PER_HOUR;
+
+    /// A log whose lines were written at the instants named, as seconds from the epoch.
+    fn log_written_at(seconds: &[i64]) -> InstanceLog {
+        let mut log = InstanceLog::default();
+        for second in seconds {
+            log.entries.push(LogEntry {
+                at: ::aws_smithy_types::DateTime::from_secs(*second),
+                line: format!("{second} a line this instance logged"),
+            });
+        }
+        log
+    }
+
+    /// The names one engine publishes for a log written at those instants.
+    fn published_names(engine: &str, seconds: &[i64]) -> Vec<String> {
+        let log = log_written_at(seconds);
+        published_log_files(engine, &log, &InstanceLog::default())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// RULE: a DB instance publishes its engine's own log and, for a family whose log Amazon
+    /// RDS rotates hourly, one generation per hour of the clock that log holds lines in — the
+    /// hour the server is writing now as the running file, every earlier one as the generation
+    /// retained under its hour of day — so WHICH hours the instance's lines fall in, and not
+    /// how many lines there are, is what decides the set.
+    ///
+    /// The rows span what that generalises over: a log whose lines fall in one hour, one whose
+    /// lines fall either side of an hour boundary (a create and the transition it owes can land
+    /// that way), one spanning three hours, one past the day the hour-of-day suffix wraps in, a
+    /// family whose log does not rotate, and a log nothing has written to.
+    #[test]
+    fn a_rotating_engine_publishes_a_generation_per_hour_its_log_holds_lines_in() {
+        let rows: &[(&str, &str, &[i64], &[&str])] = &[
+            (
+                "one hour of the clock",
+                "mysql",
+                &[10, 20],
+                &["error/mysql-error-running.log", "error/mysql-error.log"],
+            ),
+            (
+                "either side of an hour boundary",
+                "mariadb",
+                &[HOUR - 1, HOUR + 1],
+                &[
+                    "error/mysql-error-running.log",
+                    "error/mysql-error-running.log.0",
+                    "error/mysql-error.log",
+                ],
+            ),
+            (
+                "three hours of the clock",
+                "aurora-mysql",
+                &[3 * HOUR, 4 * HOUR, 5 * HOUR],
+                &[
+                    "error/mysql-error-running.log",
+                    "error/mysql-error-running.log.3",
+                    "error/mysql-error-running.log.4",
+                    "error/mysql-error.log",
+                ],
+            ),
+            (
+                "past the day the hour-of-day suffix wraps in",
+                "mysql",
+                &[24 * HOUR, 25 * HOUR],
+                &[
+                    "error/mysql-error-running.log",
+                    "error/mysql-error-running.log.0",
+                    "error/mysql-error.log",
+                ],
+            ),
+            (
+                "a family whose log does not rotate",
+                "postgres",
+                &[HOUR - 1, HOUR + 1],
+                &["error/postgresql.log"],
+            ),
+            ("a log nothing has written to", "mysql", &[], &[]),
+        ];
+
+        for (case, engine, written_at, expected) in rows {
+            let names = published_names(engine, written_at);
+            assert_eq!(
+                names, *expected,
+                "case {case:?}: expected the published file set {expected:?}, got {names:?}"
+            );
+        }
+    }
+
+    /// RULE: each published file reports on the lines IT holds — the engine's log every line of
+    /// the instance's log, a rotated generation the run of lines written in its own hour — so a
+    /// generation's size and last-written time are those of that run.
+    #[test]
+    fn a_rotated_generation_holds_the_lines_written_in_its_own_hour() {
+        // Three lines: one in the hour before a boundary, two in the hour after it.
+        let written_at: &[i64] = &[HOUR - 1, HOUR + 1, HOUR + 2];
+        let log = log_written_at(written_at);
+        let no_statements = InstanceLog::default();
+        let files = published_log_files("mysql", &log, &no_statements);
+
+        // What each published file holds: the lines of the instants named.
+        let expected: &[(&str, &[i64])] = &[
+            // The generation the server is writing now: the latest hour's run.
+            (MYSQL_RUNNING_LOG_FILE, &written_at[1..]),
+            // The generation retained for the hour before it: that hour's one line.
+            ("error/mysql-error-running.log.0", &written_at[..1]),
+            // The engine's log is what the running file is flushed into: every line.
+            ("error/mysql-error.log", written_at),
+        ];
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        let published: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names, published,
+            "case {:?}: expected the published file set {published:?}, got {names:?}",
+            "a log written either side of an hour boundary"
+        );
+
+        for ((name, file), (_, held_at)) in files.iter().zip(expected.iter()) {
+            let held = log_written_at(held_at);
+            assert_eq!(
+                file.lines(),
+                held.lines(),
+                "case {name:?}: the file holds the lines written to it, got {:?}",
+                file.lines()
+            );
+            assert_eq!(
+                file.size(),
+                held.size(),
+                "case {name:?}: the file's size is the size of the lines it holds, got {}",
+                file.size()
+            );
+            assert_eq!(
+                file.last_written(),
+                held.last_written(),
+                "case {name:?}: the file's last-written time is its own last line's, got {:?}",
+                file.last_written()
+            );
+        }
+    }
+}

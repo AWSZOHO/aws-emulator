@@ -10,8 +10,9 @@
 //!
 //! The rule under test: an available DB instance's log file set is the set of files its
 //! engine's own RDS log configuration writes — the engine's log, and, for a family whose log
-//! Amazon RDS ROTATES into a generation file of its own, the file the server is currently
-//! writing beside it — so an instance of such a family has MORE THAN ONE describable file
+//! Amazon RDS ROTATES into a generation file of its own, the generation the server is currently
+//! writing beside it plus the generation retained for each earlier hour of the clock that log
+//! holds lines in — so an instance of such a family has MORE THAN ONE describable file
 //! from the moment its engine has logged a line. That set is stable: two reads of the same
 //! instance report the same files, no file's `LastWritten` ever moves backwards, and a page
 //! of the report — `MaxRecords` publishes no window on this operation, so a client may ask
@@ -24,15 +25,23 @@
 //! come from `crate::state::engine_log`, which cites the per-engine pages of "Monitoring Amazon
 //! RDS log files" they are taken from.
 //!
-//! Nothing here waits on the clock: the instance reaching `available` is waited for by polling
-//! a REPORTING call through the one poll loop this test target has
-//! (`crate::lifecycle_poll_loops::poll_until`), so what ends a wait is the CONDITION.
+//! Nothing here waits on the clock, and nothing here assumes WHERE in the clock it runs: the
+//! instance reaching `available` is waited for by polling a REPORTING call through the one poll
+//! loop this test target has (`crate::lifecycle_poll_loops::poll_until`), so what ends a wait is
+//! the CONDITION; and the set a rotating family publishes is the set the rule names for the
+//! hours the instance's lines really fall in, read off those lines, since a create and the
+//! transition it owes can land either side of an hour boundary and the rule then publishes the
+//! retained generation of the earlier hour beside the running one.
 
+use std::sync::Arc;
+
+use service_com_amazonaws_rds_amazonrdsv19::state as st;
 use service_com_amazonaws_rds_amazonrdsv19::state::engine_log;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{
-    call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts,
+    call, emulator, emulator_with_engine, expect_error, expect_ok, optional_text, subtrees, text,
+    texts, REGION,
 };
 use crate::lifecycle_poll_loops::{poll_until, read_instance};
 
@@ -93,16 +102,88 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// How many hours of the clock a day has, which a retained generation's own suffix counts
+/// within: Amazon RDS retains the MySQL family's generations under the HOUR OF DAY they hold
+/// (`error/mysql-error-running.log.0` through `.23`), as `crate::state::engine_log` cites.
+const HOURS_PER_DAY: i64 = 24;
+
 impl Row {
-    /// The files this row's engine publishes, in the order the report pages them in.
-    fn expected_files(&self) -> Vec<String> {
+    /// The files this row's engine publishes for a log holding lines in `hours`, in the order
+    /// the report pages them in.
+    ///
+    /// For a family whose log rotates that is one generation per hour the log holds lines in:
+    /// the hour the server is writing now as the running file, every earlier one as the
+    /// generation retained under its hour of day. A family whose published naming is one file
+    /// has that file whichever hours its lines fall in.
+    fn expected_files(&self, hours: &[i64]) -> Vec<String> {
         let mut files = vec![engine_log::log_file_name(self.engine).to_string()];
         if self.rotates {
-            files.push(engine_log::MYSQL_RUNNING_LOG_FILE.to_string());
+            for (index, hour) in hours.iter().enumerate() {
+                files.push(match index + 1 == hours.len() {
+                    true => engine_log::MYSQL_RUNNING_LOG_FILE.to_string(),
+                    false => format!(
+                        "{}.{}",
+                        engine_log::MYSQL_RUNNING_LOG_FILE,
+                        hour.rem_euclid(HOURS_PER_DAY)
+                    ),
+                });
+            }
         }
         files.sort();
         files
     }
+}
+
+/// The hours of the clock, counted from the epoch, the instance's stored log lines fall in,
+/// oldest first: the generations an hourly rotation puts those lines in.
+///
+/// Read off the LINES themselves — the instants this service stamped each of them with, held on
+/// the instance's own record — rather than off the report under test, so the expected set below
+/// is the one the rule names for the lines the instance really holds however the run of the
+/// clock placed them.
+fn logged_hours(engine: &Arc<engine::InMemoryEngine>, case: &str, identifier: &str) -> Vec<i64> {
+    /// How many seconds one hourly generation covers.
+    const SECONDS_PER_HOUR: f64 = 60.0 * 60.0;
+
+    let state = st::service_state(&**engine).expect("this service's store");
+    let store = state.lock();
+    let record = store
+        .db_instances
+        .get(&(REGION.to_string(), identifier.to_string()))
+        .unwrap_or_else(|| panic!("case {case:?}: the create must have stored {identifier}"));
+    let mut hours: Vec<i64> = Vec::new();
+    for entry in &record.engine_log.entries {
+        let hour = (entry.at.as_secs_f64() / SECONDS_PER_HOUR).floor() as i64;
+        if hours.last() != Some(&hour) {
+            hours.push(hour);
+        }
+    }
+    hours
+}
+
+/// What `DownloadDBLogFilePortion` serves from one of the instance's log files, from its
+/// beginning.
+async fn download(
+    router: &MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+    log_file_name: &str,
+) -> String {
+    let served = expect_ok(
+        case,
+        call(
+            router,
+            "DownloadDBLogFilePortion",
+            &[
+                ("DBInstanceIdentifier", identifier),
+                ("LogFileName", log_file_name),
+            ],
+        )
+        .await,
+    );
+    // A file with nothing in it is served as an empty element, which is a portion of no lines
+    // rather than a missing member: the caller below is what says whether that is a failure.
+    optional_text(&served, "LogFileData").unwrap_or_default()
 }
 
 /// `DescribeDBLogFiles` for one instance, with the extra members the shape names.
@@ -159,18 +240,21 @@ async fn available_instance(router: &MultiServiceRouter, row: &Row) {
 
 #[tokio::test]
 async fn an_available_instance_reports_the_log_file_set_its_engine_writes() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     for row in ROWS {
         available_instance(&router, row).await;
         let reported = expect_ok(row.case, describe_log_files(&router, row.identifier, &[]).await);
         let files = reported_files(&reported);
         let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+        let hours = logged_hours(&engine, row.case, row.identifier);
         assert_eq!(
             names,
-            row.expected_files(),
-            "case {:?}: expected this engine's published file set, got {names:?} in {reported}",
-            row.case
+            row.expected_files(&hours),
+            "case {:?}: expected the file set this engine publishes for the {} hour(s) of the \
+             clock its lines fall in ({hours:?}), got {names:?} in {reported}",
+            row.case,
+            hours.len()
         );
         for (name, last_written) in &files {
             assert!(
@@ -179,26 +263,38 @@ async fn an_available_instance_reports_the_log_file_set_its_engine_writes() {
                 row.case
             );
         }
-        // Every file the report lists is one the download serves, which is what makes the set
-        // a set of files that exist rather than a list of names.
+        // Every file the report lists is one the download serves, which is what makes the set a
+        // set of files that exist rather than a list of names. The engine's own log holds every
+        // line the instance has logged — the create that minted it under its own identifier
+        // among them — and each rotated generation is a window over those same lines, so a file
+        // the report lists serves lines, and serves only lines this instance logged.
+        let whole = download(
+            &router,
+            row.case,
+            row.identifier,
+            engine_log::log_file_name(row.engine),
+        )
+        .await;
+        assert!(
+            whole.contains(row.identifier),
+            "case {:?}: the engine's log holds this instance's own lines: {whole:?}",
+            row.case
+        );
         for (name, _) in &files {
-            let served = expect_ok(
-                row.case,
-                call(
-                    &router,
-                    "DownloadDBLogFilePortion",
-                    &[
-                        ("DBInstanceIdentifier", row.identifier),
-                        ("LogFileName", name.as_str()),
-                    ],
-                )
-                .await,
-            );
+            let served = download(&router, row.case, row.identifier, name).await;
             assert!(
-                text(&served, "LogFileData").contains(row.identifier),
-                "case {:?}: {name} holds this instance's own lines: {served}",
+                !served.is_empty(),
+                "case {:?}: {name} serves the lines it holds, got nothing",
                 row.case
             );
+            for line in served.lines() {
+                assert!(
+                    whole.lines().any(|held| held == line),
+                    "case {:?}: {name} serves only lines of this instance's own log, got \
+                     {line:?}, which is not one of {whole:?}",
+                    row.case
+                );
+            }
         }
     }
 }
