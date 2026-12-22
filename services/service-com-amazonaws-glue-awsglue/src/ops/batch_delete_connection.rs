@@ -7,8 +7,8 @@
 //! catalog held is reported in `Succeeded` and is gone for every later reader, and a name
 //! it does not hold fails only its own entry, under `Errors` ("a map of the names of
 //! connections that were not successfully deleted to error details") carrying this
-//! batch's own per-entry error code and the miss wording the single-connection read
-//! answers.
+//! batch's own per-entry error code and the miss wording this batch answers
+//! ([`crate::state::messages::connection_not_found_in_batch`]).
 //!
 //! A duplicate name in one request is therefore reported as deleted once and as a miss
 //! afterwards, because the second entry addresses a connection the first one removed.
@@ -107,14 +107,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `BatchDeleteConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
+// The operation's MODELED errors, plus the two shapes widened in through `extra_errors`:
+// `AccessDeniedException` and `InvalidInputException`, which this SERVICE models and this
+// operation's own `errors` list omits, while RECORDED behaviour is that a `CatalogId` the
+// catalog will not read is answered as invalid input and one of another account's catalog as
+// a denial. Widening them in is what lets each refusal carry the service's own shape — and so
+// the envelope every other Glue failure is rendered in — rather than a synthetic one.
 #[smithy_macros::operation_error(
     "com.amazonaws.glue#BatchDeleteConnection",
-    extra_errors = ["AccessDeniedException"]
+    extra_errors = ["AccessDeniedException", "InvalidInputException"]
 )]
 #[derive(Debug)]
 pub enum BatchDeleteConnectionErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServiceException(InternalServiceException),
+    InvalidInputException(InvalidInputException),
     OperationTimeoutException(OperationTimeoutException),
 }
 
@@ -179,6 +186,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        // The catalog holds its `CatalogId` to its own SIZE first, measured over the
+        // qualified id it resolves and stores (`crate::state::catalog_id_size_refusal`): an id
+        // the catalog will not read addresses no catalog at all, so it is a verdict on the
+        // request — stated ahead of the authorization decision below, which would otherwise
+        // report an id this size as another account's catalog.
+        if let Some(message) = crate::state::catalog_id_size_refusal(&catalog_id) {
+            return Err(BatchDeleteConnectionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         // Whether the caller may address this catalog at all is decided BEFORE any entry
         // is looked up: a `CatalogId` of another account is reachable only through that
         // catalog's own resource policy (see `crate::state::foreign_catalog_refusal`), so
@@ -219,16 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     succeeded.push(name.clone());
                 } else {
                     // The per-entry failure carries this batch's own per-entry code
-                    // (`CONNECTION_MISS_ERROR_CODE`) and the sentence the single-connection
-                    // READ answers for the same miss — not the write sentence
-                    // `DeleteConnection` answers, even though this is a delete: the recorded
-                    // `Errors` entry of this batch carries the read sentence, so that is what
-                    // a client matching on the message sees here.
+                    // (`CONNECTION_MISS_ERROR_CODE`) and the sentence this BATCH words the
+                    // miss with ([`crate::state::messages::connection_not_found_in_batch`]) —
+                    // the delete's fixed text plus the name the entry asked for, and not the
+                    // single-connection READ's account-qualified sentence: each surface words
+                    // this one miss its own way.
                     errors.insert(
                         name.clone(),
                         crate::state::catalog_error_detail(
                             CONNECTION_MISS_ERROR_CODE,
-                            crate::state::messages::connection_not_found(name, &catalog_id),
+                            crate::state::messages::connection_not_found_in_batch(name),
                         ),
                     );
                 }

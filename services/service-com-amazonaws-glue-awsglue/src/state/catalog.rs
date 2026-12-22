@@ -915,9 +915,10 @@ pub fn new_policy_hash() -> String {
 /// names, else this account's Data Catalog ("If not supplied, the Data Catalog resource
 /// policy is returned" \u2014 `GetResourcePolicyRequest$ResourceArn`).
 ///
-/// `Err` carries the sentence for a `ResourceArn` this endpoint can hold no policy for \u2014
-/// one that is not a well-formed Glue ARN, or one naming another account's or another
-/// Region's estate, whose policies this process does not hold.
+/// `Err` carries the service's own sentence for a `ResourceArn` this endpoint can hold no
+/// policy for ([`messages::INVALID_RESOURCE_ARN`]) — one that is not a well-formed Glue ARN,
+/// or one naming another account's or another Region's estate, whose policies this process
+/// does not hold.
 ///
 /// The ONE resolution all three resource-policy operations go through, so a policy
 /// written under one spelling of its resource is read back under the other.
@@ -932,7 +933,7 @@ pub fn resolve_policy_resource_arn(
     };
     match parse_glue_arn(named) {
         Some(parsed) if parsed.is_local(region) => Ok(named.to_string()),
-        _ => Err(messages::invalid_policy_resource_arn(named)),
+        _ => Err(messages::INVALID_RESOURCE_ARN.to_string()),
     }
 }
 

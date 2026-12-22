@@ -13,10 +13,10 @@
 //! start of a crawl states its own miss for an absent crawler while the read of the crawler's
 //! definition states a different one for the very same name, and the delete of a crawler with
 //! a run in progress states the delete it refuses rather than the sentence a write to the
-//! crawler's definition earns. A sentence that names the resource at fault carries exactly one
-//! variable part, the `Name` the request sent, echoed as sent — the sentence the start words
-//! for a crawl already in progress among them, so it names the crawler the caller asked to
-//! start.
+//! crawler's definition earns. Which parts of a sentence are variable is the service's too: the
+//! miss of a named crawler carries exactly one variable part, the `Name` the request sent,
+//! echoed as sent, while the conflict the START words for a crawl already in progress is wholly
+//! fixed text that names no crawler at all.
 //!
 //! The rows below span what the rule generalises over — the requested name's length (one
 //! character, and the longest the model admits), the characters in it (a space, a tab, a
@@ -330,12 +330,11 @@ async fn deleting_a_crawling_crawler_states_the_delete_it_refuses() {
 // ---------------------------------------------------------------------------
 
 /// `StartCrawler` for a crawler whose crawl is already under way states the START's own
-/// conflict, and that sentence NAMES the crawler the request asked to start: the fixed text,
-/// the requested name echoed as sent, then the fixed tail. Every row below addresses a
-/// different name, so a sentence that named nothing — or that named some other crawler —
-/// would fail them.
+/// conflict, which is wholly fixed text: it states the condition the start found and names no
+/// crawler at all. Every row below addresses a different name, so a sentence built from the
+/// request's name would fail them.
 #[tokio::test]
-async fn starting_a_crawling_crawler_names_the_crawler_it_refuses() {
+async fn starting_a_crawling_crawler_states_the_condition_it_found() {
     for (case, name) in held_names() {
         let (router, engine) = emulator_with_s3();
         stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
@@ -362,7 +361,7 @@ async fn starting_a_crawling_crawler_names_the_crawler_it_refuses() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = format!("Crawler with name {name} has already started");
+        let expected = "Crawler is already running.";
         assert_eq!(
             actual, expected,
             "case {case}: expected {expected:?}, got {actual:?}"
@@ -398,11 +397,11 @@ async fn starting_a_crawling_crawler_names_the_crawler_it_refuses() {
     }
 }
 
-/// Several crawlers crawling at once earn refusals that are told apart by the crawler each one
-/// names: the sentence's only variable part is the `Name` the request sent, so a caller fanning
-/// the start out over many crawlers reads a different sentence for each of them.
+/// Several crawlers crawling at once earn the SAME refusal: the sentence states the condition
+/// the start found rather than the crawler it was asked about, so a caller fanning the start
+/// out over many crawlers reads one sentence for all of them.
 #[tokio::test]
-async fn concurrent_starts_each_name_the_crawler_they_refuse() {
+async fn concurrent_starts_each_state_the_one_fixed_conflict() {
     let (router, engine) = emulator_with_s3();
     stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
     given_database(&router, DATABASE).await;
@@ -434,7 +433,7 @@ async fn concurrent_starts_each_name_the_crawler_they_refuse() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = format!("Crawler with name {name} has already started");
+        let expected = "Crawler is already running.";
         assert_eq!(
             actual, expected,
             "case {case}: expected {expected:?}, got {actual:?}"
@@ -447,8 +446,8 @@ async fn concurrent_starts_each_name_the_crawler_they_refuse() {
     distinct.dedup();
     assert_eq!(
         distinct.len(),
-        crawling.len(),
-        "case \"concurrent starts\": each crawler earns a refusal of its own, got {sentences:?}"
+        1,
+        "case \"concurrent starts\": one condition is worded once, got {sentences:?}"
     );
 }
 

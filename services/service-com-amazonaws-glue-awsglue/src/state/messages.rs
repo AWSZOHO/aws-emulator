@@ -111,44 +111,35 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 /// already running, returns a `CrawlerRunningException`" (the operation's own
 /// documentation).
 ///
-/// RECORDED template: the start NAMES the crawler the request asked it to start — the fixed
-/// text "Crawler with name ", the `Name` the request sent, then the fixed tail " has already
-/// started", with no terminal period. The only variable part is that `Name`, echoed exactly
-/// as sent; nothing else of the request, the state or the clock appears in it, the same way
-/// every other refusal that is about one named crawler is worded
-/// ([`crawler_not_running`]).
+/// RECORDED constant, and the whole message: the start states the CONDITION it found — that
+/// a crawl of the crawler is already under way — in fixed words and echoes back nothing of
+/// the request, not even the `Name` it was asked to start, so a client recognises the state
+/// by the sentence alone whichever crawler it asked about. It carries a terminal period, as
+/// recorded.
 ///
 /// It is the START's own sentence and not [`crawler_running`]'s: each operation words the
-/// refusal a crawl in progress earns itself, which is why the DELETE's runs the name straight
-/// into its own fixed text ([`cannot_delete_running_crawler`]) where this one states that the
-/// crawl has already started.
-pub fn crawler_already_running(name: &str) -> String {
-    format!("Crawler with name {name} has already started")
-}
+/// refusal a crawl in progress earns itself, which is why the DELETE's runs the requested
+/// name straight into its own fixed text ([`cannot_delete_running_crawler`]) where this one
+/// names no crawler at all.
+pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED template: the stop NAMES the crawler it was asked to stop — the fixed text
-/// "Crawler with name ", the `Name` the request sent, and the run state the call found it in
-/// — the same way every other refusal that is about one named crawler is worded
-/// ([`crawler_running`]). The only variable part is the request's `Name`, echoed exactly as
-/// sent.
-pub fn crawler_not_running(name: &str) -> String {
-    format!("Crawler with name {name} is not running")
-}
+/// RECORDED constant, and the whole message: like the start's refusal above, the stop states
+/// the run state it found — no crawl under way — in fixed words, with a terminal period and
+/// nothing of the request in it.
+pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`crawler_not_running`]) — the crawler the request named, then the run state the
-/// call found it in.
-pub fn crawler_stopping(name: &str) -> String {
-    format!("Crawler with name {name} is stopping")
-}
+/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawler in, stated in
+/// fixed words with nothing of the request in it.
+pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
@@ -328,9 +319,25 @@ pub const IDENTITY_CENTER_INSTANCE_NOT_IN_ACCOUNT: &str =
     "Provided identityCenterInstanceArn is invalid. Please check IdentityCenter instance \
      Arn in your account.";
 
-/// Any operation refusing a request member whose value is outside the form that member
-/// admits — the `Versions` of `DeleteSchemaVersions` that spells no version number or
-/// range of them ([`super::parse_version_span`]).
+/// Any operation refusing a request member whose value spells no NUMBER where the member
+/// admits only numbers — the `Versions` of `DeleteSchemaVersions`, which is "a version range
+/// … of the format: a single version number, 5 a range, 5-8" and so carries numbers alone
+/// ([`super::parse_version_span`]).
+///
+/// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
+/// spells it. The value the caller sent is withheld, so the refusal discloses nothing of the
+/// request back to it. It is NOT the character-set sentence below
+/// ([`parameter_value_not_valid`]): a member that has to spell a number is refused as an
+/// invalid NUMBER, where one that has to stay inside a character set is refused for the
+/// characters it carries — so the two are two sentences and neither answers the other's
+/// check.
+pub fn invalid_number_parameter(parameter: &str) -> String {
+    format!("Invalid Number. Parameter Name: {parameter}")
+}
+
+/// Any operation refusing a request member whose value is outside the CHARACTER SET that
+/// member admits — a registry or schema reference that is no ARN, a `Description` carrying a
+/// character its modelled pattern does not admit.
 ///
 /// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
 /// spells it. The value the caller sent is withheld, so the refusal discloses nothing of
@@ -872,6 +879,16 @@ const RELAYED_STATUS_ACCESS_DENIED: u16 = 400;
 /// ([`BATCH_STOP_JOB_RUN_NOT_FOUND`]), so this one is NOT the sentence a per-entry rejection
 /// carries.
 pub const JOB_RUN_NOT_FOUND: &str = "Job run not found for the given job name and runId.";
+
+/// The LOG surface's own wording for a (job name, run id) pair this endpoint holds no run
+/// under: `GetSystemLogsForJobRun`, which hands out the address of one run's system log.
+///
+/// RECORDED constant, and the whole message: the log surface states that the run id resolved
+/// nothing, in fixed words with no trailing period, and echoes back neither the job name nor
+/// the run id. It is a DIFFERENT sentence from the run READ's ([`JOB_RUN_NOT_FOUND`]) and
+/// from the batch stop's ([`BATCH_STOP_JOB_RUN_NOT_FOUND`]), each recorded on its own
+/// surface, so none of the three may be borrowed for another.
+pub const JOB_RUN_ID_NOT_FOUND: &str = "Job run id not found";
 
 /// The per-entry wording a BATCH stop (`BatchStopJobRun`) reports a run it could not resolve
 /// with, in the `ErrorMessage` of that entry's `ErrorDetail` beside `ErrorCode`
@@ -1900,6 +1917,19 @@ pub fn connection_not_found(name: &str, catalog_id: &str) -> String {
     format!("Connection with name {name} in account {catalog_id} is not found")
 }
 
+/// The per-entry wording a BATCH delete (`BatchDeleteConnection`) reports a connection it
+/// could not resolve with, in the `ErrorMessage` of that entry's `ErrorDetail`.
+///
+/// RECORDED template: the delete's own fixed text — the resource kind it could not resolve,
+/// exactly as the single-connection delete states it ([`CONNECTION_NOT_FOUND_FOR_DELETE`]) —
+/// followed by its ONE variable part, the connection name that entry asked for, taken exactly
+/// as sent. No account, no catalog and no trailing period. It is NOT the single-connection
+/// READ's sentence ([`connection_not_found`]): each surface words this one miss its own way,
+/// and a client parses this one per entry out of a 200.
+pub fn connection_not_found_in_batch(name: &str) -> String {
+    format!("{CONNECTION_NOT_FOUND_FOR_DELETE} {name}")
+}
+
 /// The `UpdateConnection` that addresses ONE connection definition by name for a name the
 /// addressed Data Catalog holds none under. Recorded template of the update, and a
 /// DIFFERENT sentence from the read's above — which is why the two are not one shared
@@ -1924,33 +1954,23 @@ pub const CONNECTION_NOT_FOUND_FOR_DELETE: &str = "Connection not found";
 /// recorded `CreateDatabase` duplicate does for its own resource.
 pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 
-/// `TestConnection` carrying an INLINE `TestConnectionInput` whose `ConnectionType` is one of
-/// the LEGACY kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified connection's.
+/// `TestConnection` asked to test a connection whose `ConnectionType` is one of the LEGACY
+/// kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified connection's — whether
+/// the type arrived on an INLINE `TestConnectionInput` or was read off the STORED connection
+/// a `ConnectionName` addresses.
 ///
-/// RECORDED constant, and the whole message: its SUBJECT is the operation the restriction is
-/// a restriction on, named as the API names it, and it states which connections that
-/// operation supports; nothing else of the request reaches it — not the type it was handed,
-/// not the properties it carries. It has no trailing period, as recorded. The refusal is a
-/// 400 `ValidationException` — a class this operation's own `errors` list omits and the
-/// SERVICE models, so the handler widens that shape in rather than inventing one.
+/// RECORDED template: the fixed text names the operation the restriction is a restriction on,
+/// as the API names it, states that it does not serve that kind, and ends with its ONE
+/// variable part — the connection type the call was asked to test, exactly as the request
+/// sent it or as the stored definition holds it. No trailing period, as recorded. The refusal
+/// is the operation's modelled `InvalidInputException`: the type is an input this operation
+/// will not act on, not a constraint of the model.
 ///
-/// The service words this one restriction with TWO sentences, one per request form, so this
-/// constant answers the inline form only and
-/// [`TEST_CONNECTION_STORED_UNIFIED_ONLY`] answers a stored connection addressed by name.
-pub const TEST_CONNECTION_INPUT_UNIFIED_ONLY: &str =
-    "TestConnection is only supported for the Unified Connections";
-
-/// `TestConnection` addressing a STORED connection by `ConnectionName` whose
-/// `ConnectionType` is one of the LEGACY kinds ([`super::LEGACY_CONNECTION_TYPES`]).
-///
-/// RECORDED constant, and the whole message: the same restriction as
-/// [`TEST_CONNECTION_INPUT_UNIFIED_ONLY`], worded with the GENERIC subject rather than the
-/// operation's name, and like it carrying nothing of the request — not the connection's name,
-/// not its type — and no trailing period. The refusal is the same 400 `ValidationException`,
-/// so the two forms are told apart by this sentence alone, which is why each form renders its
-/// own and neither can be served by the other's.
-pub const TEST_CONNECTION_STORED_UNIFIED_ONLY: &str =
-    "This operation is only supported for the Unified Connections";
+/// ONE sentence for both request forms: the restriction is the CONNECTION's kind rather than
+/// the way the request named it, so a client reads the same refusal whichever form it sent.
+pub fn test_connection_type_not_supported(connection_type: &str) -> String {
+    format!("TestConnection is not supported for the ConnectionType: {connection_type}")
+}
 
 /// `TestConnection` whose inline `TestConnectionInput` states an `AuthenticationType`
 /// without the member its credentials live in
@@ -3136,32 +3156,6 @@ fn data_quality_not_found(resource: &str, id: &str) -> String {
     )
 }
 
-/// A `RunId` that is no data quality run id at all — on the operations that address ONE of
-/// the service's data quality runs by id, a rule recommendation run
-/// (`GetDataQualityRuleRecommendationRun`, `CancelDataQualityRuleRecommendationRun`) or a
-/// ruleset evaluation run (`GetDataQualityRulesetEvaluationRun`,
-/// `CancelDataQualityRulesetEvaluationRun`) alike.
-///
-/// NOT the batch read (`BatchGetDataQualityRulesetEvaluationRun`), which refuses an id
-/// outside the grammar with the error class alone and words no message: the recorded refusal
-/// of a `RunIds` the service rejects carries no message member, so the two refusals are not
-/// interchangeable and this wording is stated only where a request addresses a single run.
-///
-/// RECORDED constant apart from the grammar it quotes, which is the one prefix the store
-/// MINTS a run id with ([`crate::state::DATA_QUALITY_RUN_ID_PREFIX`]) rather than a second
-/// spelling of it — so the stated grammar and the minted one cannot disagree. It echoes
-/// nothing of the request, so one wording answers every value outside the grammar.
-pub fn invalid_data_quality_run_id() -> String {
-    invalid_data_quality_id("RunId", crate::state::DATA_QUALITY_RUN_ID_PREFIX)
-}
-
-/// The sentence this surface states the grammar of a minted data quality identifier with: the
-/// member that was validated and the one prefix the store mints that kind of id with, so the
-/// stated grammar and the minted one cannot disagree.
-fn invalid_data_quality_id(member: &str, prefix: &str) -> String {
-    format!("Invalid {member}: must start with '{prefix}'")
-}
-
 /// A `ProfileId` that is no data quality profile id at all — one outside the grammar the
 /// service mints a profile id with ([`super::is_data_quality_profile_id`]) — on any of the
 /// three operations of the profile surface.
@@ -3906,15 +3900,16 @@ pub const POLICY_CONDITION_FAILED: &str = "Policy not exists or policy hash mism
 /// discloses nothing of the attached policy.
 pub const POLICY_ALREADY_EXISTS: &str = "Policy already exists";
 
-/// A resource-policy request whose `ResourceArn` this endpoint can hold no policy for.
-/// Derived from the request, like [`super::invalid_resource_arn_message`]: it names the
-/// member and the value that is not a Glue resource of this account and Region.
-pub fn invalid_policy_resource_arn(resource_arn: &str) -> String {
-    format!(
-        "ResourceArn must be the ARN of a Glue resource of this account and Region; got \
-             {resource_arn:?}"
-    )
-}
+/// A resource-policy request whose `ResourceArn` this endpoint can hold no policy for:
+/// `GetResourcePolicy`, `PutResourcePolicy` and `DeleteResourcePolicy`, each of which
+/// addresses the resource the policy is attached to by that ARN.
+///
+/// RECORDED constant, and the whole message: the service states that the ARN it was handed is
+/// not a valid resource ARN, in fixed words with a terminal period, and echoes back neither
+/// the member it arrived at nor the value itself — so a malformed ARN, one of another
+/// account and one of another Region all read alike and nothing of the request is disclosed
+/// back to it.
+pub const INVALID_RESOURCE_ARN: &str = "Invalid resource arn provided.";
 
 /// `PutResourcePolicy` whose policy document is not a JSON object. NOT recorded: what
 /// is pinned is the behaviour — 400 with the operation's modelled

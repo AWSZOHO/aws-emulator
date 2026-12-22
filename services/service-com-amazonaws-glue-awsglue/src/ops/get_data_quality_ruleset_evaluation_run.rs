@@ -187,34 +187,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // A malformed address is refused BEFORE anything is read, in the operation's own
-        // modelled `InvalidInputException`: a `RunId` outside the `@pattern` its member
-        // declares, or one without the grammar every data quality run id this service mints
-        // carries, names no run that could ever exist — so answering "no such run" would tell
-        // the caller the request was well-formed.
+        // A `RunId` outside the `@pattern` its member declares is not a value the member
+        // admits at all, so it is refused by the request-validation layer rather than by this
+        // operation: HTTP 400 `ValidationException` carrying the one clause that fired
+        // ([`crate::service::hash_string_pattern_refusal`] says why the walk cannot state it).
+        // Every value the expression DOES admit is an address like any other and is resolved
+        // against the store below — this surface publishes no further grammar for the member,
+        // so an id nothing was minted under is the run's absence and not a malformed request.
         if let Some(message) =
             crate::service::hash_string_pattern_refusal(RUN_ID_MEMBER_PATH, &input.run_id)
         {
-            return Err(
-                GetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(message),
-                        from_federation_source: None,
-                    },
-                )
-                .into(),
-            );
-        }
-        if !crate::state::is_data_quality_run_id(&input.run_id) {
-            return Err(
-                GetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(crate::state::messages::invalid_data_quality_run_id()),
-                        from_federation_source: None,
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -236,8 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_due_data_quality_ruleset_evaluation_runs(now);
 
         // `RunId` is `@required` with `length 1..255`, so an absent or over-long one is
-        // refused at the boundary, and its grammar was applied above: reaching here, the only
-        // question is whether this account holds a run under that id.
+        // refused at the boundary, and the expression it has to satisfy was applied above:
+        // reaching here, the only question is whether this account holds a run under that id.
         let Some(run) = store.data_quality_ruleset_evaluation_run(&input.run_id) else {
             return Err(
                 GetDataQualityRulesetEvaluationRunErrorModeled::EntityNotFoundException(

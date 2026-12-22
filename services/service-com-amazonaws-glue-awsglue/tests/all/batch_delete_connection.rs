@@ -8,8 +8,9 @@
 //! in `Succeeded` and is gone for every later reader, and a name it does not hold fails
 //! only its own entry, under `Errors` ("a map of the names of connections that were not
 //! successfully deleted to error details") carrying this batch's OWN per-entry error
-//! code — `InternalException`, not the not-found code a single read answers — and the
-//! same miss wording the single-connection read answers. A partial failure therefore
+//! code — `InternalException`, not the not-found code a single read answers — and this
+//! batch's own miss wording: the delete's fixed text followed by the name the entry asked
+//! for. A partial failure therefore
 //! neither fails the whole batch nor claims a clean delete.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
@@ -60,9 +61,11 @@ async fn given_connection(router: &MultiServiceRouter, name: &str) {
 /// assertion rejects the entity-miss code and requires this one.
 const MISS_ERROR_CODE: &str = "InternalException";
 
-/// The wording a connection miss answers, as AWS words it.
+/// The wording a connection miss answers in a BATCH entry, as AWS words it: the delete's
+/// fixed text and the name the entry asked for, with no account and no catalog. Spelled out
+/// here rather than read from the crate, so the suite pins the sentence itself.
 fn expected_miss(name: &str) -> String {
-    format!("Connection with name {name} in account {ACCOUNT_ID} is not found")
+    format!("Connection not found {name}")
 }
 
 /// `(Succeeded, Errors)` of one `BatchDeleteConnection`, with `Errors` flattened to
@@ -276,7 +279,9 @@ async fn a_deleted_connection_is_a_miss_for_every_reader() {
         (
             "GetConnection",
             json!({ "Name": "doomed" }),
-            expected_miss("doomed"),
+            // The single-connection READ words the same miss its own way: the name and the
+            // account whose catalog was searched.
+            format!("Connection with name doomed in account {ACCOUNT_ID} is not found"),
         ),
         (
             "UpdateConnection",

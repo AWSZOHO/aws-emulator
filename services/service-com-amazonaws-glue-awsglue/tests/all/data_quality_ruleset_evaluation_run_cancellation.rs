@@ -585,12 +585,13 @@ async fn a_cancel_moves_only_the_run_it_names() {
 // The id the cancel addresses
 // ---------------------------------------------------------------------------
 
-/// A cancel of a run nothing minted, under an id OF the grammar a minted one carries, is the
-/// operation's modelled `EntityNotFoundException`, naming the id it was handed; an id OUTSIDE
-/// that grammar is refused up front as bad input, stating the grammar.
+/// A cancel of a run nothing minted is the operation's modelled `EntityNotFoundException`,
+/// naming the account and the id it was handed — whether that id is spelled the way a minted
+/// one is or not: the operation publishes no grammar of its own beyond the member's modelled
+/// constraints, so an id the member admits is an address like any other.
 ///
-/// The rows are how long the well-formed token is, and how a malformed id departs from the
-/// grammar.
+/// The rows are how long the well-formed token is, and how an id departs from the spelling a
+/// mint uses.
 #[tokio::test]
 async fn the_cancel_refuses_an_id_no_run_answers_to() {
     let (router, _engine) = emulator_with_engine();
@@ -640,17 +641,17 @@ async fn the_cancel_refuses_an_id_no_run_answers_to() {
         .await;
         assert_eq!(
             status, 400,
-            "case {case}: an id outside the grammar is refused, got {status} with {body}"
+            "case {case}: an id nothing was minted under misses, got {status} with {body}"
         );
         assert!(
-            error_code(&body).ends_with("InvalidInputException"),
-            "case {case}: expected InvalidInputException, got {} in {body}",
+            error_code(&body).ends_with("EntityNotFoundException"),
+            "case {case}: expected EntityNotFoundException, got {} in {body}",
             error_code(&body)
         );
         assert_eq!(
             error_message(&body),
-            format!("Invalid RunId: must start with '{DATA_QUALITY_RUN_ID_PREFIX}'"),
-            "case {case}: the refusal must state the grammar, got {:?}",
+            format!("Cannot find Data Quality Run in account {ACCOUNT_ID} with id {run_id}"),
+            "case {case}: the miss must name the requested id, got {:?}",
             error_message(&body)
         );
     }

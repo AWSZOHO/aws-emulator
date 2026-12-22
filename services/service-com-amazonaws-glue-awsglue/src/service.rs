@@ -1797,6 +1797,19 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::describe_entity::DescribeEntity<Eng>>(&mut refusals);
     register_input_validation::<crate::ops::list_entities::ListEntities<Eng>>(&mut refusals);
     register_input_validation::<crate::ops::test_connection::TestConnection<Eng>>(&mut refusals);
+    // The RESOURCE POLICY surface, whose `ResourceArn` is declared `length 1..10240`: each
+    // judges no member of its own, and a clause about a value past that length quotes the
+    // WHOLE ARN the request carried ([`as_submitted`]) — which only this side of the walk can
+    // read back, the boundary having kept its own elision of it.
+    register_input_validation::<crate::ops::get_resource_policy::GetResourcePolicy<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::put_resource_policy::PutResourcePolicy<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::delete_resource_policy::DeleteResourcePolicy<Eng>>(
+        &mut refusals,
+    );
     refusals
 }
 

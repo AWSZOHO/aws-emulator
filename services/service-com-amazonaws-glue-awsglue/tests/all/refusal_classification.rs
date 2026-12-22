@@ -1367,18 +1367,17 @@ async fn an_operations_own_refusal_envelope_covers_both_refusal_layers() {
     }
 }
 
-/// A data quality run `RunId` that is no run id of this service is a MALFORMED request, not
-/// a miss: it is refused with the operation's modelled `InvalidInputException` stating the
-/// grammar a run id has, before the store is consulted. An id OF that grammar is a
-/// well-formed address, so it reaches the lookup, and the id a start minted has that grammar
-/// and serves its run.
+/// A data quality run `RunId` the member admits is an ADDRESS, whatever it spells: it reaches
+/// the lookup and a run nothing was minted under is the operation's modelled
+/// `EntityNotFoundException` naming the account and the requested id. A value the member's own
+/// `@pattern` rules out is no address at all and is refused by the request-validation layer
+/// before the store is consulted. The id a start minted serves its own run.
 ///
 /// The rows differ along which operation addressed the run and how the id departs from the
-/// grammar.
+/// spelling a mint uses.
 #[tokio::test]
-async fn a_run_id_outside_the_data_quality_grammar_is_refused_before_the_lookup() {
+async fn a_run_id_the_member_admits_reaches_the_data_quality_lookup() {
     let router = emulator();
-    let stated_grammar = "Invalid RunId: must start with 'dqrun-'";
 
     for operation in [
         "GetDataQualityRuleRecommendationRun",
@@ -1394,23 +1393,24 @@ async fn a_run_id_outside_the_data_quality_grammar_is_refused_before_the_lookup(
             let (status, body) = call(&router, operation, &json!({ "RunId": run_id })).await;
             assert_eq!(
                 status, 400,
-                "case {operation}/{case}: a malformed run id is refused, got {status} with {body}"
+                "case {operation}/{case}: an id nothing minted misses, got {status} with {body}"
             );
             assert!(
-                error_code(&body).ends_with("InvalidInputException"),
-                "case {operation}/{case}: expected InvalidInputException for {run_id:?}, got {} \
+                error_code(&body).ends_with("EntityNotFoundException"),
+                "case {operation}/{case}: expected EntityNotFoundException for {run_id:?}, got {} \
                  in {body}",
                 error_code(&body)
             );
             assert_eq!(
                 error_message(&body),
-                stated_grammar,
+                format!("Cannot find Data Quality Run in account {ACCOUNT_ID} with id {run_id}"),
                 "case {operation}/{case}: unexpected wording for {run_id:?}"
             );
         }
 
         // A value the member's own `@pattern` rules out is the CONSTRAINT refusal instead,
-        // because it is not even a value the member admits.
+        // because it is not even a value the member admits — answered by the
+        // request-validation layer, whose refusal carries its clause in a lowercase `message`.
         let (status, body) = call(&router, operation, &json!({ "RunId": "dqrun-\nbad" })).await;
         assert_eq!(
             status, 400,
@@ -1418,12 +1418,12 @@ async fn a_run_id_outside_the_data_quality_grammar_is_refused_before_the_lookup(
              {body}"
         );
         assert_eq!(
-            error_message(&body),
+            constraint_message(&body),
             one_clause("dqrun-\nbad", "runId", &id_pattern_requirement()),
             "case {operation}: a value outside the member's pattern states the constraint"
         );
 
-        // An id OF the grammar is well formed, so it reaches the lookup and misses there.
+        // An id nothing minted misses at the lookup, not before it.
         let well_formed = format!("dqrun-{}", "f".repeat(32));
         let (status, body) = call(&router, operation, &json!({ "RunId": &well_formed })).await;
         assert_eq!(
@@ -1432,13 +1432,13 @@ async fn a_run_id_outside_the_data_quality_grammar_is_refused_before_the_lookup(
         );
         assert!(
             error_code(&body).ends_with("EntityNotFoundException"),
-            "case {operation}: a well-formed id must reach the lookup, got {} in {body}",
+            "case {operation}: an admitted id must reach the lookup, got {} in {body}",
             error_code(&body)
         );
     }
 
-    // And the id a start mints HAS that grammar, so a run this service created is readable
-    // through the same check.
+    // And the id a start mints is spelled the way this service mints one, so a run this service
+    // created is readable through the same reads.
     ok(
         &router,
         "CreateDatabase",
@@ -1475,7 +1475,7 @@ async fn a_run_id_outside_the_data_quality_grammar_is_refused_before_the_lookup(
         .to_string();
     assert!(
         minted.starts_with("dqrun-"),
-        "a minted run id must carry the grammar the reads require, got {minted:?}"
+        "a minted run id must carry the spelling this service mints one in, got {minted:?}"
     );
     let read = ok(
         &router,

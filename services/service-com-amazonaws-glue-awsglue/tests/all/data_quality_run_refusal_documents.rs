@@ -8,18 +8,18 @@
 //! asserted is the document a client parses and not a direct call into a handler.
 //!
 //! The rule under test: an operation's answer carries exactly the members the service words
-//! for it, so two answers of the same class are not interchangeable across operations. For an
-//! id outside the grammar this service mints a data quality run id in
-//! ([`DATA_QUALITY_RUN_ID_PREFIX`]) the BATCH read of ruleset evaluation runs refuses with the
-//! error class alone — `InvalidInputException`, HTTP 400, and no detail message member in any
-//! casing — where each operation that addresses ONE run states the grammar in its `Message`;
-//! and an id OF that grammar is no refusal of the batch at all but an absence it REPORTS in
-//! `RunsNotFound`, which the single-run operations report instead as
-//! `EntityNotFoundException` naming the account and the id the request sent.
+//! for it, so two answers of the same class are not interchangeable across operations. An id
+//! the member admits is an ADDRESS whatever it spells — the operations publish no further
+//! grammar for it — so a run nothing was minted under is an absence, and the two surfaces word
+//! that absence their own way: the BATCH read of ruleset evaluation runs answers 200 reporting
+//! the id in `RunsNotFound` with no error member at all, while each operation that addresses
+//! ONE run answers 400 `EntityNotFoundException` carrying the class and a `Message` naming the
+//! account and the id the request sent, and nothing else. A `RunIds` list the batch will not
+//! read at all is refused with the error class ALONE: no detail message member in any casing.
 //!
-//! This is the document a caller branches on: a batch rejection that carried the single-run
+//! This is the document a caller branches on: a batch rejection that carried a single-run
 //! read's wording would claim to diagnose WHICH element of a `RunIds` list was bad, a
-//! per-element diagnosis this operation does not word.
+//! per-element diagnosis the list-level refusal does not word.
 //!
 //! The sibling suite [`crate::data_quality_run_id_grammar`] pins the CLASS and the status of
 //! each of those answers and the partitioning behind them; this one pins the member set of
@@ -37,13 +37,13 @@ use crate::wire::{
 /// targets it, and `GetDataQualityRulesetEvaluationRunRequest$RunId`).
 const MAX_RUN_ID_LENGTH: usize = 255;
 
+/// The published bounds on the batch's own list: `DataQualityRulesetEvaluationRunIdList`,
+/// `length 1..100` (same source), so an empty list and one of 101 ids are each one past a
+/// published bound.
+const MAX_RUN_IDS: usize = 100;
+
 /// How wide the token of a minted run id is: 32 lowercase hexadecimal characters.
 const MINTED_TOKEN_WIDTH: usize = 32;
-
-/// The sentence the operations that address a SINGLE run state when the id they were handed is
-/// no data quality run id at all. RECORDED wording; it quotes the one prefix every minted id
-/// carries.
-const STATED_GRAMMAR: &str = "Invalid RunId: must start with 'dqrun-'";
 
 /// The operations that address ONE data quality run by id, over both kinds of run.
 const SINGLE_RUN_OPERATIONS: &[&str] = &[
@@ -64,15 +64,15 @@ fn document_members(body: &Value) -> Vec<String> {
     members
 }
 
-/// The ids every table below rejects: one row per way a value departs from the minted grammar,
-/// all of them inside `HashString`'s own `@pattern` and `length`, so what each row exercises is
-/// the GRAMMAR refusal and not the member's constraint clause.
-fn ids_outside_the_grammar() -> Vec<(&'static str, String)> {
+/// Addresses no run of this account was minted under: one row per way a value departs from the
+/// spelling a mint uses, all of them inside `HashString`'s own `@pattern` and `length`, so each
+/// row exercises the ABSENCE and not the member's constraint clause.
+fn ids_nothing_minted() -> Vec<(&'static str, String)> {
     let token = "0123456789abcdef0123456789abcdef";
     assert_eq!(token.len(), MINTED_TOKEN_WIDTH, "a token of the minted width");
     vec![
         (
-            "the grammar of another id family",
+            "the spelling of another id family",
             format!("jr_{token}"),
         ),
         (
@@ -93,10 +93,14 @@ fn ids_outside_the_grammar() -> Vec<(&'static str, String)> {
             "a value at the published length ceiling",
             "9".repeat(MAX_RUN_ID_LENGTH),
         ),
+        (
+            "the minted spelling with a token nothing drew",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}{}", "a".repeat(MINTED_TOKEN_WIDTH)),
+        ),
     ]
 }
 
-/// A well-formed address of a run nothing minted: the grammar's prefix and `length` further
+/// An address spelled the way a mint spells one: the exported prefix and `length` further
 /// characters of its token.
 fn well_formed_id(length: usize) -> String {
     format!("{DATA_QUALITY_RUN_ID_PREFIX}{}", "a".repeat(length))
@@ -106,99 +110,93 @@ fn well_formed_id(length: usize) -> String {
 // The batch refusal document
 // ---------------------------------------------------------------------------
 
-/// The batch read's refusal of an id outside the grammar carries the error class ALONE: the
-/// document's only member is the class discriminator, and the serialised body mentions no
+/// The batch read's refusal of a `RunIds` list it will not read carries the error class ALONE:
+/// the document's only member is the class discriminator, and the serialised body mentions no
 /// message member in either casing — not the lowercase one a constraint refusal is carried in,
-/// and not the `Message` its three single-run siblings state the grammar in.
+/// and not the `Message` a single-run miss is worded in.
 ///
-/// The rows are the ways an id departs from the grammar, crossed with where the offending
-/// element sits in the request's list and what it is sent beside, because the member set of
-/// the refusal is the operation's own and cannot depend on either.
+/// The rows are the published bounds of the list the refusal is about — one below the minimum
+/// and one past the maximum — because the member set of the refusal is the operation's own and
+/// cannot depend on which bound was broken.
 #[tokio::test]
 async fn the_batch_refusal_carries_the_error_class_alone() {
     let router = emulator();
-    let well_formed = well_formed_id(MINTED_TOKEN_WIDTH);
+    let over_ceiling: Vec<String> = (0..=MAX_RUN_IDS)
+        .map(|index| well_formed_id(MINTED_TOKEN_WIDTH - 3) + &format!("{index:03}"))
+        .collect();
 
-    for (case, run_id) in ids_outside_the_grammar() {
-        let placements: Vec<(&str, Vec<String>)> = vec![
-            ("alone", vec![run_id.clone()]),
-            (
-                "first of a list",
-                vec![run_id.clone(), well_formed.clone()],
-            ),
-            ("last of a list", vec![well_formed.clone(), run_id.clone()]),
-            ("repeated", vec![run_id.clone(), run_id.clone()]),
-        ];
+    let rows: Vec<(&str, Value)> = vec![
+        ("an empty list, one below the minimum", json!([])),
+        ("one id past the maximum", json!(over_ceiling)),
+    ];
 
-        for (placement, requested) in placements {
-            let body = json!({ "RunIds": requested });
-            let (status, parsed) =
-                call(&router, "BatchGetDataQualityRulesetEvaluationRun", &body).await;
-            assert_eq!(
-                status, 400,
-                "case {case}/{placement}: expected 400 for {requested:?}, got {status} with \
-                 {parsed}"
-            );
-            assert!(
-                error_code(&parsed).ends_with("InvalidInputException"),
-                "case {case}/{placement}: expected InvalidInputException, got {} in {parsed}",
-                error_code(&parsed)
-            );
-            assert_eq!(
-                document_members(&parsed),
-                vec!["__type".to_string()],
-                "case {case}/{placement}: the batch refusal carries the class alone, got {parsed}"
-            );
+    for (case, requested) in rows {
+        let body = json!({ "RunIds": requested });
+        let (status, parsed) = call(&router, "BatchGetDataQualityRulesetEvaluationRun", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400 for {body}, got {status} with {parsed}"
+        );
+        assert!(
+            error_code(&parsed).ends_with("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {} in {parsed}",
+            error_code(&parsed)
+        );
+        assert_eq!(
+            document_members(&parsed),
+            vec!["__type".to_string()],
+            "case {case}: the batch refusal carries the class alone, got {parsed}"
+        );
 
-            // The SERIALISED document, because an omitted member and a member carried under
-            // another casing parse to the same thing when only `Message` is read back.
-            let (text_status, text) =
-                call_text(&router, "BatchGetDataQualityRulesetEvaluationRun", &body).await;
-            assert_eq!(
-                text_status, 400,
-                "case {case}/{placement}: the serialised answer is the same refusal, got {text}"
-            );
-            assert!(
-                !text.to_lowercase().contains("message"),
-                "case {case}/{placement}: the batch refusal words no message, got {text}"
-            );
-        }
+        // The SERIALISED document, because an omitted member and a member carried under
+        // another casing parse to the same thing when only `Message` is read back.
+        let (text_status, text) =
+            call_text(&router, "BatchGetDataQualityRulesetEvaluationRun", &body).await;
+        assert_eq!(
+            text_status, 400,
+            "case {case}: the serialised answer is the same refusal, got {text}"
+        );
+        assert!(
+            !text.to_lowercase().contains("message"),
+            "case {case}: the batch refusal words no message, got {text}"
+        );
     }
 }
 
 // ---------------------------------------------------------------------------
-// The single-run refusal document
+// The single-run miss document
 // ---------------------------------------------------------------------------
 
-/// Each operation that addresses ONE run states the grammar: its refusal of the very same ids
-/// carries the class AND a `Message` of the recorded wording, and nothing else — so the two
-/// refusal documents of one malformed id stay distinguishable per operation.
+/// Each operation that addresses ONE run answers an id nothing was minted under with the class
+/// AND a `Message` naming the account and the requested id, and nothing else — whatever that id
+/// spells, since the operation publishes no grammar beyond the member's own constraints.
 #[tokio::test]
-async fn every_single_run_refusal_states_the_grammar_in_its_message() {
+async fn every_single_run_miss_names_the_account_and_the_id() {
     let router = emulator();
 
     for operation in SINGLE_RUN_OPERATIONS {
-        for (case, run_id) in ids_outside_the_grammar() {
+        for (case, run_id) in ids_nothing_minted() {
             let (status, parsed) = call(&router, operation, &json!({ "RunId": &run_id })).await;
             assert_eq!(
                 status, 400,
                 "case {operation}/{case}: expected 400 for {run_id:?}, got {status} with {parsed}"
             );
             assert!(
-                error_code(&parsed).ends_with("InvalidInputException"),
-                "case {operation}/{case}: expected InvalidInputException, got {} in {parsed}",
+                error_code(&parsed).ends_with("EntityNotFoundException"),
+                "case {operation}/{case}: expected EntityNotFoundException, got {} in {parsed}",
                 error_code(&parsed)
             );
             assert_eq!(
                 error_message(&parsed),
-                STATED_GRAMMAR,
-                "case {operation}/{case}: expected the stated grammar, got {:?}",
+                format!("Cannot find Data Quality Run in account {ACCOUNT_ID} with id {run_id}"),
+                "case {operation}/{case}: expected the miss to name the account and the id, got \
+                 {:?}",
                 error_message(&parsed)
             );
             assert_eq!(
                 document_members(&parsed),
                 vec!["Message".to_string(), "__type".to_string()],
-                "case {operation}/{case}: the refusal carries the class and its wording, got \
+                "case {operation}/{case}: the miss carries the class and its wording, got \
                  {parsed}"
             );
         }
@@ -206,18 +204,18 @@ async fn every_single_run_refusal_states_the_grammar_in_its_message() {
 }
 
 // ---------------------------------------------------------------------------
-// An id OF the grammar: an absence, not a malformed request
+// An absence, not a malformed request
 // ---------------------------------------------------------------------------
 
-/// An id OF the grammar that addresses no run is answered as an ABSENCE, and the two surfaces
-/// word that absence their own way: the batch answers 200 reporting the id in `RunsNotFound`
-/// with no error member at all, while each single-run operation answers 400
+/// An id that addresses no run is answered as an ABSENCE, and the two surfaces word that
+/// absence their own way: the batch answers 200 reporting the id in `RunsNotFound` with no
+/// error member at all, while each single-run operation answers 400
 /// `EntityNotFoundException` naming the account and the id the request sent.
 ///
-/// The rows are the length of the well-formed id — one character of token, the minted width,
+/// The rows are the length of the id — one character of token, the minted width,
 /// and the published `length` ceiling of the member.
 #[tokio::test]
-async fn an_id_of_the_grammar_is_reported_as_an_absence() {
+async fn an_id_nothing_minted_is_reported_as_an_absence() {
     let router = emulator();
 
     for width in [
@@ -258,12 +256,12 @@ async fn an_id_of_the_grammar_is_reported_as_an_absence() {
             let (status, parsed) = call(&router, operation, &json!({ "RunId": &run_id })).await;
             assert_eq!(
                 status, 400,
-                "case {operation}/token of {width}: a well-formed id nothing minted misses, got \
+                "case {operation}/token of {width}: an id nothing minted misses, got \
                  {status} with {parsed}"
             );
             assert!(
                 error_code(&parsed).ends_with("EntityNotFoundException"),
-                "case {operation}/token of {width}: a well-formed id must reach the lookup, got \
+                "case {operation}/token of {width}: an admitted id must reach the lookup, got \
                  {} in {parsed}",
                 error_code(&parsed)
             );

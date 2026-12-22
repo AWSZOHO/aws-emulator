@@ -172,12 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // A malformed address is refused BEFORE anything is read: an element outside the
-        // `@pattern` its member declares, or one without the grammar every data quality run
-        // id carries, names no run that could ever exist, so reporting it in `RunsNotFound`
-        // would tell the caller the request was well-formed and that the run simply does not
-        // exist. ONE such element refuses the whole batch, because what is malformed is the
-        // request's `RunIds` and not one answer within it.
+        // An element outside the `@pattern` its member declares is not a value the member
+        // admits at all, so it is refused BEFORE anything is read, in the operation's own
+        // modelled `InvalidInputException` naming the element the clause fired on. ONE such
+        // element refuses the whole batch, because what is malformed is the request's `RunIds`
+        // and not one answer within it. Every value the expression DOES admit is an address
+        // like any other: this surface publishes no further grammar for an element, so an id
+        // nothing was minted under is reported in `RunsNotFound` below.
         for (index, run_id) in input.run_ids.iter().enumerate() {
             if let Some(message) =
                 crate::service::hash_string_pattern_refusal(&run_ids_member_path(index), run_id)
@@ -186,20 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     BatchGetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
                         InvalidInputException {
                             message: Some(message),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
-            if !crate::state::is_data_quality_run_id(run_id) {
-                return Err(
-                    BatchGetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            // The recorded refusal of a `RunIds` this service rejects carries
-                            // the class alone: the batch states no grammar, where the reads
-                            // that address one run do.
-                            message: None,
                             from_federation_source: None,
                         },
                     )
@@ -224,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RunIds` is `@required` with `length 1..100`, and each of its elements
         // `length 1..255`, so a batch too large to serve and an id too long or too short to
         // address a run are both refused at the request boundary, and each element's pattern
-        // and grammar were applied above: reaching here, the only question per id is whether
+        // was applied above: reaching here, the only question per id is whether
         // this account holds a run under it. The
         // walk keeps the request's order and its repeats — one answer per REQUESTED id, not
         // per distinct id — in a critical section scoped to the lookups alone, bounded above

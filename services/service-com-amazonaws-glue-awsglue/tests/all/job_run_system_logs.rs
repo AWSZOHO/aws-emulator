@@ -13,7 +13,7 @@
 //! downloads THAT run's own log from; the log is rendered from the run's stored record, so it
 //! reports the state the clock had reached and the reason the run's own execution gave; and a
 //! (`JobName`, `RunId`) pair this endpoint resolves no run from is refused with
-//! `EntityNotFoundException` in the sentence every job-run lookup words that miss with, rather
+//! `EntityNotFoundException` in the sentence the log surface words that miss with, rather
 //! than handed an address for a log that is not there.
 //!
 //! The rows differ along what the rule generalises over: the command the job runs, the capacity
@@ -398,9 +398,9 @@ async fn a_run_of_a_deleted_definition_still_has_its_log_served() {
 }
 
 /// RULE: a (`JobName`, `RunId`) pair this endpoint resolves no run from is refused as the
-/// modelled entity miss, in the one sentence every job-run lookup words that miss with — fixed
-/// text stating the pair it could not resolve, carrying no part of the request — and handed no
-/// address at all.
+/// modelled entity miss, in the sentence the LOG surface words that miss with — fixed
+/// text stating that the run id resolved nothing, carrying no part of the request — and handed
+/// no address at all.
 ///
 /// The rows differ along which half of the pair resolves nothing: the job, the run id, a run id
 /// of another job, and a run of another Region.
@@ -480,8 +480,8 @@ async fn a_pair_no_run_resolves_from_is_refused_as_the_entity_miss() {
         );
         assert_eq!(
             error_message(&body),
-            messages::JOB_RUN_NOT_FOUND,
-            "case {case}: the miss must carry the sentence every job-run lookup words it with, \
+            messages::JOB_RUN_ID_NOT_FOUND,
+            "case {case}: the miss must carry the sentence the LOG surface words it with, \
              got {body}"
         );
         assert!(

@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if crawler.crawl_is_stopping() {
                 return Err(StopCrawlerErrorModeled::CrawlerStoppingException(
                     CrawlerStoppingException {
-                        message: Some(crate::state::messages::crawler_stopping(&input.name)),
+                        message: Some(crate::state::messages::CRAWLER_STOPPING.to_string()),
                     },
                 )
                 .into());
@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crawler.crawl_in_progress() {
                 return Err(StopCrawlerErrorModeled::CrawlerNotRunningException(
                     CrawlerNotRunningException {
-                        message: Some(crate::state::messages::crawler_not_running(&input.name)),
+                        message: Some(crate::state::messages::CRAWLER_NOT_RUNNING.to_string()),
                     },
                 )
                 .into());

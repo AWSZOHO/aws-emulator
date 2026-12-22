@@ -44,10 +44,9 @@ const SEEDED_VERSIONS: &[i64] = &[2, 3, 4, 5, 6];
 
 /// The whole `Message` a `Versions` value the operation cannot act on is refused with,
 /// written out here rather than read from the crate's own constructor so this suite pins
-/// the wording and the member it names.
-const VERSIONS_NOT_VALID: &str =
-    "The parameter value contains one or more characters that are not valid. \
-     Parameter Name: Versions";
+/// the wording and the member it names: the member spells NUMBERS, so a value that spells none
+/// is refused as an invalid number.
+const VERSIONS_NOT_VALID: &str = "Invalid Number. Parameter Name: Versions";
 
 /// The whole `Message` a `SchemaId` resolving to no schema set is refused with: fixed text
 /// naming neither the schema addressed nor the registry it was addressed in. Written out
@@ -218,7 +217,8 @@ async fn a_version_span_deletes_exactly_the_versions_it_names() {    // (case, t
 }
 
 /// A `Versions` value that spells no version number or range of them is refused with the
-/// operation's own `InvalidInputException` naming the parameter, and deletes nothing.
+/// operation's own `InvalidInputException` stating that the number is invalid and naming the
+/// parameter, and deletes nothing.
 ///
 /// The rows span every class of value outside the form: the empty string, a zero and a
 /// leading zero, a negative number, digits with trailing or leading junk, a decimal, a

@@ -109,13 +109,13 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         error_message(&body),
-        format!("Crawler with name {name} is stopping"),
-        "the refusal names the crawler and the state it is in, got {:?}",
+        "Crawler is stopping.",
+        "the refusal states the run state the stop found the crawler in, got {:?}",
         error_message(&body)
     );
     assert_eq!(
         error_message(&body),
-        messages::crawler_stopping(name),
+        messages::CRAWLER_STOPPING,
         "the crate states the one sentence, got {:?}",
         error_message(&body)
     );
@@ -214,8 +214,8 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             error_code(&body)
         );
         // The WORDING, written out here rather than read from the crate, so the sentence
-        // itself is what the row holds the service to.
-        let expected = format!("Crawler with name {name} is not running");
+        // itself is what the row holds the service to: fixed text, naming no crawler.
+        let expected = "Crawler is not running.";
         assert_eq!(
             error_message(&body),
             expected,
@@ -224,8 +224,13 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
         );
         assert_eq!(
             error_message(&body),
-            messages::crawler_not_running(name),
+            messages::CRAWLER_NOT_RUNNING,
             "case {case:?}: the crate states the one sentence, got {:?}",
+            error_message(&body)
+        );
+        assert!(
+            !error_message(&body).contains(name),
+            "case {case:?}: the refusal echoes no crawler name, got {:?}",
             error_message(&body)
         );
     }

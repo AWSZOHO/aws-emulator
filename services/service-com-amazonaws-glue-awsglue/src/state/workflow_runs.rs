@@ -637,21 +637,11 @@ pub fn new_data_quality_rule_recommendation_run_id() -> String {
 /// ([`new_data_quality_rule_recommendation_run_id`]) and a ruleset evaluation run's
 /// ([`new_data_quality_ruleset_evaluation_run_id`]) alike.
 ///
-/// RECORDED grammar: the service states the requirement itself
-/// ([`crate::state::messages::invalid_data_quality_run_id`]), so the ids this store MINTS
-/// carry it and an id that does not is refused before any lookup — one prefix, read by both
-/// halves, so a minted id can never be one the reads reject.
+/// It is the spelling this store MINTS an id in, and nothing more: the operations that
+/// address a run by id publish no grammar of their own, so a `RunId` the member's modelled
+/// `@pattern` admits is resolved against the store and an id nothing was minted under is
+/// reported as that run's absence rather than as a malformed request.
 pub const DATA_QUALITY_RUN_ID_PREFIX: &str = "dqrun-";
-
-/// Whether `run_id` has the grammar a data quality run id has — either kind of run
-/// ([`DATA_QUALITY_RUN_ID_PREFIX`]).
-///
-/// The one question the reads ask before they look anything up: an id outside the grammar
-/// names no run that could ever exist, so it is a malformed request rather than a miss.
-#[must_use]
-pub fn is_data_quality_run_id(run_id: &str) -> bool {
-    run_id.starts_with(DATA_QUALITY_RUN_ID_PREFIX)
-}
 
 /// How many 64-bit words a data quality run id carries: two, i.e. 128 bits rendered as 32
 /// lowercase hexadecimal characters.
@@ -1062,9 +1052,9 @@ pub(super) static MINTED_DATA_QUALITY_RULESET_EVALUATION_RUN_IDS: AtomicU64 = At
 /// bits, which is inside `HashString`'s `length 1..255`, drawn from the same [`mint_hex_id`]
 /// source a recommendation run's id is
 /// ([`new_data_quality_rule_recommendation_run_id`]). An evaluation run is one of this
-/// service's DATA QUALITY RUNS, so it is addressed by an id of that one grammar
-/// ([`is_data_quality_run_id`]) — one prefix, read by both mints and by every read, so a
-/// minted id can never be one the reads reject.
+/// service's DATA QUALITY RUNS, so it is minted in that one spelling
+/// ([`DATA_QUALITY_RUN_ID_PREFIX`]) — one prefix, read by both mints, so the two kinds of run
+/// are addressed alike.
 ///
 /// It is stored on the run, so every later read of that run reports the same id.
 ///
@@ -1542,9 +1532,7 @@ pub const DATA_QUALITY_RESULT_ID_PREFIX: &str = "dqresult-";
 /// ([`DATA_QUALITY_RESULT_ID_PREFIX`]).
 ///
 /// The one question the V2 reads ask before they look anything up: an id outside the grammar
-/// names no result that could ever exist, so it is a malformed request rather than a miss —
-/// the same reading the reads of a data quality RUN apply to a `RunId`
-/// ([`is_data_quality_run_id`]).
+/// names no result that could ever exist, so it is a malformed request rather than a miss.
 #[must_use]
 pub fn is_data_quality_result_id(result_id: &str) -> bool {
     result_id.starts_with(DATA_QUALITY_RESULT_ID_PREFIX)

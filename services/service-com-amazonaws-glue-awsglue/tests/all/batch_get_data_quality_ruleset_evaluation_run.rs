@@ -532,8 +532,8 @@ async fn a_batched_run_is_the_run_the_single_read_reports() {
 /// Source for both bounds:
 /// `smithy_query(query="shape",shape="DataQualityRulesetEvaluationRunIdList")` — the list is
 /// `length 1..100` and its member targets `HashString`, `length 1..255`. Each published bound
-/// is exercised, plus one past it; at the element MINIMUM no value can carry the grammar a run
-/// id has, so that bound is a malformed address rather than a miss.
+/// is exercised, plus one past it; an id INSIDE the element bounds is an address like any
+/// other, so an unknown one is a miss rather than a refusal.
 #[tokio::test]
 async fn run_ids_outside_the_modeled_bounds_are_refused() {
     let (router, engine) = emulator_with_engine();
@@ -556,24 +556,19 @@ async fn run_ids_outside_the_modeled_bounds_are_refused() {
         );
     }
 
-    // At the published element MINIMUM no id can carry the grammar every run id has — the
-    // prefix alone is longer — so that bound is a malformed address rather than a miss.
+    // At the published element MINIMUM the id is still a value the member admits, so it
+    // addresses a run like any other and the absence is reported rather than refused: this
+    // surface publishes no grammar an id has to carry beyond the member's own constraints.
     let shortest = "r".repeat(MIN_RUN_ID_LENGTH);
-    let (status, answer) = call(
-        &router,
-        "BatchGetDataQualityRulesetEvaluationRun",
-        &json!({ "RunIds": [&shortest] }),
-    )
-    .await;
+    let body = batch_get(&router, std::slice::from_ref(&shortest)).await;
     assert_eq!(
-        status, 400,
-        "case an id at the element minimum: no id that short carries the run grammar, got \
-         {status} with {answer}"
+        string_list(&body, "RunsNotFound"),
+        vec![shortest.clone()],
+        "case an id at the element minimum: an admitted id is a miss, got {body}"
     );
     assert!(
-        error_code(&answer).ends_with("InvalidInputException"),
-        "case an id at the element minimum: expected InvalidInputException, got {} in {answer}",
-        error_code(&answer)
+        batched_runs(&body).is_empty(),
+        "case an id at the element minimum: no run is stored under it, got {body}"
     );
 
     // A batch at each published list bound is served: the smallest the model admits, and the

@@ -12,8 +12,8 @@
 //! names, in the Region the call is served in — through the RUN path
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::job_runs_mut`]), so a run OUTLIVES the
 //! definition it was started of exactly as it does for `GetJobRun`. A pair this endpoint holds
-//! no run under is refused with the modelled `EntityNotFoundException` in the one sentence
-//! every job-run lookup words that miss with ([`crate::state::messages::JOB_RUN_NOT_FOUND`]),
+//! no run under is refused with the modelled `EntityNotFoundException` in the sentence the LOG
+//! surface words that miss with ([`crate::state::messages::JOB_RUN_ID_NOT_FOUND`]),
 //! rather than handed the address of a log of a run that is not there.
 //!
 //! The address itself is presigned against this emulator's own signer
@@ -241,13 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's modelled miss: "A specified entity does not exist", in the sentence every
-/// job-run lookup words an unresolved (job name, run id) pair with
-/// ([`crate::state::messages::JOB_RUN_NOT_FOUND`]) — fixed text stating the pair it could not
-/// resolve a run for and echoing back neither half of it.
+/// This operation's modelled miss: "A specified entity does not exist", in the sentence this
+/// LOG surface words an unresolved (job name, run id) pair with
+/// ([`crate::state::messages::JOB_RUN_ID_NOT_FOUND`]) — fixed text stating that the run id
+/// resolved nothing and echoing back neither half of the pair.
 fn not_found() -> GetSystemLogsForJobRunError {
     GetSystemLogsForJobRunErrorModeled::EntityNotFoundException(EntityNotFoundException {
-        message: Some(crate::state::messages::JOB_RUN_NOT_FOUND.to_string()),
+        message: Some(crate::state::messages::JOB_RUN_ID_NOT_FOUND.to_string()),
         from_federation_source: None,
     })
     .into()

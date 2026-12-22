@@ -44,8 +44,7 @@ pub const DATA_QUALITY_PROFILE_ID_PREFIX: &str = "dqprofile-";
 ///
 /// The one question every operation of this surface asks before it looks anything up: a value
 /// outside the grammar names no profile that could ever exist, so it is a malformed request
-/// ([`messages::invalid_data_quality_profile_id`]) rather than a miss — the same reading the
-/// data quality RUN surface takes of its own id ([`is_data_quality_run_id`]). One prefix, read
+/// ([`messages::invalid_data_quality_profile_id`]) rather than a miss. One prefix, read
 /// by the mint and by every read, so a minted id can never be one the reads reject.
 #[must_use]
 pub fn is_data_quality_profile_id(profile_id: &str) -> bool {

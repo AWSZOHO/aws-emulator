@@ -1028,7 +1028,8 @@ async fn get_resource_policies_lists_every_attached_policy_including_the_catalog
 }
 
 /// A `ResourceArn` naming an estate this endpoint does not serve is refused by every
-/// resource-policy operation, with 400 `InvalidInputException` naming the ARN — and the
+/// resource-policy operation, with 400 `InvalidInputException` stating that the ARN it was
+/// handed is not a valid resource ARN — fixed text, echoing nothing of the request — and the
 /// refused write stores nothing.
 #[tokio::test]
 async fn a_resource_arn_of_another_estate_is_refused_by_every_operation() {
@@ -1065,10 +1066,15 @@ async fn a_resource_arn_of_another_estate_is_refused_by_every_operation() {
                 "case {foreign:?} / {operation}: expected InvalidInputException, got {body}"
             );
             let message = error_message(&body);
+            assert_eq!(
+                message, "Invalid resource arn provided.",
+                "case {foreign:?} / {operation}: expected the service's fixed sentence, got \
+                 {message:?}"
+            );
             assert!(
-                message.contains(foreign),
-                "case {foreign:?} / {operation}: the refusal is built from the request, so it \
-                 must name the ResourceArn it refused, got {message:?}"
+                !message.contains(foreign),
+                "case {foreign:?} / {operation}: the refusal discloses nothing of the request, \
+                 got {message:?}"
             );
         }
 

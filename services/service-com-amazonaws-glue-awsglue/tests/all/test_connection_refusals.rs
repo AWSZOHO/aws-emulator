@@ -9,11 +9,12 @@
 //! RULE under test: the operation tests ONE connection — the definition the request carries
 //! inline or the stored one its `ConnectionName` addresses, never both and never neither —
 //! and it supports only a UNIFIED connection, so a connection of one of the legacy kinds is
-//! refused with a `ValidationException` stating that restriction whichever form the definition
-//! arrived in, in the sentence this service words for that form. An inline definition is then
+//! refused with the modelled `InvalidInputException` stating that restriction and NAMING the
+//! connection type it was asked to test, whichever form the definition arrived in. An inline
+//! definition is then
 //! read field by field: an `AuthenticationType` whose
 //! credentials member is missing is the modelled `InvalidInputException` naming that member
-//! path — a DIFFERENT class from the restriction above, which is what lets a caller tell the
+//! path — a DIFFERENT sentence from the restriction above, which is what lets a caller tell the
 //! two apart. A `ConnectionName` the addressed catalog holds nothing under is the same miss a
 //! read of that connection answers.
 //!
@@ -84,8 +85,8 @@ async fn given_connection(router: &MultiServiceRouter, name: &str, connection_ty
 // ---------------------------------------------------------------------------
 
 /// A connection of one of the legacy kinds is refused with the restriction on what the
-/// operation supports, whichever form the definition arrived in — and the refusal carries a
-/// DIFFERENT error code from the field-level one, so the two are distinguishable.
+/// operation supports, naming the connection type it was asked to test, whichever form the
+/// definition arrived in.
 ///
 /// The rows are every legacy `ConnectionType` the model declares, inline and then — for the
 /// kinds a create accepts — through a stored connection.
@@ -109,13 +110,13 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
             "case inline {connection_type}: expected 400, got {status} with {body}"
         );
         assert!(
-            error_code(&body).contains("ValidationException"),
-            "case inline {connection_type}: expected ValidationException, got {body}"
+            error_code(&body).contains("InvalidInputException"),
+            "case inline {connection_type}: expected InvalidInputException, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            messages::TEST_CONNECTION_INPUT_UNIFIED_ONLY,
-            "case inline {connection_type}: expected the unified-only refusal, got {body}"
+            messages::test_connection_type_not_supported(connection_type),
+            "case inline {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
 
@@ -131,13 +132,13 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
             "case stored {connection_type}: expected 400, got {status} with {body}"
         );
         assert!(
-            error_code(&body).contains("ValidationException"),
-            "case stored {connection_type}: expected ValidationException, got {body}"
+            error_code(&body).contains("InvalidInputException"),
+            "case stored {connection_type}: expected InvalidInputException, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            messages::TEST_CONNECTION_STORED_UNIFIED_ONLY,
-            "case stored {connection_type}: expected the unified-only refusal, got {body}"
+            messages::test_connection_type_not_supported(connection_type),
+            "case stored {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
 }
@@ -148,7 +149,7 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
 
 /// An `AuthenticationType` whose credentials member is missing is refused with the modelled
 /// input error naming that member path and the type that requires it — and the code DIFFERS
-/// from the unified-only refusal above.
+/// from the unsupported-type refusal above.
 ///
 /// The rows span every `AuthenticationType` the model declares that carries credentials, over
 /// several unified connection kinds: the recorded `OAUTH2` with no properties, `BASIC` with
@@ -217,11 +218,12 @@ async fn an_inline_definition_missing_its_credentials_is_the_modelled_input_refu
                 ),
                 "case {connection_type} {case}: expected the missing-member refusal, got {body}"
             );
-            // The two refusal classes are what a caller branches on, so they must differ.
-            assert!(
-                !error_code(&body).contains("ValidationException"),
+            // The two refusal SENTENCES are what a caller branches on, so they must differ.
+            assert_ne!(
+                error_message(&body),
+                messages::test_connection_type_not_supported(connection_type),
                 "case {connection_type} {case}: the field-level refusal must not carry the \
-                 type-level code, got {body}"
+                 type-level sentence, got {body}"
             );
         }
     }
