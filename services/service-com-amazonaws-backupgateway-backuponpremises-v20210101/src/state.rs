@@ -167,7 +167,7 @@
 //! and only for a hypervisor this store HOLDS
 //! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::hypervisor`]) that a GATEWAY
 //! is associated with
-//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor`]):
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateways_for_hypervisor`]):
 //! an ARN naming no record is refused as a missing hypervisor like any other
 //! ([`MissingResource::Hypervisor`]), and for a record this store does hold, the appliance
 //! that serves it is what applies the mappings, so with none associated the request is
@@ -205,7 +205,14 @@
 //! — takes effect only because the appliance was reached, which is the fact that field
 //! states. WHICH resource the request names does not enter into it: a call named by the
 //! hypervisor an appliance serves is carried out on that appliance exactly as one named by
-//! the gateway itself, so it moves the serving gateway's field the same way. A call that
+//! the gateway itself, so it moves the serving gateway's field the same way. The
+//! gateway-to-hypervisor link is recorded on the GATEWAY record alone
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::associate_gateway_to_server`]),
+//! which guards only the gateway's own link, so SEVERAL gateways can serve one hypervisor;
+//! a call named by that hypervisor is carried out on every appliance serving it and so
+//! moves the field of EVERY one of them
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateways_for_hypervisor`]),
+//! never of whichever record a lookup happened to reach first. A call that
 //! writes the CLOUD-side record alone (the display name, the server the gateway is linked
 //! to, its tags, a hypervisor's own metadata) reaches no appliance, and a read reports; so
 //! neither moves it.
@@ -1375,11 +1382,11 @@ impl StoredGateway {
 ///
 /// The association is recorded on the gateway record alone
 /// ([`StoredGateway::hypervisor_arn`]), so this one predicate is what both the reading and
-/// the writing lookup of a hypervisor's serving appliance ask
-/// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor`],
-/// [`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor_mut`])
-/// — the gate of a call only that appliance can carry out and the record that call marks as
-/// reached cannot name different gateways.
+/// the writing lookup of a hypervisor's serving appliances ask
+/// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateways_for_hypervisor`],
+/// [`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateways_for_hypervisor_mut`])
+/// — the gate of a call only those appliances can carry out and the records that call marks
+/// as reached cannot name different gateways.
 fn serves_hypervisor(gateway: &StoredGateway, hypervisor_arn: &str) -> bool {
     gateway.hypervisor_arn.as_deref() == Some(hypervisor_arn)
 }
@@ -2702,34 +2709,44 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         Some(record.clone())
     }
 
-    /// The gateway ASSOCIATED with the hypervisor `hypervisor_arn` names, if any.
+    /// EVERY gateway ASSOCIATED with the hypervisor `hypervisor_arn` names, in the store's
+    /// key order.
     ///
     /// A gateway records the hypervisor it serves in [`StoredGateway::hypervisor_arn`], so
     /// the association is read off the gateway records rather than kept a second time on
-    /// the hypervisor record. `None` for a hypervisor no gateway is associated with, which
-    /// is the ONE question an operation only the serving gateway can carry out is gated on
+    /// the hypervisor record — and [`Self::associate_gateway_to_server`] guards only the
+    /// GATEWAY's own link, so the relation is one hypervisor to MANY gateways and this
+    /// hands back all of them rather than whichever record a lookup reaches first. Empty
+    /// for a hypervisor no gateway is associated with, which is the ONE question an
+    /// operation only a serving gateway can carry out is gated on
     /// ([`GATEWAY_OUT_OF_DATE`]).
     ///
     /// This asks about the gateway records and nothing else: a link [`Self::remove_hypervisor`]
-    /// left behind names an ARN this store holds no hypervisor under, so a `Some` here is no
+    /// left behind names an ARN this store holds no hypervisor under, so a gateway here is no
     /// evidence that the record exists. Whether the store HOLDS the hypervisor is
     /// [`Self::hypervisor`]'s question, and a caller that resolves both asks that one first
     /// — an ARN naming no record is refused as a missing hypervisor
     /// ([`MissingResource::Hypervisor`]) rather than as a gateway that is out of date.
-    pub fn gateway_for_hypervisor(&self, hypervisor_arn: &str) -> Option<&StoredGateway> {
+    pub fn gateways_for_hypervisor<'a>(
+        &'a self,
+        hypervisor_arn: &'a str,
+    ) -> impl Iterator<Item = &'a StoredGateway> {
         self.gateways
             .values()
-            .find(|gateway| serves_hypervisor(gateway, hypervisor_arn))
+            .filter(move |gateway| serves_hypervisor(gateway, hypervisor_arn))
     }
 
-    /// [`Self::gateway_for_hypervisor`] for in-place mutation: the SAME association, asked
-    /// the same way ([`serves_hypervisor`]), for a call that is carried out on that
-    /// appliance and so has to record that it was reached
+    /// [`Self::gateways_for_hypervisor`] for in-place mutation: the SAME associations, asked
+    /// the same way ([`serves_hypervisor`]), for a call that is carried out on those
+    /// appliances and so has to record that each of them was reached
     /// ([`StoredGateway::mark_seen`]).
-    fn gateway_for_hypervisor_mut(&mut self, hypervisor_arn: &str) -> Option<&mut StoredGateway> {
+    fn gateways_for_hypervisor_mut<'a>(
+        &'a mut self,
+        hypervisor_arn: &'a str,
+    ) -> impl Iterator<Item = &'a mut StoredGateway> {
         self.gateways
             .values_mut()
-            .find(|gateway| serves_hypervisor(gateway, hypervisor_arn))
+            .filter(move |gateway| serves_hypervisor(gateway, hypervisor_arn))
     }
 
     /// Set the property mappings of the hypervisor stored under `arn`, and hand back the
@@ -2744,14 +2761,17 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// later one. Nothing else on the HYPERVISOR record is touched — a put of mappings is
     /// not a metadata sync and does not move the hypervisor's state.
     ///
-    /// The mappings are applied to the hypervisor's entities BY the gateway appliance
-    /// serving it ([`Self::gateway_for_hypervisor`]) — the association this write is gated
+    /// The mappings are applied to the hypervisor's entities BY the gateway appliances
+    /// serving it ([`Self::gateways_for_hypervisor`]) — the association this write is gated
     /// on, because with no appliance there is nothing that could carry it out — so the put
-    /// takes effect only because that appliance was reached, and `now` is when that gateway
-    /// was last heard from ([`StoredGateway::mark_seen`]): the one member of ANOTHER record
-    /// this write moves, exactly as a call named by the gateway itself moves it. Nothing
-    /// else on the gateway record is touched; a put of mappings is neither a maintenance
-    /// window nor a schedule nor an association.
+    /// takes effect only because those appliances were reached, and `now` is when EVERY
+    /// gateway serving this hypervisor was last heard from
+    /// ([`StoredGateway::mark_seen`]): the one member of those OTHER records this write
+    /// moves, exactly as a call named by a gateway itself moves it. Several gateways can
+    /// serve one hypervisor, and each of them applies these mappings, so each is marked as
+    /// reached rather than only the one a singular lookup would reach. Nothing else on a
+    /// gateway record is touched; a put of mappings is neither a maintenance window nor a
+    /// schedule nor an association.
     pub fn set_property_mappings(
         &mut self,
         arn: &str,
@@ -2759,7 +2779,7 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         now: SystemTime,
     ) -> Option<StoredHypervisor> {
         self.hypervisors.get_mut(arn)?.property_mappings = Some(mappings);
-        if let Some(gateway) = self.gateway_for_hypervisor_mut(arn) {
+        for gateway in self.gateways_for_hypervisor_mut(arn) {
             gateway.mark_seen(now);
         }
         self.hypervisors.get(arn).cloned()

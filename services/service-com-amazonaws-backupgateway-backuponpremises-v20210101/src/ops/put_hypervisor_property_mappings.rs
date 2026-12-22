@@ -12,19 +12,20 @@
 //! gateway record happens to still name.
 //!
 //! For a hypervisor the store DOES hold, the mappings are applied to its entities by the
-//! backup GATEWAY that serves it, so a put for one no gateway is associated with
-//! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor`])
+//! backup GATEWAYS that serve it, so a put for one no gateway is associated with
+//! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateways_for_hypervisor`])
 //! is refused with HTTP 400 `ValidationException` carrying
 //! [`crate::state::GATEWAY_OUT_OF_DATE`] and nothing is written — the same answer however
 //! often it is repeated.
 //!
-//! A put that DOES go through therefore took effect only because that appliance was
+//! A put that DOES go through therefore took effect only because those appliances were
 //! reached, which is exactly what a gateway's `LastSeenTime` states, so the write moves
-//! the serving gateway's
+//! EVERY serving gateway's
 //! [`crate::state::StoredGateway::last_seen_time`] to the instant of the call
 //! (`crate::state::StoredGateway::mark_seen`) as every other call this service carries out
-//! on an appliance does — the one member of another record this put moves, and the one
-//! member a second, identical put does move.
+//! on an appliance does — the one member of those other records this put moves, and the one
+//! member a second, identical put does move. Several gateways can be associated with one
+//! hypervisor, and each of them applies these mappings, so none of them is left standing.
 //!
 //! `@idempotent`: the request states the mappings the hypervisor is to have, so repeating
 //! it leaves the record exactly as one call left it and no mapping of an earlier call
@@ -292,7 +293,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // appliance associated with it, so a put for a stored hypervisor no gateway is
         // associated with reaches no appliance that could carry it out: that refusal is
         // about the GATEWAY, and it is reached only once the hypervisor itself resolved.
-        if store.gateway_for_hypervisor(&input.hypervisor_arn).is_none() {
+        if store
+            .gateways_for_hypervisor(&input.hypervisor_arn)
+            .next()
+            .is_none()
+        {
             return Err(PutHypervisorPropertyMappingsErrorModeled::ValidationException(
                 ValidationException {
                     error_code: Some(crate::state::GATEWAY_OUT_OF_DATE.to_string()),
