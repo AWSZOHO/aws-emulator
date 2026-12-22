@@ -6,10 +6,9 @@
 //! The rules pinned here, each over a TABLE of inputs rather than one recorded call:
 //!
 //! 1. a clause about a member carrying a Config RULE NAME advertises this service's own
-//!    rendering of the `@pattern` that shape declares (`.*\S.*`) and never the model's
-//!    spelling of it (`\S`), wherever such a member travels — directly on an input and
-//!    inside a filter — while the ELEMENT set of a list of those names nests the character
-//!    rule (`[A-Za-z0-9_-]+`) instead;
+//!    rendering of the `@pattern` that shape declares (`[A-Za-z0-9_-]+`) and never the
+//!    model's spelling of it (`\S`), wherever such a member travels — directly on an input,
+//!    inside a filter, and nested in the ELEMENT set of a list of those names;
 //! 2. a refusal of the STORED QUERY surface — the one Config states from its own request
 //!    validation — names each member as the MODEL declares it (`MaxResults`, `Tags`,
 //!    `QueryName`), never the lowerCamel path the protocol boundary reports;
@@ -39,11 +38,11 @@ use crate::external_evaluation::put_process_check_rule;
 /// rendering of the `@pattern` the shape declares (`smithy_query(query="shape",
 /// shape="ConfigRuleName")`: `@length` 1..128 and `@pattern` `\S`), which is why this suite
 /// pins both halves — the expression stated, and the model's own spelling never stated.
-const RULE_NAME_EXPRESSION: &str = r".*\S.*";
+const RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
 
-/// The expression the ELEMENT set of a collection of those names nests instead: the
-/// characters Config writes rule names with.
-const RULE_NAME_ELEMENT_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+/// The expression the ELEMENT set of a collection of those names nests: the same one, since
+/// the expression is a property of the SHAPE rather than of the position it travels in.
+const RULE_NAME_ELEMENT_EXPRESSION: &str = RULE_NAME_EXPRESSION;
 
 /// The spelling that same shape declares, which no clause advertises.
 const RULE_NAME_PLACEHOLDER: &str = "\\S";

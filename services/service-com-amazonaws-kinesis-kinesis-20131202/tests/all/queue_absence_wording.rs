@@ -61,8 +61,21 @@ const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 /// The sentence a batch entry of the record surface carries when its receipt handle is not one the
 /// queue holds a record under. Spelled out here rather than borrowed from the crate, so the case
 /// pins the WORDING a client matches on; entirely fixed text, quoting nothing of the request, and
-/// the same on both paths — the queue's own receive path and the dead-letter one.
+/// one sentence per PATH — the operations addressing the queue's own live record path state
+/// [`LIVE_UNISSUED_HANDLE_MESSAGE`] and the ones addressing the dead-letter path state this.
 const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// The same fault as the LIVE record path words it (see [`UNISSUED_HANDLE_MESSAGE`]).
+const LIVE_UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// The sentence `operation` carries for a handle it cannot act on: the live path's for the
+/// operations that address the queue's own records, the dead-letter path's for the rest.
+fn unissued_handle_message(operation: &str) -> &'static str {
+    match operation {
+        "AcknowledgeQueueRecords" | "UpdateQueueRecordsVisibility" => LIVE_UNISSUED_HANDLE_MESSAGE,
+        _ => UNISSUED_HANDLE_MESSAGE,
+    }
+}
 
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
@@ -532,10 +545,11 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
                 Some(INVALID_ARGUMENT_EXCEPTION),
                 "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {response}"
             );
+            let expected_message = unissued_handle_message(operation);
             assert_eq!(
                 failed["ErrorMessage"].as_str(),
-                Some(UNISSUED_HANDLE_MESSAGE),
-                "case {case}: expected {UNISSUED_HANDLE_MESSAGE:?}, got {response}"
+                Some(expected_message),
+                "case {case}: expected {expected_message:?}, got {response}"
             );
         }
     }

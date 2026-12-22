@@ -3,27 +3,25 @@
 //! What a value naming ONE Config rule has to be, and how Config refuses a value at a
 //! member carrying one that is not.
 //!
-//! The requirement is the member's own, and nothing beyond it:
+//! The model states the bound and leaves the character rule implicit:
 //! `smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)` and
-//! `@pattern("\\S")`, so the only things asked of the value are that it holds a
-//! non-whitespace character and that it is no longer than the bound. No character SET is
-//! stated for it anywhere in the model, and recorded behaviour shows the wire admitting
-//! values written with characters a name could not be assembled from — the ARN of a rule
-//! sent where its name belongs, a value carrying interior or surrounding whitespace — and
-//! answering them from the LOOKUP the operation performs rather than as a malformed
-//! request. So a value that satisfies the member's own rule is resolved exactly as the
-//! request sent it, and a value nothing is held under is that operation's own
-//! "no such resource" refusal, never a request-validation one.
+//! `@pattern("\\S")`, so all the model asks of the value is that it holds a non-whitespace
+//! character inside the bound. The WIRE asks for more: a value at such a member is refused
+//! as a malformed REQUEST unless it is written with the characters Config writes rule names
+//! with ([`CONFIG_RULE_NAME_EXPRESSION`]) — a value carrying a dot, a colon, a slash,
+//! interior or surrounding whitespace, or any other character outside that set is answered
+//! with the request-validation refusal advertising that expression and never with the
+//! operation's own "no such resource". So only a value the set admits reaches a LOOKUP at
+//! all, and a value the set admits that nothing is held under is that operation's own
+//! not-found.
 //!
-//! The refusal below is therefore only ever the member's own rule restated for a handler
-//! driven on its own: in the assembled emulator the request boundary judges `@length` and
-//! `@pattern` before any handler runs, so a value reaching a handler has already passed
-//! both. It is the same request-validation refusal that boundary answers with — AWS's
-//! envelope over one clause naming the member, quoting the value and advertising the
-//! expression — so a caller cannot tell from the answer WHICH layer judged the name. The
-//! expression it advertises is [`CONFIG_RULE_NAME_EXPRESSION`], the one the refusal seam in
-//! `crate::service` states for the same shape at the boundary, held here so the two layers
-//! cannot drift.
+//! The refusal below is the one request-validation refusal for that character rule: the
+//! request boundary judges `@length` and `@pattern` as the MODEL declares them, which leaves
+//! the character rule to this module, so a handler asks it before it resolves the name. It is
+//! worded as AWS words a request-validation refusal — one clause naming the member, quoting
+//! the value and advertising the expression — and the refusal seam in `crate::service` states
+//! the same expression for the same shape at the boundary, so a caller cannot tell from the
+//! answer WHICH layer judged the name.
 
 use ::aws_smithy_schema_server::constraints::path;
 use ::smithy_server_runtime::{Violation, ViolationKind};
@@ -38,39 +36,32 @@ const CONFIG_RULE_NAME_MEMBER: &str = "ConfigRuleName";
 /// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)`).
 const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
 
-/// The expression Config ADVERTISES at a MEMBER carrying a Config rule name, for a value
-/// that broke that member's `@pattern`: the service's own rendering of `\S`, which asks
-/// for one non-whitespace character anywhere in the value. RECORDED behaviour quotes this
-/// for a blank value at such a member, and the refusal seam in `crate::service` states it
-/// for the same shape at the boundary, so the two layers cannot be told apart by their
-/// wording.
-pub const CONFIG_RULE_NAME_EXPRESSION: &str = r".*\S.*";
-
-/// The expression the ELEMENT constraint set of a COLLECTION of rule names states: the
-/// characters Config writes rule names with.
+/// The expression Config ADVERTISES wherever a value broke the `@pattern` of the shape a
+/// Config rule name is carried in: the characters Config writes rule names with.
 ///
-/// A collection's elements are stated as the whole set an element has to satisfy, and
-/// RECORDED behaviour nests this character rule in that set rather than the member's own
-/// rendering above — so the two are held apart here and each is stated where it was
-/// recorded. Read by the refusal seam in `crate::service`, which owns the element-set
-/// rendering.
-pub const CONFIG_RULE_NAME_ELEMENT_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+/// The model's own `@pattern` for that shape (`\S`) states no character set at all, and
+/// RECORDED behaviour advertises this set instead — at a MEMBER carrying such a name and in
+/// the ELEMENT constraint set of a COLLECTION of them alike, so one expression answers for
+/// the whole shape rather than one per position it travels in. The refusal seam in
+/// `crate::service` states it for the same shape at the boundary, so the two layers cannot be
+/// told apart by their wording.
+pub const CONFIG_RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
 
-/// The requirement of the member's own `name` breaks, or `None` when it breaks none of
-/// them: longer than the `@length` maximum, or holding no non-whitespace character at all
-/// (`@pattern("\\S")`).
+/// The requirement `name` breaks, or `None` when it breaks none of them: longer than the
+/// `@length` maximum, or written with a character outside the set Config writes rule names
+/// with ([`CONFIG_RULE_NAME_EXPRESSION`]).
 ///
-/// The pattern is read here rather than compiled: `\S` asks for one non-whitespace
-/// character ANYWHERE in the value, which IS this reading of it, so no pattern has to be
-/// compiled per request to say so. A value past the bound is stated for its LENGTH alone —
-/// the pattern asks about the characters it holds, which a value that long has no shortage
-/// of.
+/// The expression is read here rather than compiled: `[A-Za-z0-9_-]+` admits exactly the
+/// ASCII letters, the ASCII digits, the underscore and the hyphen, one or more of them, which
+/// IS this reading of it — so no expression has to be compiled per request to say so, and an
+/// EMPTY value satisfies no such run. A value past the bound is stated for its LENGTH alone:
+/// the bound is a measure of the value the character rule is then read over.
 fn broken_requirement(name: &str) -> Option<ViolationKind> {
     let held = i64::try_from(name.chars().count()).unwrap_or(i64::MAX);
     if held > CONFIG_RULE_NAME_MAX_CHARS {
         return Some(ViolationKind::MaxLength(CONFIG_RULE_NAME_MAX_CHARS));
     }
-    if !name.chars().any(|character| !character.is_whitespace()) {
+    if name.is_empty() || !name.chars().all(is_a_rule_name_character) {
         return Some(ViolationKind::Pattern(
             CONFIG_RULE_NAME_EXPRESSION.to_string(),
         ));
@@ -78,9 +69,14 @@ fn broken_requirement(name: &str) -> Option<ViolationKind> {
     None
 }
 
-/// Whether `name` is a value that names a Config rule: the member's own requirements, and
-/// only those — at least one non-whitespace character (`@pattern("\\S")`) inside the
-/// `@length` maximum.
+/// Whether `character` is one of the characters a Config rule name is written with: the set
+/// [`CONFIG_RULE_NAME_EXPRESSION`] states.
+fn is_a_rule_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_' || character == '-'
+}
+
+/// Whether `name` is a value that names a Config rule: written with the characters Config
+/// writes rule names with, inside the member's `@length` maximum.
 pub fn is_config_rule_name(name: &str) -> bool {
     broken_requirement(name).is_none()
 }
@@ -112,15 +108,13 @@ pub fn config_rule_name_refusal(name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A value names a Config rule exactly when the member's own rule admits it: one
-    /// non-whitespace character inside the `@length` maximum, whatever characters it is
-    /// written with.
+    /// A value names a Config rule exactly when it is written with the characters Config
+    /// writes rule names with, inside the member's `@length` maximum.
     #[test]
-    fn a_rule_name_is_any_value_the_member_admits() {
+    fn a_rule_name_is_written_with_the_characters_config_writes_one_with() {
         // Admitted rows differ along WHAT the value is written with: letters, both cases,
-        // digits, the underscore, the hyphen, a dot, a colon and a slash (the ARN of a rule
-        // sent where its name belongs), an interior space, surrounding padding, a non-ASCII
-        // letter, and the longest name the member's own `@length` admits (128).
+        // digits, the underscore, the hyphen, one character of each kind, and the longest
+        // name the member's own `@length` admits (128).
         let longest = "x".repeat(128);
         for value in [
             "rule",
@@ -130,38 +124,44 @@ mod tests {
             "rule_with_underscores",
             "0",
             "a-b_c-1",
-            "norule.dotted",
-            "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
-            "rule/one",
-            "my rule",
-            " rule ",
-            "  padded  ",
-            "règle",
+            "-",
+            "_",
             longest.as_str(),
         ] {
             assert!(
                 is_config_rule_name(value),
-                "case {value:?}: expected a value the member admits"
+                "case {value:?}: expected a value the character rule admits"
             );
             let refusal = config_rule_name_refusal(value);
             assert!(
                 refusal.is_none(),
-                "case {value:?}: a value the member admits is not refused, got {refusal:?}"
+                "case {value:?}: a value the character rule admits is not refused, got \
+                 {refusal:?}"
             );
         }
 
-        // Refused rows differ along HOW the value misses the member's own rule: no
-        // character at all, whitespace only (one space, several, and other whitespace),
-        // and one character past the `@length` maximum.
+        // Refused rows differ along HOW the value misses the rule: no character at all,
+        // whitespace only, interior and surrounding whitespace, a dot, a slash, the ARN of a
+        // rule sent where its name belongs, a non-ASCII letter, and one character past the
+        // `@length` maximum — which is stated for its length rather than its characters.
         let past_the_bound = "y".repeat(129);
-        let non_blank = format!(
+        let off_the_set = format!(
             "Member must satisfy regular expression pattern: {CONFIG_RULE_NAME_EXPRESSION}"
         );
         for (value, requirement) in [
-            ("", non_blank.clone()),
-            (" ", non_blank.clone()),
-            ("   ", non_blank.clone()),
-            ("\t\n", non_blank.clone()),
+            ("", off_the_set.clone()),
+            (" ", off_the_set.clone()),
+            ("   ", off_the_set.clone()),
+            ("\t\n", off_the_set.clone()),
+            ("my rule", off_the_set.clone()),
+            (" rule ", off_the_set.clone()),
+            ("norule.dotted", off_the_set.clone()),
+            ("rule/one", off_the_set.clone()),
+            (
+                "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
+                off_the_set.clone(),
+            ),
+            ("r\u{e8}gle", off_the_set.clone()),
             (
                 past_the_bound.as_str(),
                 format!("Member must have length less than or equal to {CONFIG_RULE_NAME_MAX_CHARS}"),

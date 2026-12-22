@@ -305,13 +305,13 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// RULE: a listing NESTED under a parent judges the cursor it was handed BEFORE it resolves
-/// that parent, so a listing for a parent this account does not hold is the modelled 400
-/// `ValidationException` for each form of cursor this service never issued, and the modelled
-/// 404 only where the request carried no cursor for it to refuse — while the same listing of
-/// a parent it holds still answers the modelled success.
+/// RULE: a listing NESTED under a parent resolves that parent BEFORE it judges the cursor it
+/// was handed, so a listing for a parent this account does not hold is the modelled 404
+/// `ResourceNotFoundException` whatever cursor the request carried — while the same listing of
+/// a parent it holds still answers the modelled success, and refuses a cursor this service
+/// never issued there.
 #[tokio::test]
-async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
+async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
 
@@ -346,6 +346,31 @@ async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
                 &router,
                 "GET",
                 &format!("/gateways/{ABSENT_GATEWAY}/{path}?nextToken={token}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected HTTP 404 — the page is OF the gateway, so the absent \
+                 parent is reported whatever cursor the request carried — got {status} \
+                 ({answered})"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled ResourceNotFoundException, got {answered}"
+            );
+        }
+
+        // The same cursor on a gateway this account DOES hold is still refused for its
+        // provenance, so what the rows above report is the parent and not a cursor nothing
+        // judges.
+        for (form, token) in foreign_tokens() {
+            let case = format!("the {collection} of a held gateway with {form}");
+            let (status, answered) = send(
+                &router,
+                "GET",
+                &format!("/gateways/{gateway}/{path}?nextToken={token}"),
                 None,
             )
             .await;

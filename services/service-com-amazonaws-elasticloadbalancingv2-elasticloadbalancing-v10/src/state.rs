@@ -702,13 +702,10 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"), which is the ONE value a client is handed to reach it by: the NAME Elastic
-    /// Load Balancing's own form gives it ([`Self::published_host`]) for a load balancer every
-    /// client of which is one inside the emulated network ([`reached_only_from_inside`]) and for
-    /// one this emulator could open no socket at all for, and the `host:port` this emulator
-    /// SERVES it at ([`Self::served_authority`]) for one whose clients sit outside this process,
-    /// which resolve no name of this emulator's — [`load_balancer_endpoint`] states the reading
-    /// in full.
+    /// balancer"), which is the ONE value a client is handed to reach it by: the `host:port`
+    /// this emulator SERVES it at, whatever its scheme, and the NAME Elastic Load Balancing's
+    /// own form gives it ([`Self::published_host`]) only for a load balancer this emulator could
+    /// open no socket at all for — [`load_balancer_endpoint`] states the reading in full.
     pub dns_name: String,
     /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
     /// and scheme ([`load_balancer_dns_name`]).
@@ -1945,11 +1942,12 @@ pub const INTERNAL_SCHEME: &str = "internal";
 /// with access to the VPC for the load balancer", while an internet-facing one's nodes "have
 /// public IP addresses" and are reached from outside it.
 ///
-/// It is what decides WHICH of the two values a load balancer has to publish as its `DNSName`
-/// ([`load_balancer_endpoint`], which states the reading in full): a load balancer every client
-/// of which resolves the names this emulator publishes is handed the NAME Elastic Load Balancing's
-/// form gives it, and one whose clients sit outside this process — which resolve no name of this
-/// emulator's — is handed the address this emulator serves it at.
+/// It is what decides WHICH addresses a load balancer's nodes answer at
+/// ([`published_names`]): the nodes of an internal load balancer carry their subnets' private
+/// addresses and those of an internet-facing one their public ones. It decides nothing about
+/// the value published as its `DNSName`, which is the address this emulator serves the load
+/// balancer at for either scheme ([`load_balancer_endpoint`], which states the reading in
+/// full).
 #[must_use]
 pub fn reached_only_from_inside(scheme: Option<&str>) -> bool {
     scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(INTERNAL_SCHEME))

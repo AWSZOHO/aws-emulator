@@ -203,11 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The token this call is idempotent ON, which decides replay. The model leaves the
-        // member optional and documents it as one a code-generated client fills in, so a
-        // request stating it not at all asks for a NON-IDEMPOTENT create: there is no replay
-        // record for it, and the create is served on its own merits
-        // (`crate::state::idempotency_token_of`).
+        // The member the SERVICE requires on every call that takes one: a request stating no
+        // `ClientToken` is a malformed request, refused ahead of everything the request names
+        // (`crate::state::absent_client_token`), so nothing is minted for it.
+        if let Some(refusal) = crate::state::absent_client_token(input.client_token.as_deref()) {
+            return Err(CreateEventBusErrorModeled::InvalidInputException(refusal).into());
+        }
+        // The token this call is idempotent ON, which decides replay.
         let client_token = crate::state::idempotency_token_of(input.client_token.as_deref())
             .map(::std::string::ToString::to_string);
         let Some(store) = crate::state::service_state(&*self.engine) else {

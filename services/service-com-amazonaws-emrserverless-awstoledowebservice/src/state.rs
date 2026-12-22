@@ -2759,25 +2759,7 @@ pub fn tagged_resource_not_found() -> ResourceNotFoundException {
 
 /// What a `ValidationException` says when an ACCESS-GRANT read — an operation that mints
 /// a URL or an authentication token for a resource inside an application, rather than
-/// reporting that resource — is given a job-run reference it cannot resolve.
-///
-/// Such a read mints the grant FOR the run the request names, so a reference naming no
-/// stored run leaves nothing to mint one for: the fault is in the request rather than in a
-/// resource that went missing, and this service answers that class as input validation
-/// (HTTP 400), with the sentence for the identifier's resource class as fixed text
-/// terminated by a period, and with no part of the request inside it. Recorded on the
-/// job-run dashboard path, which words an unresolvable reference this way instead of
-/// echoing the id as the resource reports and the attempts listing do
-/// ([`INVALID_ID_LEAD`]) and instead of the not-found class those reports and the cancel
-/// state for the same condition ([`JOB_RUN_NOT_FOUND_MESSAGE`]) — the other access-grant
-/// read answers a session reference it cannot resolve the same way
-/// ([`SESSION_ID_INVALID_MESSAGE`]). An ATTEMPT naming no attempt of a run that DOES
-/// exist keeps the recorded not-found refusal of that attempt
-/// ([`JOB_RUN_ATTEMPT_NOT_FOUND_MESSAGE`]).
-pub const JOB_RUN_ID_INVALID_MESSAGE: &str = "Job Run with given ID doesn't exist.";
-
-/// The same, for a session id naming no session reachable through the access-grant read
-/// that was called.
+/// reporting that resource — is given a SESSION reference it cannot resolve.
 ///
 /// A session id names ONE session service-wide (see
 /// [`ComAmazonawsEmrserverlessAwstoledowebserviceState::next_session_seq`]), so the
@@ -2785,11 +2767,26 @@ pub const JOB_RUN_ID_INVALID_MESSAGE: &str = "Job Run with given ID doesn't exis
 /// application the route names holds no such session or does not exist at all, what the
 /// request got wrong is the session it asked for a grant on. The sentence states that by
 /// naming the INPUT MEMBER, carrying neither the id submitted for it nor the
-/// application's.
+/// application's. A JOB-RUN reference the other access-grant read cannot resolve is not
+/// worded this way: that read answers the run that is not there
+/// ([`JOB_RUN_NOT_FOUND_MESSAGE`]), the refusal every other read of a run answers.
 pub const SESSION_ID_INVALID_MESSAGE: &str = "SessionId is invalid.";
 
-/// The `ValidationException` payload an access-grant read refuses an unresolvable
-/// job-run id with.
+/// The `ValidationException` payload an ACCESS-GRANT read refuses a job-run reference of no
+/// form this service's ids take with.
+///
+/// Such a read mints the grant FOR the run the request names, and a value that is not an id
+/// of this service at all names nothing to mint one for: the fault is in the REQUEST, which
+/// this service answers as input validation (HTTP 400), with the sentence for the
+/// identifier's resource class as fixed text terminated by a period and with no part of the
+/// request inside it. An id of this service's own FORM that names no stored run is the run
+/// that is not there instead ([`job_run_not_found`]), the refusal every read of a run answers
+/// that condition with. The grant path states no echo of the id either way, where the reports
+/// and the attempts listing echo a malformed one ([`INVALID_ID_LEAD`]).
+pub const JOB_RUN_ID_INVALID_MESSAGE: &str = "Job Run with given ID doesn't exist.";
+
+/// The `ValidationException` payload an access-grant read refuses a job-run reference of no
+/// id form with.
 pub fn job_run_id_invalid() -> ValidationException {
     ValidationException {
         message: JOB_RUN_ID_INVALID_MESSAGE.to_string(),

@@ -11,10 +11,10 @@
 //!    whose `message` states the failure. A refusal the service reports AGAINST A KEY
 //!    carries an `errors` object keyed by the thing that was wrong as well, and the
 //!    sentence states the same key and reason, so a client reading either half reads the
-//!    same failure. An entry's VALUE is the LIST of reasons for its key, whichever step
-//!    refused the request — the request validator stating the one requirement a member's
-//!    value failed exactly as a decision against the store states what it found. A refusal
-//!    the service words as ONE sentence of its own reports no key, so its body carries
+//!    same failure. An entry's VALUE is the form the refusing step states it in: the LIST of
+//!    reasons for its key for a resource type and for a member of the request BODY, and the
+//!    bare requirement for a QUERY PARAMETER whose value the request validator refused. A
+//!    refusal the service words as ONE sentence of its own reports no key, so its body carries
 //!    `message` alone.
 //! 2. WHICH ERROR. A request ADDRESSING a resource by id that this service does not hold
 //!    is `NotFoundException` (404), keyed by the RESOURCE TYPE. A request whose MEMBER
@@ -137,14 +137,16 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// Whether the refusal is reported AGAINST A KEY — a resource type or a request member,
-/// whose entry carries the list of reasons for that key, whichever step of the service
-/// decided them — or is a class the service words as ONE sentence of its own, which
-/// reports no entry at all.
+/// How one refusal reports what was wrong: against a KEY — a resource type or a member of
+/// the request body, whose entry carries the list of reasons for that key — against a QUERY
+/// PARAMETER, whose entry carries the bare requirement its value failed, or as a class the
+/// service words as ONE sentence of its own, which reports no entry at all.
 #[derive(Clone, Copy)]
 enum Reported {
     /// Reported against a key: `{"<key>": ["<reason>"]}`.
     Keyed,
+    /// Reported against a query parameter: `{"<parameter>": "<requirement>"}`.
+    Requirement,
     Sentence,
 }
 
@@ -195,6 +197,7 @@ async fn assert_envelope(router: &MultiServiceRouter, row: &Refusal) {
     // refusal is the service's own sentence, which is about no key.
     let expected_errors = match row.reported {
         Reported::Keyed => json!({ row.key: [row.reason.clone()] }),
+        Reported::Requirement => json!({ row.key: row.reason.clone() }),
         Reported::Sentence => Value::Null,
     };
     let errors = body.get("errors").unwrap_or(&Value::Null).clone();
@@ -586,7 +589,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                     status: 422,
                     code: "UnprocessableEntityException",
                     key: "maxResults",
-                    reported: Reported::Keyed,
+                    reported: Reported::Requirement,
                     reason: page_size_reason(),
                 },
             )
@@ -604,7 +607,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Keyed,
+                reported: Reported::Requirement,
                 reason: page_size_reason(),
             },
         )
@@ -621,7 +624,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Keyed,
+                reported: Reported::Requirement,
                 reason: page_size_reason(),
             },
         )
@@ -764,14 +767,14 @@ struct Keyed {
     reported: Reported,
 }
 
-/// RULE 1, the STRUCTURE of a keyed entry: a failure reported against a key carries a JSON
-/// LIST of reason strings under that key — whichever step refused the request, the request
-/// validator reporting the one requirement a member's value failed exactly as a decision
-/// against the store reports what it found — and the sentence is those reasons after the
-/// key they are about. The rows span both refusing steps across five operations and every
-/// key kind this service reports, so a client reads every entry the same way.
+/// RULE 1, the STRUCTURE of a keyed entry: a failure reported against a resource type or a
+/// member of the request BODY carries a JSON LIST of reason strings under that key, while one
+/// reported against a QUERY PARAMETER carries the bare requirement its value failed — and the
+/// sentence is those reasons after the key they are about either way. The rows span both
+/// refusing steps across five operations and every key kind this service reports, so a client
+/// reads every entry of one kind the same way.
 #[tokio::test]
-async fn a_keyed_refusal_reports_its_reasons_as_a_list_under_its_key() {
+async fn a_keyed_refusal_reports_its_reasons_under_its_key() {
     let router = emulator();
     seed_channel(&router, "live-channel").await;
     seed_endpoint(&router, "live-channel", "live-endpoint").await;
@@ -815,7 +818,7 @@ async fn a_keyed_refusal_reports_its_reasons_as_a_list_under_its_key() {
             uri: "/channels?maxResults=0".to_string(),
             body: None,
             key: "maxResults",
-            reported: Reported::Keyed,
+            reported: Reported::Requirement,
         },
         Keyed {
             case: "a body member the operation does not accept",
@@ -893,8 +896,8 @@ async fn a_keyed_refusal_reports_its_reasons_as_a_list_under_its_key() {
             "case {case:?}: expected the failure keyed by {:?} alone, got {body:?}",
             row.key
         );
-        // THE RULE: an entry reports its key's reasons as a JSON LIST of reason strings,
-        // whichever step refused the request.
+        // THE RULE: an entry of the body's own keys reports its reasons as a JSON LIST of
+        // reason strings, while a query parameter's entry is the bare requirement.
         let entry = errors.get(row.key).unwrap_or(&Value::Null);
         let reasons: Vec<&str> = match row.reported {
             Reported::Keyed => {
@@ -908,6 +911,16 @@ async fn a_keyed_refusal_reports_its_reasons_as_a_list_under_its_key() {
                     .iter()
                     .map(|reason| reason.as_str().unwrap_or_default())
                     .collect()
+            }
+            Reported::Requirement => {
+                let Some(requirement) = entry.as_str() else {
+                    panic!(
+                        "case {case:?}: expected errors.{} to be the bare requirement, got \
+                         {entry}",
+                        row.key
+                    )
+                };
+                vec![requirement]
             }
             Reported::Sentence => panic!("case {case:?}: a keyed row reports a key"),
         };

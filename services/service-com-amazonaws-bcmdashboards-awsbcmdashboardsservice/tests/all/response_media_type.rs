@@ -3,12 +3,14 @@
 //! The media type this service's responses announce.
 //!
 //! The rule under test: this service's FRONT DOOR announces `application/x-amz-json-1.1` on
-//! what it answers — every success and every error a handler raises about stored state —
-//! while the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait implies
-//! stays on what the layers in front of that door answer: a refusal reporting the REQUEST as
-//! invalid, an unroutable request, a transport-level failure and the authentication refusal. A
-//! client (or a recording proxy) picks its JSON-protocol decoder from that header, so which
-//! value a response carries is part of the wire contract.
+//! what it answers — every success and every error a handler raises about stored state, except
+//! the SUCCESS of the two dashboard READS (`GetDashboard`, `ListDashboards`), which carries the
+//! protocol-implied value while the error those two raise about stored state carries the door's
+//! own — while the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait
+//! implies stays on what the layers in front of that door answer: a refusal reporting the
+//! REQUEST as invalid, an unroutable request, a transport-level failure and the authentication
+//! refusal. A client (or a recording proxy) picks its JSON-protocol decoder from that header, so
+//! which value a response carries is part of the wire contract.
 //!
 //! The rows span the LAYER that produced the response (a
 //! handler success, a handler's modelled exception about stored state, the boundary
@@ -155,14 +157,14 @@ async fn every_routed_response_announces_the_media_type_of_the_layer_that_answer
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: FRONT_DOOR_MEDIA_TYPE,
+            media_type: PROTOCOL_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a paged listing",
             operation: "ListDashboards",
             body: json!({"maxResults": 1}),
             status: 200,
-            media_type: FRONT_DOOR_MEDIA_TYPE,
+            media_type: PROTOCOL_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an empty listing",

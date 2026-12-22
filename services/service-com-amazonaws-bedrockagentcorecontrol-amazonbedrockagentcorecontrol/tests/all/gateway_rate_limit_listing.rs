@@ -422,4 +422,43 @@ async fn the_listing_refuses_what_it_cannot_report() {
         error_code(&bad_token.body),
         bad_token.body
     );
+
+    // The page is OF the gateway, so a request naming one this service does not hold is
+    // answered as the missing resource it names whatever else the request carried: a token
+    // nothing issued on an unknown gateway is still the gateway's own 404, never the token's
+    // request-validation refusal.
+    for (case, query) in [
+        ("a token nothing issued", "?nextToken=notatokenthisserviceissued"),
+        (
+            "a token nothing issued and a page size",
+            "?maxResults=1&nextToken=notatokenthisserviceissued",
+        ),
+    ] {
+        let missing_with_token = send(
+            &router,
+            "GET",
+            &format!("/gateways/no-such-gateway-0123456789/rate-limits{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                missing_with_token.status,
+                error_code(&missing_with_token.body).as_str()
+            ),
+            (404, "ResourceNotFoundException"),
+            "case {case:?} on an unknown gateway: expected HTTP 404 ResourceNotFoundException, \
+             got {} {} ({})",
+            missing_with_token.status,
+            error_code(&missing_with_token.body),
+            missing_with_token.body
+        );
+        assert_eq!(
+            text(&missing_with_token.body, "message"),
+            GATEWAY_NOT_FOUND,
+            "case {case:?} on an unknown gateway: expected the gateway family's not-found \
+             sentence, got {}",
+            text(&missing_with_token.body, "message")
+        );
+    }
 }

@@ -52,25 +52,21 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
         &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
     );
     // The value this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    // balancer"), which is the one value a client is handed to reach it by. WHICH of the two
-    // values that is follows from WHO its clients are ([`super::reached_only_from_inside`], and
-    // [`super::load_balancer_endpoint`] states the reading in full):
+    // balancer"), which is the one value a client is handed to reach it by: the `host:port` of the
+    // socket opened for it ([`super::LoadBalancerEndpoint::authority`]), whatever its scheme. A
+    // client that is handed that value OPENS A CONNECTION to it, and the one thing such a value
+    // must never be is one the client cannot reach — a name this emulator minted over a zone of
+    // its own is resolved by nothing outside this process, and the core assigns the port of every
+    // socket it opens, so the socket's own `host:port` is the only value that names THIS load
+    // balancer at an address its clients can dial.
     //
-    // * a load balancer every client of which is one INSIDE the emulated network — an internal
-    //   one, whose nodes "have only private IP addresses", so it "can route requests only from
-    //   clients with access to the VPC for the load balancer" — publishes the NAME Elastic Load
-    //   Balancing's own form gives a load balancer of this FAMILY and SCHEME
-    //   ([`load_balancer_dns_name`]), because that is the value the member carries and every
-    //   client of it resolves the names this emulator publishes ([`super::published_names`]);
-    // * one whose clients are OUTSIDE this process publishes the `host:port` of the socket
-    //   opened for it ([`super::LoadBalancerEndpoint::authority`]): such a client resolves no
-    //   name of this emulator's, and a value it cannot reach is the one thing the address a
-    //   client is handed must never be.
-    //
-    // A load balancer this emulator could open no socket for publishes the NAME either way:
-    // there is no address of this process to hand out. The name is kept beside the published
-    // value in both cases, and it is what every resolver of this emulator answers with this load
-    // balancer's nodes and what its listeners serve a request addressed to
+    // A load balancer this emulator could open no socket for publishes the NAME Elastic Load
+    // Balancing's own form gives a load balancer of this FAMILY and SCHEME
+    // ([`load_balancer_dns_name`]): there is no address of this process to hand out, so a value
+    // of the modelled shape is all the member can carry. The name is kept beside the published
+    // value in both cases ([`super::LoadBalancerRecord::published_host`]), and it is what every
+    // resolver of this emulator answers with this load balancer's nodes
+    // ([`super::published_names`]) and what its listeners serve a request addressed to
     // ([`crate::service::data_plane`]).
     let published = load_balancer_dns_name(
         &candidate.name,
@@ -81,10 +77,9 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
         zone,
     );
     candidate.published_host = published.clone();
-    let publishes_its_name = super::reached_only_from_inside(candidate.scheme.as_deref());
     candidate.dns_name = match &endpoint {
-        Some(endpoint) if !publishes_its_name => endpoint.authority().to_string(),
-        _ => published.clone(),
+        Some(endpoint) => endpoint.authority().to_string(),
+        None => published.clone(),
     };
     // The address this emulator SERVES it at, which is the address a NAME of this emulator's own
     // resolves to: the address the core BOUND the socket on, and nothing at all for an engine
@@ -113,13 +108,6 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     // that dials exactly what the control plane answered reaches this load balancer.
     if let Some(endpoint) = endpoint {
         endpoint.serves(&arn);
-        // A client of this emulator dials exactly the value the control plane PUBLISHED, so a
-        // load balancer that publishes its NAME is recorded at that name as well as at the
-        // socket's own address — on the port the scheme such a client speaks implies, since a
-        // name carries none ([`super::LoadBalancerEndpoint::answering_as`]).
-        if publishes_its_name {
-            endpoint.answering_as(&published);
-        }
         store.load_balancer_endpoints.insert(arn.clone(), endpoint);
     }
     arn

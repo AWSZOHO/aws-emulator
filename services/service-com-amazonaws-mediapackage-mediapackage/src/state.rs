@@ -344,9 +344,21 @@ pub fn resource_invalid(kind: &str, reason: impl Into<String>) -> ServiceError {
 }
 
 /// `UnprocessableEntityException` (422) from the request validator: the requirement
-/// `member` failed, reported as that member's single requirement.
+/// `member` failed, reported as that member's single requirement under the key the envelope
+/// names it by — the LIST form the recordings carry for a member of the request BODY.
 pub fn member_invalid(member: &str, requirement: impl Into<String>) -> ServiceError {
     ServiceError::unprocessable_member(member, requirement)
+}
+
+/// The same refusal for a QUERY PARAMETER's value, whose entry the recordings carry as the
+/// BARE requirement rather than as a list of reasons.
+///
+/// The two forms belong to the two things the validator reports against: a member of the
+/// request body is reported as the list of reasons for its key, exactly as a decision against
+/// state is, while a query parameter is reported as the requirement itself
+/// (`crate::scaffolded::Reasons`, which states both forms).
+pub fn query_parameter_invalid(parameter: &str, requirement: impl Into<String>) -> ServiceError {
+    ServiceError::unprocessable_query_parameter(parameter, requirement)
 }
 
 /// The requirement a member the SERVICE needs states when the request supplied no value
@@ -522,7 +534,7 @@ pub fn page_size_violation(query: &str) -> Option<ServiceError> {
     let accepted = sent
         .parse::<usize>()
         .is_ok_and(|size| (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(&size));
-    (!accepted).then(|| member_invalid(PAGE_SIZE_QUERY, page_size_requirement()))
+    (!accepted).then(|| query_parameter_invalid(PAGE_SIZE_QUERY, page_size_requirement()))
 }
 
 /// The query string of `uri` — everything after the first `?`, empty when it has none.

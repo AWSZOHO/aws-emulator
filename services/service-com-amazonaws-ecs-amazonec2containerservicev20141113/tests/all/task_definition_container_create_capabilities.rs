@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two container-runtime API versions a registered revision requires for the CALL Amazon
-//! ECS makes to create its containers, driven end to end over the shared wire harness in
-//! [`crate::ecs_wire`] and read back through BOTH projections of the stored revision
-//! (`RegisterTaskDefinition` and `DescribeTaskDefinition`), so a list rendered off the request
-//! rather than off the record shows up as a difference between them.
+//! The container-runtime API versions a registered revision requires for the FEATURES that
+//! need them, driven end to end over the shared wire harness in [`crate::ecs_wire`] and read
+//! back through BOTH projections of the stored revision (`RegisterTaskDefinition` and
+//! `DescribeTaskDefinition`), so a list rendered off the request rather than off the record
+//! shows up as a difference between them.
 //!
 //! The rules under test:
 //!
 //! > 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//! >    your task") carries the container-runtime API version the CONTAINER-CREATE call
-//! >    Amazon ECS makes for a task's containers is served at for EVERY revision, whatever it
-//! >    declares and whichever network mode it runs in — once, beside the capability each
-//! >    feature of the revision needs. A revision that declares no such feature reads back
-//! >    with that attribute alone.
+//! >    your task") carries one entry per capability a FEATURE the revision declares needs, and
+//! >    NOTHING a revision declares no feature for — so a revision that declares none at all
+//! >    requires no attribute, and one that only names a network mode requires that stack's
+//! >    own capabilities alone.
 //! > 2. A container the agent PROBES (`ContainerDefinition$healthCheck` "maps to
 //! >    `HealthCheck` in the docker container create command") needs the API version that
 //! >    carries the probe it is created with beside the capability the agent publishes for
@@ -183,50 +182,51 @@ const ROWS: &[Row] = &[
     Row {
         case: "bridge, with no feature declared",
         request: plain_bridge,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "no networkMode member at all",
         request: plain_default_mode,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "host, whose task uses the instance's own network stack",
         request: plain_host,
-        expected: &[DOCKER_1_21, DOCKER_1_18],
+        expected: &[DOCKER_1_18],
     },
     Row {
         case: "none, whose task has no external connectivity",
         request: plain_none,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "awsvpc pinned to Fargate, whose task has an interface of its own",
         request: plain_awsvpc_fargate,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
-        case: "three containers declaring nothing report the version once",
+        case: "three containers declaring nothing require nothing",
         request: three_plain_containers,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
-        case: "a namespaced kernel parameter, which needs a later version of the same API",
+        case: "a namespaced kernel parameter, which needs its own version of the API",
         request: system_control,
-        expected: &[DOCKER_1_24, DOCKER_1_21],
+        expected: &[DOCKER_1_24],
     },
     Row {
         case: "a container the agent may restart in place",
         request: restart_policy,
-        expected: &[CONTAINER_RESTART_POLICY, DOCKER_1_21],
+        expected: &[CONTAINER_RESTART_POLICY],
     },
 ];
 
-/// RULE 1: every revision requires the version its containers are created through, once,
-/// beside what its own features need — and a revision that declares no feature requires that
-/// one attribute alone.
+/// RULE 1: a revision requires one attribute per capability a feature of it needs, and nothing
+/// it declares no feature for — so a revision that declares none requires no attribute at all,
+/// and the version the container runtime's API serves a feature at is never required of a
+/// revision that asks for no such feature.
 #[tokio::test]
-async fn every_revision_requires_the_container_create_api_version() {
+async fn a_revision_requires_only_what_its_features_need() {
     let router = service();
 
     for (index, row) in ROWS.iter().enumerate() {
@@ -247,9 +247,9 @@ async fn every_revision_requires_the_container_create_api_version() {
                 .filter(|name| name.as_str() == DOCKER_1_21)
                 .count();
             assert_eq!(
-                carried, 1,
-                "case {case:?}: {source} expected exactly one {DOCKER_1_21} entry, got \
-                 {carried} in {definition}"
+                carried, 0,
+                "case {case:?}: {source} declares no feature served at that API version, so it \
+                 must carry no {DOCKER_1_21} entry, got {carried} in {definition}"
             );
         }
     }
@@ -325,32 +325,27 @@ const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         case: "a container that is neither probed nor waited on",
         containers: unprobed,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     ProbeRow {
         case: "a probed container",
         containers: probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probe that also carries its grace period",
         containers: probed_with_start_period,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "two probed containers report the version once",
         containers: two_probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probed container and one that waits for it to pass",
         containers: probed_and_waiting,
-        expected: &[
-            CONTAINER_HEALTH_CHECK,
-            CONTAINER_ORDERING,
-            DOCKER_1_21,
-            DOCKER_1_29,
-        ],
+        expected: &[CONTAINER_HEALTH_CHECK, CONTAINER_ORDERING, DOCKER_1_29],
     },
 ];
 

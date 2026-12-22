@@ -18,9 +18,8 @@
 //!    nothing.
 //! 2. `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //!    task") carries the container-agent capability that SERVES those requests for a revision
-//!    that enables them, and carries none of the kind for one that leaves the feature off —
-//!    beside the agent API floor every revision is placed under, which is the first entry of
-//!    every list.
+//!    that enables them, and the agent API version they are served through ahead of it, while a
+//!    revision that leaves the feature off carries neither.
 //! 3. `TaskDefinition$compatibilities` ("Amazon ECS validates the task definition parameters
 //!    with those supported by the launch type") reports the capacity Amazon ECS provisions and
 //!    operates for a cluster for a revision whose task runs on that same EC2 network stack, so
@@ -52,8 +51,8 @@ const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
 /// The Docker remote-API version an instance serving fault-injection requests publishes,
 /// which a revision that turns the feature on needs beside [`FAULT_INJECTION`] and ahead of
-/// it — the same version the CONTAINER-CREATE call Amazon ECS makes for a task's containers is
-/// served at, which every revision needs whether or not it turns the feature on.
+/// it. A revision that leaves the feature off — and declares nothing else that needs this
+/// version — needs no such attribute.
 const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The API floor a task attached to the EC2 network stack needs.
@@ -93,35 +92,35 @@ const ROWS: &[Row] = &[
         case: "the documented default network mode",
         network_mode: None,
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "bridge",
         network_mode: Some("bridge"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "none",
         network_mode: Some("none"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "host",
         network_mode: Some("host"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_21, DOCKER_1_18],
+        required: &[DOCKER_1_18],
         compatibilities: &["EXTERNAL", "EC2", MANAGED_INSTANCES],
     },
     Row {
         case: "awsvpc",
         network_mode: Some("awsvpc"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        required: &[DOCKER_1_18, TASK_ENI],
         compatibilities: &["EC2", MANAGED_INSTANCES],
     },
 ];
@@ -225,10 +224,10 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
-            // put it: the API version fault injection is served through is the one every
-            // revision's containers are created through, so a revision that leaves the feature
-            // off still requires it — the mode a task's containers are created with asks only
-            // for its own network stack's capabilities.
+            // put it: the API version fault injection is served through is required by that
+            // feature and by nothing else, so a revision that leaves the feature off requires
+            // neither — the mode a task's containers are created with asks only for its own
+            // network stack's capabilities.
             for name in row.required {
                 if !expected.contains(name) {
                     expected.push(name);

@@ -26,13 +26,16 @@
 //! any one of them.
 //!
 //! The rows differ along what the rule generalises over: which published zone the
-//! load balancer's own address is wrongly declared under (the two fixed ids, one
-//! Region of the Amazon S3 website table, and another Region's zone of the load
-//! balancing service itself). The load balancer's own zone id is the positive
-//! control, and a target the load balancer's own zone does not hold, declared under
-//! that very id, is the other half of the rule — so what the rows rest on is where
-//! the target LIES, not which id was named. Every expected value is read from what
-//! Elastic Load Balancing published rather than written out here.
+//! load balancer's own address is wrongly declared under (the two fixed ids and one
+//! Region of the Amazon S3 website table). Another Region's id of the load
+//! balancing service ITSELF holds that address, because the value a load balancer
+//! publishes is the ADDRESS this emulator serves it at and an address names no
+//! Region of its own: such a target is held against the SERVICE answering there,
+//! which is what tells that check apart from a domain check. The load balancer's own
+//! zone id is the positive control, and a target the load balancer's own zone does not
+//! hold, declared under that very id, is the other half of the rule — so what the rows
+//! rest on is where the target LIES, not which id was named. Every expected value is
+//! read from what Elastic Load Balancing published rather than written out here.
 
 use std::sync::Arc;
 
@@ -322,13 +325,6 @@ async fn an_alias_to_a_load_balancer_under_a_foreign_target_zone_is_refused() {
             label: "bad-s3-website",
             zone: S3_WEBSITE_ZONE_EU_WEST_1,
         },
-        Row {
-            // The same SERVICE's zone, for another Region: a load balancer's name is published
-            // over the Region it was created in, so that zone holds other load balancers.
-            case: "the id published for another Region's load balancers of the same service",
-            label: "bad-region",
-            zone: LOAD_BALANCER_ZONE_EU_WEST_1,
-        },
     ];
 
     let router = emulator();
@@ -416,6 +412,31 @@ async fn an_alias_to_a_load_balancer_under_a_foreign_target_zone_is_refused() {
              {names:?}"
         );
     }
+
+    // The other side of the same rule: the value a load balancer publishes is the ADDRESS this
+    // emulator SERVES it at, and an address names no Region of its own — so it is held against
+    // the SERVICE answering there and not against a Region's domain. Another Region's id of the
+    // SAME service therefore holds it, which is what tells the service check above apart from a
+    // domain check: the three rows refused above all name another service's zone.
+    let (status, applied) = upsert_alias(
+        &router,
+        &zone_id,
+        &format!("other-region.{ZONE}"),
+        &published,
+        LOAD_BALANCER_ZONE_EU_WEST_1,
+    )
+    .await;
+    let case = "the id published for another Region's load balancers of the same service";
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status} with {applied}"
+    );
+    let names = listed_names(&router, &zone_id).await;
+    let stands_at = reported_name("other-region");
+    assert!(
+        names.contains(&stands_at),
+        "case {case:?}: expected {stands_at} in the listing, got {names:?}"
+    );
 
     // The other half of the same rule: a target the load balancer's OWN zone does not hold is
     // refused under that zone id too, so what the positive control above rests on is the target

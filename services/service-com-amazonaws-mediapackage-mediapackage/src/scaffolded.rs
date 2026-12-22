@@ -279,31 +279,57 @@ pub const TOO_MANY_REQUESTS_CODE: &str = "TooManyRequestsException";
 /// `com.amazonaws.mediapackage#TooManyRequestsException`).
 pub const TOO_MANY_REQUESTS_STATUS: u16 = 429;
 
-/// What an `errors` entry reports for its key: the reasons that key failed.
+/// What an `errors` entry reports for its key, in the form the recordings carry it.
 ///
-/// MediaPackage reports a refusal against a key as the LIST of reasons for that key,
-/// whichever step decided them — the request VALIDATOR reporting the one requirement a
-/// member's value failed (`"errors": {"maxResults": ["must be an integer between 1 and
-/// 50"]}`) exactly as a decision against STATE reports what it found about a resource
-/// (`"errors": {"channel": ["with id=… not found"]}`). A single reason is therefore a
-/// list holding one rather than a bare string: an entry's STRUCTURE is the same for
-/// every key, so a client reads `errors[<key>]` the same way whatever refused the
-/// request.
+/// MediaPackage states an entry in one of TWO forms, and which one is the STEP's:
 ///
-/// The `message` sentence is built from the same reasons, so the two halves of the
+/// * the REQUEST VALIDATOR reporting the one requirement a member's value failed states it as
+///   a bare string (`"errors": {"maxResults": "must be an integer between 1 and 50"}`) —
+///   [`Reasons::requirement`];
+/// * a decision against STATE reports what it found about a resource as the LIST of reasons
+///   for that key (`"errors": {"channel": ["with id=… not found"]}`), which is the form a
+///   refusal naming several reasons needs — [`Reasons::new`].
+///
+/// The `message` sentence is built from the same reasons either way, so the two halves of the
 /// body cannot disagree ([`ServiceError::message`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reasons(Vec<String>);
+pub struct Reasons {
+    /// The reasons for one key, in the order the body states them.
+    reasons: Vec<String>,
+    /// Whether the entry is written as the bare requirement rather than as a list of
+    /// reasons. Set only for an entry carrying exactly one reason.
+    bare_requirement: bool,
+}
 
 impl Reasons {
-    /// The reasons for one key, in the order the body states them.
+    /// The reasons for one key, in the order the body states them, written as the LIST form.
     pub fn new(reasons: Vec<String>) -> Self {
-        Self(reasons)
+        Self {
+            reasons,
+            bare_requirement: false,
+        }
+    }
+
+    /// The one requirement a member's value failed, written as the BARE STRING form.
+    pub fn requirement(requirement: impl Into<String>) -> Self {
+        Self {
+            reasons: vec![requirement.into()],
+            bare_requirement: true,
+        }
     }
 
     /// The reasons this entry reports, in the order the body states them.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(String::as_str)
+        self.reasons.iter().map(String::as_str)
+    }
+
+    /// The ONE requirement this entry is written as a bare string for, or `None` for an entry
+    /// written as the list of reasons for its key.
+    pub fn bare_requirement(&self) -> Option<&str> {
+        match self.bare_requirement {
+            true => self.reasons.first().map(String::as_str),
+            false => None,
+        }
     }
 }
 
@@ -376,13 +402,28 @@ impl ServiceError {
     }
 
     /// `UnprocessableEntityException` (422) from the REQUEST VALIDATOR: the one
-    /// requirement `member` failed, reported as that member's own reason.
+    /// requirement `member` failed, reported as that member's own reason — the LIST form,
+    /// which is what the recordings carry for a member of the request BODY.
     pub fn unprocessable_member(member: &str, requirement: impl Into<String>) -> Self {
         Self::new(
             UNPROCESSABLE_ENTITY_CODE,
             UNPROCESSABLE_ENTITY_STATUS,
             member,
             Reasons::new(vec![requirement.into()]),
+        )
+    }
+
+    /// The same refusal for a QUERY PARAMETER's value, whose entry the recordings carry as
+    /// the bare requirement rather than as a list of reasons ([`Reasons::requirement`]).
+    pub fn unprocessable_query_parameter(
+        parameter: &str,
+        requirement: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            UNPROCESSABLE_ENTITY_CODE,
+            UNPROCESSABLE_ENTITY_STATUS,
+            parameter,
+            Reasons::requirement(requirement),
         )
     }
 
@@ -460,15 +501,20 @@ impl SerializableStruct for ServiceError {
         s.write_map(&SERVICE_ERROR_ERRORS, &|entries| {
             for (key, reasons) in &self.errors {
                 entries.write_string(&SERVICE_ERROR_ERRORS, key.as_str())?;
-                // Every entry takes one form — the LIST of reasons for its key — so one
-                // reason is a list holding it rather than a bare string, whichever step
-                // refused the request.
-                entries.write_list(&SERVICE_ERROR_ERRORS, &|list| {
-                    for reason in reasons.iter() {
-                        list.write_string(&SERVICE_ERROR_ERRORS, reason)?;
+                // An entry takes the form its own step states it in: the bare REQUIREMENT a
+                // member's value failed, as the request validator reports one, or the LIST of
+                // reasons a decision against state found for its key (see [`Reasons`]).
+                match reasons.bare_requirement() {
+                    Some(requirement) => {
+                        entries.write_string(&SERVICE_ERROR_ERRORS, requirement)?;
                     }
-                    Ok(())
-                })?;
+                    None => entries.write_list(&SERVICE_ERROR_ERRORS, &|list| {
+                        for reason in reasons.iter() {
+                            list.write_string(&SERVICE_ERROR_ERRORS, reason)?;
+                        }
+                        Ok(())
+                    })?,
+                }
             }
             Ok(())
         })?;

@@ -202,10 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The model leaves the idempotency token optional and documents it as one a
-        // code-generated client fills in, so a request stating the member not at all asks for a
-        // NON-IDEMPOTENT create and is served on its own merits; the token a request DOES state
-        // decides replay (`crate::state::idempotency_token_of`).
+        // The member the SERVICE requires on every call that takes one: a request stating no
+        // `ClientToken` is a malformed request, refused ahead of everything the request names
+        // (`crate::state::absent_client_token`), so nothing is minted for it. The token a
+        // request DOES state decides replay (`crate::state::idempotency_token_of`).
+        if let Some(refusal) = crate::state::absent_client_token(input.client_token.as_deref()) {
+            return Err(CreateEventSourceErrorModeled::InvalidInputException(refusal).into());
+        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),

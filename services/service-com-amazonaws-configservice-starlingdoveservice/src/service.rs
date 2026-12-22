@@ -74,9 +74,8 @@
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
 //!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
 //!    member carrying a Config RULE NAME advertises this service's own rendering of the
-//!    `@pattern` that shape declares ([`CONFIG_RULE_NAME_EXPRESSION`]), while the ELEMENT
-//!    set of a collection of those names nests the character rule instead
-//!    ([`CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]);
+//!    `@pattern` that shape declares ([`CONFIG_RULE_NAME_EXPRESSION`]), at a MEMBER carrying
+//!    one and in the ELEMENT set of a collection of them alike;
 //! 2. a member refused by Config's OWN request validation rather than at the protocol
 //!    boundary is named by its declared name, read off the model's schema — `QueryName`,
 //!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
@@ -555,17 +554,6 @@ const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 /// input or of one request.
 const CONFIG_RULE_NAME_EXPRESSION: &str = crate::state::CONFIG_RULE_NAME_EXPRESSION;
 
-/// The expression the ELEMENT constraint set of a collection of rule names nests instead:
-/// the characters Config writes rule names with
-/// ([`crate::state::CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]).
-///
-/// A collection is stated as the whole set an element has to satisfy, and that set is
-/// recorded carrying this character rule where a MEMBER's own clause is recorded carrying
-/// the rendering above — so the two are stated where each was recorded rather than one of
-/// them being derived from the other.
-const CONFIG_RULE_NAME_ELEMENT_EXPRESSION: &str =
-    crate::state::CONFIG_RULE_NAME_ELEMENT_EXPRESSION;
-
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
 /// as the model declares it.
@@ -575,19 +563,6 @@ fn advertised_rule_name_expression(kind: &ViolationKind) -> Option<ViolationKind
             ViolationKind::Pattern(CONFIG_RULE_NAME_EXPRESSION.to_string()),
         ),
         _ => None,
-    }
-}
-
-/// One constraint as a collection's ELEMENT SET states it: the rule-name shape's own
-/// `@pattern` nested in such a set is the character rule
-/// ([`CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]), and every other constraint is stated exactly
-/// as a member's own clause states it ([`advertised`]).
-fn advertised_in_element_set(kind: &ViolationKind) -> ViolationKind {
-    match kind {
-        ViolationKind::Pattern(pattern) if pattern == CONFIG_RULE_NAME_PATTERN => {
-            ViolationKind::Pattern(CONFIG_RULE_NAME_ELEMENT_EXPRESSION.to_string())
-        }
-        other => advertised(other),
     }
 }
 
@@ -785,7 +760,7 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 
 /// Every requirement the element shape's constraint set states, each sentence the
 /// framework's own ([`requirement`]) over a constraint this service advertises
-/// ([`advertised_in_element_set`]) — so a requirement nested in a collection's set reads
+/// ([`advertised`]) — so a requirement nested in a collection's set reads
 /// exactly like the clause a member gets for the same constraint, save for the rule-name
 /// `@pattern` that set is recorded stating its own way. `None` for a class this file has no
 /// wording for, which leaves the framework's own clause standing.
@@ -797,7 +772,7 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 fn element_requirements(declared: &[ViolationKind]) -> Option<Vec<String>> {
     with_implied_account_id_lengths(declared)
         .iter()
-        .map(|kind| requirement(&advertised_in_element_set(&enum_value_sets::as_stated(kind))))
+        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind))))
         .collect()
 }
 

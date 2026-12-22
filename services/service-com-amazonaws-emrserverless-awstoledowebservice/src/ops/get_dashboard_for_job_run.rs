@@ -165,18 +165,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The grant is minted FOR the run the route's two labels name, and those labels name
         // ONE run together (`settled_job_run_mut`), so the run reference is resolved as a
-        // whole: a label pair naming no stored run — an id of no form this service's ids
-        // take, an application holding no such run, a run owned by another application, an
-        // application that does not exist — is a request naming a run there is no grant to
-        // mint for, which this service refuses as input validation
-        // (`crate::state::job_run_id_invalid`) rather than as a resource that went missing,
-        // as the other access-grant read of this API does for a session reference
-        // (`crate::state::session_id_invalid`).
+        // whole. WHICH refusal an unresolvable reference takes follows from what is wrong
+        // with it: a `jobRunId` of no form this service's ids take names nothing to mint a
+        // grant for, which is the request's own fault (`crate::state::job_run_id_invalid`),
+        // while a reference of that form naming no stored run — an application holding no
+        // such run, a run owned by another application, an application that does not exist —
+        // is the RUN that is not there (`crate::state::job_run_not_found`), the same refusal
+        // every other read of a run of this API answers that condition with.
+        if !crate::state::is_resource_id_form(&input.job_run_id) {
+            return Err(GetDashboardForJobRunErrorModeled::ValidationException(
+                crate::state::job_run_id_invalid(),
+            )
+            .into());
+        }
         let job_run = store
             .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
             .ok_or_else(|| {
-                GetDashboardForJobRunErrorModeled::ValidationException(
-                    crate::state::job_run_id_invalid(),
+                GetDashboardForJobRunErrorModeled::ResourceNotFoundException(
+                    crate::state::job_run_not_found(),
                 )
             })?;
 

@@ -81,10 +81,14 @@ const SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE: &str =
 /// to resolve once the run itself has: an ATTEMPT the run never made.
 const JOB_RUN_ATTEMPT_NOT_FOUND: &str = "Job Run with given attempt doesn't exist";
 
-/// The `ValidationException` sentence an ACCESS-GRANT read — one that mints a URL for a
-/// job run rather than reporting the run — states for a job-run reference it cannot resolve
-/// to a run it could mint for: the class's fixed text, terminated by a period.
-const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist.";
+/// The not-found sentence every read of a job run — the ACCESS-GRANT read that mints a URL
+/// for one included — states for a job-run reference of this service's own ID FORM that it
+/// cannot resolve: the class's fixed text, which carries no terminating period.
+const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist";
+
+/// The sentence that same read states for a reference of NO form this service's ids take: the
+/// identifier class's fixed text, terminated by a period.
+const JOB_RUN_ID_OF_NO_FORM: &str = "Job Run with given ID doesn't exist.";
 
 /// The two `CreateApplication` refusals, one per member that can fail.
 const UNSUPPORTED_RELEASE_LABEL: &str =
@@ -868,19 +872,18 @@ async fn get_dashboard_for_job_run_mints_an_https_url_per_call() {
     );
 
     // A refusal states WHICH part of the request did not resolve, and in which class: a
-    // job-run reference this grant path cannot resolve — an id of no form an id of this
-    // service takes, an id of that form naming no run, a route whose application label
-    // resolved to nothing — leaves nothing to mint a grant for, which is the request's own
-    // fault (400), while an ATTEMPT naming no attempt of a run that DOES exist is a resource
-    // that was not found (404).
+    // `jobRunId` of no form this service's ids take leaves nothing to mint a grant for, which
+    // is the request's own fault (400), while a reference of that FORM naming no run — a route
+    // whose application label resolved to nothing included — is the RUN that is not there
+    // (404), as is an ATTEMPT naming no attempt of a run that DOES exist.
     for (case, application, run, query, status, shape, expected) in [
         (
             "an unknown application",
             "doesnotexist".to_string(),
             job_run_id.clone(),
             "",
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
             JOB_RUN_ID_INVALID,
         ),
         (
@@ -890,15 +893,15 @@ async fn get_dashboard_for_job_run_mints_an_https_url_per_call() {
             "",
             400,
             "ValidationException",
-            JOB_RUN_ID_INVALID,
+            JOB_RUN_ID_OF_NO_FORM,
         ),
         (
             "an absent run of this service's own id form",
             application_id.clone(),
             "doesnotexist0000".to_string(),
             "",
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
             JOB_RUN_ID_INVALID,
         ),
         (

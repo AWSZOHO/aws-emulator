@@ -84,6 +84,7 @@ mod map_value_clauses;
 pub mod otlp_traces;
 pub mod request_layer;
 pub mod segment_batch;
+pub mod unenforced_lengths;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use service_common::unstated_members::StatingEveryAbsence;
@@ -409,13 +410,77 @@ struct Gated<Op: Operation, Eng> {
     /// every `@required` member it omitted, or hands it to the one generated
     /// instance of `Op` in the routing table.
     stating_absences: StatingEveryAbsence<Op>,
+    /// How a request whose ONLY broken requirement is the bound this service does not apply
+    /// is served ([`unenforced_lengths`]) — the walk that would refuse it runs inside the
+    /// generated sequence, so such a request is read, handled and serialized beside it. `None`
+    /// for every operation whose input cannot carry that member, which is all but two of them:
+    /// the serving is a body PER OPERATION, and the one integration-test binary of this
+    /// workspace links every service crate at once, so it exists only where it can be reached
+    /// ([`ServesPastTheWalk`]).
+    past_the_walk: Option<Box<dyn ServesPastTheWalk>>,
+}
+
+/// Serving ONE operation past the framework's constraint walk, behind a trait object.
+///
+/// The two steps that serve such a request are generic in the operation
+/// ([`service_common::past_the_walk`]), so naming them inside [`Gated`] would compile a copy
+/// of each for every operation of this service. They are named HERE instead, in a type built
+/// only for the operations whose input declares the member the bound belongs to, and reached
+/// through this object-safe trait.
+trait ServesPastTheWalk: Send + Sync {
+    /// The response this operation serves `req` with past the walk, or `None` when `req` is
+    /// not one to serve past it — the walk refuses nothing, or what it refuses is a
+    /// requirement this service DOES apply.
+    fn serve<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, Option<aws_smithy_runtime_api::http::Response>>;
+}
+
+/// One operation, held for exactly that purpose. It reaches the same shared store every
+/// other instance does, the engine being the one this service was built from.
+struct ServedPastTheWalk<Op>(Op);
+
+impl<Op: Operation + Send + Sync + 'static> ServesPastTheWalk for ServedPastTheWalk<Op> {
+    fn serve<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, Option<aws_smithy_runtime_api::http::Response>> {
+        Box::pin(async move {
+            // The protocol is read, used and dropped inside this one statement:
+            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across the await
+            // below would make this future non-`Send`.
+            let only_unapplied = {
+                let protocol = svc.definition().protocol();
+                service_common::past_the_walk::only_unapplied_requirements::<Op>(
+                    protocol,
+                    req,
+                    unenforced_lengths::is_unapplied_length,
+                )
+            };
+            if !only_unapplied {
+                return None;
+            }
+            service_common::past_the_walk::served_past_the_walk(&self.0, svc, req, ctx).await
+        })
+    }
 }
 
 impl<Op: Operation, Eng> Gated<Op, Eng> {
-    fn new(_operation: Op, engine: Arc<Eng>, served: &dyn ErasedServiceDefinition) -> Self {
+    fn new(
+        _operation: Op,
+        engine: Arc<Eng>,
+        served: &dyn ErasedServiceDefinition,
+        past_the_walk: Option<Box<dyn ServesPastTheWalk>>,
+    ) -> Self {
         Self {
             engine,
             stating_absences: StatingEveryAbsence::new(served),
+            past_the_walk,
         }
     }
 }
@@ -448,6 +513,16 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 authorization::authorize(&*self.engine, ctx, Op::NAME, &addressed).err();
             if let Some(denial) = denial {
                 return authorization::refusal_response(&denial);
+            }
+            // A request whose ONLY broken requirement is the bound this service does not
+            // apply is served past the walk that would refuse it: the walk is model-driven
+            // and runs inside the generated sequence, so no handler can admit such a value
+            // ([`unenforced_lengths`] states which requirement, and nothing else). Only the
+            // operations whose input declares that member carry the serving at all.
+            if let Some(past_the_walk) = self.past_the_walk.as_ref() {
+                if let Some(answered) = past_the_walk.serve(svc, req, ctx).await {
+                    return segment_batch::with_stated_entry_ids(Op::NAME, answered);
+                }
             }
             // Then every `@required` member the request omitted, or the
             // generated operation, which owns deserialize -> validate -> handle
@@ -492,16 +567,38 @@ fn gated_table<Eng: Send + Sync + 'static>(
                         <$operation>::new(Arc::clone(engine)),
                         Arc::clone(engine),
                         served,
+                        None,
                     )) as Box<dyn ErasedOperation>,
                 );
             )*
         };
     }
+    // The two operations whose input declares the member this service does not apply the
+    // `@length` MAXIMUM of ([`unenforced_lengths`]): each carries the serving that reads,
+    // handles and serializes such a request past the walk, and no other operation does.
+    macro_rules! gate_serving_past_the_walk {
+        ($($operation:ty),* $(,)?) => {
+            $(
+                wrappers.insert(
+                    <$operation as Operation>::NAME,
+                    Box::new(Gated::<$operation, Eng>::new(
+                        <$operation>::new(Arc::clone(engine)),
+                        Arc::clone(engine),
+                        served,
+                        Some(Box::new(ServedPastTheWalk(<$operation>::new(Arc::clone(engine))))),
+                    )) as Box<dyn ErasedOperation>,
+                );
+            )*
+        };
+    }
+    gate_serving_past_the_walk!(
+        crate::ops::create_sampling_rule::CreateSamplingRule<Eng>,
+        crate::ops::update_sampling_rule::UpdateSamplingRule<Eng>,
+    );
     gate!(
         crate::ops::batch_get_traces::BatchGetTraces<Eng>,
         crate::ops::cancel_trace_retrieval::CancelTraceRetrieval<Eng>,
         crate::ops::create_group::CreateGroup<Eng>,
-        crate::ops::create_sampling_rule::CreateSamplingRule<Eng>,
         crate::ops::delete_group::DeleteGroup<Eng>,
         crate::ops::delete_resource_policy::DeleteResourcePolicy<Eng>,
         crate::ops::delete_sampling_rule::DeleteSamplingRule<Eng>,
@@ -534,7 +631,6 @@ fn gated_table<Eng: Send + Sync + 'static>(
         crate::ops::untag_resource::UntagResource<Eng>,
         crate::ops::update_group::UpdateGroup<Eng>,
         crate::ops::update_indexing_rule::UpdateIndexingRule<Eng>,
-        crate::ops::update_sampling_rule::UpdateSamplingRule<Eng>,
         crate::ops::update_trace_segment_destination::UpdateTraceSegmentDestination<Eng>,
     );
     wrappers

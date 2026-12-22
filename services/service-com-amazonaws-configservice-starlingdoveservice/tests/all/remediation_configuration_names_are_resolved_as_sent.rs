@@ -3,20 +3,18 @@
 //! The value a request names a Config rule's REMEDIATION CONFIGURATION by, end to end over
 //! the wire.
 //!
-//! The rule pinned here: **a `ConfigRuleName` member is held to the member's own rule and
-//! to nothing beyond it (`smithy_query(query="shape", shape="ConfigRuleName")` gives
-//! `@length(1, 128)` and `@pattern("\S")`, so one non-whitespace character inside the
-//! bound), and the value it carries is resolved, stored and reported EXACTLY as the request
-//! sent it — so every value the member admits reaches the remediation-configuration lookup,
-//! a value nothing is held under is answered with the modelled
+//! The rule pinned here: **a `ConfigRuleName` member is held to the characters Config writes
+//! rule names with (`[A-Za-z0-9_-]+`, inside the `@length(1, 128)` the model declares), and
+//! the value it carries is resolved, stored and reported EXACTLY as the request sent it — so
+//! every value that character rule admits reaches the remediation-configuration lookup, a
+//! value nothing is held under is answered with the modelled
 //! `NoSuchRemediationConfigurationException` quoting that value verbatim, and a
 //! configuration created under a value is found by that same value and by no rewriting of
 //! it.**
 //!
-//! The rows differ along what the admitted value is written with — characters a name could
-//! be assembled from, a dot, the ARN of a rule sent where its name belongs, an interior
-//! space, padding on either side and on both, and the longest value the member admits —
-//! which is what the member's own rule generalises over.
+//! The rows differ along what the admitted value is written with — both letter cases, digits,
+//! the underscore, the hyphen, one character of each kind and the longest value the member
+//! admits — which is what the character rule generalises over.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /` through
 //! the same `MultiServiceRouter` the production router builds — reusing the `Emulator`
@@ -37,19 +35,18 @@ const TARGET_DOCUMENT: &str = "AWS-PublishSNSNotification";
 /// A role ARN a remediation hands to Systems Manager; only ever read back.
 const AUTOMATION_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/config-remediation";
 
-/// Values the `ConfigRuleName` member admits, each written with something different: the
-/// characters a name is usually assembled from, a dot, the ARN of a rule sent where its
-/// name belongs, an interior space, leading padding, trailing padding, padding on both
-/// sides, and the longest value the member's own `@length(1, 128)` admits.
+/// Values a Config rule name may be written with, each different: both letter cases, digits,
+/// the underscore, the hyphen, one character of each of those kinds, and the longest value the
+/// member's own `@length(1, 128)` admits.
 fn admitted_names() -> Vec<String> {
     vec![
         "plain-rule_1".to_string(),
-        "norule.dotted".to_string(),
-        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123".to_string(),
-        "my rule".to_string(),
-        " leading".to_string(),
-        "trailing ".to_string(),
-        "  q  ".to_string(),
+        "Rule".to_string(),
+        "RULE1".to_string(),
+        "0".to_string(),
+        "-".to_string(),
+        "_".to_string(),
+        "a-b_c-1".to_string(),
         "z".repeat(128),
     ]
 }

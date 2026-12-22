@@ -473,8 +473,15 @@ fn probe<O: Operation>(
         return found.into_inner().map(PreDispatchRefusal::Unreadable);
     };
     // The walk's own violations: every bound the model declares, applied as the
-    // framework's constraint walk finds it.
-    let violations = constraints::validate(&input, O::INPUT_SCHEMA);
+    // framework's constraint walk finds it — less the ONE requirement this service
+    // does not apply on the wire, which is served rather than refused
+    // ([`crate::service::unenforced_lengths`]).
+    let violations: Vec<Violation> = constraints::validate(&input, O::INPUT_SCHEMA)
+        .into_iter()
+        .filter(|violation| {
+            !crate::service::unenforced_lengths::is_unapplied_length(violation)
+        })
+        .collect();
     // The other half of the model's own `@pattern` requirements: an expression
     // whose class the engine that walk validates with reads MORE WIDELY than the
     // validator in front of this service does is applied as the class it states

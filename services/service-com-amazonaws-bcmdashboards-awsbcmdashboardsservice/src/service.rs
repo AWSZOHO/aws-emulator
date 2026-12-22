@@ -53,16 +53,17 @@
 //!
 //! A SECOND seam is taken for the media type this service's responses announce, which is not
 //! one value: the recorded wire shows `application/x-amz-json-1.1` on what this service's
-//! FRONT DOOR answers — every success and every error a handler raises about stored state —
+//! FRONT DOOR answers — every success and every error a handler raises about stored state,
+//! except the SUCCESS of the two dashboard READS, which carries the protocol-implied value —
 //! while the `application/x-amz-json-1.0` its `aws.protocols#awsJson1_0` model implies stays on
 //! what the other announcers answer: the request validator's refusal, everything the
 //! resource-TAGGING tier answers, an unroutable request, a transport-level failure and the
 //! authentication refusal. So `override_operation` serves the front door's requests through the
 //! shared re-announcing wrapper, which replaces the media type on the responses that door
-//! produced and hands every other one back exactly as its producer wrote it. The pair is named
-//! once in [`response_media_type`], and `tests/all/response_media_type.rs` pins both values
-//! across the layers that answer while `tests/all/shared_media_type_rule.rs` pins them across
-//! the media type the REQUEST announced.
+//! produced and hands every other one back exactly as its producer wrote it. The pair and the
+//! two reads' own rule are named once in [`response_media_type`], and
+//! `tests/all/response_media_type.rs` pins both values across the layers that answer while
+//! `tests/all/shared_media_type_rule.rs` pins them across the media type the REQUEST announced.
 //!
 //! One step that is NOT a seam lives here too: [`authorization`], the IAM decision every
 //! operation whose model declares `AccessDeniedException` takes before it reads or writes
@@ -93,6 +94,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// header). Held in a field, built once, because [`Service::override_operation`] hands
     /// back a borrow of it.
     media_type: ResponseMediaTypeOperation,
+    /// The same wrapper for the two DASHBOARD READS, whose recorded wire carries the
+    /// protocol-implied media type on SUCCESS and the front door's on the error they raise
+    /// about stored state
+    /// ([`response_media_type::an_error_a_dashboard_read_raised`]).
+    read_media_type: ResponseMediaTypeOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -105,6 +111,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             media_type: ResponseMediaTypeOperation::announcing(
                 response_media_type::RESPONSE_MEDIA_TYPE,
                 not_an_input_validation_refusal,
+            ),
+            read_media_type: ResponseMediaTypeOperation::announcing(
+                response_media_type::RESPONSE_MEDIA_TYPE,
+                response_media_type::an_error_a_dashboard_read_raised,
             ),
         }
     }
@@ -133,6 +143,22 @@ fn answered_by_the_tagging_tier<Eng: Send + Sync + 'static>(key: &str) -> bool {
         crate::ops::list_tags_for_resource::ListTagsForResource::<Eng>::NAME,
         crate::ops::tag_resource::TagResource::<Eng>::NAME,
         crate::ops::untag_resource::UntagResource::<Eng>::NAME,
+    ]
+    .contains(&key)
+}
+
+/// The two DASHBOARD READS, read off each operation's own `Operation::NAME` so the routing keys
+/// come from the model rather than being spelled here.
+///
+/// Their recorded SUCCESS carries the media type the model's protocol trait implies while the
+/// error they raise about stored state carries the front door's own, so they are served through
+/// a wrapper whose pair reaches only that error
+/// ([`response_media_type::an_error_a_dashboard_read_raised`]).
+fn reports_stored_dashboards<Eng: Send + Sync + 'static>(key: &str) -> bool {
+    use smithy_server_runtime::Operation as _;
+    [
+        crate::ops::get_dashboard::GetDashboard::<Eng>::NAME,
+        crate::ops::list_dashboards::ListDashboards::<Eng>::NAME,
     ]
     .contains(&key)
 }
@@ -175,12 +201,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if !service_common::response_media_type::routes(&self.entry, req) {
             return None;
         }
-        let tagging = self
-            .entry
-            .protocol()
-            .routing_key(req)
-            .is_ok_and(|key| answered_by_the_tagging_tier::<Eng>(key));
-        (!tagging).then_some(&self.media_type as &dyn ErasedOperation)
+        let key = self.entry.protocol().routing_key(req).ok();
+        if key.is_some_and(|key| answered_by_the_tagging_tier::<Eng>(key)) {
+            return None;
+        }
+        // The two dashboard READS announce the protocol-implied value on success and the
+        // door's own on the error they raise about stored state, so they are served through
+        // the wrapper whose pair reaches that error alone.
+        match key.is_some_and(|key| reports_stored_dashboards::<Eng>(key)) {
+            true => Some(&self.read_media_type as &dyn ErasedOperation),
+            false => Some(&self.media_type as &dyn ErasedOperation),
+        }
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

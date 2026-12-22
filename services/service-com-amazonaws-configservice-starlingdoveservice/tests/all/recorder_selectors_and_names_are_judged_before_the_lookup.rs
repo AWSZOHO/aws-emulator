@@ -135,22 +135,20 @@ async fn a_rule_name_the_member_admits_reaches_the_lookup() {
         baseline.push((operation, status, code));
     }
 
-    // Rows differ along WHAT the admitted value is written with: an interior space,
-    // leading padding, trailing padding, padding on both sides, a dot, a colon, a slash,
-    // the ARN of a rule sent where its name belongs, a non-ASCII letter, and the longest
-    // value the member's own `@length` admits. The member's own rule (`@length(1, 128)`
-    // and `@pattern("\S")`) admits every one of them, so every one reaches the lookup.
+    // Rows differ along WHAT the admitted value is written with: both letter cases, digits,
+    // the underscore, the hyphen, one character of each kind, and the longest value the
+    // member's own `@length` admits. Config writes rule names with exactly those characters,
+    // so every one of them reaches the lookup.
     let longest = "x".repeat(128);
     for name in [
-        "my rule",
-        " rule",
-        "rule ",
-        "  rule  ",
-        "norule.dotted",
-        "rule:one",
-        "rule/one",
-        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
-        "règle",
+        "my_rule",
+        "Rule",
+        "RULE1",
+        "rule-one",
+        "0",
+        "-",
+        "_",
+        "a-b_c-1",
         longest.as_str(),
     ] {
         let refused_for_its_characters = "failed to satisfy constraint: Member must satisfy \
@@ -174,6 +172,39 @@ async fn a_rule_name_the_member_admits_reaches_the_lookup() {
                 !message.contains(refused_for_its_characters),
                 "case {case:?}: a value the member admits earns no pattern clause, got \
                  {status} {code} with {message:?}"
+            );
+        }
+    }
+
+    // The other half of the rule: a value written with a character outside that set never
+    // reaches the lookup at all. The rows differ along HOW the value leaves the set — an
+    // interior space, leading and trailing padding, a dot, a colon, a slash, the ARN of a
+    // rule sent where its name belongs, and a non-ASCII letter.
+    let expression = "[A-Za-z0-9_-]+";
+    for name in [
+        "my rule",
+        " rule",
+        "rule ",
+        "  rule  ",
+        "norule.dotted",
+        "rule:one",
+        "rule/one",
+        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
+        "règle",
+    ] {
+        for (operation, body) in requests_naming_a_rule(name) {
+            let case = format!("{operation} carrying {name:?}");
+            let (status, code, message) = refusal(&emulator, operation, &body).await;
+            let expected = format!(
+                "1 validation error detected: Value '{name}' at 'configRuleName' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 {expression}"
+            );
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                (400, "ValidationException", expected.as_str()),
+                "case {case:?}: expected the request-validation refusal advertising \
+                 {expression:?}, got {status} {code} with {message:?}"
             );
         }
     }

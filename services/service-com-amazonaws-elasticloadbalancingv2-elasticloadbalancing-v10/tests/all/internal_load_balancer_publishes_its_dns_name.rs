@@ -1,31 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a load balancer every client of which is INSIDE the emulated network publishes as its
-//! `DNSName`, and what that value is then good for.
+//! `DNSName`, and what the NAME kept beside that value is then good for.
 //!
 //! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load balancer",
-//! and a load balancer whose `Scheme` is `internal` — whose nodes "have only private IP
-//! addresses", so it "can route requests only from clients with access to the VPC for the load
-//! balancer" — publishes that NAME itself: the host name Elastic Load Balancing's own form gives
-//! it, carrying the load balancer's own `Name` AS THE CALLER WROTE IT, with no port written into
-//! it and no address literal anywhere in it. Every client of such a load balancer resolves the
-//! names this emulator publishes, so the name is what a client is handed, what every resolver of
-//! this emulator answers with that load balancer's nodes, and what its listeners answer a request
-//! addressed to. A load balancer whose clients sit OUTSIDE this process publishes the `host:port`
-//! this emulator serves it at instead, because nothing on such a client's machine resolves a name
-//! this emulator minted.**
+//! and EVERY load balancer of this emulator publishes the `host:port` it is served at there — a
+//! load balancer whose `Scheme` is `internal`, whose nodes "have only private IP addresses" so
+//! it "can route requests only from clients with access to the VPC for the load balancer",
+//! exactly as an internet-facing one does. BESIDE it, the host name Elastic Load Balancing's own
+//! form gives the load balancer is minted and kept: it carries the load balancer's own `Name` AS
+//! THE CALLER WROTE IT, with no port written into it and no address literal anywhere in it, it
+//! resolves to that load balancer's nodes, it lies in a zone a longer name can be built in, and
+//! a request carrying it as its `Host` is answered by that load balancer's own listener.**
 //!
-//! Why the shape matters beyond the member itself: a value with a port in it is no DNS name at
-//! all, so it cannot be stored as a Route 53 alias target, cannot be prefixed (`dualstack.` ahead
-//! of the name, the per-Availability-Zone `<az>.` ahead of it) and lies inside no hosted zone —
-//! which is exactly what a client that puts a name of its own in front of a load balancer does
-//! with the value.
+//! Why the name's shape matters beyond the published member: a value with a port in it is no DNS
+//! name at all, so it cannot be stored as a Route 53 alias target, cannot be prefixed
+//! (`dualstack.` ahead of the name, the per-Availability-Zone `<az>.` ahead of it) and lies
+//! inside no hosted zone — which is exactly what a client that puts a name of its own in front of
+//! a load balancer does with it.
 //!
 //! What this suite adds beside its siblings: `load_balancer_dns_name_form` tables the FORM of the
 //! name for every family, scheme and Region, and `published_dns_name_is_a_host_name` judges the
 //! two values read together. This one pins WHICH of them each scheme publishes, that the `Name`
-//! travels into the name with its letters as written, and that the published name is a name a
-//! caller can build a longer one from and still be answered.
+//! travels into the name with its letters as written, and that the name beside the published
+//! value is a name a caller can build a longer one from and still be answered.
 //!
 //! The rows differ along what the rule generalises over: the `Scheme` (`internal`,
 //! `internet-facing`, and a family that carries none), the FAMILY (the Application form puts the
@@ -290,7 +288,7 @@ fn assert_is_its_published_name(row: &Row, published: &str) {
 /// it as its `Host` is answered by its own listener, and so is a request carrying a name built on
 /// top of it.
 #[tokio::test]
-async fn an_internal_load_balancer_publishes_the_name_it_is_reached_by() {
+async fn a_load_balancer_publishes_the_address_it_is_served_at_and_mints_its_name() {
     let (router, engine) = emulator();
     let register = PublishedResourceNameRegister::of(&*engine)
         .expect("the shared engine vends the published-name register");

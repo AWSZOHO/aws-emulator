@@ -54,9 +54,9 @@ const APPLICATION_NOT_FOUND: &str = "Application does not exist";
 /// such form with, followed by the identifier exactly as the URI label carried it.
 const INVALID_ID_LEAD: &str = "Invalid ID: ";
 
-/// The sentence the dashboard GRANT path states for a reference it cannot resolve: fixed
-/// text for the identifier's class, terminated by a period and echoing nothing of the
-/// request. Source: the recorded refusal of a dashboard read for a run that does not exist.
+/// The sentence the dashboard GRANT path states for a reference of no form this service's ids
+/// take: fixed text for the identifier's class, terminated by a period and echoing nothing of
+/// the request. Source: the recorded refusal of a dashboard read for such an id.
 const GRANT_INVALID_ID: &str = "Job Run with given ID doesn't exist.";
 
 /// One job-run-scoped route of this API. Source:
@@ -69,9 +69,10 @@ struct Route {
     /// What the route appends to `/applications/{applicationId}/jobruns/{jobRunId}`.
     suffix: &'static str,
     /// Whether the route MINTS an access grant for the run rather than reporting it or
-    /// acting on it, which is what decides both of its refusals: a grant path answers every
-    /// unresolvable reference as client input in the identifier class's own sentence, while
-    /// a report echoes a malformed id and states the not-found class for an absent one.
+    /// acting on it, which is what decides how it refuses a MALFORMED id: a grant path states
+    /// the identifier class's own sentence and echoes nothing, while a report echoes the id.
+    /// An id of this service's FORM that names no run is the run's own not-found class on
+    /// every route alike.
     mints_a_grant: bool,
 }
 
@@ -240,7 +241,8 @@ async fn fixture(router: &MultiServiceRouter) -> (String, String, String) {
 }
 
 /// Rule 1: every job-run route refuses an identifier of no form this service's ids take as
-/// client input, before it resolves anything.
+/// client input — the routes that report the run or act on it echoing the id, and the route
+/// that mints a grant for it stating the identifier class's own sentence.
 #[tokio::test]
 async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
     let router = emulator();
@@ -285,28 +287,16 @@ async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
 }
 
 /// Rule 2: an id of this service's form that the route's pair does not name is the job run's
-/// own not-found refusal on the routes that REPORT the run, and the grant path's own client
-/// -input refusal on the route that mints a grant for it — whichever half of the pair failed
-/// to resolve.
+/// own not-found refusal on EVERY job-run route — the one that mints a grant for the run
+/// included — whichever half of the pair failed to resolve.
 #[tokio::test]
 async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run() {
     let router = emulator();
     let (owner, other, job_run_id) = fixture(&router).await;
 
-    /// Assert the answer for a pair naming no stored run, as the route's own kind words it.
-    fn assert_unresolved(case: &str, route: &Route, answer: &Answer, submitted: &[&str]) {
-        if route.mints_a_grant {
-            assert_validation(case, answer, GRANT_INVALID_ID);
-            for id in submitted {
-                assert!(
-                    !answer.body.to_string().contains(id),
-                    "case {case:?}: the refusal echoes no identifier, got {id:?} in {:?}",
-                    answer.body
-                );
-            }
-        } else {
-            assert_job_run_not_found(case, answer, submitted);
-        }
+    /// Assert the answer for a pair naming no stored run: the run's own not-found class.
+    fn assert_unresolved(case: &str, _route: &Route, answer: &Answer, submitted: &[&str]) {
+        assert_job_run_not_found(case, answer, submitted);
     }
 
     for route in ROUTES {
@@ -368,10 +358,9 @@ async fn a_refused_job_run_route_leaves_the_stored_run_alone() {
             );
         }
         let cross = call_route(&router, route, &other, &job_run_id).await;
-        let expected_status = if route.mints_a_grant { 400 } else { 404 };
         assert_eq!(
-            cross.status, expected_status,
-            "case {}(another application's run): expected {expected_status}, got {} with {:?}",
+            cross.status, 404,
+            "case {}(another application's run): expected 404, got {} with {:?}",
             route.operation, cross.status, cross.body
         );
     }

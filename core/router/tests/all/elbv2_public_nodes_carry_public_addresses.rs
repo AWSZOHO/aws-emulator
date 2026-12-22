@@ -26,14 +26,13 @@
 //!   pointed at the same address. An internal load balancer's interfaces carry no such
 //!   association, and neither do a Gateway Load Balancer's: "You can't specify a scheme for a
 //!   Gateway Load Balancer".
-//! * THE NAME IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
-//!   balancer" — the address a client then sends traffic to. A load balancer every client of
-//!   which is one INSIDE the emulated network (`Scheme` `internal`, whose nodes "have only
-//!   private IP addresses") publishes the NAME Elastic Load Balancing's own form gives it, which
-//!   such a client resolves; any other publishes an address a client ON THIS MACHINE dials as it
-//!   stands, the `host:port` of the socket this emulator opened for it. Either way this emulator
-//!   serves that load balancer at an address of its own. The whole table of host FORMS is the
-//!   ELBv2 crate's `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that the
+//! * THE ADDRESS IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
+//!   balancer" — the address a client then sends traffic to. Every load balancer of this
+//!   emulator publishes an address a client ON THIS MACHINE dials as it stands, the
+//!   `host:port` of the socket this emulator opened for it, whatever its `Scheme`; the NAME
+//!   Elastic Load Balancing's own form gives it is kept beside that value, where the
+//!   resolvers of this emulator answer it. The whole table of host FORMS is the ELBv2 crate's
+//!   `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that the published
 //!   address really ACCEPTS a connection, beside the addresses the same load balancer's nodes
 //!   carry.
 //!
@@ -70,10 +69,6 @@ struct Row {
     /// Whether its nodes carry PUBLIC addresses, which is what each interface then holds an
     /// association with.
     public_nodes: bool,
-    /// Whether the value it publishes is an address a client on this machine dials AS IT STANDS.
-    /// A load balancer every client of which is one inside the emulated network publishes its own
-    /// NAME instead, which such a client resolves to the address this emulator serves it at.
-    dialable: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -84,7 +79,6 @@ const ROWS: &[Row] = &[
         scheme: Some("internet-facing"),
         subnets: 2,
         public_nodes: true,
-        dialable: true,
     },
     Row {
         case: "an internal application load balancer in two subnets",
@@ -93,7 +87,6 @@ const ROWS: &[Row] = &[
         scheme: Some("internal"),
         subnets: 2,
         public_nodes: false,
-        dialable: false,
     },
     Row {
         case: "an internet-facing network load balancer in one subnet",
@@ -102,7 +95,6 @@ const ROWS: &[Row] = &[
         scheme: Some("internet-facing"),
         subnets: 1,
         public_nodes: true,
-        dialable: true,
     },
     Row {
         case: "an internal network load balancer in two subnets",
@@ -111,7 +103,6 @@ const ROWS: &[Row] = &[
         scheme: Some("internal"),
         subnets: 2,
         public_nodes: false,
-        dialable: false,
     },
     Row {
         case: "a gateway load balancer, whose nodes carry no scheme at all",
@@ -120,7 +111,6 @@ const ROWS: &[Row] = &[
         scheme: None,
         subnets: 1,
         public_nodes: false,
-        dialable: true,
     },
 ];
 
@@ -267,23 +257,18 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                 );
                 let dns_name = element(&created.text, "DNSName");
 
-                // The value it published, and the address this emulator SERVES it at, which
-                // really ACCEPTS a connection. What each family then serves on it, over a
-                // dialled connection, is `elbv2_serves_an_instance_targets_own_response.rs`;
-                // what is under test here is the address.
-                let port = dialable_port(&dns_name);
-                assert_eq!(
-                    port.is_some(),
-                    row.dialable,
-                    "case {:?}: expected a dialable published address {}, got {dns_name:?}",
-                    row.case,
-                    row.dialable
-                );
+                // The value it published, which is the address this emulator SERVES it at
+                // whatever its scheme, and which really ACCEPTS a connection. What each family
+                // then serves on it, over a dialled connection, is
+                // `elbv2_serves_an_instance_targets_own_response.rs`; what is under test here
+                // is the address. The store is read for the address the create really opened,
+                // so the two cannot disagree about which socket the value names.
                 let served = served_authority(row.case, &engine, &dns_name);
-                let dialled_at = port.or_else(|| dialable_port(&served)).unwrap_or_else(|| {
+                let dialled_at = dialable_port(&dns_name).unwrap_or_else(|| {
                     panic!(
-                        "case {:?}: expected this emulator to serve the load balancer at an \
-                         address of its own, got {served:?} for {dns_name:?}",
+                        "case {:?}: expected the published value to be an address a client on \
+                         this machine dials as it stands, got {dns_name:?} for a load balancer \
+                         served at {served:?}",
                         row.case
                     )
                 });

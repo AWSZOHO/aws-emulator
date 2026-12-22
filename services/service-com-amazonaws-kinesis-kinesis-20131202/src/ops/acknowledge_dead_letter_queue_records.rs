@@ -241,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
-                    // The one sentence the whole record surface states this fault in
+                    // The sentence the DEAD-LETTER record path states this fault in
                     // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): it quotes nothing of
                     // the entry, so the handle is simply moved into the entry below.
                     failed.push(AcknowledgeDeadLetterQueueRecordsErrorEntry {

@@ -114,23 +114,23 @@ pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &s
 /// Whether a load balancer of `scheme` publishes as its `DNSName` the NAME Elastic Load
 /// Balancing's form gives it rather than the address this emulator serves it at.
 ///
-/// `internal` is the value of the model's `LoadBalancerSchemeEnum` whose nodes "have only
-/// private IP addresses", so such a load balancer "can route requests only from clients with
-/// access to the VPC for the load balancer" (`CreateLoadBalancerInput$Scheme`): every client of
-/// one is a client inside the emulated network, and those resolve the names this emulator
-/// publishes, so the member carries the name. Written out here rather than read from the
-/// service, so the suite asserts the rule and not the implementation.
+/// NO load balancer does: a client handed that value opens a connection to it, and a name this
+/// emulator minted over a zone of its own is resolved by nothing on the machine such a client
+/// runs on, whichever `LoadBalancerSchemeEnum` value the create named — a client inside the
+/// emulated network dials the emulator's own address as readily as one outside it. The question
+/// is still ASKED, by every suite that reads a published value, so the answer lives in one place
+/// rather than being assumed at each of them; it is written out here rather than read from the
+/// service, so the suites assert the rule and not the implementation.
 ///
 /// `pub(crate)` so every suite reading a published value tells the two apart one way.
-pub(crate) fn publishes_its_name(scheme: Option<&str>) -> bool {
-    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("internal"))
+pub(crate) fn publishes_its_name(_scheme: Option<&str>) -> bool {
+    false
 }
 
 /// The address a client DIALS to reach the load balancer that published `published`: the value
-/// itself where that value is an address, and the `host:port` this emulator SERVES the load
-/// balancer at where the published value is the NAME it publishes — which is what an internal
-/// load balancer publishes, since every client of one is a client inside the emulated network
-/// and resolves the names this emulator publishes.
+/// itself, since every load balancer of this emulator publishes the `host:port` it is served at
+/// — and the address the store holds for it otherwise, which is the fallback for a load
+/// balancer no socket could be opened for.
 ///
 /// Read off the one store the control plane writes, so it is the address the create really
 /// opened rather than one recomposed here.

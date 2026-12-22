@@ -4,12 +4,14 @@
 //! end over the wire.
 //!
 //! The rule: every bound a member of this model declares is applied to the
-//! request. A sampling rule matches on properties of the service and of the
-//! request, and every one of those matchers is a string member declared with a
-//! `@length` maximum; a request carrying a matcher longer than its maximum is
-//! REFUSED in the validation envelope the framework renders — HTTP 400,
-//! `ValidationException`, one clause naming the member path and the maximum it
-//! broke — while a matcher exactly AT its maximum is served and echoed verbatim.
+//! request, with ONE exception — the `ServiceName` matcher's maximum, which the
+//! recorded wire SERVES rather than refuses. A sampling rule matches on
+//! properties of the service and of the request, and every one of those matchers
+//! is a string member declared with a `@length` maximum; a request carrying any
+//! other matcher longer than its maximum is REFUSED in the validation envelope the
+//! framework renders — HTTP 400, `ValidationException`, one clause naming the
+//! member path and the maximum it broke — while a matcher exactly AT its maximum
+//! is served and echoed verbatim, as a service name PAST its maximum is.
 //!
 //! The rows differ along what the rule generalises over: WHICH matcher carries
 //! the value (all six of them, each with its own declared maximum), how far past
@@ -42,6 +44,10 @@ struct Matcher {
     /// own CLASS admits: a `ResourceARN` has to be ARN syntax, a `URLPath` a
     /// path. Everything after it is padding.
     opens_with: &'static str,
+    /// Whether a value PAST this matcher's declared maximum is served rather than
+    /// refused: the recorded wire applies every matcher's maximum but the service
+    /// name's (see the module docs).
+    served_past_its_maximum: bool,
 }
 
 /// The six matchers, as the model declares them.
@@ -51,36 +57,42 @@ const MATCHERS: &[Matcher] = &[
         max: 500,
         reported_as: "resourceARN",
         opens_with: "arn:aws:lambda:us-east-1:000000000000:function:",
+        served_past_its_maximum: false,
     },
     Matcher {
         member: "ServiceName",
         max: 64,
         reported_as: "serviceName",
         opens_with: "svc-",
+        served_past_its_maximum: true,
     },
     Matcher {
         member: "ServiceType",
         max: 64,
         reported_as: "serviceType",
         opens_with: "AWS::EC2::",
+        served_past_its_maximum: false,
     },
     Matcher {
         member: "Host",
         max: 64,
         reported_as: "host",
         opens_with: "host-",
+        served_past_its_maximum: false,
     },
     Matcher {
         member: "HTTPMethod",
         max: 10,
         reported_as: "hTTPMethod",
         opens_with: "GET",
+        served_past_its_maximum: false,
     },
     Matcher {
         member: "URLPath",
         max: 128,
         reported_as: "uRLPath",
         opens_with: "/v1/",
+        served_past_its_maximum: false,
     },
 ];
 
@@ -157,6 +169,9 @@ async fn a_matcher_past_its_modelled_maximum_is_refused_in_the_validation_envelo
     let overshoots: [usize; 2] = [1, 3];
 
     for matcher in MATCHERS {
+        if matcher.served_past_its_maximum {
+            continue;
+        }
         for overshoot in overshoots {
             let length = matcher.max + overshoot;
             let case = format!(
@@ -271,6 +286,79 @@ async fn a_matcher_at_its_modelled_maximum_is_served_and_echoed_verbatim() {
             listed.get(matcher.member).and_then(Value::as_str),
             Some(submitted.as_str()),
             "case {case:?}: expected the listed rule to carry {submitted:?}, got {listed:?}"
+        );
+
+        let deleted = xray
+            .call("/DeleteSamplingRule", &json!({ "RuleName": name }))
+            .await;
+        assert_eq!(
+            (deleted.status, deleted.error_type.as_deref()),
+            (200, None),
+            "case {case:?}: expected the delete to be served, got {deleted:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_service_name_matcher_past_its_modelled_maximum_is_served_and_echoed_verbatim() {
+    let xray = Xray::new();
+
+    let matcher = MATCHERS
+        .iter()
+        .find(|matcher| matcher.served_past_its_maximum)
+        .expect("one matcher is served past its declared maximum");
+
+    // Rows differ along how far past the declared maximum the value reaches — one
+    // character, a few, and several times the bound — so what is served is the
+    // CLASS of value and not one length.
+    for overshoot in [1_usize, 4, 64, 200] {
+        let length = matcher.max + overshoot;
+        let case = format!(
+            "{} at {length} characters (declared maximum {})",
+            matcher.member, matcher.max
+        );
+        let name = format!("servedpast-{length}");
+        let submitted = value_of(matcher, length);
+
+        let created = xray
+            .call(
+                "/CreateSamplingRule",
+                &create_body(&name, matcher.member, &submitted),
+            )
+            .await;
+        assert_eq!(
+            (created.status, created.error_type.as_deref()),
+            (200, None),
+            "case {case:?}: expected the create to be served, got {created:?}"
+        );
+        let stored = recorded_rule(&created);
+        assert_eq!(
+            stored.get(matcher.member).and_then(Value::as_str),
+            Some(submitted.as_str()),
+            "case {case:?}: expected {submitted:?} echoed verbatim, got {stored:?}"
+        );
+
+        // The stored rule, read back through the reader every X-Ray SDK uses: a
+        // value served past the bound has to be a value the store really holds.
+        let listed = listed_rule(&xray, &name).await;
+        assert_eq!(
+            listed.get(matcher.member).and_then(Value::as_str),
+            Some(submitted.as_str()),
+            "case {case:?}: expected the listed rule to carry {submitted:?}, got {listed:?}"
+        );
+
+        // Every OTHER bound of the same request is still applied: the same long
+        // service name beside a rule name past ITS maximum is refused.
+        let refused = xray
+            .call(
+                "/CreateSamplingRule",
+                &create_body(&"r".repeat(33), matcher.member, &submitted),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: a rule name past its maximum is still refused, got {refused:?}"
         );
 
         let deleted = xray
