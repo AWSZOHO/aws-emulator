@@ -54,7 +54,17 @@
 //! operation through it, it reads the request with that operation's own input shape and
 //! schema, and a refusal is serialized as the MODELLED error. A valid request is
 //! delegated, untouched, to the generated operation in the routing table — so the
-//! handler, its state and its 501 are exactly as before.
+//! handler, its state and its 501 are exactly as before. A request the framework's route
+//! lookup resolves to NO operation, because a member the model requires outside the body is
+//! absent, is resolved from its method and path
+//! ([`EmulatedService::addressed_operation`]) so that absence is refused rather than
+//! answered as an unknown route.
+//!
+//! This service does not word every one of those refusals alike. Most of it states the RULE
+//! that was broken, tagged with the failure class ([`constraint_refusal`]); the surfaces
+//! listed in [`PER_FIELD_DIAGNOSTIC_ROUTES`] state the CLASS of the failure in `Message` and
+//! one diagnostic per offending member in `Fields` ([`per_field_diagnostics`]). Which form a
+//! refusal carries follows the surface that answers it, not the request.
 //!
 //! ## How this service names the error shape of a failure
 //!
@@ -99,11 +109,27 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its framework-level error renderers wrapped so a response
     /// no operation produced names its error shape the way this service names it.
     entry: ErrorTypeLocatorDefinition<crate::ServiceDefinition<Eng>>,
-    /// One [`ModelledValidation`] per modelled operation, keyed by the routing key the
-    /// model names that operation by ([`Operation::NAME`], the same key the generated
-    /// routing table uses). Built once here, never per request; each entry is
-    /// zero-sized, so this is a table of names, not a second set of operations.
+    /// The per-operation tables this file owns: the modelled-refusal wrapper of every
+    /// operation, and the `@http` route each of them publishes. Built once here, never per
+    /// request.
+    operations: OperationTables,
+}
+
+/// The tables [`register`] fills, one entry per modelled operation.
+///
+/// Both are keyed by the routing key the model names an operation by ([`Operation::NAME`],
+/// the same key the generated routing table uses), read off the operation itself so neither
+/// table can be keyed by a hand-typed name that drifts from the model.
+#[derive(Default)]
+struct OperationTables {
+    /// One [`ModelledValidation`] per modelled operation. Each entry is zero-sized, so this
+    /// is a table of names, not a second set of operations.
     refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// Each operation's input schema, which carries that operation's `@http` method and URI
+    /// pattern — the routes this service publishes, read off the MODEL rather than copied
+    /// into literals that cannot be kept in step with it. See
+    /// [`EmulatedService::addressed_operation`].
+    routes: Vec<(&'static str, &'static Schema)>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -113,8 +139,36 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: ErrorTypeLocatorDefinition::new(crate::ServiceDefinition::new(engine)),
-            refusals: modelled_validation_table::<Eng>(),
+            operations: modelled_validation_table::<Eng>(),
         }
+    }
+
+    /// The operation whose `@http` binding publishes this request's METHOD and PATH, when
+    /// exactly one of this service's operations does.
+    ///
+    /// The framework's own route lookup WITHHOLDS a route whose `@required` query or header
+    /// members the request leaves out, so a request that addresses a route this model
+    /// publishes and omits such a member resolves to no operation at all and would be
+    /// answered as an unknown route. The member is absent, which is a refusal this service
+    /// words, so the operation is resolved from the method and path alone
+    /// ([`service_common::addresses_modeled_http_route`], the one reader of a model's
+    /// routes).
+    ///
+    /// Only an UNAMBIGUOUS match resolves: where two routes share a method and a path the
+    /// framework's lookup is the one that can tell them apart — by the query literal or the
+    /// required binding each pins — and guessing between them would serve the wrong
+    /// operation.
+    fn addressed_operation(&self, req: &aws_smithy_runtime_api::http::Request) -> Option<&str> {
+        let mut addressed = self
+            .operations
+            .routes
+            .iter()
+            .filter(|(_, input_schema)| {
+                service_common::addresses_modeled_http_route(req, input_schema)
+            })
+            .map(|(name, _)| *name);
+        let only = addressed.next()?;
+        addressed.next().is_none().then_some(only)
     }
 }
 
@@ -126,144 +180,188 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// is still scaffolded is wrapped too: it answers 501 for a request it could serve, and
 /// the modelled 400 for one no operation could, which is the order the real service
 /// evaluates them in.
-fn modelled_validation_table<Eng: Send + Sync + 'static>(
-) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
-    let mut refusals: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
-    register::<crate::ops::associate_lenses::AssociateLenses<Eng>>(&mut refusals);
-    register::<crate::ops::associate_profiles::AssociateProfiles<Eng>>(&mut refusals);
-    register::<crate::ops::create_agent_context::CreateAgentContext<Eng>>(&mut refusals);
-    register::<crate::ops::create_agent_goal::CreateAgentGoal<Eng>>(&mut refusals);
-    register::<crate::ops::create_agent_profile::CreateAgentProfile<Eng>>(&mut refusals);
-    register::<crate::ops::create_lens_share::CreateLensShare<Eng>>(&mut refusals);
-    register::<crate::ops::create_lens_version::CreateLensVersion<Eng>>(&mut refusals);
-    register::<crate::ops::create_milestone::CreateMilestone<Eng>>(&mut refusals);
-    register::<crate::ops::create_profile::CreateProfile<Eng>>(&mut refusals);
-    register::<crate::ops::create_profile_share::CreateProfileShare<Eng>>(&mut refusals);
-    register::<crate::ops::create_review_template::CreateReviewTemplate<Eng>>(&mut refusals);
-    register::<crate::ops::create_template_share::CreateTemplateShare<Eng>>(&mut refusals);
-    register::<crate::ops::create_workload::CreateWorkload<Eng>>(&mut refusals);
-    register::<crate::ops::create_workload_share::CreateWorkloadShare<Eng>>(&mut refusals);
-    register::<crate::ops::delete_agent_context::DeleteAgentContext<Eng>>(&mut refusals);
-    register::<crate::ops::delete_agent_goal::DeleteAgentGoal<Eng>>(&mut refusals);
-    register::<crate::ops::delete_agent_profile::DeleteAgentProfile<Eng>>(&mut refusals);
-    register::<crate::ops::delete_lens::DeleteLens<Eng>>(&mut refusals);
-    register::<crate::ops::delete_lens_share::DeleteLensShare<Eng>>(&mut refusals);
-    register::<crate::ops::delete_profile::DeleteProfile<Eng>>(&mut refusals);
-    register::<crate::ops::delete_profile_share::DeleteProfileShare<Eng>>(&mut refusals);
-    register::<crate::ops::delete_review_template::DeleteReviewTemplate<Eng>>(&mut refusals);
-    register::<crate::ops::delete_template_share::DeleteTemplateShare<Eng>>(&mut refusals);
-    register::<crate::ops::delete_workload::DeleteWorkload<Eng>>(&mut refusals);
-    register::<crate::ops::delete_workload_share::DeleteWorkloadShare<Eng>>(&mut refusals);
-    register::<crate::ops::disassociate_lenses::DisassociateLenses<Eng>>(&mut refusals);
-    register::<crate::ops::disassociate_profiles::DisassociateProfiles<Eng>>(&mut refusals);
-    register::<crate::ops::export_lens::ExportLens<Eng>>(&mut refusals);
-    register::<crate::ops::get_agent_context::GetAgentContext<Eng>>(&mut refusals);
-    register::<crate::ops::get_agent_goal::GetAgentGoal<Eng>>(&mut refusals);
-    register::<crate::ops::get_agent_profile::GetAgentProfile<Eng>>(&mut refusals);
-    register::<crate::ops::get_agent_recommendation::GetAgentRecommendation<Eng>>(&mut refusals);
+fn modelled_validation_table<Eng: Send + Sync + 'static>() -> OperationTables {
+    let mut tables = OperationTables::default();
+    register::<crate::ops::associate_lenses::AssociateLenses<Eng>>(&mut tables);
+    register::<crate::ops::associate_profiles::AssociateProfiles<Eng>>(&mut tables);
+    register::<crate::ops::create_agent_basic_profile::CreateAgentBasicProfile<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::create_agent_context::CreateAgentContext<Eng>>(&mut tables);
+    register::<crate::ops::create_agent_goal::CreateAgentGoal<Eng>>(&mut tables);
+    register::<crate::ops::create_agent_organizational_profile::CreateAgentOrganizationalProfile<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::create_agent_organizational_report::CreateAgentOrganizationalReport<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::create_agent_profile::CreateAgentProfile<Eng>>(&mut tables);
+    register::<crate::ops::create_lens_share::CreateLensShare<Eng>>(&mut tables);
+    register::<crate::ops::create_lens_version::CreateLensVersion<Eng>>(&mut tables);
+    register::<crate::ops::create_milestone::CreateMilestone<Eng>>(&mut tables);
+    register::<crate::ops::create_profile::CreateProfile<Eng>>(&mut tables);
+    register::<crate::ops::create_profile_share::CreateProfileShare<Eng>>(&mut tables);
+    register::<crate::ops::create_review_template::CreateReviewTemplate<Eng>>(&mut tables);
+    register::<crate::ops::create_template_share::CreateTemplateShare<Eng>>(&mut tables);
+    register::<crate::ops::create_workload::CreateWorkload<Eng>>(&mut tables);
+    register::<crate::ops::create_workload_share::CreateWorkloadShare<Eng>>(&mut tables);
+    register::<crate::ops::delete_agent_context::DeleteAgentContext<Eng>>(&mut tables);
+    register::<crate::ops::delete_agent_goal::DeleteAgentGoal<Eng>>(&mut tables);
+    register::<crate::ops::delete_agent_organizational_report::DeleteAgentOrganizationalReport<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::delete_agent_profile::DeleteAgentProfile<Eng>>(&mut tables);
+    register::<crate::ops::delete_agent_profile_policy::DeleteAgentProfilePolicy<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::delete_agent_recommendation_policy::DeleteAgentRecommendationPolicy<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::delete_lens::DeleteLens<Eng>>(&mut tables);
+    register::<crate::ops::delete_lens_share::DeleteLensShare<Eng>>(&mut tables);
+    register::<crate::ops::delete_profile::DeleteProfile<Eng>>(&mut tables);
+    register::<crate::ops::delete_profile_share::DeleteProfileShare<Eng>>(&mut tables);
+    register::<crate::ops::delete_review_template::DeleteReviewTemplate<Eng>>(&mut tables);
+    register::<crate::ops::delete_template_share::DeleteTemplateShare<Eng>>(&mut tables);
+    register::<crate::ops::delete_workload::DeleteWorkload<Eng>>(&mut tables);
+    register::<crate::ops::delete_workload_share::DeleteWorkloadShare<Eng>>(&mut tables);
+    register::<crate::ops::disassociate_lenses::DisassociateLenses<Eng>>(&mut tables);
+    register::<crate::ops::disassociate_profiles::DisassociateProfiles<Eng>>(&mut tables);
+    register::<crate::ops::export_lens::ExportLens<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_context::GetAgentContext<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_goal::GetAgentGoal<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_organizational_report::GetAgentOrganizationalReport<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::get_agent_organizational_report_data::GetAgentOrganizationalReportData<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::get_agent_preferences::GetAgentPreferences<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_profile::GetAgentProfile<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_profile_policy::GetAgentProfilePolicy<Eng>>(&mut tables);
+    register::<crate::ops::get_agent_recommendation::GetAgentRecommendation<Eng>>(&mut tables);
     register::<crate::ops::get_agent_recommendation_generation::GetAgentRecommendationGeneration<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::get_answer::GetAnswer<Eng>>(&mut refusals);
-    register::<crate::ops::get_consolidated_report::GetConsolidatedReport<Eng>>(&mut refusals);
-    register::<crate::ops::get_global_settings::GetGlobalSettings<Eng>>(&mut refusals);
-    register::<crate::ops::get_lens::GetLens<Eng>>(&mut refusals);
-    register::<crate::ops::get_lens_review::GetLensReview<Eng>>(&mut refusals);
-    register::<crate::ops::get_lens_review_report::GetLensReviewReport<Eng>>(&mut refusals);
+    register::<crate::ops::get_agent_recommendation_policy::GetAgentRecommendationPolicy<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::get_answer::GetAnswer<Eng>>(&mut tables);
+    register::<crate::ops::get_consolidated_report::GetConsolidatedReport<Eng>>(&mut tables);
+    register::<crate::ops::get_global_settings::GetGlobalSettings<Eng>>(&mut tables);
+    register::<crate::ops::get_lens::GetLens<Eng>>(&mut tables);
+    register::<crate::ops::get_lens_review::GetLensReview<Eng>>(&mut tables);
+    register::<crate::ops::get_lens_review_report::GetLensReviewReport<Eng>>(&mut tables);
     register::<crate::ops::get_lens_version_difference::GetLensVersionDifference<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::get_milestone::GetMilestone<Eng>>(&mut refusals);
-    register::<crate::ops::get_profile::GetProfile<Eng>>(&mut refusals);
-    register::<crate::ops::get_profile_template::GetProfileTemplate<Eng>>(&mut refusals);
-    register::<crate::ops::get_review_template::GetReviewTemplate<Eng>>(&mut refusals);
+    register::<crate::ops::get_milestone::GetMilestone<Eng>>(&mut tables);
+    register::<crate::ops::get_profile::GetProfile<Eng>>(&mut tables);
+    register::<crate::ops::get_profile_template::GetProfileTemplate<Eng>>(&mut tables);
+    register::<crate::ops::get_review_template::GetReviewTemplate<Eng>>(&mut tables);
     register::<crate::ops::get_review_template_answer::GetReviewTemplateAnswer<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
     register::<crate::ops::get_review_template_lens_review::GetReviewTemplateLensReview<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::get_workload::GetWorkload<Eng>>(&mut refusals);
-    register::<crate::ops::import_lens::ImportLens<Eng>>(&mut refusals);
-    register::<crate::ops::list_agent_contexts::ListAgentContexts<Eng>>(&mut refusals);
-    register::<crate::ops::list_agent_goals::ListAgentGoals<Eng>>(&mut refusals);
-    register::<crate::ops::list_agent_profiles::ListAgentProfiles<Eng>>(&mut refusals);
+    register::<crate::ops::get_workload::GetWorkload<Eng>>(&mut tables);
+    register::<crate::ops::import_lens::ImportLens<Eng>>(&mut tables);
+    register::<crate::ops::list_agent_contexts::ListAgentContexts<Eng>>(&mut tables);
+    register::<crate::ops::list_agent_goals::ListAgentGoals<Eng>>(&mut tables);
+    register::<crate::ops::list_agent_organizational_reports::ListAgentOrganizationalReports<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::list_agent_profiles::ListAgentProfiles<Eng>>(&mut tables);
     register::<crate::ops::list_agent_recommendation_generations::ListAgentRecommendationGenerations<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
     register::<crate::ops::list_agent_recommendation_items::ListAgentRecommendationItems<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
     register::<crate::ops::list_agent_recommendations::ListAgentRecommendations<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::list_answers::ListAnswers<Eng>>(&mut refusals);
-    register::<crate::ops::list_check_details::ListCheckDetails<Eng>>(&mut refusals);
-    register::<crate::ops::list_check_summaries::ListCheckSummaries<Eng>>(&mut refusals);
+    register::<crate::ops::list_answers::ListAnswers<Eng>>(&mut tables);
+    register::<crate::ops::list_check_details::ListCheckDetails<Eng>>(&mut tables);
+    register::<crate::ops::list_check_summaries::ListCheckSummaries<Eng>>(&mut tables);
     register::<crate::ops::list_lens_review_improvements::ListLensReviewImprovements<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::list_lens_reviews::ListLensReviews<Eng>>(&mut refusals);
-    register::<crate::ops::list_lens_shares::ListLensShares<Eng>>(&mut refusals);
-    register::<crate::ops::list_lenses::ListLenses<Eng>>(&mut refusals);
-    register::<crate::ops::list_milestones::ListMilestones<Eng>>(&mut refusals);
-    register::<crate::ops::list_notifications::ListNotifications<Eng>>(&mut refusals);
+    register::<crate::ops::list_lens_reviews::ListLensReviews<Eng>>(&mut tables);
+    register::<crate::ops::list_lens_shares::ListLensShares<Eng>>(&mut tables);
+    register::<crate::ops::list_lenses::ListLenses<Eng>>(&mut tables);
+    register::<crate::ops::list_milestones::ListMilestones<Eng>>(&mut tables);
+    register::<crate::ops::list_notifications::ListNotifications<Eng>>(&mut tables);
     register::<crate::ops::list_profile_notifications::ListProfileNotifications<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::list_profile_shares::ListProfileShares<Eng>>(&mut refusals);
-    register::<crate::ops::list_profiles::ListProfiles<Eng>>(&mut refusals);
+    register::<crate::ops::list_profile_shares::ListProfileShares<Eng>>(&mut tables);
+    register::<crate::ops::list_profiles::ListProfiles<Eng>>(&mut tables);
     register::<crate::ops::list_review_template_answers::ListReviewTemplateAnswers<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::list_review_templates::ListReviewTemplates<Eng>>(&mut refusals);
-    register::<crate::ops::list_share_invitations::ListShareInvitations<Eng>>(&mut refusals);
-    register::<crate::ops::list_tags_for_resource::ListTagsForResource<Eng>>(&mut refusals);
-    register::<crate::ops::list_template_shares::ListTemplateShares<Eng>>(&mut refusals);
-    register::<crate::ops::list_workload_shares::ListWorkloadShares<Eng>>(&mut refusals);
-    register::<crate::ops::list_workloads::ListWorkloads<Eng>>(&mut refusals);
+    register::<crate::ops::list_review_templates::ListReviewTemplates<Eng>>(&mut tables);
+    register::<crate::ops::list_share_invitations::ListShareInvitations<Eng>>(&mut tables);
+    register::<crate::ops::list_tags_for_resource::ListTagsForResource<Eng>>(&mut tables);
+    register::<crate::ops::list_template_shares::ListTemplateShares<Eng>>(&mut tables);
+    register::<crate::ops::list_workload_shares::ListWorkloadShares<Eng>>(&mut tables);
+    register::<crate::ops::list_workloads::ListWorkloads<Eng>>(&mut tables);
+    register::<crate::ops::put_agent_preferences::PutAgentPreferences<Eng>>(&mut tables);
+    register::<crate::ops::put_agent_profile_policy::PutAgentProfilePolicy<Eng>>(&mut tables);
     register::<crate::ops::put_agent_recommendation_feedback::PutAgentRecommendationFeedback<Eng>>(
-        &mut refusals,
+        &mut tables,
+    );
+    register::<crate::ops::put_agent_recommendation_policy::PutAgentRecommendationPolicy<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::send_agent_organizational_report_data_to_s3::SendAgentOrganizationalReportDataToS3<Eng>>(
+        &mut tables,
     );
     register::<crate::ops::start_agent_recommendation_generation::StartAgentRecommendationGeneration<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::tag_resource::TagResource<Eng>>(&mut refusals);
-    register::<crate::ops::untag_resource::UntagResource<Eng>>(&mut refusals);
-    register::<crate::ops::update_agent_context::UpdateAgentContext<Eng>>(&mut refusals);
-    register::<crate::ops::update_agent_goal::UpdateAgentGoal<Eng>>(&mut refusals);
-    register::<crate::ops::update_agent_profile::UpdateAgentProfile<Eng>>(&mut refusals);
+    register::<crate::ops::tag_resource::TagResource<Eng>>(&mut tables);
+    register::<crate::ops::untag_resource::UntagResource<Eng>>(&mut tables);
+    register::<crate::ops::update_agent_context::UpdateAgentContext<Eng>>(&mut tables);
+    register::<crate::ops::update_agent_goal::UpdateAgentGoal<Eng>>(&mut tables);
+    register::<crate::ops::update_agent_organizational_profile::UpdateAgentOrganizationalProfile<Eng>>(
+        &mut tables,
+    );
+    register::<crate::ops::update_agent_profile::UpdateAgentProfile<Eng>>(&mut tables);
     register::<crate::ops::update_agent_recommendation_status::UpdateAgentRecommendationStatus<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::update_answer::UpdateAnswer<Eng>>(&mut refusals);
-    register::<crate::ops::update_global_settings::UpdateGlobalSettings<Eng>>(&mut refusals);
-    register::<crate::ops::update_integration::UpdateIntegration<Eng>>(&mut refusals);
-    register::<crate::ops::update_lens_review::UpdateLensReview<Eng>>(&mut refusals);
-    register::<crate::ops::update_profile::UpdateProfile<Eng>>(&mut refusals);
-    register::<crate::ops::update_review_template::UpdateReviewTemplate<Eng>>(&mut refusals);
+    register::<crate::ops::update_answer::UpdateAnswer<Eng>>(&mut tables);
+    register::<crate::ops::update_global_settings::UpdateGlobalSettings<Eng>>(&mut tables);
+    register::<crate::ops::update_integration::UpdateIntegration<Eng>>(&mut tables);
+    register::<crate::ops::update_lens_review::UpdateLensReview<Eng>>(&mut tables);
+    register::<crate::ops::update_profile::UpdateProfile<Eng>>(&mut tables);
+    register::<crate::ops::update_review_template::UpdateReviewTemplate<Eng>>(&mut tables);
     register::<crate::ops::update_review_template_answer::UpdateReviewTemplateAnswer<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
     register::<crate::ops::update_review_template_lens_review::UpdateReviewTemplateLensReview<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    register::<crate::ops::update_share_invitation::UpdateShareInvitation<Eng>>(&mut refusals);
-    register::<crate::ops::update_workload::UpdateWorkload<Eng>>(&mut refusals);
-    register::<crate::ops::update_workload_share::UpdateWorkloadShare<Eng>>(&mut refusals);
-    register::<crate::ops::upgrade_lens_review::UpgradeLensReview<Eng>>(&mut refusals);
-    register::<crate::ops::upgrade_profile_version::UpgradeProfileVersion<Eng>>(&mut refusals);
+    register::<crate::ops::update_share_invitation::UpdateShareInvitation<Eng>>(&mut tables);
+    register::<crate::ops::update_workload::UpdateWorkload<Eng>>(&mut tables);
+    register::<crate::ops::update_workload_share::UpdateWorkloadShare<Eng>>(&mut tables);
+    register::<crate::ops::upgrade_lens_review::UpgradeLensReview<Eng>>(&mut tables);
+    register::<crate::ops::upgrade_profile_version::UpgradeProfileVersion<Eng>>(&mut tables);
     register::<crate::ops::upgrade_review_template_lens_review::UpgradeReviewTemplateLensReview<Eng>>(
-        &mut refusals,
+        &mut tables,
     );
-    refusals
+    tables
 }
 
-/// Register one operation's modelled-refusal wrapper under the key the model names that
-/// operation by, read off the operation itself so the table cannot be keyed by a
-/// hand-typed name that drifts from the model.
-fn register<Op: Operation>(refusals: &mut HashMap<&'static str, Box<dyn ErasedOperation>>) {
-    refusals.insert(Op::NAME, Box::new(ModelledValidation::<Op>::new()));
+/// Register one operation in both of [`OperationTables`]: its modelled-refusal wrapper, and
+/// the route its `@http` binding publishes.
+fn register<Op: Operation>(tables: &mut OperationTables) {
+    tables
+        .refusals
+        .insert(Op::NAME, Box::new(ModelledValidation::<Op>::new()));
+    tables.routes.push((Op::NAME, Op::INPUT_SCHEMA));
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -293,8 +391,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service's OWN modelled `ValidationException` instead of the framework's
         // generic envelope. The wrapper delegates a valid request to the generated
         // operation in the routing table, which is the only thing that serves it.
-        let key = self.definition().protocol().routing_key(req).ok()?;
-        self.refusals.get(key).map(|wrapper| &**wrapper)
+        let key = match self.definition().protocol().routing_key(req) {
+            Ok(key) => key,
+            // No route resolved. A request that ADDRESSES a route this model publishes and
+            // leaves out a member it requires outside the body is one of those: the member
+            // is absent, which this service refuses as a `ValidationException`, so the
+            // operation is resolved from the method and path and the refusal is worded here
+            // rather than answered as an unknown route.
+            Err(_) => self.addressed_operation(req)?,
+        };
+        self.operations.refusals.get(key).map(|wrapper| &**wrapper)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -368,42 +474,69 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            let protocol = svc.definition().protocol();
-            // Read off the definition BEFORE any await: `&dyn ErasedServiceDefinition` is
-            // not `Sync`, so holding one across an await would make this future non-`Send`.
-            let locator = error_type_locator::locator(svc.definition().identity().shape_id());
-            if let Some(exception) = modelled_refusal::<Op>(protocol, req) {
-                // Serialized through the service's own protocol, exactly as a
-                // handler-returned `ValidationException` is: same body member names
-                // (`Message`, `Reason`, `Fields`), same `x-amzn-errortype`, and the
-                // status the model declares (`@httpError(400)`).
-                if let Ok(response) = protocol.serialize_error(
-                    &exception,
-                    &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
-                    VALIDATION_EXCEPTION_CODE,
-                    VALIDATION_EXCEPTION_STATUS,
-                ) {
-                    record_refusal::<Op>(ctx, started.elapsed());
-                    return with_error_type_locator(response, &locator);
-                }
-            }
-            // Nothing to reword: the request is served by the generated operation,
-            // which runs the whole framework sequence (deserialize, validate, handle,
-            // serialize) over the same bytes. Whatever it answers passes through this one
-            // layer, so every operation's failure names its error shape the way this
-            // service's wire names it and a success keeps every byte.
-            let response = match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            };
-            with_error_type_locator(response, &locator)
-        })
+        // ONE body for every operation: the only part of answering a request that depends
+        // on the operation TYPE is reading the request into that operation's input shape,
+        // so that part alone is handed over as a function pointer and nothing else is
+        // instantiated per operation. This wrapper is registered for every operation of
+        // this service, and a copy of the whole answer per operation is compiled code the
+        // test and server binaries carry for no behavioural gain.
+        answered(svc, req, ctx, Op::NAME, modelled_refusal::<Op>)
     }
+}
+
+/// Reading a request into ONE operation's input shape and stating what this service
+/// refuses it for — the one thing [`answered`] cannot do without the operation's type, and
+/// so the only thing instantiated per operation.
+type ModelledRefusal = fn(
+    &dyn ServerHttpProtocol,
+    &aws_smithy_runtime_api::http::Request,
+) -> Option<crate::ops::types::ValidationException>;
+
+/// How this service answers a request for the operation named `operation`: its own modelled
+/// `ValidationException` when `refusal` states one, else whatever the generated operation
+/// answers, in both cases naming its error shape the way this service's wire names it.
+fn answered<'r>(
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+    ctx: &'r OperationContext<'r>,
+    operation: &'static str,
+    refusal: ModelledRefusal,
+) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+    Box::pin(async move {
+        let started = std::time::Instant::now();
+        let protocol = svc.definition().protocol();
+        // Read off the definition BEFORE any await: `&dyn ErasedServiceDefinition` is
+        // not `Sync`, so holding one across an await would make this future non-`Send`.
+        let locator = error_type_locator::locator(svc.definition().identity().shape_id());
+        if let Some(exception) = refusal(protocol, req) {
+            // Serialized through the service's own protocol, exactly as a
+            // handler-returned `ValidationException` is: same body member names
+            // (`Message`, `Reason`, `Fields`), same `x-amzn-errortype`, and the
+            // status the model declares (`@httpError(400)`).
+            if let Ok(response) = protocol.serialize_error(
+                &exception,
+                &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
+                VALIDATION_EXCEPTION_CODE,
+                VALIDATION_EXCEPTION_STATUS,
+            ) {
+                record_refusal(ctx, operation, started.elapsed());
+                return with_error_type_locator(response, &locator);
+            }
+        }
+        // Nothing to reword: the request is served by the generated operation,
+        // which runs the whole framework sequence (deserialize, validate, handle,
+        // serialize) over the same bytes. Whatever it answers passes through this one
+        // layer, so every operation's failure names its error shape the way this
+        // service's wire names it and a success keeps every byte.
+        let response = match svc.definition().routing_table().get(operation) {
+            Some(operation) => operation.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key
+            // the generated table registered. Answer the framework's own
+            // no-such-operation response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        };
+        with_error_type_locator(response, &locator)
+    })
 }
 
 /// The wire error code of this service's `ValidationException` — the `__type` /
@@ -420,12 +553,16 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 /// (this service's signing name and the operation's own name), and the same already
 /// sanitized request metadata. Everything is gated on a client collecting, exactly as
 /// the framework gates it.
-fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_refusal(
+    ctx: &OperationContext<'_>,
+    operation: &'static str,
+    latency: std::time::Duration,
+) {
     if !emulator_telemetry::recording_active() {
         return;
     }
     let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), Op::NAME);
+        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), operation);
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,
@@ -445,41 +582,73 @@ fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time:
 /// framework's own code: read the request into the operation's input shape, then run
 /// constraint-trait validation over what was read. Only the WORDS and the envelope are
 /// this service's.
+///
+/// Reading the request is the one step that needs the operation's TYPE, so it is all this
+/// function does: everything measured over what was read is [`refusal_for`], which is
+/// compiled once for the whole service rather than once per operation.
 fn modelled_refusal<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<crate::ops::types::ValidationException> {
-    let input = {
-        let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
-        match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-            Ok(input) => input,
-            // A member the shape requires is absent. It is found while READING the
-            // request — the layer that reads it reports the PROPERTY the object does not
-            // carry, not a per-member field finding — so the answer is the schema report
-            // for a request that could not be read as its shape requires.
-            Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
-                return Some(crate::state::absent_member_exception(&missing_property(
-                    &member_name,
-                    Op::INPUT_SCHEMA,
-                )));
-            }
-            // Any other codec failure is not a refusal this service rewords.
-            Err(_) => return None,
+    let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
+    match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
+        Ok(input) => refusal_for(&input, Op::INPUT_SCHEMA, Op::NAME),
+        // A member the shape requires is absent. It is found while READING the
+        // request — the layer that reads it reports the PROPERTY the object does not
+        // carry, not a per-member field finding — so the answer is the schema report
+        // for a request that could not be read as its shape requires.
+        Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
+            Some(absent_member_refusal(&member_name, Op::INPUT_SCHEMA))
         }
-    };
-    let violations = constraints::validate(&input, Op::INPUT_SCHEMA);
+        // Any other codec failure is not a refusal this service rewords.
+        Err(_) => None,
+    }
+}
+
+/// How this service states a member the shape REQUIRES that the request does not carry.
+///
+/// The surfaces that state one DIAGNOSTIC per offending member report an absent member the
+/// same way they report a value that broke a rule: as a finding naming that member, with the
+/// diagnostic for "it has to be there". Every other surface states the finding the layer that
+/// READS a request reports, which names the property as the schema declares it.
+fn absent_member_refusal(
+    member_path: &str,
+    input_schema: &Schema,
+) -> crate::ops::types::ValidationException {
+    let property = missing_property(member_path, input_schema);
+    if states_per_field_diagnostics(input_schema) {
+        // The member is one the input schema declares at every call site that reaches here,
+        // so the property name is only a fallback for a path it cannot resolve.
+        let addressed =
+            addressed_member(member_path, input_schema).unwrap_or_else(|| property.clone());
+        return crate::state::field_diagnostics_exception(&[(
+            addressed,
+            REQUIRED_FIELD_DIAGNOSTIC.to_string(),
+        )]);
+    }
+    crate::state::absent_member_exception(&property)
+}
+
+/// How this service states what it refuses an already-read request for, or `None` when it
+/// has nothing of its own to say.
+///
+/// The whole measurement, for every operation: nothing here depends on the operation's type,
+/// only on the input it was read into, that input's schema and the operation's name — so one
+/// copy serves the service.
+fn refusal_for(
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    input_schema: &'static Schema,
+    operation: &'static str,
+) -> Option<crate::ops::types::ValidationException> {
+    let violations = constraints::validate(input, input_schema);
     if violations.is_empty() {
         // A page size the model admits but this operation does not serve breaks no
         // constraint trait, so it is measured here, against the same bounds the refusal of
         // an out-of-range value states.
-        return narrowed_page_size_refusal::<Op>(&input);
+        return narrowed_page_size_refusal(input, input_schema, operation);
     }
-    let violations = with_submitted_values_but_the_withheld(violations, &input, Op::INPUT_SCHEMA);
-    Some(constraint_refusal(
-        &violations,
-        Op::INPUT_SCHEMA,
-        Op::NAME,
-    ))
+    let violations = with_submitted_values_but_the_withheld(violations, input, input_schema);
+    Some(constraint_refusal(&violations, input_schema, operation))
 }
 
 /// The member every paginated operation of this service asks for a page size in.
@@ -569,12 +738,14 @@ fn narrowed_page_size(operation: &str) -> Option<(&'static str, i32, i32)> {
 /// ([`service_common::validation::submitted_renderings`], the one place a request is
 /// re-read, and the only one that renders a NUMBER a request carried), so the member the
 /// bound is enforced on is the one the request carried.
-fn narrowed_page_size_refusal<Op: Operation>(
+fn narrowed_page_size_refusal(
     input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    input_schema: &Schema,
+    operation: &str,
 ) -> Option<crate::ops::types::ValidationException> {
-    let (member, min, max) = narrowed_page_size(Op::NAME)?;
+    let (member, min, max) = narrowed_page_size(operation)?;
     let path = lower_camel(member);
-    let asked: i64 = service_common::validation::submitted_renderings(input, Op::INPUT_SCHEMA)
+    let asked: i64 = service_common::validation::submitted_renderings(input, input_schema)
         .into_iter()
         .find(|(leaf, _)| *leaf == path)?
         .1?
@@ -585,7 +756,7 @@ fn narrowed_page_size_refusal<Op: Operation>(
     }
     let sentence = range_sentence(member, Some(f64::from(min)), Some(f64::from(max)))?;
     Some(page_size_refusal(
-        Op::NAME,
+        operation,
         &[(member.to_string(), sentence)],
     ))
 }
@@ -655,11 +826,21 @@ fn missing_property(member_path: &str, input_schema: &Schema) -> String {
 /// outside a numeric `@range` is a service LIMIT naming the member and its bounds, in the
 /// envelope the layer that measured it answers ([`page_size_refusal`]). Every other
 /// constraint keeps the facts the framework's envelope carried, in the modelled shape.
+///
+/// The surfaces that state one DIAGNOSTIC per offending member are measured FIRST and by a
+/// different rule: they report one diagnostic per offending member whatever the constraint
+/// class, so a refusal of theirs is built by [`per_field_diagnostics`] rather than by the
+/// per-class refusals above.
 fn constraint_refusal(
     violations: &[Violation],
     input_schema: &Schema,
     operation: &str,
 ) -> crate::ops::types::ValidationException {
+    // The surfaces that state one DIAGNOSTIC per offending member answer every constraint
+    // class the same way, so they are measured before the per-class refusals below.
+    if let Some(fields) = per_field_diagnostics(violations, input_schema) {
+        return crate::state::field_diagnostics_exception(&fields);
+    }
     if let Some(findings) = schema_findings(violations, input_schema) {
         return crate::state::unclassified_exception(findings);
     }
@@ -686,6 +867,124 @@ fn constraint_refusal(
     } else {
         page_size_refusal(operation, &bounded)
     }
+}
+
+/// The URI prefixes of the surfaces whose refusal of a modelled input constraint states one
+/// DIAGNOSTIC per offending member: the required `Message` names the CLASS of the failure
+/// and carries nothing else, and every detail a caller acts on is a `Fields` entry.
+///
+/// A surface is its RESOURCE PATH, so an operation belongs to one by the `@http` URI the
+/// model binds it to rather than by its name: a route the model adds under one of these
+/// paths is covered without this list changing, where a list of operation NAMES could drift
+/// from the model. The rest of the service words a refusal as the rule that was broken
+/// ([`constraint_refusal`]), so which form a refusal carries follows the surface that answers
+/// it rather than the request.
+const PER_FIELD_DIAGNOSTIC_ROUTES: &[&str] = &[
+    "/api/v1/agent-organizational-profiles",
+    "/api/v1/agent-organizational-reports",
+    "/api/v1/agent-preferences",
+];
+
+/// Whether the operation `input_schema` belongs to is on one of
+/// [`PER_FIELD_DIAGNOSTIC_ROUTES`] — its `@http` URI being one of those paths, or a route
+/// beneath it.
+fn states_per_field_diagnostics(input_schema: &Schema) -> bool {
+    input_schema.http().is_some_and(|binding| {
+        let uri = binding.uri();
+        PER_FIELD_DIAGNOSTIC_ROUTES.iter().any(|surface| {
+            uri.strip_prefix(surface)
+                .is_some_and(|beneath| beneath.is_empty() || beneath.starts_with('/'))
+        })
+    })
+}
+
+/// The diagnostic a member whose value does not satisfy its `@pattern` carries.
+const FORMAT_FIELD_DIAGNOSTIC: &str = "Value does not match the required format";
+
+/// The diagnostic a member whose value is shorter than its `@length` minimum carries. A
+/// `@length` bounds a string's characters and a list's or a map's entries alike, so one
+/// diagnostic covers a short string and a short collection.
+const TOO_SHORT_FIELD_DIAGNOSTIC: &str = "Value is too short";
+
+/// The diagnostic a member whose value is longer than its `@length` maximum carries — the
+/// other bound of the one trait [`TOO_SHORT_FIELD_DIAGNOSTIC`] states.
+const TOO_LONG_FIELD_DIAGNOSTIC: &str = "Value is too long";
+
+/// The diagnostic a member whose value is outside the set its enumerated type publishes
+/// carries.
+const NOT_PERMITTED_FIELD_DIAGNOSTIC: &str = "Value is not a permitted value";
+
+/// The diagnostic a member the shape requires and the request does not carry carries.
+const REQUIRED_FIELD_DIAGNOSTIC: &str = "Field is required";
+
+/// The diagnostic the class of constraint `kind` names states, or `None` for a class these
+/// surfaces publish no diagnostic for.
+///
+/// The diagnostic names the CLASS and nothing about the value, so it carries nothing from
+/// the request: which member failed is the `Fields` entry's `Name`, and what it has to be
+/// is the member's own published constraint.
+fn constraint_diagnostic(kind: &ViolationKind) -> Option<&'static str> {
+    match kind {
+        ViolationKind::Pattern(_) => Some(FORMAT_FIELD_DIAGNOSTIC),
+        ViolationKind::MinLength(_) => Some(TOO_SHORT_FIELD_DIAGNOSTIC),
+        ViolationKind::MaxLength(_) => Some(TOO_LONG_FIELD_DIAGNOSTIC),
+        ViolationKind::EnumValue(_) => Some(NOT_PERMITTED_FIELD_DIAGNOSTIC),
+        _ => None,
+    }
+}
+
+/// The INPUT member a violation at `path` is attributed to: the member the path starts at,
+/// spelled as the MODEL declares it.
+///
+/// `Fields$Name` is "the field name for which validation failed" — the member a caller
+/// SENT, which for a value found inside a nested shape is the member of the input that
+/// carried it, the only one a caller addresses. The validating walk spells a path in its own
+/// vocabulary (the first segment lowerCamel, then each step it took into the value), which
+/// is not a member name at all.
+fn addressed_member(path: &str, input_schema: &Schema) -> Option<String> {
+    top_level_member(path, input_schema)
+        .and_then(Schema::member_name)
+        .map(str::to_string)
+}
+
+/// The `(member, diagnostic)` findings a per-field surface reports for `violations`, or
+/// `None` when the operation `input_schema` belongs to is not one of those surfaces.
+///
+/// ONE entry per offending MEMBER, named as [`addressed_member`] names it: a member whose
+/// value broke a rule is reported once however many of its elements broke it and however
+/// many rules it broke, because a `Fields` entry tells the caller which input to fix rather
+/// than how many times the walk found it wanting. The first finding about a member is the
+/// one it keeps, so the entries are in the order the walk found them.
+///
+/// ALL OR NOTHING, for the reason [`schema_findings`] gives: a refusal stated half as a
+/// field diagnostic and half as the rule that was broken sends a client looking in `Fields`
+/// for a finding that is not there. So a request that also breaks a constraint class these
+/// surfaces publish no diagnostic for keeps the service's own per-class wording.
+fn per_field_diagnostics(
+    violations: &[Violation],
+    input_schema: &Schema,
+) -> Option<Vec<(String, String)>> {
+    if violations.is_empty() || !states_per_field_diagnostics(input_schema) {
+        return None;
+    }
+    let findings: Vec<(String, String)> = violations
+        .iter()
+        .map(|violation| {
+            let name = addressed_member(&violation.path, input_schema)?;
+            Some((name, constraint_diagnostic(&violation.kind)?.to_string()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // Membership is tested against a set rather than by scanning the entries already kept: a
+    // request list the caller sized contributes one finding per offending element, so a scan
+    // per finding would make building the refusal cost work quadratic in a length the caller
+    // chose.
+    let mut named: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    Some(
+        findings
+            .into_iter()
+            .filter(|(name, _)| named.insert(name.clone()))
+            .collect(),
+    )
 }
 
 /// The expression this service admits the characters of a NAME by, as the model writes it

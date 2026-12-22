@@ -796,6 +796,29 @@ pub fn fields_failed_exception(
     }
 }
 
+/// The `Message` of a refusal every one of whose findings is a per-member DIAGNOSTIC: the
+/// class of the failure, with nothing from the request in it — which member failed and what
+/// about it did is each `Fields` entry.
+pub const FIELDS_FAILED_VALIDATION_SENTENCE: &str = "One or more fields failed validation";
+
+/// The modelled `ValidationException` for a refusal stated as one DIAGNOSTIC per offending
+/// member: the class sentence as the `@required` `Message`, the modelled
+/// `FIELD_VALIDATION_FAILED` classification, and one `Fields` entry per offending member —
+/// its `Name` the member the request carried the value in and its `Message` the diagnostic
+/// for the constraint class that member broke.
+///
+/// Unlike every other refusal this service words, the sentence carries no `[Validation]`
+/// class tag ([`tagged_message`]): the surfaces that answer this envelope state the bare
+/// sentence, and the tag belongs to the surfaces that state the rule that was broken.
+pub fn field_diagnostics_exception(
+    fields: &[(String, String)],
+) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: FIELDS_FAILED_VALIDATION_SENTENCE.to_string(),
+        ..field_validation_exception(fields)
+    }
+}
+
 /// [`field_validation_exception`] with the classification CARRIED HOLDING NO VALUE: the
 /// findings are the same, and `Reason` tells a client reading it that the failure is none
 /// of the modelled classifications rather than telling it nothing
