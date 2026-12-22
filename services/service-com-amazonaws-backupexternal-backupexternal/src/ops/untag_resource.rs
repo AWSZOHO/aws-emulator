@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! REMOVES the tags the request names from the tag set the addressed resource holds and
+//! persists what is left: a key the request names is gone, every other stored key keeps its
+//! value, and every later read of that resource reports exactly that set.
 //!
 //! ## Shape of an operation
 //!
@@ -70,12 +65,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `UntagResourceError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#UntagResource")]
+// here — hence the `UntagResourceError` alias below.
+// `ResourceNotFoundException`, `ConflictException` and `InternalServerException` are widened
+// in through `extra_errors`: this MODEL declares the service's common errors on the SERVICE
+// shape rather than on each operation, so an operation reaches the ones it answers that way
+// (the shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#UntagResource",
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "InternalServerException"
+    ]
+)]
 #[derive(Debug)]
 pub enum UntagResourceErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -129,18 +136,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceError::from(UntagResourceErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        // `TaggableResourceArn` admits every kind of resource this service holds, and the
+        // appliance is the only kind this emulator mints: an ARN naming anything else names
+        // no resource, exactly as an appliance ARN that was never minted does. The tag plane
+        // words its own refusal ([`taggable_resource_not_found`]).
+        let Some(appliance) = store.appliance_mut(&region, &input.resource_arn) else {
+            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
+                taggable_resource_not_found(),
+            )
+            .into());
+        };
+        // The status the clock already owes the appliance is materialised before the
+        // request is judged against it, so a delete whose span has passed is seen as the
+        // deletion it is.
+        appliance.settle(now);
+
+        // An appliance that is on its way out, or already gone, holds no tags a caller can
+        // change: the request conflicts with the state it stands in, as it does for every
+        // other mutation of one.
+        if appliance.is_leaving() {
+            return Err(UntagResourceErrorModeled::ConflictException(appliance_state_conflict(
+                "untag",
+                &appliance.arn,
+                &appliance.management_status,
+                STATE_CONFLICT_REQUIRES_AVAILABLE,
+            ))
+            .into());
+        }
+
+        // "Removes the specified tags from a resource": every key the request names is
+        // dropped and every other stored key keeps its value. A key the resource does not
+        // hold is nothing to drop, which is what makes a repeat of this `@idempotent`
+        // request leave the same set behind as the first.
+        appliance.remove_tags(&input.tag_keys);
+        Ok(UntagResourceOutput {})
     }
 }

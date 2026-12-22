@@ -1097,17 +1097,27 @@ async fn force_deletion_is_admitted_only_from_the_statuses_the_model_names() {
                 answer.document
             );
         } else {
-            answer.expect_status(&case, 409);
+            // A force the model does not admit makes the REQUEST unacceptable rather than
+            // the state transient — no wait makes the flag admissible — so it is refused as
+            // a validation fault naming the statuses `Force` is admitted from and the one
+            // the appliance stands in.
+            answer.expect_status(&case, 400);
             assert_eq!(
                 answer.error_code(),
-                "ConflictException",
+                "ValidationException",
                 "case {case:?}: got {}",
                 answer.document
             );
-            assert!(
-                answer.message().contains(status),
-                "case {case:?}: the report must name the status the appliance stands in, \
-                 got {:?}",
+            let expected = format!(
+                "Cannot force delete appliance {}: force is only allowed when the appliance \
+                 is in {} state, but it is in state {status}.",
+                arn.rsplit(':').next().unwrap_or_default(),
+                state::FORCE_DELETABLE_STATUSES.join(" or "),
+            );
+            assert_eq!(
+                answer.message(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
                 answer.message()
             );
             // Nothing about the appliance changed.

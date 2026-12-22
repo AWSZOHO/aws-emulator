@@ -9,13 +9,18 @@
 //! The rule under test, asserted over a SET of operations and a SET of management statuses
 //! rather than one request: when the appliance a request names stands in a management status
 //! the operation does not admit, the call is refused 409 `ConflictException` whose message
-//! names THAT operation, the appliance's own 36-character identifier (never the whole ARN),
-//! the status the appliance stands in and — for an operation that admits only particular
-//! statuses — the status it has to stand in instead:
+//! names THAT operation as the operation itself words it, the appliance's own 36-character
+//! identifier (never the whole ARN), the status the appliance stands in and — for an
+//! operation whose refusal states an admissible status — the status it has to stand in
+//! instead:
 //!
 //! ```text
 //! Cannot <operation> appliance <identifier>: appliance is in state <status>[; must be <admitted>].
 //! ```
+//!
+//! A forced delete the model does not admit is the one refusal here that is NOT a state
+//! conflict: `Force` is a flag the request carries, so a status that does not admit it makes
+//! the REQUEST unacceptable (400 `ValidationException`), not the state transient.
 //!
 //! The same call against an appliance the operation DOES admit is served, so each refusal is
 //! about the status and not about the call.
@@ -70,8 +75,8 @@ const REFUSED_WHILE_LEAVING: &[Refused] = &[
     },
     Refused {
         operation: Operation::PutAgentUpgradeSettings,
-        action: "put agent upgrade settings for",
-        admitted: &[state::STATUS_AVAILABLE],
+        action: "update agent upgrade settings for",
+        admitted: &[],
     },
     Refused {
         operation: Operation::TagResource,
@@ -429,22 +434,25 @@ async fn a_force_delete_states_the_statuses_it_is_admitted_from() {
             "case {case:?}: the case must drive the appliance into {expected_status}"
         );
 
+        // A force the model does not admit is the REQUEST being unacceptable, not the
+        // appliance's state being in the way of it: no wait makes the flag admissible, so it
+        // is refused 400 `ValidationException` rather than 409.
         let answer = emulator
             .invoke(Operation::ForceDeleteAppliance, &arn)
             .await;
-        answer.expect_status(&case, 409);
+        answer.expect_status(&case, 400);
         assert_eq!(
             answer.error_code(),
-            "ConflictException",
+            "ValidationException",
             "case {case:?}: got {}",
             answer.document
         );
         // The statuses the refusal states are the ones the model publishes for `Force`.
-        let expected = expected_message(
-            "force delete",
-            &arn,
-            expected_status,
-            state::FORCE_DELETABLE_STATUSES,
+        let expected = format!(
+            "Cannot force delete appliance {}: force is only allowed when the appliance is in \
+             {} state, but it is in state {expected_status}.",
+            appliance_id(&arn),
+            state::FORCE_DELETABLE_STATUSES.join(" or "),
         );
         assert_eq!(
             answer.message(),

@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // writes nothing at all.
         let Some(tags) = store.resource_tags(&region, &input.resource_arn) else {
             return Err(ListTagsErrorModeled::ResourceNotFoundException(
-                taggable_resource_not_found(&input.resource_arn),
+                taggable_resource_not_found(),
             )
             .into());
         };

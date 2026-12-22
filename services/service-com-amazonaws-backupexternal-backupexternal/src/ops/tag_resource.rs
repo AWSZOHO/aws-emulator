@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no resource, exactly as an appliance ARN that was never minted does.
         let Some(appliance) = store.appliance_mut(&region, &input.resource_arn) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                taggable_resource_not_found(&input.resource_arn),
+                taggable_resource_not_found(),
             )
             .into());
         };
@@ -198,15 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The whole tag set has to stay expressible as the modelled `AwsTagMap` every read
-        // reports it in, so a merge that would leave the resource holding more tags than
-        // that map admits ([`crate::state::MAX_TAGS`]) is refused and NOTHING of it is
-        // stored — not even the keys that would have fitted.
-        if appliance.tag_count_after_merge(&requested) > crate::state::MAX_TAGS {
-            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
-                tag_quota_exceeded(&appliance.arn, crate::state::MAX_TAGS),
-            )
-            .into());
+        // The tag set the resource ends up holding is bounded by the per-resource user-tag
+        // quota ([`crate::state::MAX_USER_TAGS`]), so a merge that would leave it holding
+        // more than that is refused and NOTHING of it is stored — not even the keys that
+        // would have fitted. The resultant set is counted by key, so a request that only
+        // rewrites keys the resource already holds asks it to hold no more than it does.
+        if let Some(refusal) =
+            crate::state::user_tag_quota_refusal(appliance.tag_count_after_merge(&requested))
+        {
+            return Err(TagResourceErrorModeled::ValidationException(refusal).into());
         }
 
         // "Adds or updates tags on the specified resource": the request's tags are merged

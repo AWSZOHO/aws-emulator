@@ -181,14 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An appliance that is on its way out, or already gone, holds no configuration a
         // caller can change: the request conflicts with the state it stands in, exactly as
-        // any other change to a stored appliance does.
+        // any other change to a stored appliance does. The sentence is this operation's own
+        // ("update agent upgrade settings for"), and it states the status the appliance
+        // stands in and no admissible one.
         if appliance.is_leaving() {
             return Err(PutAgentUpgradeSettingsErrorModeled::ConflictException(
                 appliance_state_conflict(
-                    "put agent upgrade settings for",
+                    "update agent upgrade settings for",
                     &appliance.arn,
                     &appliance.management_status,
-                    STATE_CONFLICT_REQUIRES_AVAILABLE,
+                    NO_REQUIRED_STATUS,
                 ),
             )
             .into());
@@ -217,10 +219,7 @@ fn validate_window(
     if enable_auto_upgrade {
         match (start_hour_utc, end_hour_utc) {
             (Some(start), Some(end)) if start == end => {
-                return Err(invalid_parameter(
-                    "StartHourUtc and EndHourUtc must",
-                    "differ, because the daily upgrade window must be at least one hour long",
-                ));
+                return Err(zero_length_window());
             }
             (Some(_), Some(_)) => {}
             (None, None) => {
@@ -249,3 +248,20 @@ fn validate_window(
         end_hour_utc,
     ))
 }
+
+/// The `ValidationException` this operation answers for a window whose two hours are the
+/// same, which is the rule its own documentation states: "Window must be ≥1 hour
+/// (StartHourUtc != EndHourUtc)".
+///
+/// Entirely fixed text: it names the two members and says what is wrong with naming one hour
+/// twice. Nothing of the request is interpolated — the offending hour is the value the
+/// request already carries, and a caller reads the rule, not its own input, out of a refusal.
+fn zero_length_window() -> ValidationException {
+    ValidationException {
+        message: ZERO_LENGTH_WINDOW_MESSAGE.to_string(),
+    }
+}
+
+/// See [`zero_length_window`].
+const ZERO_LENGTH_WINDOW_MESSAGE: &str =
+    "StartHourUtc and EndHourUtc must not be equal (window duration would be zero)";

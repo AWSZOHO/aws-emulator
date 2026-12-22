@@ -196,6 +196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateApplianceErrorModeled::ValidationException(refusal).into());
         }
 
+        // The tag set the appliance would hold is bounded by the per-resource user-tag quota
+        // as well as by the map's own `@length`, and that quota is the stricter of the two:
+        // a create carrying more user tags than it admits is refused before anything is
+        // minted ([`crate::state::user_tag_quota_refusal`]). Counted by KEY, so a request
+        // naming one key twice asks for one tag.
+        if let Some(refusal) = crate::state::user_tag_quota_refusal(tags.len()) {
+            return Err(CreateApplianceErrorModeled::ValidationException(refusal).into());
+        }
+
         // "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM)
         // role used by the appliance": the appliance ACTS under that role, so the role is
         // resolved against this account's IAM records before anything is minted, and a

@@ -14,7 +14,9 @@
 //! * a put that disables auto-upgrade stores no window, because the hours of such a
 //!   request are ignored;
 //! * a put that enables auto-upgrade without both hours, or with a window shorter than an
-//!   hour, is REFUSED and leaves the stored settings as they were;
+//!   hour, is REFUSED with the sentence that operation's own validation rule is worded by —
+//!   the members at fault and what they have to satisfy, and nothing of the error shape's
+//!   own description — and leaves the stored settings as they were;
 //! * a put refused for an hour outside the published range leaves the window that stood
 //!   standing, and the appliance still takes an admissible window afterwards;
 //! * an appliance nobody has configured reports auto-upgrade off and no window;
@@ -472,41 +474,45 @@ async fn a_put_that_describes_no_admissible_window_is_refused_and_changes_nothin
         .expect_status("the standing window", 200);
 
     // Enabling auto-upgrade requires BOTH hours of the window, and the window must be at
-    // least an hour long — which it is exactly when the two hours differ.
+    // least an hour long — which it is exactly when the two hours differ. Each row states the
+    // WHOLE sentence its refusal carries: the members at fault and what they have to satisfy,
+    // with nothing of the `ValidationException` shape's own description in front of it.
+    let zero_window = "StartHourUtc and EndHourUtc must not be equal (window duration would be \
+                       zero)";
     let refused: [(&str, Value, &str); 6] = [
         (
             "enabled with neither hour",
             put_body(true, None, None),
-            "StartHourUtc",
+            "StartHourUtc and EndHourUtc are required when EnableAutoUpgrade is true.",
         ),
         (
             "enabled with only the start hour",
             put_body(true, Some(2), None),
-            "EndHourUtc",
+            "EndHourUtc is required when EnableAutoUpgrade is true.",
         ),
         (
             "enabled with only the end hour",
             put_body(true, None, Some(6)),
-            "StartHourUtc",
+            "StartHourUtc is required when EnableAutoUpgrade is true.",
         ),
         (
             "enabled over a window of no length",
             put_body(true, Some(7), Some(7)),
-            "StartHourUtc",
+            zero_window,
         ),
         (
             "enabled over a window of no length at the first published hour",
             put_body(true, Some(FIRST_HOUR_UTC), Some(FIRST_HOUR_UTC)),
-            "StartHourUtc",
+            zero_window,
         ),
         (
             "enabled over a window of no length at the last published hour",
             put_body(true, Some(LAST_HOUR_UTC), Some(LAST_HOUR_UTC)),
-            "EndHourUtc",
+            zero_window,
         ),
     ];
 
-    for (case, body, named_member) in refused {
+    for (case, body, expected) in refused {
         let answer = emulator.put_settings(&arn, body).await;
         answer.expect_status(case, 400);
         assert_eq!(
@@ -515,9 +521,10 @@ async fn a_put_that_describes_no_admissible_window_is_refused_and_changes_nothin
             "case {case:?}: got {}",
             answer.document
         );
-        assert!(
-            answer.message().contains(named_member),
-            "case {case:?}: the report must name the member at fault, got {:?}",
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
             answer.message()
         );
         let reported = emulator.reported_settings(case, &arn).await;
@@ -675,7 +682,12 @@ async fn an_appliance_this_emulator_does_not_hold_is_refused() {
 #[tokio::test]
 async fn an_appliance_on_its_way_out_cannot_be_configured() {
     let emulator = Emulator::new();
-    for (case, cross_the_span) in [("a deleting appliance", false), ("a deleted appliance", true)] {
+    // Both statuses a deletion puts an appliance through: the wait for it to confirm the
+    // deletion, and the deletion itself.
+    for (case, cross_the_span, expected_status) in [
+        ("a deleting appliance", false, state::STATUS_DELETING),
+        ("a deleted appliance", true, state::STATUS_DELETED),
+    ] {
         let arn = emulator.create_appliance(case).await;
         emulator.settle();
         emulator.delete_appliance(case, &arn).await;
@@ -692,6 +704,25 @@ async fn an_appliance_on_its_way_out_cannot_be_configured() {
             "ConflictException",
             "case {case:?}: got {}",
             answer.document
+        );
+        // The refusal is worded by THIS operation: the words it names its own call by, the
+        // appliance's own 36-character identifier (never the whole ARN) and the status the
+        // appliance stands in.
+        let identifier = arn.rsplit(':').next().unwrap_or_default();
+        let expected = format!(
+            "Cannot update agent upgrade settings for appliance {identifier}: appliance is in \
+             state {expected_status}."
+        );
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.message()
+        );
+        assert!(
+            !answer.message().contains(&arn),
+            "case {case:?}: the refusal names the identifier, not the whole ARN, got {:?}",
+            answer.message()
         );
         // The read still answers, and reports the settings that stand.
         assert_eq!(

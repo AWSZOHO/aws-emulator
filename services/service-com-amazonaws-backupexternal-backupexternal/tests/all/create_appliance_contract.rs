@@ -766,14 +766,43 @@ async fn a_tag_key_outside_what_the_model_declares_is_refused() {
         "the table must carry tag maps this service accepts, or it proves nothing"
     );
 
-    // A map carrying the widest tag set the shape's own `@length(max: 200)` admits is served,
-    // and one past it is refused by the validating walk rather than by the key check above.
-    for (case, count, expected_status) in [
-        ("a map at the shape's own length maximum", state::MAX_TAGS, 201),
+    // How many tags a create may carry is bounded twice: by the per-resource user-tag quota,
+    // and by the shape's own `@length(max: 200)` on the map itself. The quota is the stricter
+    // of the two and is applied by the handler; the map's length is applied by the validating
+    // walk in front of it, so a map past THAT bound is refused by the walk's own clause.
+    let quota_clause = format!(
+        "The resultant tag set must not have more than {} user tags.",
+        state::MAX_USER_TAGS
+    );
+    let length_clause = one_violation(&format!(
+        "Value at 'tags' failed to satisfy constraint: Member must have length less than or \
+         equal to {}",
+        state::MAX_TAGS
+    ));
+    for (case, count, expected_status, expected_message) in [
+        (
+            "a map at the per-resource user-tag quota",
+            state::MAX_USER_TAGS,
+            201,
+            String::new(),
+        ),
+        (
+            "a map one tag past the per-resource user-tag quota",
+            state::MAX_USER_TAGS + 1,
+            400,
+            quota_clause.clone(),
+        ),
+        (
+            "a map at the shape's own length maximum",
+            state::MAX_TAGS,
+            400,
+            quota_clause.clone(),
+        ),
         (
             "a map one tag past the shape's own length maximum",
             state::MAX_TAGS + 1,
             400,
+            length_clause,
         ),
     ] {
         let before = emulator.held_arns().await;
@@ -793,12 +822,8 @@ async fn a_tag_key_outside_what_the_model_declares_is_refused() {
             );
             assert_eq!(
                 answer.message(),
-                one_violation(&format!(
-                    "Value at 'tags' failed to satisfy constraint: Member must have length \
-                     less than or equal to {}",
-                    state::MAX_TAGS
-                )),
-                "case {case:?}: expected the shape's own length clause, got {:?}",
+                expected_message,
+                "case {case:?}: expected {expected_message:?}, got {:?}",
                 answer.message()
             );
             assert_eq!(
@@ -816,24 +841,49 @@ async fn a_tag_key_outside_what_the_model_declares_is_refused() {
     }
 
     // A tag's VALUE outside what `TagValue` declares is refused too — by the validating walk
-    // in front of the handler, at the entry it was carried in.
-    let mut body = create_body("bad-tag-value", "EC2", UNRESOLVED_ROLE_ARN);
-    body["Tags"] = one_tag("sim2real", &"v".repeat(257));
-    let answer = emulator.create(body).await;
-    answer.expect_status("a tag value past its maximum", 400);
-    assert_eq!(
-        answer.error_code(),
-        "ValidationException",
-        "a tag value past its maximum: got {}",
-        answer.document
+    // in front of the handler, stated at the MAP member with the value shape's whole declared
+    // set, exactly as a key's constraints are stated at it, rather than at the entry that
+    // offended. A second offending entry is the same one validation error.
+    let expected_value_clause = one_violation(
+        "Value at 'tags' failed to satisfy constraint: Map value must satisfy constraint: \
+         [Member must have length less than or equal to 256, Member must have length greater \
+         than or equal to 0, Member must satisfy regular expression pattern: \
+         [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*]",
     );
-    assert!(
-        answer
-            .message()
-            .contains("Member must have length less than or equal to 256"),
-        "a tag value past its maximum: the refusal states the bound it broke, got {:?}",
-        answer.message()
-    );
+    for (case, tags) in [
+        (
+            "a tag value past its maximum",
+            one_tag("sim2real", &"v".repeat(257)),
+        ),
+        (
+            "a tag value outside the declared charset",
+            one_tag("sim2real", "value#1"),
+        ),
+        (
+            "two offending values at once",
+            tag_map(&[
+                ("sim2real".to_string(), "v".repeat(257)),
+                ("team".to_string(), "value#1".to_string()),
+            ]),
+        ),
+    ] {
+        let mut body = create_body("bad-tag-value", "EC2", UNRESOLVED_ROLE_ARN);
+        body["Tags"] = tags;
+        let answer = emulator.create(body).await;
+        answer.expect_status(case, 400);
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: got {}",
+            answer.document
+        );
+        assert_eq!(
+            answer.message(),
+            expected_value_clause,
+            "case {case:?}: expected {expected_value_clause:?}, got {:?}",
+            answer.message()
+        );
+    }
 }
 
 #[tokio::test]

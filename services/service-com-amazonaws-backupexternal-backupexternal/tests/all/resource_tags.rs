@@ -12,8 +12,9 @@
 //!   the set its create persisted, whatever its size, keys and values — and reports the same
 //!   set as the resource's own read, because both answer out of the one stored record;
 //! * a `TaggableResourceArn` this emulator holds no resource for is REFUSED (404
-//!   `ResourceNotFoundException`), never answered with an empty set of tags, whichever
-//!   resource type the ARN names and whichever Region or account it carries;
+//!   `ResourceNotFoundException`) with the tag plane's own FIXED sentence, never answered
+//!   with an empty set of tags, whichever resource type the ARN names and whichever Region or
+//!   account it carries;
 //! * the listing is a READ: repeating it, and reading the resource after it, report what was
 //!   there before.
 //!
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_backupexternal_backupexternal::state;
 use service_com_amazonaws_backupexternal_backupexternal::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -37,7 +39,6 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/BackupExternalRole";
 /// The bounds `AwsTagMap` publishes, from the shape's own constraints
 /// (`smithy_query(query="shape",shape="AwsTagMap")`: the map is `@length(max: 200)`, its
 /// `TagKey` `@length(1, 128)` and its `TagValue` `@length(0, 256)`).
-const MAX_TAGS: usize = 200;
 const MAX_TAG_KEY_CHARS: usize = 128;
 const MAX_TAG_VALUE_CHARS: usize = 256;
 
@@ -300,12 +301,13 @@ fn tag_set_cases() -> Vec<(&'static str, Option<BTreeMap<String, String>>)> {
         Some(longest),
     ));
 
-    // The widest tag set the shape's own `@length(max: 200)` admits.
-    let widest: BTreeMap<String, String> = (0..MAX_TAGS)
+    // The widest tag set a resource may hold: the per-resource user-tag quota, which is
+    // stricter than the map's own `@length(max: 200)`.
+    let widest: BTreeMap<String, String> = (0..state::MAX_USER_TAGS)
         .map(|index| (format!("key-{index}"), format!("value-{index}")))
         .collect();
     cases.push((
-        "the widest tag set the model admits",
+        "the widest tag set the per-resource quota admits",
         Some(widest),
     ));
 
@@ -360,58 +362,46 @@ async fn list_tags_refuses_an_arn_naming_no_resource() {
     // ARNs inside `TaggableResourceArn`'s own pattern
     // (`^arn:aws[a-z0-9-]{0,30}:backup-external:[a-z0-9-]{1,30}:[0-9]{12}:[a-zA-Z0-9-]{1,32}[:/][a-zA-Z0-9_.:/-]{1,128}$`)
     // that name no resource this emulator holds, one per taggable resource type the model's
-    // ARN shapes publish, plus a type none of them names. Each is paired with the refusal's
-    // expected text: the resource that was not found, the words `not found`, a colon and the
-    // bare identifier the ARN ends with.
-    let absent: Vec<(&str, String, String)> = vec![
+    // ARN shapes publish, plus a type none of them names. Every one of them is refused with
+    // the tag plane's one sentence: it names neither the kind of resource nor its identifier.
+    let absent: Vec<(&str, String)> = vec![
         (
             "an appliance identifier nothing minted",
             format!(
                 "arn:aws:backup-external:{REGION}:{account}:appliance:00000000-0000-4000-8000-000000000000"
             ),
-            "Appliance not found: 00000000-0000-4000-8000-000000000000".to_string(),
         ),
         (
             "the held appliance re-addressed as another Region's",
             held.replace(REGION, "eu-central-1"),
-            format!(
-                "Appliance not found: {}",
-                held.rsplit(':').next().unwrap_or_default()
-            ),
         ),
         (
             "the held appliance re-addressed as another account's",
             held.replace(account, "123456789012"),
-            format!(
-                "Appliance not found: {}",
-                held.rsplit(':').next().unwrap_or_default()
-            ),
         ),
         (
             "an appliance node",
             format!(
                 "arn:aws:backup-external:{REGION}:{account}:appliance-node:ffffffff-ffff-4fff-bfff-ffffffffffff"
             ),
-            "Appliance node not found: ffffffff-ffff-4fff-bfff-ffffffffffff".to_string(),
         ),
         (
             "a resource provider",
             format!("arn:aws:backup-external:{REGION}:{account}:resource-provider:vmware-vcenter/abc123"),
-            "Resource provider not found: vmware-vcenter/abc123".to_string(),
         ),
         (
             "a resource target",
             format!("arn:aws:backup-external:{REGION}:{account}:resource-target:vmware-vm/def456"),
-            "Resource target not found: vmware-vm/def456".to_string(),
         ),
         (
             "a resource type this service names none of",
             format!("arn:aws:backup-external:{REGION}:{account}:widget/abc123"),
-            "Resource not found: abc123".to_string(),
         ),
     ];
 
-    for (case, arn, expected) in &absent {
+    // The whole sentence, which carries no variable part at all.
+    let expected = "Resource not found.";
+    for (case, arn) in &absent {
         let answer = emulator.list_tags(arn).await;
         answer.expect_status(case, 404);
         assert_eq!(
@@ -421,11 +411,21 @@ async fn list_tags_refuses_an_arn_naming_no_resource() {
             answer.document
         );
         assert_eq!(
-            &answer.message(),
+            answer.message(),
             expected,
             "case {case:?}: expected {expected:?}, got {:?}",
             answer.message()
         );
+        // Nothing of the request is interpolated: not the ARN, and not the identifier it
+        // ends with.
+        for leaked in [arn.as_str(), arn.rsplit(':').next().unwrap_or_default()] {
+            assert!(
+                !answer.message().contains(leaked),
+                "case {case:?}: the refusal names nothing of the request, got {:?} for \
+                 {leaked:?}",
+                answer.message()
+            );
+        }
         assert!(
             answer.document["Tags"].is_null(),
             "case {case:?}: a refusal reports no tags, got {}",

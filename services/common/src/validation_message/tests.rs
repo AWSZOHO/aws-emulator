@@ -9,6 +9,7 @@
 
 use super::{
     api_parameter_path, array_too_short, aws_validation_refusal,
+    aws_validation_refusal_over_collections_quoting_withholding_violations,
     aws_validation_refusal_over_elements,
     aws_validation_refusal_over_elements_stating_withholding, aws_validation_refusal_with,
     aws_validation_refusal_withholding, aws_validation_refusal_withholding_violations,
@@ -20,7 +21,8 @@ use super::{
     in_member_path_order,
     in_pattern_first_order, in_stated_enum_order,
     in_tabled_enum_order, instance_type_mismatch, invalid_parameter_value, map_key_refusal,
-    map_key_refusal_quoting, map_key_requirements_refusal, member_named_clause,
+    map_key_refusal_quoting, map_key_requirements_refusal, map_value_set_clause,
+    member_named_clause,
     must_be_at_least, must_be_at_most,
     must_be_one_of,
     must_match_pattern, parameter_pattern_mismatch, parameter_pattern_refusal,
@@ -2546,6 +2548,120 @@ fn a_map_entrys_clause_does_not_follow_the_spelling_of_its_key() {
             stated.message, expected,
             "case {case:?}: expected {expected:?}, got {:?}",
             stated.message
+        );
+    }
+}
+
+/// The value shape's whole set, as a clause stated at the MAP member nests it.
+const MAP_VALUE_SET: &str = "Map value must satisfy constraint: [Member must have length less \
+                             than or equal to 256, Member must have length greater than or \
+                             equal to 0]";
+
+/// RULE: a constraint broken by one of a MAP's VALUES is stated ONCE at the map member, with
+/// the value shape's whole declared set and no value at all — whichever entry broke it,
+/// however many entries did, and however the caller's key is spelled — while a violation that
+/// is not a map value's earns no such clause.
+///
+/// The rows differ along what the rule generalises over: how the key is spelled (letters,
+/// digits, a key carrying the path separator), whether the walk suffixed the entry's path,
+/// the kind of member (map, list, one no shape in hand declares) and the number of offending
+/// entries.
+#[test]
+fn a_map_values_constraint_is_stated_at_the_map_member() {
+    // (case, the violation paths one request produced, the message expected)
+    let rows: Vec<(&str, Vec<String>, String)> = vec![
+        (
+            "one entry under a key of letters",
+            vec!["tags.owner".to_owned()],
+            format!("1 validation error detected: Value at 'tags' failed to satisfy constraint: {MAP_VALUE_SET}"),
+        ),
+        (
+            "one entry under a key of digits",
+            vec!["tags.42".to_owned()],
+            format!("1 validation error detected: Value at 'tags' failed to satisfy constraint: {MAP_VALUE_SET}"),
+        ),
+        (
+            "one entry under a key carrying the path separator",
+            vec!["tags.cost.centre".to_owned()],
+            format!("1 validation error detected: Value at 'tags' failed to satisfy constraint: {MAP_VALUE_SET}"),
+        ),
+        (
+            "an entry whose path the walk suffixed",
+            vec!["tags.owner.member".to_owned()],
+            format!("1 validation error detected: Value at 'tags' failed to satisfy constraint: {MAP_VALUE_SET}"),
+        ),
+        (
+            "three offending entries of one map",
+            vec![
+                "tags.owner".to_owned(),
+                "tags.team".to_owned(),
+                "tags.42".to_owned(),
+            ],
+            format!("1 validation error detected: Value at 'tags' failed to satisfy constraint: {MAP_VALUE_SET}"),
+        ),
+        (
+            // The LIST member of the same request is the OTHER grouping: it states the
+            // element set this module reads off the same schemas.
+            "a list element of the same request",
+            vec!["numbers.2.member".to_owned()],
+            format!(
+                "1 validation error detected: Value at 'numbers' failed to satisfy constraint: \
+                 {ELEMENT_SET}"
+            ),
+        ),
+        (
+            // A member none of the shapes in hand declares is no map's: the clause stays the
+            // framework's, with the value half this service withholds dropped.
+            "a member no shape in hand declares",
+            vec!["elsewhere.owner".to_owned()],
+            "1 validation error detected: Value at 'elsewhere.owner' failed to satisfy \
+             constraint: Member must have length less than or equal to 256"
+                .to_owned(),
+        ),
+    ];
+
+    for (case, paths, expected) in rows {
+        let violations: Vec<Violation> = paths
+            .iter()
+            .map(|path| violation(path, ViolationKind::MaxLength(256), "a value"))
+            .collect();
+        let stated = aws_validation_refusal_over_collections_quoting_withholding_violations(
+            &Refusal::Invalid(violations),
+            &[&MAP_INPUT],
+            str::to_string,
+            |_| None,
+            |violation| violation.value.is_some(),
+            |path| map_value_set_clause(path, &[&MAP_INPUT], str::to_string),
+        )
+        .unwrap_or_else(|| panic!("case {case:?}: expected {expected:?}, got none"));
+        assert_eq!(
+            stated.code, "ValidationException",
+            "case {case:?}: expected the JSON protocols' refusal code, got {:?}",
+            stated.code
+        );
+        assert_eq!(
+            stated.message, expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            stated.message
+        );
+    }
+}
+
+/// RULE: a path that names no map entry earns no map-value clause at all, so a service
+/// stating them keeps the framework's own clause everywhere else.
+#[test]
+fn a_path_naming_no_map_entry_earns_no_map_value_clause() {
+    for (case, path) in [
+        ("the map member itself", "tags"),
+        ("a scalar member", "name"),
+        ("a list element", "numbers.2.member"),
+        ("an entry of a member no shape declares", "elsewhere.owner"),
+        ("an empty path", ""),
+    ] {
+        let stated = map_value_set_clause(path, &[&MAP_INPUT], str::to_string);
+        assert!(
+            stated.is_none(),
+            "case {case:?}: expected no map-value clause, got {stated:?}"
         );
     }
 }

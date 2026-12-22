@@ -180,16 +180,29 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // requirements of one element — are ONE validation error about one member. That is the
         // same grouping the walk already reports a MAP's keys with.
         //
+        // A constraint broken by one of a MAP's VALUES is grouped the same way, at the map
+        // member and with the VALUE shape's whole declared set
+        // (`service_common::validation_message::map_value_set_clause`), rather than at the one
+        // entry that offended: one offending map is one validation error, whichever of its
+        // entries broke the requirement and however many of them did.
+        //
         // Both halves are the shared home's
-        // (`service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations`),
+        // (`service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations`),
         // so neither the envelope, the member paths, the requirements nor the error code can
         // drift from the other services answering this wording.
-        ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
+        ::service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
             refusal,
             INPUT_SCHEMAS,
             ::service_common::validation::unanchored,
             |_| None,
             |violation| violation.value.is_some(),
+            |path| {
+                ::service_common::validation_message::map_value_set_clause(
+                    path,
+                    INPUT_SCHEMAS,
+                    ::service_common::validation::unanchored,
+                )
+            },
         )
     }
 

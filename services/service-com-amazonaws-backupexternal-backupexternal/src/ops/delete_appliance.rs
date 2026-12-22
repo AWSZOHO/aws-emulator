@@ -79,18 +79,25 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `DeleteApplianceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `ResourceNotFoundException`, `ConflictException` and `InternalServerException` are
+// `ResourceNotFoundException`, `ConflictException`, `ValidationException` and
+// `InternalServerException` are
 // widened in through `extra_errors`: this MODEL declares the service's common errors on the
 // SERVICE shape rather than on each operation, so an operation reaches the ones it answers
 // that way (the shapes live in `types/shared_types.rs`).
 #[smithy_macros::operation_error(
     "com.amazonaws.backupexternal#DeleteAppliance",
-    extra_errors = ["ResourceNotFoundException", "ConflictException", "InternalServerException"]
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "ValidationException",
+        "InternalServerException"
+    ]
 )]
 #[derive(Debug)]
 pub enum DeleteApplianceErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ConflictException(ConflictException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -179,17 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Force` says "delete the appliance without waiting for the appliance to confirm
         // the deletion", and the model states when it may be used: "You can force deletion
         // only when the appliance management status is `DISCONNECTED` or `DELETE_FAILED`."
-        // A force asked for in any other status conflicts with the state the appliance
-        // stands in, and nothing about the appliance changes.
+        // A force asked for in any other status is a request this service cannot accept at
+        // all rather than a passing conflict — no wait and no retry makes the flag
+        // admissible — so it is refused as a VALIDATION fault, and nothing about the
+        // appliance changes.
         if input.force.unwrap_or(false) {
             if !appliance.may_be_force_deleted() {
-                return Err(DeleteApplianceErrorModeled::ConflictException(
-                    appliance_state_conflict(
-                        "force delete",
-                        &appliance.arn,
-                        &appliance.management_status,
-                        crate::state::FORCE_DELETABLE_STATUSES,
-                    ),
+                return Err(DeleteApplianceErrorModeled::ValidationException(
+                    force_not_admitted_from(&appliance.arn, &appliance.management_status),
                 )
                 .into());
             }
@@ -204,5 +208,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             appliance_arn: appliance.arn.clone(),
             appliance_management_status: appliance.management_status.clone(),
         })
+    }
+}
+
+/// The `ValidationException` this operation answers for a `Force` it cannot admit: the
+/// request named the flag against an appliance standing in a status the model does not allow
+/// a forced deletion from.
+///
+/// The sentence is this operation's own: it names the call that was refused, the appliance's
+/// own 36-character identifier (never the whole ARN, exactly as every other refusal of this
+/// service names one), the statuses `DeleteApplianceInput$Force` publishes as the admitted
+/// ones ([`crate::state::FORCE_DELETABLE_STATUSES`]) and the status the appliance actually
+/// stands in — so a caller learns the flag itself is what it has to drop.
+fn force_not_admitted_from(appliance_arn: &str, management_status: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "Cannot force delete appliance {}: force is only allowed when the appliance is in \
+             {} state, but it is in state {management_status}.",
+            appliance_id_of(appliance_arn),
+            crate::state::FORCE_DELETABLE_STATUSES.join(" or "),
+        ),
     }
 }

@@ -680,6 +680,17 @@ impl Appliance {
         }
     }
 
+    /// Remove every tag `keys` names from this appliance, leaving every stored key it does
+    /// not name with the value it holds.
+    ///
+    /// A key the appliance does not hold is nothing to remove, so a repeat of the same
+    /// `@idempotent` request leaves the same tag set behind as the first call.
+    pub fn remove_tags(&mut self, keys: &[String]) {
+        for key in keys {
+            self.tags.remove(key);
+        }
+    }
+
     /// This record as `GetAppliance`'s answer.
     #[must_use]
     pub fn get_output(&self) -> GetApplianceOutput {

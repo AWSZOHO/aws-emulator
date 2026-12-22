@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `TagResource` over the wire: the tags a call ADDS to a resource, and what it refuses.
+//! `TagResource` and `UntagResource` over the wire: the tags a call ADDS to a resource, the
+//! ones a call REMOVES from it, and what each refuses.
 //!
 //! Every case builds the production `MultiServiceRouter`, mounts this service on one shared
 //! engine and dispatches real `restJson1` requests — the same path a socket-served SDK
@@ -12,6 +13,8 @@
 //!   key the request names takes the request's value, every stored key it does not name
 //!   keeps its own — and PERSISTS it, so a later read of that resource reports exactly that
 //!   set, whatever the request carried;
+//! * `UntagResource` REMOVES every key it names and leaves every other stored key alone, and
+//!   a key the resource does not hold is nothing to remove;
 //! * the operation is `@idempotent`, so a repeat of one request leaves the same set behind;
 //! * a `ResourceArn` this emulator holds no resource for is REFUSED (404
 //!   `ResourceNotFoundException`) with the SAME sentence the resource's own tag listing is
@@ -19,9 +22,9 @@
 //!   `TaggableResourceArn` admits;
 //! * a resource that is on its way out, or already gone, holds no tags a caller can change:
 //!   the call conflicts with the state it stands in (409 `ConflictException`);
-//! * a resource's whole tag set stays expressible as the modelled `AwsTagMap`, so a merge
-//!   that would leave it holding more tags than that map admits is refused with the modelled
-//!   402 and stores NOTHING of it.
+//! * a resource's whole tag set stays inside the per-resource user-tag quota, so a merge
+//!   that would leave it holding more tags than that quota admits is refused (400
+//!   `ValidationException`) and stores NOTHING of it.
 //!
 //! What a resource HOLDS is read back through both operations that report it — the tagging
 //! surface's own `ListTags` and the resource's `GetAppliance` — so a set this suite asserts
@@ -177,6 +180,16 @@ impl Emulator {
     async fn tag_ok(&self, case: &str, resource_arn: &str, tags: &TagSet) {
         let answer = self.tag(resource_arn, tags).await;
         answer.expect_status(case, 200);
+    }
+
+    /// `UntagResource`: `POST /tags/{ResourceArn}/remove` with the keys as `TagKeys`.
+    async fn untag(&self, resource_arn: &str, keys: &[&str]) -> Answer {
+        self.call(
+            "POST",
+            &format!("/tags/{}/remove", encoded(resource_arn)),
+            Some(json!({ "TagKeys": keys })),
+        )
+        .await
     }
 
     /// `ListTags`, the tagging surface's own reader (`GET /tags/{ResourceArn}`).
@@ -417,9 +430,9 @@ async fn tagging_merges_into_the_stored_set_and_every_read_reports_it() {
             ]),
         ),
         (
-            "a call carrying as many tags as the modelled map admits",
-            vec![bulk_tags("bulk-", state::MAX_TAGS)],
-            bulk_tags("bulk-", state::MAX_TAGS),
+            "a call carrying as many tags as the per-resource quota admits",
+            vec![bulk_tags("bulk-", state::MAX_USER_TAGS)],
+            bulk_tags("bulk-", state::MAX_USER_TAGS),
         ),
     ];
 
@@ -504,24 +517,28 @@ async fn an_arn_naming_no_resource_this_emulator_holds_is_refused() {
             answer.document
         );
 
-        // One resource has ONE refusal however it was addressed: the sentence a tagging call
-        // is refused with is the sentence the same resource's tag listing is refused with.
-        // What that sentence says of each kind of resource is pinned once, by
-        // `tests/all/resource_tags.rs`, rather than spelled again here.
+        // One ARN naming no resource has ONE refusal across the whole tag plane: the
+        // sentence a tagging call is refused with is the sentence the same ARN's untagging
+        // call and its tag listing are refused with, and it is the tag plane's own FIXED
+        // text, naming neither the kind of resource nor the identifier the ARN carries.
+        let untagged = emulator.untag(&resource_arn, &["Env"]).await;
+        untagged.expect_status(case, 404);
         let listed = emulator.list_tags(&resource_arn).await;
         listed.expect_status(case, 404);
         let refusal = answer.message();
-        assert!(
-            !refusal.is_empty(),
-            "case {case:?}: the refusal must carry a message, got {}",
-            answer.document
-        );
         assert_eq!(
-            refusal,
-            listed.message(),
-            "case {case:?}: a tagging call and a listing must refuse one absent resource \
-             identically"
+            refusal, "Resource not found.",
+            "case {case:?}: expected the tag plane's own sentence, got {refusal:?}"
         );
+        for (operation, other) in [("UntagResource", &untagged), ("ListTags", &listed)] {
+            assert_eq!(
+                other.message(),
+                refusal,
+                "case {case:?}: {operation} must refuse one absent resource identically, got \
+                 {:?}",
+                other.message()
+            );
+        }
     }
 
     // Nothing was stored anywhere: the resource this emulator DOES hold still carries only
@@ -592,9 +609,10 @@ async fn a_merge_past_the_tag_ceiling_is_refused_and_stores_nothing() {
     let arn = emulator.create_appliance("at the ceiling").await;
     emulator.settle();
 
-    // Fill the resource to the ceiling its tag set is bounded by: the length `AwsTagMap`
-    // publishes (`@length(max: 200)`), which is also the most one request may carry.
-    let ceiling = state::MAX_TAGS;
+    // Fill the resource to the ceiling its tag set is bounded by: the per-resource user-tag
+    // quota, which is stricter than the `@length(max: 200)` the map a request carries is
+    // bounded by.
+    let ceiling = state::MAX_USER_TAGS;
     let held = bulk_tags("tag-", ceiling);
     emulator.tag_ok("filling the set", &arn, &held).await;
     let reported = emulator.tags_held("filling the set", &arn).await;
@@ -609,29 +627,19 @@ async fn a_merge_past_the_tag_ceiling_is_refused_and_stores_nothing() {
     // NOTHING of it is stored, not even the key that was already held and would have fitted.
     let mut past_the_ceiling = tags(&[("tag-0", "rewritten"), ("one-too-many", "x")]);
     let answer = emulator.tag(&arn, &past_the_ceiling).await;
-    answer.expect_status("one fresh key past the ceiling", 402);
+    answer.expect_status("one fresh key past the ceiling", 400);
     assert_eq!(
         answer.error_code(),
-        "ServiceQuotaExceededException",
+        "ValidationException",
         "case \"one fresh key past the ceiling\": got {}",
         answer.document
     );
-    assert!(
-        answer.message().contains(&ceiling.to_string()),
-        "expected the refusal to name the ceiling {ceiling}, got {:?}",
+    let expected = format!("The resultant tag set must not have more than {ceiling} user tags.");
+    assert_eq!(
+        answer.message(),
+        expected,
+        "expected {expected:?}, got {:?}",
         answer.message()
-    );
-    assert_eq!(
-        answer.text("one fresh key past the ceiling", "ResourceId"),
-        arn,
-        "expected the quota to be counted within the resource addressed, got {}",
-        answer.document
-    );
-    assert_eq!(
-        answer.text("one fresh key past the ceiling", "ServiceCode"),
-        state::ARN_NAMESPACE,
-        "expected the originating service's code, got {}",
-        answer.document
     );
     let after_refusal = emulator
         .tags_held("one fresh key past the ceiling", &arn)
@@ -656,4 +664,249 @@ async fn a_merge_past_the_tag_ceiling_is_refused_and_stores_nothing() {
         after_update, expected,
         "expected the held key to take the new value and the set to stay at the ceiling"
     );
+}
+
+#[tokio::test]
+async fn untag_resource_removes_the_keys_it_names_and_leaves_the_rest() {
+    // RULE: a call removes exactly the keys it names and nothing else, and a key the
+    // resource does not hold is nothing to remove. The rows differ along what that
+    // generalises over: how many keys are named, how many of them the resource holds, and
+    // whether the whole set or none of it goes.
+    let held = tags(&[
+        ("Application", "backup"),
+        ("CostCentre", "4711"),
+        ("Environment", "staging"),
+        ("Owner", "platform"),
+    ]);
+    // (case, the keys the call names, the keys left behind).
+    let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+        (
+            "one held key",
+            vec!["Owner"],
+            vec!["Application", "CostCentre", "Environment"],
+        ),
+        (
+            "several held keys at once",
+            vec!["Owner", "CostCentre"],
+            vec!["Application", "Environment"],
+        ),
+        (
+            "a key the resource does not hold",
+            vec!["Absent"],
+            vec!["Application", "CostCentre", "Environment", "Owner"],
+        ),
+        (
+            "a held key beside one the resource does not hold",
+            vec!["Owner", "Absent"],
+            vec!["Application", "CostCentre", "Environment"],
+        ),
+        ("no keys at all", vec![], vec![
+            "Application",
+            "CostCentre",
+            "Environment",
+            "Owner",
+        ]),
+        (
+            "every key the resource holds",
+            vec!["Application", "CostCentre", "Environment", "Owner"],
+            vec![],
+        ),
+    ];
+
+    for (case, removed, left) in rows {
+        // A fresh emulator per row, so no row is measured against another's resource.
+        let emulator = Emulator::new();
+        let arn = emulator.create_appliance(case).await;
+        emulator.tag_ok(case, &arn, &held).await;
+
+        let answer = emulator.untag(&arn, &removed).await;
+        answer.expect_status(case, 200);
+
+        let expected: TagSet = left
+            .iter()
+            .map(|key| {
+                let value = held
+                    .get(*key)
+                    .unwrap_or_else(|| panic!("case {case:?}: the row names a held key"));
+                ((*key).to_string(), value.clone())
+            })
+            .collect();
+        let reported = emulator.tags_held(case, &arn).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the keys left behind {expected:?}, got {reported:?}"
+        );
+
+        // The operation is `@idempotent`: repeating it leaves the same set behind, and the
+        // set is PERSISTED, so a read after the clock has moved on reports it too.
+        emulator
+            .untag(&arn, &removed)
+            .await
+            .expect_status(case, 200);
+        emulator.settle();
+        let later = emulator.tags_held(case, &arn).await;
+        assert_eq!(
+            later, expected,
+            "case {case:?}: expected the stored set {expected:?} on a later read, got {later:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resource_on_its_way_out_cannot_be_untagged() {
+    let emulator = Emulator::new();
+
+    // Both statuses a deletion puts an appliance through: the wait for it to confirm the
+    // deletion, and the deletion itself.
+    for (case, cross_the_span, expected_status) in [
+        ("a deleting resource", false, state::STATUS_DELETING),
+        ("a deleted resource", true, state::STATUS_DELETED),
+    ] {
+        let arn = emulator.create_appliance(case).await;
+        emulator.settle();
+        emulator.tag_ok(case, &arn, &tags(&[("Env", "prod")])).await;
+        emulator.delete_appliance(case, &arn).await;
+        if cross_the_span {
+            emulator.settle();
+        }
+
+        let answer = emulator.untag(&arn, &["Env"]).await;
+        answer.expect_status(case, 409);
+        assert_eq!(
+            answer.error_code(),
+            "ConflictException",
+            "case {case:?}: got {}",
+            answer.document
+        );
+        let expected = format!(
+            "Cannot untag appliance {}: appliance is in state {expected_status}; must be {}.",
+            appliance_id(&arn),
+            state::STATUS_AVAILABLE
+        );
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.message()
+        );
+
+        // And the set it held is untouched.
+        let reported = emulator.tags_held(case, &arn).await;
+        assert_eq!(
+            reported,
+            tags(&[("Env", "prod")]),
+            "case {case:?}: a refused call must change no tag, got {reported:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_user_tag_quota_bounds_the_set_a_resource_would_end_up_holding() {
+    // RULE: what the quota bounds is the RESULTANT set — the tags the resource would hold once
+    // the request had been merged in, counted by key — not how many tags the request carries.
+    // The rows differ along everything that generalises over: how many tags the resource
+    // already holds, how many of the request's keys are fresh and how many rewrite a held
+    // one, and where the resultant count falls relative to the quota.
+    let quota = state::MAX_USER_TAGS;
+    // (case, how many tags the resource is filled with first, the tags the call carries,
+    //  whether the call is accepted).
+    let rows: Vec<(&str, usize, TagSet, bool)> = vec![
+        ("one fresh key onto an empty set", 0, bulk_tags("fresh-", 1), true),
+        (
+            "a request that fills the quota in one call",
+            0,
+            bulk_tags("fresh-", quota),
+            true,
+        ),
+        (
+            "a request one tag past the quota in one call",
+            0,
+            bulk_tags("fresh-", quota + 1),
+            false,
+        ),
+        (
+            "the last key the quota admits, onto a nearly full set",
+            quota - 1,
+            bulk_tags("fresh-", 1),
+            true,
+        ),
+        (
+            "one fresh key onto a full set",
+            quota,
+            bulk_tags("fresh-", 1),
+            false,
+        ),
+        (
+            "several fresh keys that only overflow together",
+            quota - 2,
+            bulk_tags("fresh-", 3),
+            false,
+        ),
+        (
+            "a request that only rewrites held keys, on a full set",
+            quota,
+            tags(&[("tag-0", "rewritten"), ("tag-1", "rewritten")]),
+            true,
+        ),
+        (
+            "fresh and held keys together, where only the fresh ones count",
+            quota - 1,
+            {
+                let mut carried = bulk_tags("fresh-", 1);
+                carried.insert("tag-0".to_string(), "rewritten".to_string());
+                carried
+            },
+            true,
+        ),
+    ];
+
+    let expected_refusal = format!("The resultant tag set must not have more than {quota} user tags.");
+    for (case, filled, carried, accepted) in rows {
+        // A fresh emulator per row, so no row is measured against another's resource.
+        let emulator = Emulator::new();
+        let arn = emulator.create_appliance(case).await;
+        let held = bulk_tags("tag-", filled);
+        if filled > 0 {
+            emulator.tag_ok(case, &arn, &held).await;
+        }
+
+        let answer = emulator.tag(&arn, &carried).await;
+        if accepted {
+            answer.expect_status(case, 200);
+            let mut expected = held.clone();
+            for (key, value) in &carried {
+                expected.insert(key.clone(), value.clone());
+            }
+            assert!(
+                expected.len() <= quota,
+                "case {case:?}: the row must describe a set inside the quota, got {}",
+                expected.len()
+            );
+            let reported = emulator.tags_held(case, &arn).await;
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the merged set {expected:?}, got {reported:?}"
+            );
+        } else {
+            answer.expect_status(case, 400);
+            assert_eq!(
+                answer.error_code(),
+                "ValidationException",
+                "case {case:?}: got {}",
+                answer.document
+            );
+            assert_eq!(
+                answer.message(),
+                expected_refusal,
+                "case {case:?}: expected {expected_refusal:?}, got {:?}",
+                answer.message()
+            );
+            // NOTHING of a refused call is stored, not even the keys that would have fitted.
+            let reported = emulator.tags_held(case, &arn).await;
+            assert_eq!(
+                reported, held,
+                "case {case:?}: a refused call must store nothing, got {reported:?}"
+            );
+        }
+    }
 }

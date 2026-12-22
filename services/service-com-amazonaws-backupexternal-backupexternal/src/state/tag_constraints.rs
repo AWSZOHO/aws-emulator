@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `AwsTagMap` constraints no boundary walk applies: the ones a tag KEY has to satisfy.
+//! The `AwsTagMap` constraints no boundary walk applies: the ones a tag KEY has to satisfy,
+//! and the per-resource quota on how many tags the RESULTANT set may hold.
 //!
 //! The validating walk in front of every handler treats a map's key as a path SEGMENT rather
 //! than as a value of the key shape, so a request is held to `TagKey`'s own `@length` and
 //! `@pattern` nowhere before a handler runs, while a tag's VALUE — reached as a value of the
-//! map — is already checked against `TagValue`'s. This module closes that gap for every
-//! operation of this service that takes an `AwsTagMap`, so one map is judged the same way
-//! whichever operation carried it.
+//! map — is already checked against `TagValue`'s. The walk likewise knows only the length of
+//! the map a REQUEST carries, never how many tags the resource would hold once that map had
+//! been applied. This module closes both gaps for every operation of this service that takes
+//! an `AwsTagMap`, so one map is judged the same way whichever operation carried it.
 //!
 //! The clause is the shared one
 //! (`service_common::validation_message::map_key_refusal_quoting`): the framework's own
@@ -34,9 +36,42 @@ const TAG_KEY_MAX_LENGTH: i64 = 128;
 const TAG_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$";
 
 /// How many tags one `AwsTagMap` carries, as the shape's own `@length(max: 200)` publishes it
-/// — the bound the validating walk in front of every handler already applies, so nothing here
-/// counts entries.
+/// — the bound the validating walk in front of every handler already applies to the map a
+/// request carries.
 pub const MAX_TAGS: usize = 200;
+
+/// How many USER tags one resource of this service holds at once.
+///
+/// A second and STRICTER bound than [`MAX_TAGS`]: that one is how large a tag map may be on
+/// the wire, this one is how large the tag set a resource ends up holding may be. Recorded
+/// behaviour — the model publishes no number for it — and it is the service's own quota,
+/// never anything a request carries.
+pub const MAX_USER_TAGS: usize = 50;
+
+/// How a tag assignment that would leave the addressed resource holding more than
+/// [`MAX_USER_TAGS`] user tags is refused, and `None` when the resultant set fits.
+///
+/// `resultant_user_tags` is how many tags the resource would hold once the request had been
+/// applied: for a create that is the tag set the create carries, and for a tagging call the
+/// stored set merged with the requested one, counted by key. This service attaches no tags of
+/// its own, so every tag a resource holds is one of the caller's — a user tag.
+///
+/// Entirely fixed text apart from the quota itself: the sentence names neither the resource
+/// nor how many tags the request carried, so one over-quota assignment reads the same
+/// whichever operation carried it.
+#[must_use]
+pub fn user_tag_quota_refusal(
+    resultant_user_tags: usize,
+) -> Option<crate::ops::types::ValidationException> {
+    if resultant_user_tags <= MAX_USER_TAGS {
+        return None;
+    }
+    Some(crate::ops::types::ValidationException {
+        message: format!(
+            "The resultant tag set must not have more than {MAX_USER_TAGS} user tags."
+        ),
+    })
+}
 
 /// How a tag assignment whose KEYS do not all satisfy `TagKey`'s declared constraints is
 /// refused, and `None` when every key of `tags` satisfies them.
@@ -175,6 +210,52 @@ mod tests {
                 "the refusal interpolates nothing of the request, got {:?} for {key:?}",
                 exception.message
             );
+        }
+    }
+
+    /// RULE: a resultant tag set past the per-resource user-tag quota is refused, and one at
+    /// or under it is not.
+    ///
+    /// The rows differ along the one thing the quota generalises over — how many tags the
+    /// resource would end up holding — and cover the published bound and one past it, the
+    /// counts either side of it, and a count as large as the map a request may carry.
+    #[test]
+    fn a_resultant_set_past_the_user_tag_quota_is_refused() {
+        // (case, how many tags the resource would hold, whether it is refused).
+        let rows: [(&str, usize, bool); 7] = [
+            ("no tags at all", 0, false),
+            ("one tag", 1, false),
+            ("one short of the quota", MAX_USER_TAGS - 1, false),
+            ("exactly the quota", MAX_USER_TAGS, false),
+            ("one past the quota", MAX_USER_TAGS + 1, true),
+            ("well past the quota", MAX_USER_TAGS * 2, true),
+            ("as many tags as one map carries", MAX_TAGS, true),
+        ];
+
+        for (case, resultant, refused) in rows {
+            let stated = user_tag_quota_refusal(resultant);
+            assert_eq!(
+                stated.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {stated:?}"
+            );
+            if let Some(exception) = stated {
+                assert_eq!(
+                    exception.message,
+                    format!(
+                        "The resultant tag set must not have more than {MAX_USER_TAGS} user tags."
+                    ),
+                    "case {case:?}: expected the quota sentence"
+                );
+                // Every refused row holds a count other than the quota, so a message naming
+                // that count would be naming the request rather than the service's bound.
+                assert!(
+                    !exception.message.contains(&resultant.to_string()),
+                    "case {case:?}: the refusal names the quota, not the request's count, got \
+                     {:?}",
+                    exception.message
+                );
+            }
         }
     }
 

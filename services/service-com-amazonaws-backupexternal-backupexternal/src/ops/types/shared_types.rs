@@ -73,14 +73,19 @@ pub fn resource_not_found(resource: &str, resource_id: &str) -> ResourceNotFound
 /// request boundary refuses it against that pattern first; it is named as it arrived.
 #[must_use]
 pub fn appliance_not_found(appliance_arn: &str) -> ResourceNotFoundException {
-    resource_not_found(
-        APPLIANCE_RESOURCE_LABEL,
-        ::service_common::arn::resource_id_of_type(
-            appliance_arn,
-            crate::state::APPLIANCE_RESOURCE_TYPE,
-        )
-        .unwrap_or(appliance_arn),
-    )
+    resource_not_found(APPLIANCE_RESOURCE_LABEL, appliance_id_of(appliance_arn))
+}
+
+/// The appliance's OWN identifier: the segment its `ApplianceArn` ends with
+/// (`:appliance:[a-zA-Z0-9-]{36}$`), which is how every refusal of this service names an
+/// appliance. A value that is not an appliance ARN at all — one the request boundary's own
+/// pattern check would have refused first — is named as it arrived.
+///
+/// Stated once so every message that names an appliance names it identically.
+#[must_use]
+pub fn appliance_id_of(appliance_arn: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(appliance_arn, crate::state::APPLIANCE_RESOURCE_TYPE)
+        .unwrap_or(appliance_arn)
 }
 
 /// How this service's refusals NAME the appliance resource: the resource type an
@@ -90,53 +95,21 @@ pub const APPLIANCE_RESOURCE_LABEL: &str = "Appliance";
 /// The `ResourceNotFoundException` an operation addressed by a `TaggableResourceArn` answers
 /// when this emulator holds no such resource in the Region the request was signed for.
 ///
-/// Worded by [`resource_not_found`], like every other unresolvable resource of this service:
-/// the resource the ARN names, the words `not found` and the bare IDENTIFIER the ARN ends
-/// with, never the whole ARN. An `ApplianceArn` is refused by exactly the text
-/// [`appliance_not_found`] gives it, so one resource has one refusal however it was
-/// addressed.
+/// The TAG plane words its own refusal, and it words it as entirely FIXED text: a call
+/// addressed by the generic resource ARN every taggable resource shares names neither the
+/// kind of resource that was not found nor its identifier, so nothing of the request is
+/// interpolated and no identifier is reported back. An operation addressed by a resource's
+/// OWN ARN names it instead, as [`appliance_not_found`] does.
 #[must_use]
-pub fn taggable_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
-    let resource_type = ::service_common::arn::resource_type(resource_arn);
-    let label = resource_type
-        .and_then(taggable_resource_label)
-        .unwrap_or(UNNAMED_RESOURCE_LABEL);
-    let identifier = resource_type
-        .and_then(|named| ::service_common::arn::resource_id_of_type(resource_arn, named))
-        .unwrap_or(resource_arn);
-    resource_not_found(label, identifier)
+pub fn taggable_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: TAGGABLE_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
 }
 
-/// How this service's refusals NAME each resource a `TaggableResourceArn` may address: the
-/// resource type the ARN carries, as each taggable ARN shape's own pattern publishes it
-/// (`appliance`, `appliance-node`, `resource-provider`, `resource-target`), paired with the
-/// words the model documents that resource by (`GetNodeInput$NodeArn`: "the appliance node";
-/// `GetResourceProviderInput$Arn`: "the resource provider"; `GetResourceTargetInput$Arn`:
-/// "the resource target"), capitalised as the word a message opens with.
-const TAGGABLE_RESOURCE_LABELS: &[(&str, &str)] = &[
-    (
-        crate::state::APPLIANCE_RESOURCE_TYPE,
-        APPLIANCE_RESOURCE_LABEL,
-    ),
-    ("appliance-node", "Appliance node"),
-    ("resource-provider", "Resource provider"),
-    ("resource-target", "Resource target"),
-];
-
-/// How a refusal names a resource whose ARN carries a type none of this service's resources
-/// is addressed by — the taggable ARN pattern admits any type token — so the message still
-/// says what was not found without claiming the value named one of them.
-const UNNAMED_RESOURCE_LABEL: &str = "Resource";
-
-/// The words [`TAGGABLE_RESOURCE_LABELS`] pairs with `resource_type`, and `None` for a type
-/// it does not name.
-#[must_use]
-fn taggable_resource_label(resource_type: &str) -> Option<&'static str> {
-    TAGGABLE_RESOURCE_LABELS
-        .iter()
-        .find(|(named, _)| *named == resource_type)
-        .map(|(_, label)| *label)
-}
+/// See [`taggable_resource_not_found`]: the whole sentence the tag plane refuses an
+/// unresolvable resource with, a trailing period and all.
+const TAGGABLE_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found.";
 
 /// The `ConflictException` an operation answers when the appliance it names cannot serve
 /// the request in the management status it stands in.
@@ -162,11 +135,7 @@ pub fn appliance_state_conflict(
     management_status: &str,
     required: &[&str],
 ) -> ConflictException {
-    let appliance_id = ::service_common::arn::resource_id_of_type(
-        appliance_arn,
-        crate::state::APPLIANCE_RESOURCE_TYPE,
-    )
-    .unwrap_or(appliance_arn);
+    let appliance_id = appliance_id_of(appliance_arn);
     let requirement = if required.is_empty() {
         String::new()
     } else {
@@ -193,13 +162,14 @@ pub const NO_REQUIRED_STATUS: &[&str] = &[];
 /// The `ValidationException` an operation answers for a value the model's own constraints
 /// cannot refuse — an upgrade window narrower than the rule its member publishes, say.
 ///
-/// The sentence opens with the model's own wording for the shape ("The request contains
-/// invalid parameters.") and names the member at fault, the way the request boundary's own
-/// refusals do; it never echoes the offending value back.
+/// The sentence is the OPERATION's own validation rule: it names the member at fault and what
+/// that member has to satisfy, and nothing else. The `ValidationException` shape's
+/// documentation is not part of it — a message is the service's sentence about this request,
+/// never the error shape's own description — and the offending value is never echoed back.
 #[must_use]
 pub fn invalid_parameter(member: &str, clause: &str) -> ValidationException {
     ValidationException {
-        message: format!("The request contains invalid parameters: {member} {clause}."),
+        message: format!("{member} {clause}."),
     }
 }
 
@@ -252,28 +222,6 @@ pub fn appliance_quota_exceeded(limit: usize) -> ServiceQuotaExceededException {
 /// The one value `ServiceQuotaResourceType` carries, as
 /// [`SERVICE_QUOTA_RESOURCE_TYPE_VALUES`] publishes it.
 pub const SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT: &str = "ACCOUNT";
-
-/// The `ServiceQuotaExceededException` a tagging call answers when the tags it adds would
-/// leave the resource holding more tags than one `AwsTagMap` carries
-/// ([`crate::state::MAX_TAGS`]) — the map a resource's whole tag set is reported in, so a
-/// resource that held more could not be reported.
-///
-/// The sentence opens with the model's own wording for the shape ("The request would exceed
-/// a service quota.") and names the ceiling reached. `ResourceId` is "the resource the quota
-/// is counted within", which for a per-resource ceiling is the resource the request
-/// addressed; `ResourceType` is left out, because the one value `ServiceQuotaResourceType`
-/// carries names an account rather than a resource.
-#[must_use]
-pub fn tag_quota_exceeded(resource_arn: &str, limit: usize) -> ServiceQuotaExceededException {
-    ServiceQuotaExceededException {
-        message: format!(
-            "The request would exceed a service quota: a resource can hold at most {limit} tags."
-        ),
-        resource_type: None,
-        resource_id: Some(resource_arn.to_string()),
-        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
-    }
-}
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.backupexternal#ResourceProviderConfiguration")]
 #[allow(clippy::large_enum_variant)]

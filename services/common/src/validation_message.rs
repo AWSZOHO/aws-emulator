@@ -2753,6 +2753,40 @@ pub fn aws_validation_refusal_over_elements_quoting_withholding_violations(
     )
 }
 
+/// [`aws_validation_refusal_over_elements_quoting_withholding_violations`], with a constraint
+/// broken by one of a MAP's VALUES stated at the MAP MEMBER as well — the entry point for a
+/// service whose recordings show BOTH collection groupings AND a value half withheld for
+/// something only the violation itself answers.
+///
+/// Each choice is the one a narrower entry point takes alone, composed over the one
+/// [`grouped_refusal`] body: the collection a grouped clause quotes and the value half of
+/// every other clause ([`aws_validation_refusal_over_elements_quoting_withholding_violations`])
+/// and the clause a map's values earn, asked for BY THE VIOLATION'S PATH, with `None` keeping
+/// the framework's per-entry clause ([`aws_validation_refusal_over_collections_quoting`],
+/// whose documentation states the rule and where that clause is built). A grouped clause is
+/// never asked the withholding question, so the rules compose rather than overlap, and
+/// everything none of them covers — the grouping, the element sets read off `input_schemas`,
+/// the envelope, the member paths, the `@pattern` rendering and every other requirement — is
+/// that same body's and the framework's.
+pub fn aws_validation_refusal_over_collections_quoting_withholding_violations(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    withholds_value: impl Fn(&Violation) -> bool,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &withholds_value,
+        &|_| None,
+        &map_value_clause,
+    )
+}
+
 /// [`aws_validation_refusal_over_elements_stating`], with the members whose value the
 /// refusal WITHHOLDS chosen by the caller too — the entry point for a service that states
 /// BOTH halves at once: the nested requirement of a grouped clause, and the value half of
@@ -3179,6 +3213,48 @@ fn element_set_clause(
 #[must_use]
 pub fn collection_clause(collection: &str, quoted: Option<&str>, requirement: &str) -> String {
     stated_element_clause(collection, quoted, requirement)
+}
+
+/// The clause a constraint broken by one of a MAP's VALUES earns, stated at the MAP MEMBER
+/// with the value shape's whole declared set and NO value at all — for a service whose
+/// refusals quote no value anywhere, so the map a clause would quote is never read.
+///
+/// `path` is the violation's own path, as the walk spells an offending entry
+/// (`<map member>.<key>`, the member first because a caller's key may itself carry a `.`);
+/// `None` for a path that names no entry, for a member the handed-over shapes declare
+/// something other than a map ([`declares_map_member`], the one reading of what a member IS),
+/// and for one they declare no value constraint set for ([`element_constraint_set`]).
+///
+/// The sentence, the nested set and its order are the shared ones
+/// ([`collection_clause`] over [`map_value_set_requirement`] over [`requirement`]), exactly as
+/// [`crate::submitted_collections::stated_map_value_clauses`] states them for a service that
+/// QUOTES the map — so the two cannot word one map differently, and a service reaching this
+/// states no second sentence of its own. `quote_pattern` renders a `@pattern` requirement the
+/// way the service renders one everywhere else.
+#[must_use]
+pub fn map_value_set_clause(
+    path: &str,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+) -> Option<String> {
+    let (member, _) = path.split_once('.')?;
+    if !declares_map_member(input_schemas, member) {
+        return None;
+    }
+    let requirements: Vec<String> = element_constraint_set(input_schemas, member)?
+        .into_iter()
+        .map(|kind| match kind {
+            ViolationKind::Pattern(expression) => {
+                requirement(ViolationKind::Pattern(quote_pattern(&expression)))
+            }
+            other => requirement(other),
+        })
+        .collect();
+    Some(collection_clause(
+        member,
+        None,
+        &map_value_set_requirement(&requirements),
+    ))
 }
 
 /// The clause stated at `collection` for `requirement`, the nested requirement its elements
