@@ -24,6 +24,13 @@
 //! is the only figure attributable to a single run, and what THIS PROCESS is holding
 //! ([`process_held_bytes`]), which no run of it can exceed and which falls with memory a run gave
 //! back. A bound on what a guest holds is judged on both.
+//!
+//! The reading a bound on a guest's own WORK is judged on is beside them
+//! ([`thread_processor_nanos`]): how much processor time ONE RUN's thread has really been given.
+//! It is the figure the wall clock cannot give, because the wall clock of a run also passes while
+//! every other run and every other thread of this process is the one being scheduled — so a
+//! reading of the wall clock is a reading of how busy this host is, and this is a reading of what
+//! the guest's own code did.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -342,6 +349,41 @@ pub fn faulted_bytes() -> u64 {
 #[must_use]
 pub fn process_faulted_bytes() -> u64 {
     page_bytes(::nix::sys::resource::UsageWho::RUSAGE_SELF)
+}
+
+/// How much PROCESSOR time THIS THREAD has been given, in nanoseconds — the user and system time
+/// the host accounts to it, together.
+///
+/// It is the reading of a guest's own work that this host's wall clock cannot give: the wall
+/// clock of one run passes while another run, another suite or anything else of this host is the
+/// thing being scheduled, so a span of it is a reading of how loaded the host is. Processor time
+/// is given to a thread only while that thread is running, so what it measures is the work the
+/// guest's own code really did — the same figure however many other runs this process is serving.
+///
+/// A reading of the CALLING thread, so it is taken on the thread the guest's code runs on; a
+/// thread that is waiting, blocked or simply not scheduled accrues none of it.
+#[must_use]
+pub fn thread_processor_nanos() -> u64 {
+    processor_nanos(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+}
+
+/// The processor time `who` reports — user and system together — in nanoseconds.
+fn processor_nanos(who: ::nix::sys::resource::UsageWho) -> u64 {
+    match ::nix::sys::resource::getrusage(who) {
+        Ok(usage) => microseconds(&usage.user_time())
+            .saturating_add(microseconds(&usage.system_time()))
+            .saturating_mul(NANOS_PER_MICROSECOND),
+        Err(_) => 0,
+    }
+}
+
+/// How many nanoseconds one microsecond is, which the reading above is reported in.
+const NANOS_PER_MICROSECOND: u64 = 1_000;
+
+/// `time` in whole microseconds, and zero for a figure the host reports as negative.
+fn microseconds(time: &::nix::sys::time::TimeVal) -> u64 {
+    use ::nix::sys::time::TimeValLike as _;
+    u64::try_from(time.num_microseconds()).unwrap_or(0)
 }
 
 /// The faulted pages `who` reports, in bytes.

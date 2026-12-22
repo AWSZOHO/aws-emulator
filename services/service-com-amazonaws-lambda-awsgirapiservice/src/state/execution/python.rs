@@ -134,6 +134,7 @@ use super::aws_api::{AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_RUN};
 use super::outcome::{captured, Capture};
 use super::package::PackageModule;
 use super::run_memory::Held;
+use super::run_processor::{Processor, SAMPLE_EVENTS as PROCESSOR_SAMPLE_EVENTS};
 use super::snapshot_entropy::{EntropyTape, SnapStartPhase, SnapshotCapture};
 
 /// The name of the module the host functions live on, as the runtime source imports it.
@@ -4057,6 +4058,12 @@ pub struct Bounds {
     /// ([`Self::max_memory_bytes`]). Only the host marks that instant, so no guest can raise
     /// the baseline it is judged against.
     held: Held,
+    /// What this run has spent of the PROCESSOR since the host marked the start of the
+    /// handler's own phase, as the run's own thread published it ([`Processor`]) — the reading
+    /// its own span charges its WORK by, because the wall clock of a run also passes while
+    /// every other run of this process is the one being scheduled. Only the run's own thread
+    /// takes a reading, so no guest and no other run can raise the figure it is judged by.
+    processor: Processor,
     /// Which bound was breached, once one was. Latched: the answer to a run that spent its
     /// budget is that stop, whatever the guest does afterwards.
     stopped: Mutex<Option<Stop>>,
@@ -4148,6 +4155,7 @@ impl Bounds {
             ephemeral_granted: AtomicU64::new(0),
             response_bytes: budget.response_bytes,
             held: Held::new(),
+            processor: Processor::new(),
             stopped: Mutex::new(None),
             breached: AtomicBool::new(false),
             spending: AtomicBool::new(false),
@@ -4312,7 +4320,7 @@ impl Bounds {
     }
 
     /// How much of the span its `Timeout` allows the handler this run has spent: the waits the
-    /// handler asked for, the invocations it waited on, and the host time its own work has
+    /// handler asked for, the invocations it waited on, and the PROCESSOR time its own work has
     /// taken past what this emulator's interpreting is allowed
     /// ([`super::INTERPRETATION_HOST_FLOOR`]).
     fn spent_against_the_timeout(&self) -> Duration {
@@ -4331,16 +4339,29 @@ impl Bounds {
     /// The span is the HANDLER's own doing and never this emulator's speed. A WAIT the handler
     /// asked for is charged in full, whether this host waited it out ([`Self::invoke_waiting`])
     /// or not ([`Self::waived_waiting`]), and so is an invocation it made and waited on
-    /// ([`Self::nested_invocations`]); the rest of the host time the phase has taken is this
-    /// emulator INTERPRETING the handler, which is charged only past the span that is allowed
-    /// for it — so a handler whose own work is bounded is never reported to have run past its
-    /// `Timeout` because this host was slow or loaded, while one that never ends spends that
+    /// ([`Self::nested_invocations`]); the rest of what the phase has taken is this emulator
+    /// INTERPRETING the handler, which is charged only past the span that is allowed for it —
+    /// so a handler whose own work is bounded is never reported to have run past its `Timeout`
+    /// because this emulator interprets it slowly, while one that never ends spends that
     /// allowance and then its whole span.
+    ///
+    /// What that interpreting is READ as is the processor time the run's own thread was really
+    /// given ([`Self::processor`]) and never a span of this host's clock, which passes for every
+    /// thread of this process alike: a run whose thread is waiting for a loaded host to schedule
+    /// it has done nothing, and nothing is what it is charged. A run DRIVEN against a clock of
+    /// the host's own is charged the span that clock passed instead
+    /// ([`Clock::charges_processor_time`]), because the readings of such a clock are the run's
+    /// own doings already.
     fn spent_at(&self, remaining: Duration) -> Duration {
         let waited = Duration::from_nanos(self.invoke_waiting.load(Ordering::Relaxed));
-        self.host_span()
-            .saturating_sub(remaining)
-            .saturating_sub(waited)
+        let worked = if self.clock.charges_processor_time() {
+            self.processor.spent()
+        } else {
+            self.host_span()
+                .saturating_sub(remaining)
+                .saturating_sub(waited)
+        };
+        worked
             .saturating_sub(self.clock.interpretation_allowance(self.wall_clock))
             .saturating_add(waited)
             .saturating_add(Duration::from_nanos(
@@ -4366,6 +4387,24 @@ impl Bounds {
     /// what a run reported to have run past its timeout ran past.
     fn past_the_configured_timeout(&self) -> bool {
         self.spent_against_the_timeout() >= self.wall_clock
+    }
+
+    /// Whether the WORK this phase has done could already have spent the span its `Timeout`
+    /// allows it — whether the processor time its thread was given is worth reading at all.
+    ///
+    /// The processor time a thread is given never exceeds the span it has been running for, and
+    /// what a WAIT costs the span it costs whether this host waited it out or not, so a phase
+    /// that has lasted less than its own span plus the allowance this emulator's interpreting
+    /// is given cannot have spent that span on work — however fast the host is. Below that
+    /// there is nothing a reading could decide, so none is taken ([`Processor`]); past it the
+    /// run is read often enough to be stopped on the span it really outlasted.
+    fn work_could_be_spent(&self) -> bool {
+        let elapsed = self.host_span().saturating_sub(self.remaining());
+        elapsed
+            >= self
+                .clock
+                .interpretation_allowance(self.wall_clock)
+                .saturating_add(self.wall_clock)
     }
 
     /// Spend a WAIT the handler asked for.
@@ -4559,8 +4598,23 @@ impl Bounds {
         if let Some(stop) = self.stopped() {
             return Some(stop);
         }
-        if self.steps.fetch_sub(1, Ordering::Relaxed) == 0 {
+        let left = self.steps.fetch_sub(1, Ordering::Relaxed);
+        if left == 0 {
             return Some(self.breach(Stop::Steps));
+        }
+        // What the HANDLER's own work has spent of the processor, taken HERE because this is
+        // the run's own thread and a reading of another thread's processor time is no reading
+        // of this run at all ([`Processor`]). Its BASELINE is taken at the first event of the
+        // handler's own phase, so the figure covers the whole of that phase; a reading after it
+        // is taken only once the phase could have spent the span its `Timeout` allows
+        // ([`Self::work_could_be_spent`]) and then every so many events, so a handler that
+        // answers inside its span costs this host one reading in all.
+        if self.clock.charges_processor_time()
+            && !self.initializing()
+            && (!self.processor.measured()
+                || (left.is_multiple_of(PROCESSOR_SAMPLE_EVENTS) && self.work_could_be_spent()))
+        {
+            self.processor.sample();
         }
         // The host time this run may take, read from this host's own clock whatever clock the
         // run's deadline is read against ([`Clock::within`]).

@@ -35,12 +35,14 @@
 //! the run does after a wait happens after that span really has gone by, while the run's own
 //! deadline is still spent by what the run asked for rather than by this host's speed.
 //!
-//! This host's own clock cannot keep its speed out of a run's span that way, so the span it
-//! gives a run is at least the floor this emulator's own INTERPRETING is allowed
-//! ([`super::INTERPRETATION_HOST_FLOOR`]) — and what that floor gave the run over its own span
-//! ([`Clock::interpretation_allowance`]) is the span its own bounds then charge its work past
-//! rather than from its first instant ([`super::python::Bounds::spent_at`]). A clock the host
-//! drives has no such allowance: its readings are the run's own doings already.
+//! This host's own clock cannot keep its speed out of a run's span that way, so a run bounded
+//! against it is charged for its WORK the PROCESSOR time its own thread was really given
+//! ([`Clock::charges_processor_time`], [`super::run_processor`]) rather than the span this clock
+//! has passed — past the allowance this emulator's own INTERPRETING is given
+//! ([`Clock::interpretation_allowance`], [`super::INTERPRETATION_HOST_FLOOR`]), which is the
+//! span its own bounds then charge its work past ([`super::python::Bounds::spent_at`]). A clock
+//! the host drives has no such allowance and no such reading: its readings are the run's own
+//! doings already.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -263,39 +265,59 @@ impl Clock {
 
     /// The span of THIS HOST's own time a run whose own span is `run_span` may be held for.
     ///
-    /// On this host's own clock a run's span IS host time, so the run is held for the span that
-    /// leaves this emulator's own interpreting the room it needs and this host the time it may
-    /// take ([`super::run_host_span`]) — a run configured for longer than that ceiling is judged
-    /// against the ceiling and still stopped there, under the bound that really ended it rather
-    /// than under its own `Timeout`. A clock the host DRIVES spends none of this host's time, so
-    /// there is nothing for it to allow for and nothing for the ceiling to withhold: the caller
-    /// that hands a run such a clock states what it may take of this host on the clock itself
-    /// ([`Self::within`]), so there the run's own span stands — unless that caller states the span
-    /// to hold the run to ([`Self::holding_a_run_to`]), which is how a run is driven to the bound
-    /// this clamp decides.
+    /// On this host's own clock it is the most of this host one run may take
+    /// ([`super::run_host_span`]), whatever the run asks for: what the run's own span is SPENT
+    /// by is the handler's own doing ([`Self::charges_processor_time`]) rather than a span of
+    /// this clock, so this holds only how long this emulator runs caller-supplied code at all —
+    /// and a run still going here is stopped under the bound that really ended it rather than
+    /// under its own `Timeout`. A clock the host DRIVES spends none of this host's time, so
+    /// there is nothing for the ceiling to withhold: the caller that hands a run such a clock
+    /// states what it may take of this host on the clock itself ([`Self::within`]), so there the
+    /// run's own span stands — unless that caller states the span to hold the run to
+    /// ([`Self::holding_a_run_to`]), which is how a run is driven to the bound this clamp
+    /// decides.
     #[must_use]
     pub fn host_span(&self, run_span: Duration) -> Duration {
         if let Some(ceiling) = self.run_ceiling {
             return run_span.min(ceiling);
         }
         if self.base.is_none() {
-            super::run_host_span(run_span)
+            super::run_host_span()
         } else {
             run_span
         }
     }
 
-    /// How much of THIS HOST's own time a run whose own span is `run_span` is given for this
-    /// emulator's own interpreting of the handler, over and above that span: what the floor
-    /// ([`super::INTERPRETATION_HOST_FLOOR`]) gave it, and nothing where the run's own span is
-    /// already past that floor.
+    /// Whether the WORK a run bounded against this clock does is charged to its own span as the
+    /// PROCESSOR time the run's thread really spent ([`super::run_processor`]) rather than as
+    /// the span this clock has passed.
     ///
-    /// It is a span of THIS HOST's own time, so a clock the host drives has none of it: the
-    /// readings of such a clock are the run's own doings and this host's speed spends none of
-    /// them, which is the very thing the allowance exists to keep out of the run's span.
+    /// This host's own clock passes for every thread of this process alike, so a span of it is a
+    /// reading of how loaded the host is and not of what one handler did: a run bounded against
+    /// it is charged the processor time its own thread was given. A clock the host DRIVES is
+    /// already a reading of the run's own doings — its readings are the run's traced events and
+    /// the host's samples of it — so there the span this clock passed IS the work, which is what
+    /// lets a run be driven to one named bound without this host's speed deciding it.
+    #[must_use]
+    pub fn charges_processor_time(&self) -> bool {
+        self.base.is_none()
+    }
+
+    /// How much of the PROCESSOR a run whose own span is `run_span` is given for this emulator's
+    /// own interpreting of the handler, over and above that span: what the allowance
+    /// ([`super::INTERPRETATION_HOST_FLOOR`]) leaves it, and nothing where the run's own span is
+    /// already past that allowance.
+    ///
+    /// It is this emulator's allowance for INTERPRETING, so a clock the host drives has none of
+    /// it: the readings of such a clock are the run's own doings and no interpreting of this
+    /// emulator's spends them, which is the very thing the allowance exists to keep out of the
+    /// run's span.
     #[must_use]
     pub fn interpretation_allowance(&self, run_span: Duration) -> Duration {
-        self.host_span(run_span).saturating_sub(run_span)
+        if self.charges_processor_time() {
+            return super::INTERPRETATION_HOST_FLOOR.saturating_sub(run_span);
+        }
+        Duration::ZERO
     }
 }
 
@@ -526,46 +548,46 @@ mod tests {
         );
     }
 
-    /// RULE: the span of THIS HOST's own time a run is held for is its own span, held to the
-    /// floor this emulator's own interpreting is allowed below and to the most of this host one
-    /// run may take above — while a clock whose readings the HOST drives spends none of this
-    /// host's time and so gives the run's own span, with no allowance to make.
+    /// RULE: the span of THIS HOST's own time a run is held for on this host's own clock is the
+    /// most of this host one run may take, whatever span the run asks for — because that span is
+    /// spent by the handler's own doing and not by this clock — while a clock whose readings the
+    /// HOST drives spends none of this host's time and so gives the run's own span; and the
+    /// allowance this emulator's own interpreting is given is what that allowance leaves over the
+    /// run's own span, on this host's own clock alone.
     ///
-    /// One row per kind of clock and per size of span around the floor and the ceiling, so what
-    /// each clock gives is read off the rule rather than off one span.
+    /// One row per kind of clock and per size of span around the allowance and the ceiling, so
+    /// what each clock gives is read off the rule rather than off one span.
     #[test]
     fn a_clock_gives_a_run_the_span_its_own_kind_says_it_does() {
         /// What a row expects of the span its clock gives.
         #[derive(Debug)]
         enum Gives {
-            /// The run's own span and nothing besides: a clock the host drives, and this host's
-            /// own clock for a span already past the floor.
+            /// The run's own span and nothing besides: a clock the host drives.
             ExactlyItsOwn,
-            /// The whole floor, which is all a span shorter than it gets.
-            TheWholeInterpretationFloor,
-            /// The most of this host one run may take, which is all a longer span gets.
+            /// The most of this host one run may take, which is what this host's own clock gives
+            /// every run.
             TheWholeHostCeiling,
             /// The span the caller holds the run to, whatever its function asks for.
             TheSpanItIsHeldTo(Duration),
         }
-        // A span under the floor, one between the floor and the ceiling, and one past the
-        // ceiling.
-        let under_the_floor = Duration::from_secs(1);
+        // A span under the interpretation allowance, one between it and the ceiling, and one
+        // past the ceiling.
+        let under_the_allowance = Duration::from_secs(1);
         let inside_the_ceiling = super::super::INTERPRETATION_HOST_FLOOR + Duration::from_secs(1);
         let past_the_ceiling = super::super::HOST_WAIT_CEILING + Duration::from_secs(600);
         let held_to = Duration::from_secs(2);
         let cases: &[(&str, Clock, Duration, Gives)] = &[
             (
-                "this host's own clock, a span under the interpretation floor",
+                "this host's own clock, a span under the interpretation allowance",
                 Clock::host(),
-                under_the_floor,
-                Gives::TheWholeInterpretationFloor,
+                under_the_allowance,
+                Gives::TheWholeHostCeiling,
             ),
             (
-                "this host's own clock, a span of its own past that floor",
+                "this host's own clock, a span of its own past that allowance",
                 Clock::host(),
                 inside_the_ceiling,
-                Gives::ExactlyItsOwn,
+                Gives::TheWholeHostCeiling,
             ),
             (
                 "this host's own clock, a span past the ceiling",
@@ -576,7 +598,7 @@ mod tests {
             (
                 "a clock that stands still",
                 Clock::still(),
-                under_the_floor,
+                under_the_allowance,
                 Gives::ExactlyItsOwn,
             ),
             (
@@ -595,7 +617,6 @@ mod tests {
         for (case, clock, run_span, gives) in cases {
             let expected = match gives {
                 Gives::ExactlyItsOwn => *run_span,
-                Gives::TheWholeInterpretationFloor => super::super::INTERPRETATION_HOST_FLOOR,
                 Gives::TheWholeHostCeiling => super::super::HOST_WAIT_CEILING,
                 Gives::TheSpanItIsHeldTo(span) => *span,
             };
@@ -605,10 +626,15 @@ mod tests {
                 "case {case}: expected a run asking for {run_span:?} to be held for {expected:?} \
                  ({gives:?}), got {actual:?}"
             );
-            // And the allowance is exactly what the span gives the run OVER its own: the floor's
-            // remainder for a short span, and nothing at all for every other row.
+            // And the allowance is what this emulator's interpreting is given OVER the run's own
+            // span — on this host's own clock, whose speed is the only thing it exists for, and
+            // nothing at all on a clock the host drives.
             let allowance = clock.interpretation_allowance(*run_span);
-            let expected_allowance = expected.saturating_sub(*run_span);
+            let expected_allowance = if clock.charges_processor_time() {
+                super::super::INTERPRETATION_HOST_FLOOR.saturating_sub(*run_span)
+            } else {
+                Duration::ZERO
+            };
             assert_eq!(
                 allowance, expected_allowance,
                 "case {case}: expected an allowance of {expected_allowance:?}, got {allowance:?}"

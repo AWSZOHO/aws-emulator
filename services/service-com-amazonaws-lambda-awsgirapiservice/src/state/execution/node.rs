@@ -87,6 +87,7 @@ use super::aws_api::{Answer, AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_R
 use super::outcome::{captured, Capture};
 use super::package::PackageModule;
 use super::run_memory::Held;
+use super::run_processor::{Processor, SAMPLE_EVENTS as PROCESSOR_SAMPLE_EVENTS};
 
 // What one run may spend and what it came to are the same for every engine, so they are
 // the shared ones ([`super::outcome`]) rather than this engine's own.
@@ -2219,6 +2220,11 @@ pub struct Bounds {
     /// run's own ([`Self::measure_memory_from_here`]), which is what the run is reported to
     /// have used ([`Self::max_memory_bytes`]).
     held: Held,
+    /// What this run has spent of the PROCESSOR since the host marked the start of the handler's
+    /// own phase, as the run's own thread published it ([`Processor`]) — the reading its own span
+    /// charges its WORK by, because the wall clock of a run also passes while every other run of
+    /// this process is the one being scheduled.
+    processor: Processor,
     /// When these bounds were taken, which is the instant the INITIALIZATION of the execution
     /// environment began: the span from here to [`Self::start`] is the init phase, which is
     /// what the run's own report states as its `Init Duration`.
@@ -2277,6 +2283,7 @@ impl Bounds {
             stopped: Mutex::new(None),
             breached: AtomicBool::new(false),
             held: Held::new(),
+            processor: Processor::new(),
             built: Instant::now(),
             init_micros: AtomicU64::new(0),
             nested_invocations: AtomicU64::new(0),
@@ -2458,8 +2465,25 @@ impl Bounds {
         if let Some(stop) = self.stopped() {
             return Some(stop);
         }
-        if self.checks.fetch_sub(1, Ordering::Relaxed) == 0 {
+        let left = self.checks.fetch_sub(1, Ordering::Relaxed);
+        if left == 0 {
             return Some(self.breach(Stop::Steps));
+        }
+        // What the HANDLER's own work has spent of the processor, taken HERE because this is the
+        // run's own thread ([`Processor`]) — every so many checks, because the figure is a span
+        // and not a count, and every bound judged on it is read from what this publishes.
+        // What the HANDLER's own work has spent of the processor, taken HERE because this is the
+        // run's own thread ([`Processor`]). Its BASELINE is taken at the first check of the
+        // handler's own phase, so the figure covers the whole of that phase; a reading after it
+        // is taken only once the phase could have spent the span its `Timeout` allows
+        // ([`Self::work_could_be_spent`]) and then every so many checks, so a handler that
+        // answers inside its span costs this host one reading in all.
+        if self.clock.charges_processor_time()
+            && self.spending.load(Ordering::SeqCst)
+            && (!self.processor.measured()
+                || (left.is_multiple_of(PROCESSOR_SAMPLE_EVENTS) && self.work_could_be_spent()))
+        {
+            self.processor.sample();
         }
         // The HOST time one run may take, which a clock the host drives states beside its own
         // ([`Clock::within`]) and which is read from this host's own clock whatever this run's
@@ -2501,17 +2525,27 @@ impl Bounds {
     /// How much of the span its `Timeout` allows the handler this run has spent: the waits its
     /// own timers asked for ([`Self::waited`]), the span the invocations it waited for took
     /// ([`Self::closing_a_nested_invocation`]) — which a caller spends of its own span on AWS
-    /// as much as its own work does — and the host time its code has taken past what this
+    /// as much as its own work does — and the PROCESSOR time its code has taken past what this
     /// emulator's own running of it is allowed ([`super::INTERPRETATION_HOST_FLOOR`]).
     ///
     /// So the span is the HANDLER's own doing: a handler that waits past it runs out of it
     /// exactly as it does on AWS, while one whose own work is bounded is not reported to have
-    /// run past it because this host was slow or loaded.
+    /// run past it because this host was slow or loaded — the wall clock of a run also passes
+    /// while every other run of this process is the one being scheduled, so the work is read
+    /// from the processor time the run's own thread was given ([`Self::processor`]). A run
+    /// DRIVEN against a clock of the host's own is charged the span that clock passed instead
+    /// ([`Clock::charges_processor_time`]), because such readings are the run's own doings
+    /// already.
     fn spent_against_the_timeout(&self) -> Duration {
         let waited = Duration::from_nanos(self.waiting.load(Ordering::Relaxed));
-        self.host_span()
-            .saturating_sub(self.remaining())
-            .saturating_sub(waited)
+        let worked = if self.clock.charges_processor_time() {
+            self.processor.spent()
+        } else {
+            self.host_span()
+                .saturating_sub(self.remaining())
+                .saturating_sub(waited)
+        };
+        worked
             .saturating_sub(self.clock.interpretation_allowance(self.wall_clock))
             .saturating_add(waited)
             .saturating_add(Duration::from_nanos(
@@ -2529,6 +2563,25 @@ impl Bounds {
     /// rather than when this host's own allowance is also gone.
     fn past_the_configured_timeout(&self) -> bool {
         self.spent_against_the_timeout() >= self.wall_clock
+    }
+
+    /// Whether the WORK this phase has done could already have spent the span its `Timeout`
+    /// allows it — whether the processor time its thread was given is worth reading at all.
+    ///
+    /// The processor time a thread is given never exceeds the span it has been running for, and
+    /// what a WAIT costs the span it costs whether this host waited it out or not, so a phase
+    /// that has lasted less than its own span plus the allowance this emulator's own running of
+    /// the handler's code is given cannot have spent that span on work — however fast the host
+    /// is. Below that there is nothing a reading could decide, so none is taken
+    /// ([`Processor`]); past it the run is read often enough to be stopped on the span it
+    /// really outlasted.
+    fn work_could_be_spent(&self) -> bool {
+        let elapsed = self.host_span().saturating_sub(self.remaining());
+        elapsed
+            >= self
+                .clock
+                .interpretation_allowance(self.wall_clock)
+                .saturating_add(self.wall_clock)
     }
 
     /// How long ONE nested INVOCATION the guest is making may be held for: what the function's
