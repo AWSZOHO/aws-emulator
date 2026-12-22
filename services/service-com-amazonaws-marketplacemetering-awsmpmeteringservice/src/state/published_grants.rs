@@ -63,8 +63,10 @@ pub const PUBLISHED_PUBLIC_KEY_LIFETIME: Duration = Duration::from_secs(365 * 24
 /// [`super::MAX_METERING_RECORDS`]): a publication is driven by the agreements another
 /// service holds, which bounds its own store, and this is what stops the catalog growing
 /// without end whatever that publisher does. Past it a grant naming a product or a licence
-/// this store does not hold yet is left unpublished and the publisher is told how many
-/// grants were taken, so it can publish the rest once the store has room.
+/// this store does not hold yet is left unpublished — whole, so what the store already held
+/// for its licence stands — while a grant restating a licence this store holds keeps the
+/// slot it already occupies and is stored; the publisher is told how many grants were taken,
+/// so it can publish the rest once the store has room.
 pub const MAX_PUBLISHED_GRANTS: usize = 1_024;
 
 /// One grant as this service holds it: the product the buyer may meter usage against, the
@@ -108,14 +110,18 @@ pub struct PublishedGrant {
 /// `grants` now make.
 ///
 /// The one place the three stores a metering call resolves against are written, so the
-/// publisher cannot leave them disagreeing: every licence named is dropped with the
-/// registration token that resolved through it, each grant is then stored whole — its
-/// product published with the dimensions it names and its first metering key version, its
-/// licence granted over the agreement's own window, its token resolving to that
-/// registration — and each product the publication touched is left entitling exactly the
-/// buyers the licences this store now holds for it were granted to. A product itself stays
-/// published once published: the catalog is the seller's, and one buyer's agreement ending
-/// does not unpublish the product it was for.
+/// publisher cannot leave them disagreeing: a licence named that these grants no longer
+/// make is dropped with the registration token that resolved through it, each grant is
+/// then stored whole — its product published with the dimensions it names and its first
+/// metering key version, its licence granted over the agreement's own window, its token
+/// resolving to that registration, each replacing what this store held for that licence —
+/// and each product the publication touched is left entitling exactly the buyers the
+/// licences this store now holds for it were granted to. A product itself stays published
+/// once published: the catalog is the seller's, and one buyer's agreement ending does not
+/// unpublish the product it was for.
+///
+/// A grant the ceiling turns away is left WHOLE: what this store already holds for its
+/// licence is dropped only as that grant is stored, never before the ceiling is read.
 ///
 /// Answers `None` when `engine` is not the shared [`::engine::InMemoryEngine`] (so there is
 /// no store to publish into), otherwise how many of `grants` were stored — fewer than were
@@ -129,6 +135,15 @@ where
     Eng: Send + Sync + 'static,
     I: IntoIterator<Item = PublishedGrant>,
 {
+    let grants: Vec<PublishedGrant> = grants.into_iter().collect();
+    // The licences these grants still make. A licence the publisher names and restates is
+    // not withdrawn up front: what this store holds for it is replaced by the grant itself,
+    // as that grant is stored, so a grant the ceiling turns away keeps what it had.
+    let restated: BTreeSet<&str> = grants
+        .iter()
+        .map(|grant| grant.license_arn.as_str())
+        .collect();
+
     let state = super::service_state(engine)?;
     let mut store = state.lock();
 
@@ -141,30 +156,35 @@ where
     // token back unredeemed while a token value minted for another licence starts unspent.
     let mut already_redeemed: BTreeMap<(String, String), SystemTime> = BTreeMap::new();
     for license_arn in licenses {
-        if let Some(withdrawn) = store.licenses.remove(license_arn) {
-            touched.insert(withdrawn.product_code);
+        if restated.contains(license_arn.as_str()) {
+            continue;
         }
-        store.registration_tokens.retain(|value, token| {
-            if token.license_arn.as_deref() != Some(license_arn.as_str()) {
-                return true;
-            }
-            if let Some(redeemed_at) = token.redeemed_at {
-                already_redeemed.insert((value.clone(), license_arn.clone()), redeemed_at);
-            }
-            false
-        });
+        withdraw_license(&mut store, license_arn, &mut touched, &mut already_redeemed);
     }
 
     let mut published = 0;
-    for grant in grants {
-        // Each grant is one licence, and at most one product the catalog did not hold
-        // yet, so the ceiling is read against both stores before anything of it is
-        // written: a grant that does not fit is left for a later publication whole.
+    for grant in &grants {
+        // Each grant takes at most one licence slot and at most one product slot, and only
+        // for a licence or a product this store does not hold yet: a restatement keeps the
+        // slot its licence already occupies. The ceiling is read against both stores before
+        // anything this store holds for the grant is dropped, so a grant that does not fit
+        // is left for a later publication whole, and the grants that do fit are stored.
+        let fresh_license = !store.licenses.contains_key(&grant.license_arn);
         let fresh_product = !store.products.contains_key(&grant.product_code);
-        if store.licenses.len() >= MAX_PUBLISHED_GRANTS
+        if (fresh_license && store.licenses.len() >= MAX_PUBLISHED_GRANTS)
             || (fresh_product && store.products.len() >= MAX_PUBLISHED_GRANTS)
         {
-            break;
+            continue;
+        }
+        if licenses.contains(&grant.license_arn) {
+            // This grant is the restatement of its licence: what the store held for it goes
+            // now that the grant replacing it is being stored.
+            withdraw_license(
+                &mut store,
+                &grant.license_arn,
+                &mut touched,
+                &mut already_redeemed,
+            );
         }
         let product = store.products.entry(grant.product_code.clone()).or_default();
         product.dimensions.extend(grant.dimensions.iter().cloned());
@@ -228,6 +248,33 @@ where
         settle_entitled_customers(&mut store, &product_code);
     }
     Some(published)
+}
+
+/// Drop what this store holds for the licence `license_arn`: the granted licence and every
+/// registration token that resolved through it.
+///
+/// Reports the product that licence was granted for into `touched`, so the product's
+/// entitled buyers are settled once the publication is done, and each dropped token's single
+/// use into `already_redeemed`, keyed by the token value and the licence it resolved
+/// through, so a grant restating that same licence can carry the buyer's submission over.
+fn withdraw_license(
+    store: &mut MeteringState,
+    license_arn: &str,
+    touched: &mut BTreeSet<String>,
+    already_redeemed: &mut BTreeMap<(String, String), SystemTime>,
+) {
+    if let Some(withdrawn) = store.licenses.remove(license_arn) {
+        touched.insert(withdrawn.product_code);
+    }
+    store.registration_tokens.retain(|value, token| {
+        if token.license_arn.as_deref() != Some(license_arn) {
+            return true;
+        }
+        if let Some(redeemed_at) = token.redeemed_at {
+            already_redeemed.insert((value.clone(), license_arn.to_string()), redeemed_at);
+        }
+        false
+    });
 }
 
 /// Leave the published product `product_code` entitling exactly the buyers the licences
@@ -709,6 +756,306 @@ mod tests {
             "case over the ceiling: neither store grows past it, got {} products and {} licences",
             store.products.len(),
             store.licenses.len()
+        );
+    }
+
+    /// A store at its ceiling: `MAX_PUBLISHED_GRANTS` grants, each naming its own licence and
+    /// its own product, so neither store has a slot to spare, with the grants it holds.
+    fn at_ceiling() -> (Arc<::engine::InMemoryEngine>, Vec<PublishedGrant>) {
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        let filled: Vec<PublishedGrant> = (0..MAX_PUBLISHED_GRANTS)
+            .map(|index| {
+                grant(
+                    &format!("arn:aws:license-manager:us-east-1:315241236658:license/l-held{index}"),
+                    &format!("prod-held{index}"),
+                    BUYER_ACCOUNT,
+                )
+            })
+            .collect();
+        let taken = publish_license_grants(&*engine, &license_set(&filled), filled.clone());
+        assert_eq!(
+            taken,
+            Some(MAX_PUBLISHED_GRANTS),
+            "the store must start at its ceiling, got {taken:?}"
+        );
+        (engine, filled)
+    }
+
+    /// Mark the token a grant was minted with as submitted by the buyer, so a publication
+    /// that hands it back unspent is visible.
+    fn redeem(engine: &::engine::InMemoryEngine, grant: &PublishedGrant, at: SystemTime) {
+        let state = super::super::service_state(engine).expect("the shared engine holds a store");
+        let mut store = state.lock();
+        store
+            .registration_tokens
+            .get_mut(&grant.registration_token)
+            .expect("the token the grant was minted with resolves")
+            .redeemed_at = Some(at);
+    }
+
+    #[test]
+    fn a_restated_grant_keeps_the_slot_its_licence_already_occupies() {
+        /// One publication offered to a store already at its ceiling: how many grants naming
+        /// a licence the store does not hold — each wanting the very slot the restatement
+        /// beside them already occupies — are offered, and where the restatement sits.
+        struct Row {
+            case: &'static str,
+            fresh: usize,
+            position: usize,
+        }
+
+        let rows = [
+            Row {
+                case: "the restatement offered alone",
+                fresh: 0,
+                position: 0,
+            },
+            Row {
+                case: "the restatement offered after one fresh grant",
+                fresh: 1,
+                position: 1,
+            },
+            Row {
+                case: "the restatement offered before the fresh grants",
+                fresh: 2,
+                position: 0,
+            },
+            Row {
+                case: "the restatement offered last of several",
+                fresh: 3,
+                position: 3,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let (engine, filled) = at_ceiling();
+            let state =
+                super::super::service_state(&*engine).expect("the shared engine holds a store");
+            let held = filled[7].clone();
+            let redeemed_at = SystemTime::now();
+            redeem(&engine, &held, redeemed_at);
+
+            // The publisher restates the grant with something new to say about it: a further
+            // published dimension and an end date the agreement now has.
+            let restated = PublishedGrant {
+                dimensions: vec!["Users".to_string(), "Hosts".to_string()],
+                active_until_secs: Some(1_900_000_000),
+                ..held.clone()
+            };
+            let mut offered: Vec<PublishedGrant> = (0..row.fresh)
+                .map(|index| fresh_grant(&index.to_string(), &filled[index].product_code))
+                .collect();
+            offered.insert(row.position, restated.clone());
+
+            let taken = publish_license_grants(&*engine, &license_set(&offered), offered.clone());
+            assert_eq!(
+                taken,
+                Some(1),
+                "case {case:?}: expected only the restatement to be stored, got {taken:?}"
+            );
+
+            let store = state.lock();
+            let license = store
+                .licenses
+                .get(&restated.license_arn)
+                .unwrap_or_else(|| panic!("case {case:?}: the restated licence must stay granted"));
+            assert_eq!(
+                (license.product_code.as_str(), license.active_until_secs),
+                (restated.product_code.as_str(), restated.active_until_secs),
+                "case {case:?}: expected the licence the restatement now makes, got {license:?}"
+            );
+            let token = store
+                .registration_tokens
+                .get(&restated.registration_token)
+                .unwrap_or_else(|| panic!("case {case:?}: the grant's token must still resolve"));
+            assert_eq!(
+                (token.license_arn.as_deref(), token.redeemed_at),
+                (Some(restated.license_arn.as_str()), Some(redeemed_at)),
+                "case {case:?}: expected the token still resolving through its licence and still \
+                 spent, got {token:?}"
+            );
+            let product = store
+                .products
+                .get(&restated.product_code)
+                .unwrap_or_else(|| panic!("case {case:?}: the product must stay published"));
+            assert!(
+                product.entitled_customers.contains(BUYER_ACCOUNT),
+                "case {case:?}: expected the buyer {BUYER_ACCOUNT:?} still entitled, got {:?}",
+                product.entitled_customers
+            );
+            assert!(
+                product.dimensions.contains("Hosts"),
+                "case {case:?}: expected the restated dimension published, got {:?}",
+                product.dimensions
+            );
+            assert_eq!(
+                (store.licenses.len(), store.products.len()),
+                (MAX_PUBLISHED_GRANTS, MAX_PUBLISHED_GRANTS),
+                "case {case:?}: expected neither store past its ceiling, got {} licences and {} \
+                 products",
+                store.licenses.len(),
+                store.products.len()
+            );
+            for fresh in offered
+                .iter()
+                .filter(|offer| offer.license_arn != restated.license_arn)
+            {
+                assert!(
+                    !store.licenses.contains_key(&fresh.license_arn),
+                    "case {case:?}: expected the grant needing a slot the store has not got left \
+                     unpublished, got the licence {:?} granted",
+                    fresh.license_arn
+                );
+            }
+        }
+    }
+
+    /// A grant naming a licence a store at its ceiling does not hold, for a product it does:
+    /// the one slot it wants is a licence slot, the very slot a restatement beside it occupies.
+    fn fresh_grant(tag: &str, product_code: &str) -> PublishedGrant {
+        grant(
+            &format!("arn:aws:license-manager:us-east-1:408211309955:license/l-fresh{tag}"),
+            product_code,
+            OTHER_ACCOUNT,
+        )
+    }
+
+    #[test]
+    fn a_grant_the_ceiling_turns_away_leaves_its_licence_whole() {
+        let (engine, filled) = at_ceiling();
+        let state = super::super::service_state(&*engine).expect("the shared engine holds a store");
+        let held = filled[3].clone();
+        let redeemed_at = SystemTime::now();
+        redeem(&engine, &held, redeemed_at);
+        let before = format!("{:?}", *state.lock());
+
+        // The restatement moves the grant to a product the catalog does not hold, so it needs
+        // a product slot this store has not got: the ceiling turns it away.
+        let moved = PublishedGrant {
+            product_code: "prod-notinthecatalog".to_string(),
+            ..held.clone()
+        };
+        let taken = publish_license_grants(
+            &*engine,
+            &license_set(std::slice::from_ref(&moved)),
+            vec![moved.clone()],
+        );
+        assert_eq!(
+            taken,
+            Some(0),
+            "case turned away: expected the grant needing a product slot left unpublished, got \
+             {taken:?}"
+        );
+        assert_eq!(
+            format!("{:?}", *state.lock()),
+            before,
+            "case turned away: expected the store the publication found, left whole"
+        );
+
+        let store = state.lock();
+        assert!(
+            !store.products.contains_key(&moved.product_code),
+            "case turned away: expected the product {:?} left unpublished, got {} products",
+            moved.product_code,
+            store.products.len()
+        );
+        let license = store
+            .licenses
+            .get(&held.license_arn)
+            .expect("case turned away: the licence the store held must stay granted");
+        assert_eq!(
+            license.product_code, held.product_code,
+            "case turned away: expected the licence the store held, got {license:?}"
+        );
+        let token = store
+            .registration_tokens
+            .get(&held.registration_token)
+            .expect("case turned away: the token the store held must still resolve");
+        assert_eq!(
+            (token.license_arn.as_deref(), token.redeemed_at),
+            (Some(held.license_arn.as_str()), Some(redeemed_at)),
+            "case turned away: expected the token the store held, still spent, got {token:?}"
+        );
+        assert!(
+            store
+                .products
+                .get(&held.product_code)
+                .is_some_and(|product| product.entitled_customers.contains(BUYER_ACCOUNT)),
+            "case turned away: expected the buyer {BUYER_ACCOUNT:?} still entitled to {:?}",
+            held.product_code
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_frees_the_licence_slot_a_fresh_grant_at_the_ceiling_needs() {
+        let (engine, filled) = at_ceiling();
+        let state = super::super::service_state(&*engine).expect("the shared engine holds a store");
+        let withdrawn = filled[0].clone();
+
+        // The publisher names two licences: one it no longer grants, and one it grants now for
+        // a product the catalog already holds — so only a licence slot is wanted.
+        let granted = grant(
+            "arn:aws:license-manager:us-east-1:408211309955:license/l-afterwithdrawal",
+            &filled[1].product_code,
+            OTHER_ACCOUNT,
+        );
+        let licenses: BTreeSet<String> =
+            [withdrawn.license_arn.clone(), granted.license_arn.clone()]
+                .into_iter()
+                .collect();
+        let taken = publish_license_grants(&*engine, &licenses, vec![granted.clone()]);
+        assert_eq!(
+            taken,
+            Some(1),
+            "case withdrawal at the ceiling: expected the grant taking the freed slot stored, got \
+             {taken:?}"
+        );
+
+        let store = state.lock();
+        assert!(
+            store.licenses.contains_key(&granted.license_arn)
+                && !store.licenses.contains_key(&withdrawn.license_arn),
+            "case withdrawal at the ceiling: expected the withdrawn licence gone and the granted \
+             one in its slot, got {} licences",
+            store.licenses.len()
+        );
+        assert!(
+            !store
+                .registration_tokens
+                .contains_key(&withdrawn.registration_token),
+            "case withdrawal at the ceiling: expected the withdrawn grant's token to stop \
+             resolving"
+        );
+        assert_eq!(
+            store.licenses.len(),
+            MAX_PUBLISHED_GRANTS,
+            "case withdrawal at the ceiling: expected the store still at its ceiling, got {}",
+            store.licenses.len()
+        );
+        assert!(
+            store
+                .products
+                .get(&withdrawn.product_code)
+                .is_some_and(|product| !product.entitled_customers.contains(BUYER_ACCOUNT)),
+            "case withdrawal at the ceiling: expected the buyer of the withdrawn grant no longer \
+             entitled, got {:?}",
+            store
+                .products
+                .get(&withdrawn.product_code)
+                .map(|product| product.entitled_customers.clone())
+        );
+        assert!(
+            store
+                .products
+                .get(&granted.product_code)
+                .is_some_and(|product| product.entitled_customers.contains(OTHER_ACCOUNT)),
+            "case withdrawal at the ceiling: expected the buyer of the granted licence entitled, \
+             got {:?}",
+            store
+                .products
+                .get(&granted.product_code)
+                .map(|product| product.entitled_customers.clone())
         );
     }
 }
