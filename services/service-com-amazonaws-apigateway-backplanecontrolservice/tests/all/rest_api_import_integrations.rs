@@ -139,6 +139,7 @@ async fn an_imported_operations_integration_extension_is_read_back_through_get_i
                 "put",
                 &json_operation(&format!(
                     "{{\"type\": \"aws\", \"httpMethod\": \"POST\", \
+                       \"credentials\": \"arn:aws:iam::000000000000:role/imported\", \
                        \"uri\": \"{}\"}}",
                     aws_integration_uri("dynamodb:action/PutItem")
                 )),
@@ -243,6 +244,7 @@ async fn an_imported_integration_carries_the_members_the_extension_declares() {
         "post",
         &json_operation(&format!(
             "{{\"type\": \"aws\", \"httpMethod\": \"post\", \"uri\": \"{uri}\", \
+               \"credentials\": \"arn:aws:iam::000000000000:role/imported\", \
                \"passthroughBehavior\": \"when_no_templates\", \"timeoutInMillis\": 4200, \
                \"requestTemplates\": {{\"application/json\": \"Action=SendMessage\"}}, \
                \"responses\": {{\"default\": {{\"statusCode\": \"200\"}}, \

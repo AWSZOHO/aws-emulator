@@ -336,7 +336,7 @@ async fn every_line_of_a_simulated_invocations_log_states_its_instant_and_one_st
             integration: json!({
                 "type": "HTTP",
                 "httpMethod": "PUT",
-                "uri": "https://backend.invalid/agreements",
+                "uri": "https://backend.unserved.example.com/agreements",
             }),
             integration_response: None,
             request: json!({ "pathWithQueryString": "/unperformable", "body": "{}" }),

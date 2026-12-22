@@ -538,7 +538,7 @@ async fn backend_resource(gateway: &Gateway, api: &str, root: &str) {
         json!({
             "type": "HTTP_PROXY",
             "httpMethod": "GET",
-            "uri": "https://backend.example/items",
+            "uri": "https://backend.unserved.example.com/items",
         }),
     )
     .await;
@@ -568,7 +568,7 @@ async fn wildcard_backend_resource(gateway: &Gateway, api: &str, root: &str) {
         json!({
             "type": "HTTP",
             "httpMethod": "GET",
-            "uri": "https://backend.example/items",
+            "uri": "https://backend.unserved.example.com/items",
         }),
     )
     .await;

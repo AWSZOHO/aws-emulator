@@ -899,7 +899,11 @@ async fn the_integration_role_decides_whether_the_queue_call_is_made() {
         ("allowed", Some(allowed.as_str())),
         ("withheld", Some(without_send.as_str())),
         ("unassumable", Some(untrusted.as_str())),
-        ("open", None),
+        // The CALLER's own identity passed through ("to require that the caller's identity be
+        // passed through from the request, specify the string arn:aws:iam::*:user/*",
+        // `Integration$credentials`), which this backend is one of the services API Gateway
+        // supports it for: no role is assumed, so no role decides the call.
+        ("open", Some("arn:aws:iam::*:user/*")),
     ] {
         let resource_id = resource(&router, &api, &root, part).await;
         queue_method(
@@ -930,7 +934,12 @@ async fn the_integration_role_decides_whether_the_queue_call_is_made() {
         ("a role that may send", "/allowed", 200, true),
         ("a role whose grant allows no send", "/withheld", 403, false),
         ("a role this api cannot assume", "/unassumable", 500, false),
-        ("no role at all", "/open", 200, true),
+        (
+            "the caller's own identity passed through, which assumes no role at all",
+            "/open",
+            200,
+            true,
+        ),
     ];
     for (case, route, expected, delivered) in rows {
         let answered = invoke(&router, &api, "POST", route, case).await;

@@ -65,7 +65,7 @@ const GATEWAY_SENTENCE: &str = "Internal server error";
 
 /// An address no service of this emulator claims: nothing answers for it, so there is no
 /// endpoint response to pass through at all.
-const UNSERVED_ENDPOINT: &str = "https://nothing.example.test/echo";
+const UNSERVED_ENDPOINT: &str = "https://nothing.unserved.example.com/echo";
 
 /// The body a function URL whose `AuthType` is `AWS_IAM` answers a caller the emulator did
 /// not authenticate, and the class that refusal names itself by: the endpoint's own refusal,

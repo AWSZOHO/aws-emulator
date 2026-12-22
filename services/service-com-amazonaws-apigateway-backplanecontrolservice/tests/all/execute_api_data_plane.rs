@@ -1476,6 +1476,10 @@ async fn an_integration_this_emulator_cannot_perform_is_answered_as_one_that_fai
                 "type": "AWS",
                 "httpMethod": "POST",
                 "uri": format!("arn:aws:apigateway:{REGION}:dynamodb:action/PutItem"),
+                // An AWS-service integration to a backend whose own resource policy cannot
+                // grant this service the call names the role it is made under, which is what
+                // the service stores one at all.
+                "credentials": "arn:aws:iam::000000000000:role/apigateway-unperformable",
             })),
             None,
         ),

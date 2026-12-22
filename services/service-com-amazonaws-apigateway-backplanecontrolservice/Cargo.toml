@@ -73,17 +73,14 @@ boon = "0.6"
 # that service's, and the data plane here asks it for the decision rather than keeping a
 # second reading of a rule tree (`service::invoke::web_acl_decision`).
 service-com-amazonaws-wafv2-awswaf-20190729 = { workspace = true }
-# An `AWS` integration names another service's action, and where that action is one this
-# emulator serves it is PERFORMED by making the call over the in-process transport
-# (`service::invoke::aws_integration`). The SDK client is what signs and shapes that call,
-# so this service builds no request for another service's API by hand. `rt-tokio` for the
-# byte stream an object's bytes arrive as; the rest of the crate's defaults (its own
-# transport, a credentials chain that reads the environment) are not used, because the
-# transport and the credentials are the callback's.
-aws-sdk-s3 = { version = "1", default-features = false, features = [
-    "rt-tokio",
-    "behavior-version-latest",
-] }
+# Percent-encoding for the PATH an `AWS` integration addresses another service's resource
+# at: an Amazon S3 object's `{bucket}/{key}` travels in the request line of the call this
+# plane carries to that service (`service::invoke::aws_integration`), so a key carrying a
+# delimiter of that line is escaped by the crate this tree escapes a URI with rather than by
+# an eleventh hand-written copy of RFC 3986. The suites use the same declaration for the
+# `resourceArn` @httpLabel a tag call puts in its URI path, as the sibling
+# medialive/codeartifact suites do.
+percent-encoding = "2"
 # An `AWS_PROXY` integration names a Lambda function, and it is PERFORMED by invoking that
 # function over the same in-process transport (`service::invoke::lambda_proxy`): the proxy
 # event is handed to `Invoke` and what the handler answered becomes the method response.
@@ -339,10 +336,6 @@ service-com-amazonaws-xray-awsxray = { workspace = true }
 # endpoint a case names is created through EC2's OWN API rather than written into a store by
 # hand (`tests/all/domain_name_access_association_endpoint.rs`).
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
-# Percent-encoding for the `resourceArn` @httpLabel a tag call puts in its URI path: the
-# encoding itself is the crate's, as the sibling medialive/codeartifact suites do it,
-# rather than a tenth hand-written copy of RFC 3986.
-percent-encoding = "2"
 # A REGIONAL custom domain name presents the certificate Certificate Manager holds for its
 # `regionalCertificateArn`, so that service is mounted beside this one on the suite's own
 # engine and every certificate a case names is brought in through Certificate Manager's OWN
@@ -350,8 +343,14 @@ percent-encoding = "2"
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
 # That domain name's mutual-TLS truststore is an object Amazon S3 holds, so the object store
 # is mounted beside this one too and every truststore a case names is staged through Amazon
-# S3's own `PutObject` — the very seam the front door reads it over.
+# S3's own `PutObject` — the very seam the front door reads it over. The suites stage those
+# objects with that service's own SDK client, over the router they stand up; `rt-tokio` for
+# the byte stream an object's bytes travel as.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+aws-sdk-s3 = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 # A certificate Certificate Manager ISSUES reaches `ISSUED` only once the challenge CNAME it
 # handed out is published in one of the account's public hosted zones, which is Amazon Route
 # 53's fact: that service is mounted beside this one so the suite that fronts a custom domain

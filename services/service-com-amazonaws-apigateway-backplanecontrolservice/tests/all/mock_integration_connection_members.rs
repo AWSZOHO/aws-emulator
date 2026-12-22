@@ -67,7 +67,11 @@ fn request_of(integration_type: &str) -> Value {
         _ => json!({
             "type": integration_type,
             "httpMethod": "POST",
-            "uri": aws_integration_uri("dynamodb:action/PutItem")
+            "uri": aws_integration_uri("dynamodb:action/PutItem"),
+            // An AWS-service integration names the role its call is made under, which is what
+            // the service stores one at all; it is no connection member and no row is about
+            // it.
+            "credentials": "arn:aws:iam::000000000000:role/apigateway-connection-members"
         }),
     }
 }

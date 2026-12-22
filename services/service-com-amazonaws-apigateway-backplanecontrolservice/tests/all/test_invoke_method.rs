@@ -696,7 +696,11 @@ async fn an_integration_that_cannot_be_performed_is_reported_through_the_gateway
             integration: json!({
                 "type": "AWS",
                 "httpMethod": "POST",
-                "uri": format!("arn:aws:apigateway:{REGION}:dynamodb:action/PutItem")
+                "uri": format!("arn:aws:apigateway:{REGION}:dynamodb:action/PutItem"),
+                // An AWS-service integration names the role its call is made under, which is
+                // what the service stores one at all; whether the call can be PERFORMED, which
+                // is what this row is about, is decided after that.
+                "credentials": "arn:aws:iam::000000000000:role/apigateway-unperformable"
             }),
             integration_response: None,
             request: json!({}),

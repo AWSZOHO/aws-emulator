@@ -128,6 +128,12 @@ async fn topic_method(gateway: &Gateway, api: &str, root: &str, configured: &Con
             // Every call of a query api is a POST, whatever verb the METHOD carries.
             "httpMethod": "POST",
             "uri": configured.uri,
+            // An AWS-service integration names the identity its call is made as, which is what
+            // the service stores one at all: the CALLER's own identity passed through
+            // ("arn:aws:iam::*:user/*", `Integration$credentials`), which this backend is one
+            // of the services API Gateway supports that passthrough for, so no role is
+            // assumed and the answer below is the api's own.
+            "credentials": "arn:aws:iam::*:user/*",
             "requestParameters": request_parameters,
             "passthroughBehavior": "NEVER",
             "requestTemplates": {

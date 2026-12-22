@@ -255,7 +255,15 @@ async fn every_internal_error_a_deployed_stage_answers_names_its_exception_class
         &api,
         &root,
         "elsewhere",
-        json!({ "type": "AWS_PROXY", "httpMethod": "POST", "uri": not_a_function_uri() }),
+        json!({
+            "type": "AWS_PROXY",
+            "httpMethod": "POST",
+            "uri": not_a_function_uri(),
+            // The `uri` names no function, so it names a backend whose own resource policy
+            // cannot grant this service the call: such an integration carries the role it
+            // would be made under, which is what the service stores one at all.
+            "credentials": "arn:aws:iam::000000000000:role/apigateway-not-a-function",
+        }),
     )
     .await;
     route(

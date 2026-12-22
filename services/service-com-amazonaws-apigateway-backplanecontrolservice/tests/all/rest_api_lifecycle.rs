@@ -345,6 +345,22 @@ pub(crate) fn gateway_with_acm_and_s3() -> Gateway {
     gateway
 }
 
+/// One emulator with this service, Amazon S3 and AWS IAM mounted on ONE shared engine.
+///
+/// An `AWS` integration whose `uri` names an object action makes that call against the service
+/// that OWNS the object, in process, under the role its `credentials` names — so a suite that
+/// drives such an integration needs the object store to answer the call and to report what the
+/// call stored, and IAM to hold the role whose policies decide whether it is made. Built on
+/// [`gateway_with_iam`], so there is still one place each of those services is mounted.
+pub(crate) fn gateway_with_s3_and_iam() -> Gateway {
+    let mut gateway = gateway_with_iam();
+    let engine = Arc::clone(&gateway.engine);
+    gateway
+        .router
+        .register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(engine));
+    gateway
+}
+
 /// One emulator with this service AND Amazon S3 mounted on one shared engine, and NO
 /// Certificate Manager.
 ///

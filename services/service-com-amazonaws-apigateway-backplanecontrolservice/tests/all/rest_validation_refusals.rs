@@ -442,7 +442,14 @@ async fn an_aws_integration_uri_must_name_a_path_or_an_action() {
             &api,
             &resource,
             "GET",
-            json!({ "type": integration_type, "httpMethod": "POST", "uri": uri }),
+            json!({
+                "type": integration_type,
+                "httpMethod": "POST",
+                "uri": uri,
+                // An AWS-service integration names the role its call is made under, which is
+                // what the service stores one at all; no row here is about that member.
+                "credentials": "arn:aws:iam::000000000000:role/apigateway-uri-forms",
+            }),
         )
         .await;
         if *accepted {
@@ -490,7 +497,12 @@ async fn an_aws_integration_uri_must_name_a_path_or_an_action() {
         &api,
         &resource,
         "GET",
-        json!({ "type": "AWS", "httpMethod": "POST", "uri": aws_integration_uri("dynamodb:action/PutItem") }),
+        json!({
+            "type": "AWS",
+            "httpMethod": "POST",
+            "uri": aws_integration_uri("dynamodb:action/PutItem"),
+            "credentials": "arn:aws:iam::000000000000:role/apigateway-uri-forms",
+        }),
     )
     .await;
     assert_eq!(

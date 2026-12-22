@@ -394,6 +394,42 @@ fn admits_caller_credentials(service: &str) -> bool {
         .any(|supported| service.eq_ignore_ascii_case(supported))
 }
 
+/// The refusal for an AWS-service integration that names no identity for API Gateway to make
+/// its call as; see [`takes_a_resource_based_grant`].
+///
+/// API Gateway's own sentence for the condition: ENTIRELY FIXED text naming what the record
+/// must carry, which quotes back neither the `uri`, the backend it names nor the integration
+/// type. Shared with `UpdateIntegration`, which patches the same two members, so one rule has
+/// one message.
+pub const MISSING_INTEGRATION_ROLE: &str = "Role ARN must be specified for AWS integrations";
+
+/// The backends whose OWN resource policy can grant API Gateway the call, which is the one
+/// thing `credentials` documents as the alternative to naming a role: "to use resource-based
+/// permissions on supported Amazon Web Services services, specify null"
+/// (`Integration$credentials`).
+///
+/// AWS Lambda is that service: a function's own resource policy grants the API Gateway
+/// service principal the function-invoking action — which is the grant `AddPermission` writes
+/// and the one this plane reads before it invokes a function — so an integration that names a
+/// function needs no role of its own.
+/// Every other backend an AWS integration addresses is called with an identity API Gateway
+/// has to be given, so a record naming none configures a call that could never be made.
+///
+/// Written by hand because the model carries no such list: the member documents the
+/// passthrough itself and nothing about which backends honour it, and the service this
+/// emulator reads the grant of is the one named here. Compared case-insensitively, as a
+/// `uri`'s service field is read everywhere in this crate.
+pub const RESOURCE_PERMISSION_BACKENDS: &[&str] = &["lambda"];
+
+/// Whether an integration whose backend is the service `service` is one API Gateway can be
+/// granted the call on by that service's own resource policy; see
+/// [`RESOURCE_PERMISSION_BACKENDS`].
+fn takes_a_resource_based_grant(service: &str) -> bool {
+    RESOURCE_PERMISSION_BACKENDS
+        .iter()
+        .any(|granting| service.eq_ignore_ascii_case(granting))
+}
+
 /// The `connectionType` of a private integration, the only one that takes a
 /// `connectionId`: `connectionId` documents "Specify this value only if you specify
 /// VPC_LINK as the connection type".
@@ -512,14 +548,36 @@ pub fn accepted_timeout(requested: i32) -> Result<i32, String> {
 pub const EMPTY_INTEGRATION_HTTP_METHOD: &str =
     "Enumeration value for HttpMethod must be non-empty";
 
-/// The refusal for a standard HTTP integration whose `uri` is no HTTP(S) endpoint.
+/// The refusal for a standard HTTP integration whose `uri` is no HTTP(S) endpoint, and for
+/// one whose host is no address the hop could ever be made to.
 ///
 /// An integration of the HTTP family "takes a fully formed HTTP(S) URL" for the backend it
 /// forwards to (`Integration$uri`), so a URI that names no such endpoint — another scheme,
-/// or no scheme at all — configures a hop that could never be made. API Gateway states it
-/// with ENTIRELY FIXED TEXT about the member: the submitted URI is NOT echoed, and neither
-/// is the integration type.
+/// no scheme at all, or a host the public namespace establishes does not exist
+/// ([`names_an_unresolvable_host`]) — configures a hop that could never be made. API Gateway
+/// states it with ENTIRELY FIXED TEXT about the member: the submitted URI is NOT echoed, and
+/// neither is the integration type.
 pub const INVALID_HTTP_ENDPOINT: &str = "Invalid HTTP endpoint specified for URI";
+
+/// Whether the HTTP(S) endpoint `uri` names a host that can never be resolved to an address,
+/// which is the one class of unreachable endpoint that is knowable without resolving
+/// anything: a name under a top-level domain the root zone never delegates, whose absence the
+/// public namespace ESTABLISHES rather than leaves unanswered
+/// (`::service_common::vpc_private_dns::established_not_to_exist`, this tree's one reading of
+/// that question). Any other name may have an address, so an integration naming one is stored
+/// and whatever happens on the connection is reported when a request is served through it —
+/// which is what AWS does with an endpoint whose certificate will not validate.
+///
+/// The host is the URL's own authority, read with the one URL parser this crate already
+/// carries; a value that is no URL at all names no host to judge, and neither does one
+/// carrying a stage-variable reference, whose host is the stage's own value.
+fn names_an_unresolvable_host(uri: &str) -> bool {
+    uri.parse::<::http::Uri>().ok().is_some_and(|parsed| {
+        parsed
+            .host()
+            .is_some_and(::service_common::vpc_private_dns::established_not_to_exist)
+    })
+}
 
 /// The refusal for a private integration that names no VPC link: a fixed sentence saying
 /// what `connectionId` must be set to on that connection type, which quotes nothing of
@@ -699,10 +757,12 @@ fn integration_of(
 
 /// Refuse a stored `Integration` that breaks one of the rules its own members publish:
 /// the type-dependent `uri` and integration `httpMethod`, the URI forms the two type
-/// families take, the `connectionId` that belongs only to a `VPC_LINK`, the
-/// `passthroughBehavior` value set, the documented `timeoutInMillis` range, the
-/// `credentials` forms the member admits — including the backends that take the CALLER's own
-/// identity ([`CALLER_CREDENTIALS_SERVICES`]) — the `requestParameters` mappings, each of
+/// families take — including the HTTP endpoint whose host could never be resolved
+/// ([`names_an_unresolvable_host`]) — the `connectionId` that belongs only to a
+/// `VPC_LINK`, the `passthroughBehavior` value set, the documented `timeoutInMillis` range,
+/// the `credentials` forms the member admits — including the backends that take the CALLER's
+/// own identity ([`CALLER_CREDENTIALS_SERVICES`]) and the ones that need a role at all
+/// ([`takes_a_resource_based_grant`]) — the `requestParameters` mappings, each of
 /// which names a parameter of the integration request and maps it from one the `method` has,
 /// and a `cacheKeyParameters` entry that is not also a request parameter of that `method`.
 ///
@@ -794,10 +854,13 @@ pub fn validate_integration(
             }
             // A private HTTP integration's URI "is not used for routing" and names the
             // load balancer rather than a formed URL, so the HTTP(S) form is required
-            // only of the standard integration.
+            // only of the standard integration — and so is the endpoint behind it: a host
+            // that can never be resolved names a backend no request could ever reach
+            // ([`names_an_unresolvable_host`]).
             if HTTP_INTEGRATION_TYPES.contains(&integration_type)
                 && !private
-                && !(uri.starts_with("http://") || uri.starts_with("https://"))
+                && (!(uri.starts_with("http://") || uri.starts_with("https://"))
+                    || names_an_unresolvable_host(uri))
             {
                 return Err(INVALID_HTTP_ENDPOINT.to_string());
             }
@@ -820,6 +883,25 @@ pub fn validate_integration(
     }
 
     accepted_timeout(integration.timeout_in_millis)?;
+
+    // An AWS-service integration is PERFORMED by API Gateway CALLING the integrated service's
+    // own API, so the record has to name the identity that call is made as: `credentials`
+    // names "an IAM Role for API Gateway to assume", and the only published alternative is
+    // the backend's own resource policy granting this service the call ("to use
+    // resource-based permissions on supported Amazon Web Services services, specify null",
+    // `Integration$credentials`) — which is a grant only some backends carry
+    // ([`takes_a_resource_based_grant`]). An integration naming any other backend with no
+    // `credentials` at all configures a call that could never be made, so it is refused here
+    // rather than stored and found unperformable when the method is invoked. Which service
+    // the backend is comes from the `uri`'s own service field ([`named_backend`]), so a `uri`
+    // whose backend no control-plane call can know — one carrying a stage-variable reference
+    // among them — names nothing to hold the record to.
+    if AWS_INTEGRATION_TYPES.contains(&integration_type) && integration.credentials.is_none() {
+        let backend = integration.uri.as_deref().and_then(named_backend);
+        if backend.is_some_and(|service| !takes_a_resource_based_grant(service)) {
+            return Err(MISSING_INTEGRATION_ROLE.to_string());
+        }
+    }
 
     // `credentials`: "To specify an IAM Role for API Gateway to assume, use the role's
     // Amazon Resource Name (ARN). To require that the caller's identity be passed through

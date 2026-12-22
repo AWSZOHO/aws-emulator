@@ -603,6 +603,10 @@ async fn a_deployed_method_integrating_an_aws_service_action_makes_that_call() {
         MAPPED_STATUSES,
     )
     .await;
+    // The CALLER's own identity passed through ("to require that the caller's identity be
+    // passed through from the request, specify the string arn:aws:iam::*:user/*",
+    // `Integration$credentials`), which this backend is one of the services API Gateway
+    // supports it for: no role is assumed, so no role decides the call.
     let open = resource(&router, &api, &root, "open").await;
     let open_key = resource(&router, &api, &open, "{key}").await;
     aws_method(
@@ -611,7 +615,7 @@ async fn a_deployed_method_integrating_an_aws_service_action_makes_that_call() {
         &open_key,
         "GET",
         &path_form,
-        None,
+        Some("arn:aws:iam::*:user/*"),
         mapped,
         MAPPED_STATUSES,
     )
@@ -724,7 +728,7 @@ async fn a_deployed_method_integrating_an_aws_service_action_makes_that_call() {
             expected_content_type: None,
         },
         Row {
-            case: "an integration naming no role at all",
+            case: "an integration naming the caller's own identity rather than a role",
             verb: "GET",
             path: format!("/open/{TEXT_KEY}"),
             body: Vec::new(),

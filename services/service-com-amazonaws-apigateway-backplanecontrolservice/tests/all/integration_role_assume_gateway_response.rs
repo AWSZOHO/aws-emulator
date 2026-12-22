@@ -400,7 +400,7 @@ async fn a_configuration_error_customization_does_not_cover_the_unassumable_role
         json!({
             "type": "HTTP",
             "httpMethod": "GET",
-            "uri": "https://example.invalid/upstream",
+            "uri": "https://upstream.unserved.example.com/upstream",
         }),
     )
     .await;

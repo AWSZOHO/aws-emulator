@@ -478,7 +478,7 @@ async fn an_http_proxy_method_answers_with_the_function_urls_own_response() {
         &root,
         "nowhere",
         "GET",
-        "https://nothing.example.test/echo",
+        "https://nothing.unserved.example.com/echo",
         json!({}),
     )
     .await;

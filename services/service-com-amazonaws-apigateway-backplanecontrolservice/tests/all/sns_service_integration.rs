@@ -35,7 +35,8 @@
 //! topic's attributes), the message BODY (plain text, text carrying every character that is
 //! significant in a form body, text outside ASCII, a long body), the message ATTRIBUTES the
 //! integration sets, and WHICH role the integration names (one that may publish, one whose
-//! grant allows no publish, one this service cannot assume, and no role at all) — plus an
+//! grant allows no publish, one this service cannot assume, and the caller's own identity
+//! passed through, which assumes no role at all) — plus an
 //! action this api publishes NO operation for, which no role authorizes because there is no
 //! operation for a policy to be about: that api resolves the action before it authorizes
 //! anything, so the answer is its own unresolved-action refusal rather than an authorization
@@ -65,6 +66,13 @@ const REGION: &str = "us-east-1";
 
 /// The stage the api is deployed to.
 const STAGE: &str = "live";
+
+/// The `credentials` value that asks for the CALLER's own identity to be passed through
+/// rather than for a role to be assumed, as `Integration$credentials` documents it ("to
+/// require that the caller's identity be passed through from the request, specify the string
+/// `arn:aws:iam::*:user/*`") — admitted against this backend, which is one of the services
+/// API Gateway supports the passthrough for.
+const CALLER_CREDENTIALS: &str = "arn:aws:iam::*:user/*";
 
 /// The api version every `awsQuery` request to Amazon SNS states: that service's model
 /// version (`smithy_query(query="service_info")` of that service's model).
@@ -794,7 +802,7 @@ async fn the_integration_request_this_stage_makes_is_signed_for_the_emulators_ow
         &resource,
         "POST",
         &format!("arn:aws:apigateway:{REGION}:sns:action/Publish"),
-        None,
+        Some(CALLER_CREDENTIALS),
         Some(&format!(
             "TopicArn={topic_arn}&Message=$util.urlEncode($input.body)"
         )),
@@ -863,7 +871,7 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
         ("allowed", Some(allowed.as_str()), &template),
         ("withheld", Some(without_publish.as_str()), &template),
         ("unassumable", Some(untrusted.as_str()), &template),
-        ("open", None, &template),
+        ("open", Some(CALLER_CREDENTIALS), &template),
         (
             "unpublished",
             Some(without_publish.as_str()),
@@ -895,7 +903,12 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
         ("a role that may publish", "allowed", 200, true),
         ("a role whose grant allows no publish", "withheld", 403, false),
         ("a role this api cannot assume", "unassumable", 500, false),
-        ("no role at all", "open", 200, true),
+        (
+            "the caller's own identity passed through, which assumes no role at all",
+            "open",
+            200,
+            true,
+        ),
         (
             "an action this api publishes nothing for, under a role whose grant allows it \
              nothing either",

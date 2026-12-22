@@ -349,9 +349,9 @@ async fn an_endpoint_nothing_serves_reports_no_authority_at_all() {
         case: "a uri naming an endpoint nothing in this emulator serves",
         path_part: "nowhere",
         scheme: "https",
-        uri_authority: "backend.example.test:443".to_string(),
+        uri_authority: "backend.unserved.example.com:443".to_string(),
         target: "/seen".to_string(),
-        stated: "backend.example.test".to_string(),
+        stated: "backend.unserved.example.com".to_string(),
     }];
     let front = forwarding_front(&gateway, &rows).await;
     let answered = invoke(

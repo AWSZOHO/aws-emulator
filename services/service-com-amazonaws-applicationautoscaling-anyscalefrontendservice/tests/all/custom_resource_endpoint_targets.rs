@@ -368,6 +368,13 @@ pub(crate) async fn given_endpoint(router: &MultiServiceRouter) -> String {
                     "type": "AWS",
                     "httpMethod": "POST",
                     "uri": format!("arn:aws:apigateway:{REGION}:dynamodb:action/{action}"),
+                    // An AWS-service integration names the identity its call is made as, which
+                    // is what API Gateway stores one at all: the CALLER's own identity passed
+                    // through ("to require that the caller's identity be passed through from
+                    // the request, specify the string arn:aws:iam::*:user/*",
+                    // `Integration$credentials`), which the table api is one of the backends
+                    // that passthrough is supported for, so no role is assumed.
+                    "credentials": "arn:aws:iam::*:user/*",
                     "requestTemplates": {"application/json": request_template},
                 }),
             ),

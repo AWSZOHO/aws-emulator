@@ -41,6 +41,11 @@ const INTEGRATION_FAILURE_STATUS: u16 = 500;
 /// The sentence that response's default template carries.
 const INTEGRATION_FAILURE_MESSAGE: &str = "Internal server error";
 
+/// The role every integration below names as its `credentials`, which an AWS-service
+/// integration has to carry for the service to store it at all: whether the call can be
+/// ADDRESSED, which is what these rows are about, is decided before any role is resolved.
+const ROLE: &str = "arn:aws:iam::000000000000:role/apigateway-unreachable";
+
 /// One row: the case, the integration's `uri`, the verb the integration calls with, and the
 /// `requestParameters` it maps (none for most rows).
 struct Row {
@@ -141,6 +146,7 @@ async fn an_aws_integration_naming_a_call_this_emulator_cannot_make_is_a_configu
             // `smithy_query(query="operation",operation="PutIntegration")` reports.
             "httpMethod": row.integration_verb,
             "uri": row.uri,
+            "credentials": ROLE,
         });
         if let Some(parameters) = &row.request_parameters {
             integration["requestParameters"] = parameters.clone();
@@ -226,6 +232,7 @@ async fn test_invoke_method_reports_the_same_configuration_error_the_stage_answe
             "type": "AWS",
             "httpMethod": "GET",
             "uri": "arn:aws:apigateway:us-east-1:dynamodb:action/GetItem",
+            "credentials": ROLE,
         }),
     )
     .await;
