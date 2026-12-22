@@ -13,7 +13,9 @@
 //!    so a `SELECT_CHALLENGE` answer or a `PREFERRED_CHALLENGE` naming something
 //!    else is an invalid parameter whose sentence LISTS that catalog, while a
 //!    value that IS one of them and is not offered for this pool and user is
-//!    refused as the unavailable challenge it is.
+//!    refused as the unavailable challenge it is when a response SELECTS it — and
+//!    is merely dropped, for the choice between the available factors, when a
+//!    sign-in names it as its PREFERENCE.
 //! 2. **A challenge belongs to the flow that serves it.** The choice-based
 //!    challenges are the ones `ALLOW_USER_AUTH` enables
 //!    (`CreateUserPoolClient.ExplicitAuthFlows`), so a response naming one of
@@ -97,7 +99,9 @@ fn selected_unsupported(factors: &[&str]) -> String {
 }
 
 /// The sentence a value that IS one of the catalog's challenges but is not
-/// offered for this pool and user earns.
+/// offered for this pool and user earns, when a `SELECT_CHALLENGE` answer SELECTS
+/// it. A `PREFERRED_CHALLENGE` naming it earns no refusal at all: the preference
+/// is dropped and the choice is offered instead.
 const SELECTED_UNAVAILABLE: &str = "The selected challenge is not available.";
 
 /// The sentence a response naming a choice-based challenge through an app client
@@ -392,8 +396,12 @@ struct PreferenceRow {
     refusal: &'static str,
 }
 
-/// The rows span the same classes the selection table does, for the parameter
-/// that NAMES a factor before any challenge has been offered.
+/// The rows span the values the parameter may name that are OUTSIDE the service's
+/// own catalog of first-factor challenges, which is the one defect of the
+/// parameter itself: a value that names a challenge of the catalog this pool does
+/// not admit is a preference the service cannot honour rather than a bad
+/// parameter, so it is answered with the choice between the available factors
+/// (`a_preference_the_pool_cannot_honour_falls_back_to_the_choice`).
 const PREFERENCE_ROWS: &[PreferenceRow] = &[
     PreferenceRow {
         case: "a value that names no challenge of this service",
@@ -409,11 +417,6 @@ const PREFERENCE_ROWS: &[PreferenceRow] = &[
         case: "the text-message second factor",
         preferred: "SMS_MFA",
         refusal: PREFERRED_UNSUPPORTED,
-    },
-    PreferenceRow {
-        case: "the email one-time password, which this pool does not admit",
-        preferred: "EMAIL_OTP",
-        refusal: SELECTED_UNAVAILABLE,
     },
 ];
 

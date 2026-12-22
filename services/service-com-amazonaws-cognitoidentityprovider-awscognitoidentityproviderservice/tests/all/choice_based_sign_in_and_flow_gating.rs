@@ -37,9 +37,11 @@
 //!   call — the response carries an `AuthenticationResult` and no challenge —
 //!   while the same preference without the credential is answered with the
 //!   challenge that asks for it;
-//! * a factor SELECTED outside the set offered for this user and pool — as this
-//!   request's preference or as the `ANSWER` to the `SELECT_CHALLENGE` that
-//!   offered them — is refused with one fixed sentence that names no factor;
+//! * a factor named as the `ANSWER` to the `SELECT_CHALLENGE` that offered the
+//!   choice, outside the set offered for this user and pool, is refused with one
+//!   fixed sentence that names no factor — while the same factor named as a
+//!   `PREFERRED_CHALLENGE` is a preference the service cannot honour, so it is
+//!   dropped for the choice between the available factors;
 //! * a pool WRITE configures only the SMS second factor — "the `CreateUserPool`
 //!   operation supports only SMS MFA configuration… If you omit
 //!   `SmsConfiguration`, the operation returns an `InvalidParameterException`"
@@ -726,7 +728,9 @@ async fn the_preferred_challenge_is_the_one_the_sign_in_serves() {
          {answered}"
     );
 
-    // A factor this user and pool do not offer is no challenge of this sign-in.
+    // A factor this user and pool do not offer is a preference the service cannot
+    // honour, so it is DROPPED and the sign-in is answered with the choice between
+    // the factors that are available — which does not list the dropped one.
     let (status, payload) = call(
         &router,
         "InitiateAuth",
@@ -738,9 +742,15 @@ async fn the_preferred_challenge_is_the_one_the_sign_in_serves() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&payload)),
-        (400, "InvalidParameterException"),
-        "a factor the pool does not admit is refused, got {status} with {payload}"
+        (status, payload["ChallengeName"].as_str()),
+        (200, Some("SELECT_CHALLENGE")),
+        "a factor the pool does not admit falls back to the choice, got {status} with {payload}"
+    );
+    assert_eq!(
+        payload["AvailableChallenges"],
+        json!(["PASSWORD_SRP", "PASSWORD"]),
+        "the choice lists the factors this user can present and not the dropped one, got \
+         {payload}"
     );
 }
 

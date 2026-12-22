@@ -1708,11 +1708,37 @@ fn choice_sign_in(
     // handler.
     let session_expires_at = now.checked_add(session_validity).unwrap_or(now);
 
+    // A value that is no first-factor challenge of this service AT ALL is outside
+    // the set the parameter may name, whatever this pool and this user are
+    // configured for, so it is refused against the service's own catalog and the
+    // sentence lists that catalog
+    // ([`crate::state::preferred_challenge_unsupported_message`]). This is the ONE
+    // defect of the parameter itself: it names nothing this API can present.
+    if !preferred.is_empty() && !crate::state::is_selectable_first_auth_challenge(&preferred) {
+        return Err(invalid_parameter(
+            crate::state::preferred_challenge_unsupported_message(),
+        ));
+    }
+
     // "If you don't provide a value for `PREFERRED_CHALLENGE`, Amazon Cognito responds
     // with the `AvailableChallenges` parameter that specifies the available sign-in
     // methods" (`InitiateAuth.AuthParameters`): the caller chooses, which is the
     // `SELECT_CHALLENGE` the response to it names.
-    if preferred.is_empty() {
+    //
+    // A preference naming a challenge of this service that THIS pool and user
+    // cannot present here is answered the same way: the parameter states which
+    // factor the caller would rather use, and a preference the service cannot
+    // honour is DROPPED rather than refused — the sign-in falls back to the choice
+    // between the factors that are available
+    // ([`crate::state::UserPool::available_first_auth_challenges`], the pool's
+    // `SignInPolicyType.AllowedFirstAuthFactors` intersected with what the user is
+    // set up for), so a client that always sends its user's last-used factor
+    // discovers the remaining ones from the `AvailableChallenges` of that choice.
+    // The unavailable-choice refusal
+    // ([`crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]) belongs one step
+    // later, to the response that SELECTS a factor outside the offered set it was
+    // handed.
+    if preferred.is_empty() || !available.contains(&preferred) {
         // A choice that OFFERS the passkey factor is answerable by presenting an
         // assertion in the response that names it — "complete authentication in the
         // `SELECT_CHALLENGE` response for `PASSWORD`, `PASSWORD_SRP`, and
@@ -1766,32 +1792,9 @@ fn choice_sign_in(
         });
     }
 
-    // A preference this user cannot present here is no challenge of this sign-in:
-    // `SignInPolicyType.AllowedFirstAuthFactors` is what the POOL admits as a first
-    // authentication factor, and what the USER is set up for decides the rest
-    // ([`crate::state::UserPool::available_first_auth_challenges`]). A selection
-    // outside that set earns the one fixed sentence an unavailable choice earns
-    // anywhere in this flow
-    // ([`crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]), whether the
-    // factor was named as this request's preference or as the answer to the
-    // `SELECT_CHALLENGE` it is offered with.
-    //
-    // A value that is no first-factor challenge of this service AT ALL is outside
-    // the set the parameter may name, whatever this pool and this user are
-    // configured for, so it is refused against the service's own catalog and the
-    // sentence lists that catalog
-    // ([`crate::state::preferred_challenge_unsupported_message`]).
-    if !crate::state::is_selectable_first_auth_challenge(&preferred) {
-        return Err(invalid_parameter(
-            crate::state::preferred_challenge_unsupported_message(),
-        ));
-    }
-    if !available.contains(&preferred) {
-        return Err(invalid_parameter(
-            crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
-        ));
-    }
-
+    // Past the fallback the preference is one this user really can present here
+    // ([`crate::state::UserPool::available_first_auth_challenges`]), so what is left
+    // is serving its challenge.
     match preferred.as_str() {
         // "`PASSWORD_SRP`: Respond with the initial SRP secret as `SRP_A`"
         // (`ChallengeResponses` in this service's model): a request that asks for the

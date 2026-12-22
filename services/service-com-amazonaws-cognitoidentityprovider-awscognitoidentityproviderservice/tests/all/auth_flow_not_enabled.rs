@@ -216,6 +216,17 @@ fn sign_in_request(operation: &str, user_pool_id: &str, client_id: &str, auth_fl
     Value::Object(body)
 }
 
+/// What a sign-in through an app client that DOES enable the flow answers, once
+/// the not-enabled sentence is out of the question.
+enum Answers {
+    /// A completed sign-in, with the tokens it issued.
+    Tokens,
+    /// The challenge the flow serves, named here, with nothing issued yet.
+    Challenge(&'static str),
+    /// Some other refusal, earned by what this request's own parameters carry.
+    OtherRefusal,
+}
+
 /// One row: the sign-in operation, the flow it asks for, and the
 /// `ExplicitAuthFlows` the app client is created with.
 struct Row {
@@ -328,12 +339,12 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
 
     // Rows differ along the operation, the flow, and whether the stored value
     // that enables it is the current `ALLOW_*` one or the legacy one the same
-    // member documents. `signs_in` is false where the flow is enabled but the
-    // request still cannot complete — the refresh row presents a token nothing
-    // issued, and the choice-based row asks for a first authentication factor
-    // this pool's sign-in policy does not admit — which is exactly the point:
-    // the answer is some OTHER refusal, never this sentence.
-    let rows: &[(Row, bool)] = &[
+    // member documents, plus what an enabled flow ANSWERS: the refresh row
+    // presents a token nothing issued, so it earns some OTHER refusal, and the
+    // choice-based row asks for a first authentication factor this pool's
+    // sign-in policy does not admit, so the preference is dropped for the choice
+    // between the factors it does. Neither is ever answered this sentence.
+    let rows: &[(Row, Answers)] = &[
         (
             Row {
                 case: "USER_PASSWORD_AUTH on a client that enables it",
@@ -341,7 +352,7 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "USER_PASSWORD_AUTH",
                 flows: &["ALLOW_USER_PASSWORD_AUTH"],
             },
-            true,
+            Answers::Tokens,
         ),
         (
             Row {
@@ -350,7 +361,7 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "USER_PASSWORD_AUTH",
                 flows: &["USER_PASSWORD_AUTH"],
             },
-            true,
+            Answers::Tokens,
         ),
         (
             Row {
@@ -359,7 +370,7 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "ADMIN_USER_PASSWORD_AUTH",
                 flows: &["ALLOW_ADMIN_USER_PASSWORD_AUTH"],
             },
-            true,
+            Answers::Tokens,
         ),
         (
             Row {
@@ -368,7 +379,7 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "ADMIN_NO_SRP_AUTH",
                 flows: &["ADMIN_NO_SRP_AUTH"],
             },
-            true,
+            Answers::Tokens,
         ),
         (
             Row {
@@ -377,7 +388,7 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "REFRESH_TOKEN_AUTH",
                 flows: &["ALLOW_REFRESH_TOKEN_AUTH"],
             },
-            false,
+            Answers::OtherRefusal,
         ),
         (
             Row {
@@ -386,11 +397,11 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
                 auth_flow: "USER_AUTH",
                 flows: &["ALLOW_USER_AUTH"],
             },
-            false,
+            Answers::Challenge("SELECT_CHALLENGE"),
         ),
     ];
 
-    for (index, (row, signs_in)) in rows.iter().enumerate() {
+    for (index, (row, row_answers)) in rows.iter().enumerate() {
         let case = row.case;
         let client_id = create_client(
             &router,
@@ -409,23 +420,39 @@ async fn a_client_that_enables_the_flow_is_never_answered_that_sentence() {
             "case {case:?}: an enabled flow must not be refused as not enabled, got {status} \
              with {payload}"
         );
-        if *signs_in {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the stored user must be signed in, got {status} with {payload}"
-            );
-            let result = &payload["AuthenticationResult"];
-            for member in ["AccessToken", "IdToken", "RefreshToken"] {
+        match row_answers {
+            Answers::Tokens => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the stored user must be signed in, got {status} with \
+                     {payload}"
+                );
+                let result = &payload["AuthenticationResult"];
+                for member in ["AccessToken", "IdToken", "RefreshToken"] {
+                    assert!(
+                        result[member].as_str().is_some_and(|token| !token.is_empty()),
+                        "case {case:?}: a completed sign-in returns {member}, got {payload}"
+                    );
+                }
+            }
+            Answers::Challenge(challenge) => {
+                assert_eq!(
+                    (status, payload["ChallengeName"].as_str()),
+                    (200, Some(*challenge)),
+                    "case {case:?}: the enabled flow must answer {challenge}, got {status} with \
+                     {payload}"
+                );
                 assert!(
-                    result[member].as_str().is_some_and(|token| !token.is_empty()),
-                    "case {case:?}: a completed sign-in returns {member}, got {payload}"
+                    payload.get("AuthenticationResult").is_none(),
+                    "case {case:?}: an outstanding challenge issues no tokens, got {payload}"
                 );
             }
-        } else {
-            assert_ne!(
-                status, 200,
-                "case {case:?}: this row cannot complete its sign-in, got {payload}"
-            );
+            Answers::OtherRefusal => {
+                assert_ne!(
+                    status, 200,
+                    "case {case:?}: this row cannot complete its sign-in, got {payload}"
+                );
+            }
         }
     }
 }

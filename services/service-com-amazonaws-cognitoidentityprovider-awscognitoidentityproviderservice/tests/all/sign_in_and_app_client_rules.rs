@@ -512,20 +512,22 @@ async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
                 "case {case:?}: a factor the pool can deliver is not refused as unavailable, got \
                  {status} with {payload}"
             );
-            continue;
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (
+                    400,
+                    "InvalidParameterException",
+                    SELECTED_CHALLENGE_UNAVAILABLE
+                ),
+                "case {case:?}: expected the unavailable-choice refusal, got {status} with \
+                 {payload}"
+            );
         }
-        assert_eq!(
-            (status, error_code(&payload), error_message(&payload)),
-            (
-                400,
-                "InvalidParameterException",
-                SELECTED_CHALLENGE_UNAVAILABLE
-            ),
-            "case {case:?}: expected the unavailable-choice refusal, got {status} with {payload}"
-        );
 
-        // The same preference asked for in the sign-in request itself is refused
-        // the same way: the factor is unavailable wherever it is selected.
+        // The same factor asked for as the sign-in's PREFERENCE is not refused at
+        // all: a preference the pool cannot present is dropped, and the sign-in is
+        // answered with the choice between the factors it can.
         let (status, payload) = dispatch(
             &emulator,
             "InitiateAuth",
@@ -537,16 +539,32 @@ async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
             false,
         )
         .await;
-        assert_eq!(
-            (status, error_code(&payload), error_message(&payload)),
-            (
-                400,
-                "InvalidParameterException",
-                SELECTED_CHALLENGE_UNAVAILABLE
-            ),
-            "case {case:?}: the preferred challenge is refused the same way, got {status} with \
-             {payload}"
-        );
+        if offered {
+            assert_ne!(
+                error_message(&payload),
+                SELECTED_CHALLENGE_UNAVAILABLE,
+                "case {case:?}: a factor the pool can deliver is not dropped from the \
+                 preference, got {status} with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (status, payload["ChallengeName"].as_str()),
+                (200, Some(SELECT_CHALLENGE)),
+                "case {case:?}: an unavailable preference falls back to the choice, got \
+                 {status} with {payload}"
+            );
+            let fallback: Vec<String> = payload["AvailableChallenges"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_string))
+                .collect();
+            assert!(
+                !fallback.iter().any(|challenge| challenge == "SMS_OTP"),
+                "case {case:?}: the choice does not offer the dropped factor, got {fallback:?}"
+            );
+        }
     }
 }
 
