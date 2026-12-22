@@ -63,6 +63,11 @@ pub use details_merge::*;
 mod sort_attribute;
 pub use sort_attribute::*;
 
+/// How the character classes of a `@pattern` this service publishes are read,
+/// which every predicate spelling one out shares.
+mod pattern_classes;
+pub(crate) use pattern_classes::*;
+
 /// The form and bounds the values an entity's details carry have to satisfy.
 mod detail_contracts;
 pub use detail_contracts::*;
@@ -4123,20 +4128,19 @@ const CHANGE_SET_NAME_MAX: usize = 100;
 
 /// Whether `value` is a `ChangeSetName`: [`CHANGE_SET_NAME_PATTERN`] as a
 /// predicate — one to [`CHANGE_SET_NAME_MAX`] characters of `\w` (an ASCII word
-/// character), `\s` (whitespace) or `+=.:@-`.
+/// character), `\s` (an ASCII whitespace character) or `+=.:@-`.
 ///
-/// `\w` is read as ASCII, not Unicode: the pattern is the one the service
-/// publishes and its `\w` is the ASCII class, so a name of letters outside ASCII
+/// BOTH shorthand classes are read the one way this crate reads a shorthand
+/// class (the `pattern_classes` module): the pattern is the one the service
+/// publishes, so a name carrying a letter or a separator outside those classes
 /// is refused rather than quietly accepted against a wider class than the
-/// pattern the caller was told to satisfy.
+/// pattern the caller was told to satisfy — and then reported back in a member
+/// whose shape declares that same pattern.
 pub fn is_change_set_name(value: &str) -> bool {
     (1..=CHANGE_SET_NAME_MAX).contains(&value.chars().count())
-        && value.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || c.is_whitespace()
-                || c == '_'
-                || matches!(c, '+' | '=' | '.' | ':' | '@' | '-')
-        })
+        && value
+            .chars()
+            .all(|c| is_word(c) || is_space(c) || matches!(c, '+' | '=' | '.' | ':' | '@' | '-'))
 }
 
 /// The modelled `ValidationException` payload for a `ChangeSetName` outside

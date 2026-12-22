@@ -18,8 +18,11 @@ pub enum DetailSyntax {
     /// per-type summaries: one or more characters, none of them a line break
     /// (`.` matches no line terminator).
     OneLine,
-    /// `EntityNameString`'s `^\S+[\S\s]*$`: a value whose first character is
-    /// not whitespace.
+    /// `EntityNameString`'s `^\S+[\S\s]*$`: a value whose first character is a
+    /// `\S`, the complement of the `\s` class this crate reads as the ASCII
+    /// whitespace characters (the `pattern_classes` module) — so a value
+    /// starting with a separator OUTSIDE that class takes this form, as the
+    /// pattern admits.
     NonBlankStart,
     /// `^\d{12}$`, the pattern of every account-id member: exactly that many
     /// digits, the count being the `@length` of the shape that declares it —
@@ -30,7 +33,7 @@ pub enum DetailSyntax {
     Id,
     /// `ResourceId`'s `^[\w\-]+$`: one or more word characters (an ASCII
     /// letter, digit or underscore, as `\w` stands for in the regular
-    /// expressions a `@pattern` is) or hyphens.
+    /// expressions a `@pattern` is — the `pattern_classes` module) or hyphens.
     Word,
     /// The same form behind a fixed prefix, as `OfferSetIdString`'s
     /// `^offerset-[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$` declares it.
@@ -49,14 +52,11 @@ impl DetailSyntax {
     pub(super) fn admits(self, value: &str) -> bool {
         match self {
             Self::OneLine => !value.is_empty() && !value.chars().any(is_line_break),
-            Self::NonBlankStart => value.chars().next().is_some_and(|c| !c.is_whitespace()),
+            Self::NonBlankStart => value.chars().next().is_some_and(is_non_space),
             Self::Digits(count) => counted(value, count, |c| c.is_ascii_digit()),
             Self::Id => is_entity_id(value),
             Self::Word => {
-                !value.is_empty()
-                    && value
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                !value.is_empty() && value.chars().all(|c| is_word(c) || c == '-')
             }
             Self::PrefixedId(prefix) => value.strip_prefix(prefix).is_some_and(is_entity_id),
             Self::PrefixedCode(prefix, count) => value
@@ -93,12 +93,6 @@ impl DetailSyntax {
 /// a form reports in [`DetailSyntax::pattern`] is the count it enforces.
 pub(super) fn counted(value: &str, count: usize, admitted: impl Fn(char) -> bool) -> bool {
     value.chars().count() == count && value.chars().all(admitted)
-}
-
-/// Whether `c` is a line terminator — a character `.` does not match, which is
-/// what makes `^(.)+$` a single-line value.
-pub(super) fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// `text` as a single-line value carries it: every line terminator
@@ -500,7 +494,7 @@ pub(super) const NAMED_ENTITY_TYPES: &[&str] = &[
 ///
 /// One value is reported by two members: `EntitySummary$Name` reports it for
 /// every type (`EntityNameString`: one to [`ENTITY_NAME_MAX`] characters whose
-/// first is not whitespace), and the summary of a type that names it reports
+/// first is a `\S` — [`DetailSyntax::NonBlankStart`]), and the summary of a type that names it reports
 /// the same value under its own member — so the value has to satisfy BOTH, and
 /// this contract is their intersection. `OfferNameString`, `OfferSetNameString`
 /// and `PrincipalOfferNameString` bound it at [`OFFER_NAME_MAX`]; every other
