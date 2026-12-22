@@ -288,51 +288,69 @@ pub fn spend_by_group(budget: &Budget, grouping: &[GroupDefinition]) -> Vec<Spen
     }]
 }
 
+/// The row of `budget`'s spend for the period in progress that belongs to ONE principal —
+/// the row of the budget's own grouping whose `Keys` name `principal_id`.
+///
+/// A budget's spend is grouped by the budget's `BudgetLimitDimensions`
+/// ([`group_definitions`]), whose rows are one per value of that key — per principal that has
+/// spend in the budget ([`spend_by_group`]) — so the row a principal has is the row that
+/// names it, and a principal that no row names has no spend in this budget at all.
+///
+/// `None` also for a budget whose limit applies to the budget AS A WHOLE: such a budget is
+/// grouped by nothing, and the one row an ungrouped read reports is the budget's TOTAL spend
+/// ("the list is empty for the total spend of a budget without `BudgetLimitDimensions`",
+/// `SpendGroup$Keys`), which is every principal's spend together rather than any one
+/// principal's share of it.
+pub fn principal_spend_row(budget: &Budget, principal_id: &str) -> Option<SpendGroup> {
+    let grouping = group_definitions(budget, None);
+    if grouping.is_empty() {
+        return None;
+    }
+    spend_by_group(budget, &grouping).into_iter().find(|row| {
+        row.keys
+            .as_deref()
+            .is_some_and(|keys| keys.iter().any(|key| key == principal_id))
+    })
+}
+
 /// One principal's spend in `stored` for that budget's period in progress — "a principal's
 /// spend in one budget for that budget's current period" (`PerBudgetSpendItem`).
 ///
-/// `principal_id` is the `SpendPrincipal$Id` the request asked about, which is what identifies
-/// the row rather than any figure: the SPEND reported for it is the one this service has for
-/// that budget ([`measured_total_spend`]), which is the attributed zero, so nothing of the
-/// request's own values is reported as a measurement.
+/// `None` for a budget the principal has no spend in ([`principal_spend_row`]): every member
+/// of the item is about that principal's own spend — `Spend` is "the principal's spend in the
+/// budget for the current period", `LimitStatus` "whether the principal's spend has reached
+/// the budget limit" and `LastUsageTime` "the time of the principal's most recent usage that
+/// counts toward the budget" — so a budget nothing of the principal's counts toward is a
+/// budget the principal has no such spend in, and the listing reports nothing for it rather
+/// than a figure built from the request's own values.
+///
+/// For a principal that DOES have a row, the item is that row, so the two spend reads of one
+/// budget cannot come to report different spend for one principal:
 ///
 /// * `BudgetLimit` is "the budget limit that applies to the principal": a budget with a
 ///   dimension gives "each … user … their own limit of `BudgetLimit`"
-///   (`Budget$BudgetLimitDimensions`) and a budget without one applies that limit to the
-///   whole budget, so either way it is the limit the budget's own read reports.
+///   (`Budget$BudgetLimitDimensions`), so it is the limit the budget's own read reports.
 /// * `Keys` is "the values of the budget's `BudgetLimitDimensions`, in the same order. For a
-///   budget with a limit for each principal, this is the ID of the principal. For a budget
-///   with one limit for all principals, the list is empty" (`PerBudgetSpendItem$Keys`).
-/// * `LastUsageTime` is "the time of the principal's most recent usage that counts toward the
-///   budget" and `LastUpdatedTime` the instant the spend was last updated: nothing used
-///   anything and no run updates a spend figure, so neither instant exists and both are left
-///   out.
+///   budget with a limit for each principal, this is the ID of the principal"
+///   (`PerBudgetSpendItem$Keys`) — the keys of the row itself.
+/// * `LastUpdatedTime` is the instant the spend was last updated: no run of this service
+///   updates a spend figure, so there is no such instant and the member is left out.
 pub fn per_budget_spend_item(
     stored: &StoredBudget,
     principal_id: &str,
     now: SystemTime,
-) -> PerBudgetSpendItem {
+) -> Option<PerBudgetSpendItem> {
     let budget = super::project_budget(stored, now);
-    let spend = measured_total_spend(&budget);
-    let per_principal_limits = budget
-        .budget_limit_dimensions
-        .as_deref()
-        .is_some_and(|dimensions| !dimensions.is_empty());
-    PerBudgetSpendItem {
+    let row = principal_spend_row(&budget, principal_id)?;
+    Some(PerBudgetSpendItem {
         budget_name: Some(budget.budget_name.clone()),
         budget_limit: budget.budget_limit.clone(),
         time_period: current_period(&budget, now),
-        limit_status: spend
-            .as_ref()
-            .and_then(|spend| limit_status(spend, budget.budget_limit.as_ref())),
-        spend,
-        last_usage_time: None,
+        limit_status: row.limit_status,
+        spend: row.spend,
+        last_usage_time: row.last_usage_time,
         budget_limit_dimensions: budget.budget_limit_dimensions.clone(),
         last_updated_time: None,
-        keys: Some(if per_principal_limits {
-            vec![principal_id.to_string()]
-        } else {
-            Vec::new()
-        }),
-    }
+        keys: row.keys,
+    })
 }

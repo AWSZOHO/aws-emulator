@@ -12,18 +12,19 @@
 //! two (`crate::state::user_based`), in `BudgetName` order — the order every account-wide
 //! read of this service serves budgets in, which the pagination token indexes into.
 //!
+//! Of those, a budget is reported only once the principal HAS spend in it: every member of an
+//! item is about that principal's own spend in the budget's period in progress, so a budget
+//! nothing of the principal's counts toward yields no item rather than a zero one
+//! (`crate::state::per_budget_spend_item`). The spend reported for an item is the row the
+//! budget's own grouped read reports for that principal, so the two spend reads of one budget
+//! cannot report different spend for one principal; this emulator holds no usage records
+//! behind a budget, so no principal has spend in one and the listing is empty.
+//!
 //! ## What it refuses
 //!
 //! "The value depends on the principal type" (`SpendPrincipal$Id`), so a request whose ID is
 //! not of the form the `Type` beside it names is refused as the invalid input value it is
 //! (`crate::state::spend_principal_violation`), before any budget is read.
-//!
-//! Each item is the spend this service has for that budget
-//! (`crate::state::per_budget_spend_item`): a budget tracks cost or usage and this emulator
-//! holds no usage records behind one, so the figure is the spend attributed to the budget, in
-//! the unit its limit names, against the limit that applies to the principal. The principal
-//! the request names identifies the row (`PerBudgetSpendItem$Keys`) and no figure is built
-//! from it.
 //!
 //! ## Shape of an operation
 //!
@@ -227,22 +228,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let store = crate::state::store_at(&state, now);
+        // The items this principal HAS: a budget is reported only once the principal has
+        // spend in it (`crate::state::per_budget_spend_item`), so the selection is made
+        // before the listing is paged — a budget with nothing of the principal's counted
+        // toward it is not a row of this answer, and so is not a page of it either.
+        //
         // Ordered by `BudgetName`: the pagination token indexes into this order, so it must
         // not depend on `HashMap` iteration order.
-        let mut user_based: Vec<&crate::state::StoredBudget> = store
+        let mut items: Vec<PerBudgetSpendItem> = store
             .budgets
             .iter()
             .filter(|((account, _), stored)| {
                 *account == input.account_id && crate::state::user_based(&stored.budget)
             })
-            .map(|(_, stored)| stored)
+            .filter_map(|(_, stored)| {
+                crate::state::per_budget_spend_item(stored, &input.principal.id, now)
+            })
             .collect();
-        user_based.sort_by(|left, right| left.budget.budget_name.cmp(&right.budget.budget_name));
+        items.sort_by(|left, right| left.budget_name.cmp(&right.budget_name));
 
-        // Paged over the stored budgets themselves, so only the page the caller asked for is
-        // projected rather than every budget the account holds.
         let (page, next_token) = crate::state::page(
-            &user_based,
+            &items,
             crate::state::page_size(
                 input.max_results,
                 Some(DEFAULT_MAX_RESULTS),
@@ -259,12 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         Ok(DescribeBudgetSpendForPrincipalOutput {
-            spend_by_budget: page
-                .into_iter()
-                .map(|stored| {
-                    crate::state::per_budget_spend_item(stored, &input.principal.id, now)
-                })
-                .collect(),
+            spend_by_budget: page,
             next_token,
         })
     }

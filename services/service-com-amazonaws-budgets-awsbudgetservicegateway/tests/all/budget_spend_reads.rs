@@ -15,11 +15,12 @@
 //!    so a grouped read reports no rows at all and the one total row reports the attributed
 //!    zero in the unit the budget's limit names, `LIMIT_REACHED` exactly where that zero has
 //!    reached the limit.
-//! 2. The per-principal read reports one item per USER-BASED budget of the account — the
-//!    budgets whose metric is `PublicOnDemandCost` or `EstimatedContractedCost` — in
-//!    `BudgetName` order, each with that budget's own current period, limit and spend, and
-//!    the principal as the key of the row for a budget that limits each principal
-//!    separately.
+//! 2. The per-principal read reports an item for a USER-BASED budget of the account — one
+//!    whose metric is `PublicOnDemandCost` or `EstimatedContractedCost` — only once the
+//!    principal HAS spend in it, which is exactly the budgets whose own grouped read reports
+//!    a row keyed by that principal. Nothing spends behind a budget in this emulator, so no
+//!    principal has spend in one and the listing is empty, and a listing with no item serves
+//!    no page and mints no token.
 //! 3. Both are reporting operations: a second call reports the same thing, and the budget
 //!    they read is left exactly as it was.
 //!
@@ -501,38 +502,127 @@ fn principals() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE 2: the per-principal read reports one item per user-based budget of the account, in
-/// `BudgetName` order, each with that budget's own period, limit and spend — and the
-/// principal as the row's key for a budget that limits each principal separately.
-#[tokio::test]
-async fn the_per_principal_read_reports_one_item_per_user_based_budget() {
-    let router = router();
-    let account_id = caller_account();
+/// One budget of the per-principal table: the rows differ along whether the budget limits
+/// each principal separately and by which kind of principal, the metric it is aggregated by,
+/// its granularity, and the limit the spend of a row would be measured against (including a
+/// zero limit, which any spend has reached).
+struct PerPrincipalBudget {
+    name: &'static str,
+    time_unit: &'static str,
+    amount: &'static str,
+    metric: Option<&'static str>,
+    attribution: Option<&'static str>,
+}
 
-    // Three budgets, differing along what the rule selects on: a user-based budget with one
-    // limit for all principals, a user-based budget with a limit for each principal, and a
-    // budget aggregated by a metric that is not user-based.
-    let seeded = [
-        ("b-shared", "500", Some(user_based_metric()), None),
-        (
-            "a-per-principal",
-            "0",
-            Some(user_based_metric()),
-            Some("IAM_PRINCIPAL"),
-        ),
-        ("c-other-metric", "900", Some(other_metric()), None),
-    ];
-    for (name, amount, metric, attribution) in seeded {
+/// The budgets every per-principal read below is served over. Both `SpendAttributions`
+/// entries the model lists are covered, since the key a budget limits each principal by is
+/// what a row of this listing would be keyed on.
+fn per_principal_budgets() -> Vec<PerPrincipalBudget> {
+    assert_eq!(
+        SPEND_ATTRIBUTION_VALUES,
+        &["IAM_PRINCIPAL", "IDENTITY_CENTER_USER"],
+        "the attribution catalog this table spans changed: {SPEND_ATTRIBUTION_VALUES:?}"
+    );
+    vec![
+        PerPrincipalBudget {
+            name: "a-per-iam-principal",
+            time_unit: "QUARTERLY",
+            amount: "0",
+            metric: Some(user_based_metric()),
+            attribution: Some("IAM_PRINCIPAL"),
+        },
+        PerPrincipalBudget {
+            name: "b-per-identity-center-user",
+            time_unit: "ANNUALLY",
+            amount: "15",
+            metric: Some(user_based_metric()),
+            attribution: Some("IDENTITY_CENTER_USER"),
+        },
+        PerPrincipalBudget {
+            name: "c-shared",
+            time_unit: "MONTHLY",
+            amount: "500",
+            metric: Some(user_based_metric()),
+            attribution: None,
+        },
+        PerPrincipalBudget {
+            name: "d-other-metric",
+            time_unit: "DAILY",
+            amount: "900",
+            metric: Some(other_metric()),
+            attribution: None,
+        },
+        PerPrincipalBudget {
+            name: "e-no-metric",
+            time_unit: "WEEKLY",
+            amount: "250",
+            metric: None,
+            attribution: None,
+        },
+    ]
+}
+
+/// Create every budget of [`per_principal_budgets`] in `account_id`.
+async fn seed_per_principal_budgets(router: &MultiServiceRouter, account_id: &str) {
+    for budget in per_principal_budgets() {
         create(
-            &router,
-            name,
-            &budget_body(&account_id, name, "MONTHLY", amount, metric, attribution),
+            router,
+            budget.name,
+            &budget_body(
+                account_id,
+                budget.name,
+                budget.time_unit,
+                budget.amount,
+                budget.metric,
+                budget.attribution,
+            ),
         )
         .await;
     }
+}
+
+/// Whether any row of `rows` is keyed by `principal_id` — whether that principal is one of
+/// the values the grouping reports spend for.
+fn keyed_by(rows: &[Value], principal_id: &str) -> bool {
+    rows.iter().any(|row| {
+        row["Keys"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(principal_id)))
+    })
+}
+
+/// RULE 2: the per-principal read reports an item for a user-based budget only once the
+/// principal HAS spend in it — exactly the budgets whose own spend read reports a row keyed
+/// by that principal — so a budget nothing of the principal's counts toward yields no item at
+/// all, not a zero-spend one.
+#[tokio::test]
+async fn the_per_principal_read_reports_only_budgets_the_principal_has_spend_in() {
+    let router = router();
+    let account_id = caller_account();
+    seed_per_principal_budgets(&router, &account_id).await;
 
     for (case, principal) in principals() {
-        let at = SystemTime::now();
+        let principal_id = principal["Id"].as_str().unwrap_or_default();
+
+        // The budgets this principal has spend in, read off each budget's own spend read:
+        // the rows of a budget's grouping are one per principal that has spend in it, so the
+        // budgets with a row keyed by this principal are exactly the items this listing owes.
+        let mut owed: Vec<&str> = Vec::new();
+        for budget in per_principal_budgets() {
+            let (status, body) =
+                describe_spend(&router, &account_id, budget.name, None, None, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected DescribeBudgetSpend for {:?} to answer 200, got \
+                 {status} {body}",
+                budget.name
+            );
+            let rows = body["SpendByGroup"].as_array().cloned().unwrap_or_default();
+            if keyed_by(&rows, principal_id) {
+                owed.push(budget.name);
+            }
+        }
+
         let (status, body) =
             describe_spend_for_principal(&router, &account_id, &principal, None, None).await;
         assert_eq!(
@@ -549,121 +639,66 @@ async fn the_per_principal_read_reports_one_item_per_user_based_budget() {
                 .iter()
                 .map(|item| item["BudgetName"].as_str().unwrap_or_default())
                 .collect::<Vec<&str>>(),
-            vec!["a-per-principal", "b-shared"],
-            "case {case:?}: expected the user-based budgets in BudgetName order, got {body}"
+            owed,
+            "case {case:?}: expected items for exactly the budgets this principal has spend \
+             in ({owed:?}), got {body}"
         );
-
-        let principal_id = principal["Id"].as_str().unwrap_or_default();
-        let expected = [
-            // The per-principal budget: its limit applies to this principal, whose id is
-            // the key of the row, and the attributed zero has reached that zero limit.
-            json!({
-                "BudgetName": "a-per-principal",
-                "BudgetLimit": {"Amount": "0", "Unit": "USD"},
-                "BudgetLimitDimensions": [{"Type": dimension_type(), "Key": "IAM_PRINCIPAL"}],
-                "Spend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
-                "LimitStatus": LIMIT_STATUS_LIMIT_REACHED,
-                "Keys": [principal_id],
-            }),
-            // The budget with one limit for all principals: no dimension, so no key.
-            json!({
-                "BudgetName": "b-shared",
-                "BudgetLimit": {"Amount": "500", "Unit": "USD"},
-                "Spend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
-                "LimitStatus": LIMIT_STATUS_WITHIN_LIMIT,
-                "Keys": [],
-            }),
-        ];
-        for (item, want) in items.iter().zip(expected) {
-            let mut without_period = item.clone();
-            let period = without_period
-                .as_object_mut()
-                .expect("an item is an object")
-                .remove("TimePeriod")
-                .unwrap_or(Value::Null);
+        // Every item that IS reported is a row of this principal's own spend, keyed by it.
+        for item in &items {
             assert!(
-                same(&without_period, &want),
-                "case {case:?}: expected the item {want}, got {item}"
-            );
-            assert!(
-                covers(&period, at),
-                "case {case:?}: expected the budget's period in progress to cover the call, \
-                 got {period}"
+                keyed_by(std::slice::from_ref(item), principal_id),
+                "case {case:?}: expected every item to be keyed by the principal it reports \
+                 spend for, got {item}"
             );
         }
         assert!(
             body.get("NextToken").is_none(),
-            "case {case:?}: expected a single page to carry no token, got {}",
+            "case {case:?}: expected a listing of {} item(s) to carry no token, got {}",
+            items.len(),
             body["NextToken"]
         );
     }
 }
 
-/// RULE 2's pagination: the items are served in one order, a page at a time, and the token
-/// of the last page is withheld — so a caller walking the pages sees every item once.
+/// RULE 2's pagination: the listing is paged over the items the principal HAS, so a page of
+/// it never carries a budget the principal has no spend in and no token is minted for one —
+/// whatever page size the request names.
 #[tokio::test]
-async fn the_per_principal_read_pages_the_budgets_in_one_order() {
+async fn the_per_principal_read_pages_only_the_items_the_principal_has() {
     let router = router();
     let account_id = caller_account();
-    let names = ["p-one", "p-three", "p-two"];
-    for name in names {
-        create(
-            &router,
-            name,
-            &budget_body(
-                &account_id,
-                name,
-                "MONTHLY",
-                "400",
-                Some(user_based_metric()),
-                None,
-            ),
-        )
-        .await;
-    }
+    seed_per_principal_budgets(&router, &account_id).await;
     let (_, principal) = principals().remove(0);
 
-    let mut walked: Vec<String> = Vec::new();
-    let mut token: Option<String> = None;
-    for page in 0..names.len() {
-        let (status, body) = describe_spend_for_principal(
-            &router,
-            &account_id,
-            &principal,
-            Some(1),
-            token.as_deref(),
-        )
-        .await;
+    // No page size, the smallest page, and the largest the operation can report
+    // (`MaxResultsDescribeBudgets` is `@range(min: 1, max: 1000)`).
+    for max_results in [None, Some(1), Some(2), Some(1000)] {
+        let (status, body) =
+            describe_spend_for_principal(&router, &account_id, &principal, max_results, None).await;
         assert_eq!(
             status, 200,
-            "page {page}: expected the paginated read to answer 200, got {status} {body}"
+            "page size {max_results:?}: expected the paginated read to answer 200, got \
+             {status} {body}"
         );
         let items = body["SpendByBudget"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        assert_eq!(
-            items.len(),
-            1,
-            "page {page}: expected one item per page, got {body}"
+        let names: Vec<&str> = items
+            .iter()
+            .map(|item| item["BudgetName"].as_str().unwrap_or_default())
+            .collect();
+        assert!(
+            names.is_empty(),
+            "page size {max_results:?}: nothing spends behind a budget here, so expected no \
+             page of items at all, got {names:?}"
         );
-        walked.push(items[0]["BudgetName"].as_str().unwrap_or_default().to_string());
-        token = body
-            .get("NextToken")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        assert_eq!(
-            token.is_some(),
-            page + 1 < names.len(),
-            "page {page}: expected a token only while items remain, got {body}"
+        assert!(
+            body.get("NextToken").is_none(),
+            "page size {max_results:?}: expected no token where no item remains, got {}",
+            body["NextToken"]
         );
     }
-    let mut sorted = names.to_vec();
-    sorted.sort_unstable();
-    assert_eq!(
-        walked, sorted,
-        "expected the walk to report every budget once, in BudgetName order"
-    );
 }
 
 /// RULE 2's refusals, and RULE 3 for the per-principal read: another account is refused, a
