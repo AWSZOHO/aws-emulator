@@ -46,6 +46,23 @@ fn account() -> String {
 /// in.
 const OTHER_REGION: &str = "eu-west-1";
 
+/// The sentences CloudWatch refuses a path outside the requirements its member states in prose
+/// with: a slash at either end, an empty folder name, and the encoded SIZE — the last one naming
+/// the limit it exceeded, which is the member's own documented ceiling ("It can be at most 1,015
+/// bytes when encoded as UTF-8.", `PutMetricDataQueryDefinitionInput$Path`) and the one part of
+/// that sentence which is not fixed text.
+const SLASH_AT_AN_END: &str = "Path can't start or end with a slash.";
+const EMPTY_FOLDER_NAME: &str = "Path can't contain an empty folder name.";
+
+/// That third sentence, built from the ceiling the store enforces rather than from a number typed
+/// out here, so the test cannot pass with a limit the service does not apply.
+fn over_the_encoded_size() -> String {
+    format!(
+        "path exceeds max encoded size of {} UTF-8 bytes.",
+        cloudwatch::MAX_DEFINITION_PATH_BYTES
+    )
+}
+
 /// The ARN a definition of `region` with the id `id` is reported by: "The resource ARN has the
 /// format arn:aws:cloudwatch:Region:account-id:metric-query-definition/Id"
 /// (`PutMetricDataQueryDefinition`).
@@ -629,23 +646,46 @@ async fn every_path_outside_the_requirements_its_member_states_is_refused() {
     // The invalid rows span the three requirements the member states in prose: "It can't start or
     // end with a slash. It can't contain an empty folder name (//). It can be at most 1,015 bytes
     // when encoded as UTF-8." (`PutMetricDataQueryDefinitionInput$Path`) — each tested one byte
-    // or one character past the bound where it has one.
-    let refused: Vec<(&str, String)> = vec![
-        ("a leading slash", "/team/web".to_string()),
-        ("a trailing slash", "team/web/".to_string()),
-        ("a slash alone", "/".to_string()),
-        ("an empty folder name", "team//web".to_string()),
+    // or one character past the bound where it has one, with the sentence CloudWatch states the
+    // broken requirement in.
+    let refused: Vec<(&str, String, String)> = vec![
+        (
+            "a leading slash",
+            "/team/web".to_string(),
+            SLASH_AT_AN_END.to_string(),
+        ),
+        (
+            "a trailing slash",
+            "team/web/".to_string(),
+            SLASH_AT_AN_END.to_string(),
+        ),
+        (
+            "a slash alone",
+            "/".to_string(),
+            SLASH_AT_AN_END.to_string(),
+        ),
+        (
+            "an empty folder name",
+            "team//web".to_string(),
+            EMPTY_FOLDER_NAME.to_string(),
+        ),
         (
             "an empty folder name at the start of the path",
             "team///web".to_string(),
+            EMPTY_FOLDER_NAME.to_string(),
         ),
-        ("one byte past the longest path", "a".repeat(1_016)),
+        (
+            "one byte past the longest path",
+            "a".repeat(1_016),
+            over_the_encoded_size(),
+        ),
         (
             "a path inside the modelled character length but past the byte bound",
             "é".repeat(600),
+            over_the_encoded_size(),
         ),
     ];
-    for (case, path) in refused {
+    for (case, path, message) in refused {
         let (status, body) = call(
             &router,
             "PutMetricDataQueryDefinition",
@@ -661,9 +701,10 @@ async fn every_path_outside_the_requirements_its_member_states_is_refused() {
             "ValidationException",
             "case {case:?}: expected the client-input class, got {body}"
         );
-        assert!(
-            error_message(&body).starts_with("Path "),
-            "case {case:?}: expected a refusal naming the member at fault, got {body}"
+        let stated = error_message(&body);
+        assert_eq!(
+            stated, message,
+            "case {case:?}: expected {message:?}, got {stated:?}"
         );
     }
 
@@ -847,24 +888,18 @@ async fn the_listing_pages_through_every_definition_in_path_order() {
         );
     }
 
-    // A token this listing did not mint names no position of its enumeration, so it names the END
-    // of it and the EMPTY final page is answered — the one rule every
-    // listing of this service that SERVES such a token follows.
-    let served = ok(
+    // A token this listing did not mint names no position of its enumeration, so the request is
+    // REFUSED rather than served a page (the whole rule, and every form such a value takes, is
+    // `crate::query_definition_listing_token_refusal`).
+    let (status, refused) = call(
         &router,
         "ListMetricDataQueryDefinitions",
         &json!({"NextToken": "not-a-cursor-this-listing-minted"}),
     )
     .await;
     assert_eq!(
-        listed_paths(&served),
-        Vec::<String>::new(),
-        "a token this listing cannot place a cursor for is answered the empty final page, got \
-         {served}"
-    );
-    assert!(
-        served.get("NextToken").is_none(),
-        "the end of a walk owes no token, got {served}"
+        status, 400,
+        "a token this listing cannot place a cursor for is refused, got {status} with {refused}"
     );
     // The definitions themselves survive that reading.
     let baseline = ok(&router, "ListMetricDataQueryDefinitions", &json!({})).await;

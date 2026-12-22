@@ -15,9 +15,9 @@
 //! refusal it words itself still REFUSES such a value — the rule is about what a listing that
 //! serves a page does with it, not about which value it is.
 //!
-//! The rows span what the rule generalises over: WHICH listing is read (the three reads of this
-//! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
-//! data query definition listing), the FORM the value takes (a word, text in no cursor's form, a
+//! The rows span what the rule generalises over: WHICH listing is read (the two reads of this
+//! service that serve such a token — the alarm listing and the alarm mute rule listing), the FORM
+//! the value takes (a word, text in no cursor's form, a
 //! cursor of this service's own form with its last character cut off, one with text appended, a
 //! hexadecimal value whose bytes are no text, an unpadded base64 blob of the form another service
 //! carries a cursor in, an unpadded URL-safe blob, and a long opaque value) and the page size the
@@ -25,13 +25,9 @@
 //! values that DO name a position inside it: a cursor the listing minted, which resumes where it
 //! points, and the empty member, which is no token at all and asks for the beginning.
 //!
-//! Every form is one each of these listings ACCEPTS: `ListMetricDataQueryDefinitionsInput$NextToken`
-//! is the narrowest of the three (`smithy_query(query="operation",
-//! operation="ListMetricDataQueryDefinitions")` — target `MetricDataQueryDefinitionNextToken`,
-//! length 1..256, pattern `^[A-Za-z0-9_-]+$`), so a row carries only those characters and at most
-//! that length; a value outside them is a request-validation refusal rather than a page, and the
-//! EMPTY member is offered only to the two listings whose own member declares no constraint at all
-//! (the `NextToken` shape of `DescribeAlarms` and `ListAlarmMuteRules`).
+//! The metric data query definition listing is NOT one of them: it REFUSES a value it can place no
+//! cursor of its own out of rather than serving a page, which is its own suite
+//! (`crate::query_definition_listing_token_refusal`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -52,16 +48,10 @@ enum Listing {
     Alarms,
     /// `ListAlarmMuteRules`.
     MuteRules,
-    /// `ListMetricDataQueryDefinitions`.
-    QueryDefinitions,
 }
 
 /// Every listing of this service that serves a page for such a value.
-const LISTINGS: [Listing; 3] = [
-    Listing::Alarms,
-    Listing::MuteRules,
-    Listing::QueryDefinitions,
-];
+const LISTINGS: [Listing; 2] = [Listing::Alarms, Listing::MuteRules];
 
 impl Listing {
     /// The operation one page of this listing is read through.
@@ -69,7 +59,6 @@ impl Listing {
         match self {
             Self::Alarms => "DescribeAlarms",
             Self::MuteRules => "ListAlarmMuteRules",
-            Self::QueryDefinitions => "ListMetricDataQueryDefinitions",
         }
     }
 
@@ -89,33 +78,19 @@ impl Listing {
                     )
                     .await;
                 }
-                Self::QueryDefinitions => {
-                    // "To create a definition, omit Id." (`PutMetricDataQueryDefinition`).
-                    ok(
-                        router,
-                        "PutMetricDataQueryDefinition",
-                        &json!({"Path": name, "Expression": "m1", "Type": "SQL"}),
-                    )
-                    .await;
-                }
             }
         }
     }
 
     /// One page of this listing, as a request asks for it. The page-size member is this
-    /// operation's own (`MaxRecords` on the alarm and mute rule listings, `MaxResults` on the
-    /// definition listing).
+    /// operation's own (`MaxRecords` on both of these listings).
     fn request(self, page_size: Option<i64>, token: Option<&str>) -> Value {
         let mut request = match self {
             Self::Alarms => json!({"AlarmNamePrefix": PREFIX}),
-            Self::MuteRules | Self::QueryDefinitions => json!({}),
+            Self::MuteRules => json!({}),
         };
         if let Some(page_size) = page_size {
-            let member = match self {
-                Self::Alarms | Self::MuteRules => "MaxRecords",
-                Self::QueryDefinitions => "MaxResults",
-            };
-            request[member] = json!(page_size);
+            request["MaxRecords"] = json!(page_size);
         }
         if let Some(token) = token {
             request["NextToken"] = json!(token);
@@ -123,14 +98,12 @@ impl Listing {
         request
     }
 
-    /// Whether an EMPTY `NextToken` is a value this listing's own member admits at all: the alarm
-    /// and mute rule listings carry the unconstrained `NextToken` shape, while the definition
-    /// listing's declares `length 1..256`, so an empty value there is a request-validation
-    /// refusal rather than a page.
+    /// Whether an EMPTY `NextToken` is a value this listing's own member admits at all: both of
+    /// these listings carry the unconstrained `NextToken` shape, so an empty value asks for the
+    /// beginning rather than earning a request-validation refusal.
     fn admits_an_empty_token(self) -> bool {
         match self {
             Self::Alarms | Self::MuteRules => true,
-            Self::QueryDefinitions => false,
         }
     }
 
@@ -147,15 +120,6 @@ impl Listing {
                 .map(ToString::to_string)
                 .collect(),
             Self::MuteRules => listed_arns(answered),
-            Self::QueryDefinitions => answered
-                .get("Items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|item| item.get("Path").and_then(Value::as_str))
-                .map(ToString::to_string)
-                .collect(),
         }
     }
 }

@@ -276,12 +276,14 @@ pub struct ListingPage<'a, T> {
 /// is what tells a caller which of the tokens it is holding was not accepted — so the sentence is
 /// built from the request rather than written out per operation.
 ///
-/// WHICH listings state it this way is a property of the operation, and one of this service's
-/// listings states the same class WITHOUT the token: the metric-stream listing carries the bare
+/// WHICH listings state it this way is a property of the operation, and the other listings of this
+/// service state the same class differently: the metric-stream listing carries the bare
 /// sentence its own recordings show (`crate::ops::list_metric_streams`), the Contributor Insights
-/// listings their coded one ([`insight_rule_records::invalid_page_token_message`]), and the reads
-/// that serve a page instead refuse such a token not at all: the alarm listing, the alarm mute
-/// rule listing and the metric data query definition listing answer a value they can place no
+/// listings their coded one ([`insight_rule_records::invalid_page_token_message`]), the metric data
+/// query definition listing the sentence naming its own member and nothing else
+/// (`crate::ops::list_metric_data_query_definitions`), and the reads
+/// that serve a page instead refuse such a token not at all: the alarm listing and the alarm mute
+/// rule listing answer a value they can place no
 /// cursor of their own out of with the empty FINAL page of their selection, which is what their
 /// own recordings carry ([`ResumedAt`]). So
 /// this is the sentence of the reads recorded quoting

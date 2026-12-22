@@ -296,18 +296,25 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // the IAM role the stream delivers through and the stream's own name — BEFORE the
         // framework's constraint walk, so one of those refusals wins over a modelled
         // constraint the walk would otherwise answer first ([`RefusingAValueFirst`]). Behind
-        // that judgement it states the value a refused request carried like every other write
-        // of this service ([`StatingTheSubmittedValue`]): the metric names one of its filters
-        // selects are a collection of constrained scalars, so a name of theirs the model does
-        // not admit is stated at the COLLECTION member, quoting the collection and naming the
-        // element shape's whole set.
+        // that judgement its own refusals are the REQUEST-VALIDATION layer's
+        // ([`StatingTheSubmittedValue::judged_by_the_request_validation_layer`]): a member it was
+        // not given is recorded as that layer's not-null clause and a metric name of one of its
+        // filters as that layer's constraint clause, so every value it carried that the model does
+        // not admit is stated in that layer's clause — the value the request carried, the member
+        // path it sat at and the requirement it broke — and only the sentences this service words
+        // for a collection over its cap, a value outside an enumerated type and the expression of
+        // a `@pattern` are its own ([`the_stream_configuration_wording`]). The metric names one of
+        // its filters selects are a collection of constrained scalars, so a name of theirs the
+        // model does not admit is stated at the COLLECTION member, quoting the collection and
+        // naming the element shape's whole set.
         overridden.add_operation(
             "PutMetricStream",
             served(
                 &engine,
                 RefusingAValueFirst::new(
-                    StatingTheSubmittedValue::new(
+                    StatingTheSubmittedValue::judged_by_the_request_validation_layer(
                         crate::ops::put_metric_stream::PutMetricStream::new(Arc::clone(&engine)),
+                        the_stream_configuration_wording,
                     ),
                     crate::ops::put_metric_stream::parameter_value_refusal,
                 ),
@@ -514,8 +521,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             put_insight_rule::PutInsightRule,
             put_metric_data_query_definition::PutMetricDataQueryDefinition,
         );
-        // The two operations whose own refusals are recorded as the REQUEST-VALIDATION layer's
-        // alone, and whose models declare none of this service's parameter faults
+        // The other two operations whose own refusals are recorded as the REQUEST-VALIDATION
+        // layer's alone, and whose models declare none of this service's parameter faults
         // (`smithy_query(query="operation",operation="PutMetricAlarm,ListAlarmMuteRules")`): a
         // value of theirs the model does not admit is stated in that layer's constraint clause —
         // the value the request carried, the member path it sat at and every requirement it broke
@@ -634,15 +641,55 @@ type TheWayEveryOperationIsServed<Eng, O> = ServedFromTheInflatedBody<
 >;
 
 /// The same chain as a table entry: [`the_way_every_operation_is_served`] boxed for
-/// [`OperationRoutingTable::add_operation`].
+/// [`OperationRoutingTable::add_operation`], over the operation held as ONE type
+/// ([`TheOperationBehindThem`]) so the chain is compiled once for this service rather than once
+/// per operation.
 fn served<Eng: Send + Sync + 'static, O: ErasedOperation + 'static>(
     engine: &Arc<Eng>,
     operation: O,
 ) -> Box<dyn ErasedOperation> {
     Box::new(the_way_every_operation_is_served(
         Arc::clone(engine),
-        operation,
+        TheOperationBehindThem::new(operation),
     ))
+}
+
+/// The operation that chain serves, held as ONE type.
+///
+/// Every wrapper of the chain is generic in the operation it serves, so a chain built over each
+/// operation's own type compiles every one of those wrapper bodies — and the future each of them
+/// returns — once PER OPERATION. What they do with the operation is CALL it: not one of them
+/// reads its input shape, its output shape or its handler, so `ErasedOperation` is the whole of
+/// what they need, and holding that as a trait object is what lets the chain be compiled once for
+/// the service instead of once for each of its operations. The indirection costs one virtual call
+/// per request, inside a call that already allocates its own response.
+///
+/// It wraps the operation rather than being `Box<dyn ErasedOperation>` itself, because the chain
+/// takes its innermost layer BY VALUE and a trait object cannot be one.
+struct TheOperationBehindThem(Box<dyn ErasedOperation>);
+
+impl TheOperationBehindThem {
+    /// Hold `operation`, already constructed from the shared engine, behind that one type.
+    fn new(operation: impl ErasedOperation + 'static) -> Self {
+        Self(Box::new(operation))
+    }
+}
+
+impl ErasedOperation for TheOperationBehindThem {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        self.0.run(svc, req, ctx)
+    }
+
+    /// The held operation's modelled auth schemes: holding an operation behind this type must not
+    /// change which schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.0.auth_schemes()
+    }
 }
 
 /// The refusal classes CloudWatch answers as one of its own parameter faults, and the whole
@@ -694,7 +741,20 @@ fn parameter_fault(refusal: &Refusal) -> Option<Refused> {
         .iter()
         .find_map(collection_cap_refusal)
         .or_else(|| empty_required_value_refusal(violations))
-        .or_else(|| violations.iter().find_map(list_element_enum_refusal))
+        .or_else(|| the_value_set_faults(violations))
+}
+
+/// The two classes of [`parameter_fault`] that are about a value outside an enumerated TYPE: one
+/// inside a list ([`list_element_enum_refusal`]) and one at a scalar member
+/// ([`scalar_enum_refusal`]).
+///
+/// Split out so an operation whose refusals of a value it CARRIED are the request-validation
+/// layer's can state these two without stating the parameter sentences beside them
+/// ([`the_stream_configuration_wording`]).
+fn the_value_set_faults(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .find_map(list_element_enum_refusal)
         .or_else(|| scalar_enum_refusal(violations))
 }
 
@@ -1865,15 +1925,17 @@ fn judgement(
 }
 
 /// How this service words a boundary refusal when no OPERATION states one of its own: the
-/// four classes it restates, in order — what a request's ALARM-NAME parameter broke, which
+/// five classes it restates, in order — what a request's ALARM-NAME parameter broke, which
 /// CloudWatch states in sentences of its own ([`the_alarm_parameter_wording`]: the one length an
 /// alarm's name may carry, and how many alarms one call may act on), then the ones CloudWatch
 /// answers as one of its own PARAMETER faults ([`parameter_fault`]), then a Contributor Insights
 /// rule NAME or STATE, which it judges as a parameter VALUE against its own grammar and set
-/// ([`insight_rule_value_refusal`]), then a value that broke a modelled `@pattern`, whose
+/// ([`insight_rule_value_refusal`]), then a value that is no ID of a metric data query definition,
+/// which it states as the one expression that member's values take
+/// ([`definition_id_refusal`]), then a value that broke a modelled `@pattern`, whose
 /// requirement AWS quotes as the expression the WHOLE value must satisfy
-/// ([`unanchored_pattern_refusal`]) — the alarm-name sentences and the pattern keeping the
-/// framework's own class. Everything else keeps the framework's code and wording.
+/// ([`unanchored_pattern_refusal`]) — the alarm-name sentences, the definition id and the pattern
+/// keeping the framework's own class. Everything else keeps the framework's code and wording.
 ///
 /// The alarm-name sentences are asked FIRST because the parameter faults word a collection over
 /// its cap for every collection of this service ([`collection_cap_refusal`]), and an alarm-name
@@ -1885,7 +1947,54 @@ fn the_service_wide_wording(refusal: &Refusal) -> Option<Refused> {
     the_alarm_parameter_wording(refusal)
         .or_else(|| parameter_fault(refusal))
         .or_else(|| insight_rule_value_refusal(refusal))
+        .or_else(|| definition_id_refusal(refusal))
         .or_else(|| unanchored_pattern_refusal(refusal))
+}
+
+/// The refusal of a value that is no ID of a metric data query definition, or `None` when nothing
+/// in `refusal` is one.
+///
+/// CloudWatch states that one member in a sentence OF ITS OWN
+/// ([`crate::state::definition_id_requirement_message`]): the member and the expression the whole
+/// value has to match, once, whatever the value broke — where the constraint clause the
+/// request-validation layer in front of the service writes would state one clause per constraint,
+/// so a 65-character id built from characters the member admits would be told about the
+/// expression AND about the length, and a caller matching the refusal would see a different
+/// sentence for each way of missing the same requirement. The value the request carried is not
+/// echoed: the expression is what tells a caller what to send.
+///
+/// The CLASS stays the request-validation layer's ([`VALIDATION`]), which is the class this member
+/// is recorded refused under; only the sentence is this service's.
+///
+/// Keyed on the member and the EXPRESSION the violation carries — the declared pattern of the
+/// shape a definition is named by (`crate::state::DEFINITION_ID_PATTERN`) at a member spelled the
+/// way the validating walk spells that one ([`is_definition_id`]) — so it holds for every
+/// operation that names a definition by its id: the definition READ and the DELETE are the
+/// recorded cases, and the WRITE that updates one carries the same member and is stated the same
+/// way. A member spelled `id` that targets another shape keeps the clause that layer writes, since
+/// the expression it declares is not this one.
+fn definition_id_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    violations.iter().find_map(|violation| {
+        let aws_smithy_schema_server::ViolationKind::Pattern(ref declared) = violation.kind else {
+            return None;
+        };
+        (declared == crate::state::DEFINITION_ID_PATTERN && is_definition_id(&violation.path)).then(
+            || Refused {
+                code: VALIDATION.shape_name.to_string(),
+                message: crate::state::definition_id_requirement_message(declared),
+            },
+        )
+    })
+}
+
+/// Whether `path` points at the member an operation names a metric data query definition by, in
+/// the spelling the validating walk reports — at whatever depth it reports it at, which is the
+/// last segment of the path it builds.
+fn is_definition_id(path: &str) -> bool {
+    path.split('.').next_back() == Some("id")
 }
 
 /// How an operation whose own refusals are the REQUEST-VALIDATION layer's words the part of one
@@ -1902,6 +2011,32 @@ fn the_service_wide_wording(refusal: &Refusal) -> Option<Refused> {
 /// an operation names the alarms it acts on by carries them, whichever operation that is.
 fn the_alarm_sentences_and_the_expression_rendering(refusal: &Refusal) -> Option<Refused> {
     the_alarm_parameter_wording(refusal).or_else(|| unanchored_pattern_refusal(refusal))
+}
+
+/// How the metric-stream WRITE words the part of a boundary refusal that is this service's own: a
+/// collection over its cap ([`collection_cap_refusal`]), a value outside an enumerated type
+/// ([`the_value_set_faults`]) and the EXPRESSION rendering every pattern clause of this service
+/// carries ([`unanchored_pattern_refusal`]).
+///
+/// The service-wide chain MINUS the parameter a request supplied no VALUE for
+/// ([`empty_required_value_refusal`]): which class a refusal of a value this operation CARRIED
+/// takes is a property of the operation, and this one's refusals are the request-validation
+/// layer's — a member it left out entirely is recorded as that layer's not-null clause, and a
+/// metric name of one of its filters is recorded as that layer's constraint clause at the
+/// collection member — so a member it carried with no characters is stated in the same layer's
+/// length clause rather than in the missing-parameter sentence the operations recorded naming that
+/// fault state (`PutMetricData` and the metric-stream READ are those operations). A caller is then
+/// told the one requirement the value broke, at the member path it sat at, whichever member of the
+/// configuration carried it and at whatever depth.
+fn the_stream_configuration_wording(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    violations
+        .iter()
+        .find_map(collection_cap_refusal)
+        .or_else(|| the_value_set_faults(violations))
+        .or_else(|| unanchored_pattern_refusal(refusal))
 }
 
 /// How this service words a boundary refusal about the alarm names a call names its alarms by: an

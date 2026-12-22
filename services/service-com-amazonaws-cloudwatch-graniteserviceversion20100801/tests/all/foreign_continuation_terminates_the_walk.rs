@@ -20,12 +20,13 @@
 //! walk is finished rather than handed the beginning of the enumeration again, so no page of a
 //! walk ever re-delivers an item an earlier page of it already delivered.
 //!
-//! The rows span what the rule generalises over: WHICH listing is walked (the three reads of this
-//! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
-//! data query definition listing), the FORM the value takes (a word, a hexadecimal value whose
-//! bytes are no text, a padded base64 blob of the form a token travels in, an unpadded URL-safe
-//! blob, a long opaque value, and a hand-written value in this service's own cursor encoding) and
-//! the page size the request asks for (the member left out, one
+//! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
+//! service that serve such a token — the alarm listing and the alarm mute rule listing; the metric
+//! data query definition listing REFUSES one instead, which is its own suite
+//! `crate::query_definition_listing_token_refusal`), the FORM the value takes (a word, a
+//! hexadecimal value whose bytes are no text, a padded base64 blob of the form a token travels in,
+//! an unpadded URL-safe blob, a long opaque value, and a hand-written value in this service's own
+//! cursor encoding) and the page size the request asks for (the member left out, one
 //! and a size that cuts the selection) — beside the value that DOES name a position: a cursor
 //! this listing minted, which resumes where it points.
 
@@ -52,16 +53,10 @@ enum Listing {
     Alarms,
     /// `ListAlarmMuteRules`.
     MuteRules,
-    /// `ListMetricDataQueryDefinitions`.
-    QueryDefinitions,
 }
 
 /// Every listing this rule governs.
-const LISTINGS: [Listing; 3] = [
-    Listing::Alarms,
-    Listing::MuteRules,
-    Listing::QueryDefinitions,
-];
+const LISTINGS: [Listing; 2] = [Listing::Alarms, Listing::MuteRules];
 
 impl Listing {
     /// The operation one page of this listing is read through.
@@ -69,7 +64,6 @@ impl Listing {
         match self {
             Self::Alarms => "DescribeAlarms",
             Self::MuteRules => "ListAlarmMuteRules",
-            Self::QueryDefinitions => "ListMetricDataQueryDefinitions",
         }
     }
 
@@ -91,33 +85,19 @@ impl Listing {
                     )
                     .await;
                 }
-                Self::QueryDefinitions => {
-                    // "To create a definition, omit Id." (`PutMetricDataQueryDefinition`).
-                    ok(
-                        router,
-                        "PutMetricDataQueryDefinition",
-                        &json!({"Path": name, "Expression": "m1", "Type": "SQL"}),
-                    )
-                    .await;
-                }
             }
         }
     }
 
     /// One page of this listing, as a request asks for it. The page-size member is this
-    /// operation's own (`MaxRecords` on the alarm and mute rule listings, `MaxResults` on the
-    /// definition listing).
+    /// operation's own (`MaxRecords` on both of these listings).
     fn request(self, page_size: Option<i64>, token: Option<&str>) -> Value {
         let mut request = match self {
             Self::Alarms => json!({"AlarmNamePrefix": PREFIX}),
-            Self::MuteRules | Self::QueryDefinitions => json!({}),
+            Self::MuteRules => json!({}),
         };
         if let Some(page_size) = page_size {
-            let member = match self {
-                Self::Alarms | Self::MuteRules => "MaxRecords",
-                Self::QueryDefinitions => "MaxResults",
-            };
-            request[member] = json!(page_size);
+            request["MaxRecords"] = json!(page_size);
         }
         if let Some(token) = token {
             request["NextToken"] = json!(token);
@@ -138,26 +118,15 @@ impl Listing {
                 .map(ToString::to_string)
                 .collect(),
             Self::MuteRules => listed_arns(answered),
-            Self::QueryDefinitions => answered
-                .get("Items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|item| item.get("Path").and_then(Value::as_str))
-                .map(ToString::to_string)
-                .collect(),
         }
     }
 
-    /// Whether an EMPTY `NextToken` is a value this listing's own member admits at all: the alarm
-    /// and mute rule listings carry the unconstrained `NextToken` shape, while the definition
-    /// listing's declares `length 1..256`, so an empty value there is a request-validation
-    /// refusal rather than a page.
+    /// Whether an EMPTY `NextToken` is a value this listing's own member admits at all: both of
+    /// these listings carry the unconstrained `NextToken` shape, so an empty value is a page
+    /// rather than a request-validation refusal.
     fn admits_an_empty_token(self) -> bool {
         match self {
             Self::Alarms | Self::MuteRules => true,
-            Self::QueryDefinitions => false,
         }
     }
 }

@@ -90,8 +90,10 @@ pub enum ListMetricDataQueryDefinitionsErrorModeled {
     // `InternalServiceFault` is widened in through `extra_errors`: this SERVICE models it and
     // other operations declare it, so an unreachable store has a modelled server failure to
     // answer with rather than the scaffold's 501. The model declares this listing no error of its
-    // own, so a `NextToken` it can place no cursor of its own in names the END of its enumeration
-    // and is served the empty final page rather than refused (`crate::state::ResumedAt`).
+    // own, so a `NextToken` it can place no cursor of its own in is refused through the
+    // request-validation code every request value this service will not accept carries
+    // (`crate::scaffolded::Scaffolded::validation_error`) rather than through a modelled token
+    // error this operation does not declare.
     InternalServiceFault(InternalServiceFault),
 }
 
@@ -173,12 +175,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clamp(MIN_PAGE_SIZE, MAX_PAGE_SIZE),
         };
 
-        // Where this page resumes from, read off the token the request offered
-        // (`crate::state::ResumedAt`, the one rule every listing of this service that SERVES an
-        // unplaceable token shares): a value this listing can read a cursor out of names the
-        // definition the page starts at, and one it cannot names no position of the enumeration
-        // this process holds, so it names the END of it and the empty final page is answered.
-        let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
+        // Where this page resumes from, read off the token the request offered: a `NextToken` is
+        // a cursor the SERVICE owns — "The token returned by a previous call to indicate where to
+        // continue retrieving results."
+        // (`ListMetricDataQueryDefinitionsInput$NextToken`) — so a value no call of THIS
+        // enumeration issued names no page of it, and this listing REFUSES one rather than
+        // serving a page: a client whose token was truncated, rewritten or kept from another walk
+        // is told so instead of being handed a page it cannot place its walk against
+        // ([`NOT_A_PAGINATION_TOKEN`]). A value it can read a cursor out of names the definition
+        // the page starts at, including a cursor past every definition the Region now holds,
+        // which names the end of the enumeration and is answered the empty final page
+        // (`crate::state::ResumedAt::page_of`).
+        let resume = match crate::state::requested_page(input.next_token.as_deref()) {
+            None => crate::state::ResumedAt::TheFirstItem,
+            Some(token) => crate::state::ResumedAt::TheItemNamed(
+                crate::state::decode_page_token(LISTING, token)
+                    .ok_or_else(|| {
+                        ListMetricDataQueryDefinitionsError::validation_error(NOT_A_PAGINATION_TOKEN)
+                    })?,
+            ),
+        };
 
         let store = state.lock();
         // Every definition of the Region in the listing's own order — by PATH, the definition's
@@ -212,9 +228,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
-/// of this enumeration, so this read places no position for it and answers the empty final page
-/// (`crate::state::ResumedAt`).
+/// of this enumeration, so this read places no position for it and refuses the request
+/// ([`NOT_A_PAGINATION_TOKEN`]).
 const LISTING: &str = "ListMetricDataQueryDefinitions";
+
+/// How this operation states that a `NextToken` is none it issued: one fixed sentence naming the
+/// member, carrying nothing of the request — neither the token nor which of the ways of not being
+/// a cursor of this enumeration it was.
+///
+/// The CLASS is the request-validation layer's, which is the class this operation's model leaves
+/// every refusal of a request value to: it declares no error of its own at all
+/// (`smithy_query(query="operation",operation="ListMetricDataQueryDefinitions")`), so a token this
+/// listing cannot place is refused under the code every request value this service will not accept
+/// is refused under (`crate::scaffolded::Scaffolded::validation_error`).
+const NOT_A_PAGINATION_TOKEN: &str = "nextToken is not a valid pagination token.";
 
 /// The page size an omitted `MaxResults` asks for: "The default is 100."
 /// (`ListMetricDataQueryDefinitionsInput$MaxResults`).

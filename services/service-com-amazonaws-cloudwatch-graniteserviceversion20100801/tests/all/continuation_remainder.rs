@@ -21,7 +21,9 @@
 //! selection, and the member left out), and the FORM of a value no position can be read out of (a
 //! word, a hexadecimal cursor whose bytes are no text, a padded base64 blob of the form another
 //! service carries a token in, a hand-written value in this service's own cursor encoding, and a
-//! cursor this listing minted with text appended).
+//! cursor this listing minted with text appended) — that last table over the two of them that
+//! SERVE such a value, the definition listing refusing one instead
+//! (`crate::query_definition_listing_token_refusal`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -51,6 +53,11 @@ enum Listing {
 
 /// Every listing a row may walk.
 const LISTINGS: [Listing; 3] = [Listing::Alarms, Listing::MuteRules, Listing::QueryDefinitions];
+
+/// The listings of that set that SERVE a value they can place no cursor of their own out of
+/// rather than refusing one: the definition listing refuses such a value, which is its own suite
+/// (`crate::query_definition_listing_token_refusal`), so the second test below walks these two.
+const SERVING_LISTINGS: [Listing; 2] = [Listing::Alarms, Listing::MuteRules];
 
 impl Listing {
     /// The operation a page of this listing is read through.
@@ -242,7 +249,7 @@ async fn a_continuation_delivers_the_remainder_after_the_position_its_token_name
 
 #[tokio::test]
 async fn a_token_no_position_can_be_placed_for_is_answered_the_end() {
-    for listing in LISTINGS {
+    for listing in SERVING_LISTINGS {
         for total in [1_usize, 3] {
             let case = format!("{listing:?}: {total} items");
             let router = build_router();

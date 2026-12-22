@@ -96,6 +96,30 @@ pub const MAX_DEFINITION_PATH_BYTES: usize = 1_015;
 /// (`PutMetricDataQueryDefinitionInput$Path`).
 const PATH_SEPARATOR: char = '/';
 
+/// The member every operation on a definition names one by, as the model spells it
+/// (`PutMetricDataQueryDefinitionInput$Id`, `GetMetricDataQueryDefinitionInput$Id`,
+/// `DeleteMetricDataQueryDefinitionInput$Id` — each targeting `DefinitionId`).
+pub const DEFINITION_ID_MEMBER: &str = "Id";
+
+/// The expression a definition's id has to match, exactly as the model declares it
+/// (`DefinitionId`'s `@pattern`, `smithy_query(query="shape",shape="DefinitionId")`) — anchors
+/// included, because that is the expression the refusal below publishes for a caller to match
+/// its own value against, and the length the shape declares (1..64) is inside it.
+pub const DEFINITION_ID_PATTERN: &str = r"^[a-zA-Z0-9-]{1,64}$";
+
+/// How a refusal states that a value is no id of a metric data query definition: the member and
+/// the expression the whole value has to match, and nothing of the value the request carried.
+///
+/// ONE sentence per member, whatever the value broke — the expression carries the characters AND
+/// the length a definition's id may have, so a value outside either of them is told the one
+/// requirement it has to satisfy rather than a clause per constraint it happened to break. The
+/// expression is the member's own, taken from the model rather than written out, so a definition
+/// id re-typed in the model changes this sentence with it.
+#[must_use]
+pub fn definition_id_requirement_message(pattern: &str) -> String {
+    format!("{DEFINITION_ID_MEMBER} must match {pattern}")
+}
+
 /// Two separators with nothing between them, which is what an EMPTY FOLDER NAME in a path looks
 /// like: "It can't contain an empty folder name (//)."
 /// (`PutMetricDataQueryDefinitionInput$Path`).
@@ -131,7 +155,10 @@ pub fn minted_metric_data_query_definition_id() -> String {
 /// Each sentence names the member at fault and states the requirement it broke, and none of them
 /// echoes the path: the member runs to 1,015 bytes while the refusal's own message member is
 /// modelled far shorter, so the value is what the caller already holds rather than part of the
-/// sentence.
+/// sentence. The encoded SIZE is stated in the words CloudWatch states it in — the member, the
+/// limit it exceeded and the unit that limit counts — with the limit the only part of the
+/// sentence that is not fixed text, read off the ceiling the member documents
+/// ([`MAX_DEFINITION_PATH_BYTES`]).
 #[must_use]
 pub fn metric_data_query_definition_path_error(path: &str) -> Option<String> {
     if path.starts_with(PATH_SEPARATOR) || path.ends_with(PATH_SEPARATOR) {
@@ -141,9 +168,7 @@ pub fn metric_data_query_definition_path_error(path: &str) -> Option<String> {
         return Some("Path can't contain an empty folder name.".to_string());
     }
     (path.len() > MAX_DEFINITION_PATH_BYTES).then(|| {
-        format!(
-            "Path can be at most {MAX_DEFINITION_PATH_BYTES} bytes when encoded as UTF-8."
-        )
+        format!("path exceeds max encoded size of {MAX_DEFINITION_PATH_BYTES} UTF-8 bytes.")
     })
 }
 
