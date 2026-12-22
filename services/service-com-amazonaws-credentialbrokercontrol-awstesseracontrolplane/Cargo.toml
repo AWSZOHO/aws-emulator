@@ -29,6 +29,10 @@ tracing = { workspace = true }
 service-common = { path = "../common" }
 # Encodes the opaque `nextToken` ListCredentialProviders pages with (src/state.rs).
 hex = { workspace = true }
+# Derives the per-provider discriminator the secrets this service manages are named
+# with, which has to be reproducible from what was stored
+# (src/state/managed_secrets.rs).
+sha2 = { workspace = true }
 # Stores a credential provider's API key and client secrets in — and resolves a
 # caller-owned secret against — the emulator's own Secrets Manager, through the
 # in-process callback (src/state/managed_secrets.rs).

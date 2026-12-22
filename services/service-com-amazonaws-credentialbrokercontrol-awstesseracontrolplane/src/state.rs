@@ -26,6 +26,7 @@ pub mod declared_bounds;
 pub mod managed_secrets;
 pub mod pool_encryption;
 pub mod provider_configuration;
+pub mod service_principal_call;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -134,6 +135,25 @@ pub const TAGS_PER_RESOURCE_MAX: usize = 50;
 /// `CREATING` or `DELETING`. The instant is stored on the record and materialised
 /// by whichever later call reads it — nothing sleeps.
 pub const LIFECYCLE_TRANSITION: Duration = Duration::from_secs(3);
+
+/// A lifecycle instant as this service MINTS it: `at` at the granularity the service
+/// reports its `createdAt`/`updatedAt` in.
+///
+/// Those members target `smithy.api#Timestamp` with no `timestampFormat`, which
+/// `restJson1` serializes as epoch seconds, and the service mints them at
+/// whole-second granularity, so a response carries a plain epoch-seconds value and
+/// never the sub-second tail of the clock that read it. Applied once, where a record
+/// is written, so every projection of that record — the create, the read, the
+/// listing, the update — inherits it, and so does every instant derived from it
+/// ([`PendingTransition::owed_from`], whose span is whole seconds).
+pub fn lifecycle_instant(at: SystemTime) -> SystemTime {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since_epoch) => SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch.as_secs()),
+        // An instant before the epoch is not one this store mints: it is left as it
+        // came rather than rounded in an unstated direction.
+        Err(_) => at,
+    }
+}
 
 /// How many providers one `ListCredentialProviders` page carries when the request
 /// asks for no `maxResults`.
@@ -269,6 +289,12 @@ pub struct Provider {
     pub status: String,
     pub status_reason: Option<String>,
     pub provider_configuration: CredentialProviderConfigurationOutput,
+    /// The discriminator the secrets this service manages for THIS provider are named
+    /// with ([`managed_secrets::managed_secret_name`]): minted once, by the create
+    /// that minted the provider, and kept here so a later write of the provider's
+    /// material goes into the secret of the same name rather than leaving a second
+    /// secret behind it.
+    pub managed_secret_discriminator: String,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -313,7 +339,10 @@ impl Provider {
             status_reason: self.status_reason.clone(),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
-            tags: Some(self.tags.clone()),
+            // An absent map and an empty one are different values to a client: a
+            // provider carrying no tags has no `tags` member at all, since this
+            // service reports tags only where it has them.
+            tags: (!self.tags.is_empty()).then(|| self.tags.clone()),
         }
     }
 
@@ -386,7 +415,10 @@ pub struct Pool {
     pub name: String,
     pub status: String,
     pub status_reason: Option<String>,
-    pub encryption_configuration: Option<EncryptionConfiguration>,
+    /// How the cached tokens of this pool's providers are encrypted at rest, as the
+    /// pool HOLDS it: a pool whose create named none is on the service-managed variant
+    /// ([`pool_encryption::or_service_managed`]), so there is always one to report.
+    pub encryption_configuration: EncryptionConfiguration,
     pub identity_center_configuration: Option<IdentityCenterConfiguration>,
     /// The IAM Identity Center application created for this pool, when one has
     /// been. This emulator creates no Identity Center application, so it reports
@@ -466,7 +498,7 @@ impl Pool {
             credential_provider_pool_id: self.id.clone(),
             name: self.name.clone(),
             status: self.status.clone(),
-            encryption_configuration: self.encryption_configuration.clone(),
+            encryption_configuration: Some(self.encryption_configuration.clone()),
             identity_center_configuration: self.identity_center_configuration.clone(),
             identity_center_application_arn: self.identity_center_application_arn.clone(),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
@@ -482,7 +514,7 @@ impl Pool {
             credential_provider_pool_id: self.id.clone(),
             name: self.name.clone(),
             status: self.status.clone(),
-            encryption_configuration: self.encryption_configuration.clone(),
+            encryption_configuration: Some(self.encryption_configuration.clone()),
             identity_center_configuration: self.identity_center_configuration.clone(),
             identity_center_application_arn: self.identity_center_application_arn.clone(),
             status_reason: self.status_reason.clone(),
@@ -511,7 +543,7 @@ impl Pool {
             credential_provider_pool_id: self.id.clone(),
             name: self.name.clone(),
             status: self.status.clone(),
-            encryption_configuration: self.encryption_configuration.clone(),
+            encryption_configuration: Some(self.encryption_configuration.clone()),
             identity_center_configuration: self.identity_center_configuration.clone(),
             identity_center_application_arn: self.identity_center_application_arn.clone(),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
@@ -547,6 +579,9 @@ pub struct NewProvider {
     pub client_token: Option<String>,
     pub provider_type: String,
     pub provider_configuration: CredentialProviderConfigurationOutput,
+    /// The discriminator the secrets of this provider are named with, as the create
+    /// minted it ([`ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState::mint_managed_secret_discriminator`]).
+    pub managed_secret_discriminator: String,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -645,6 +680,10 @@ pub struct ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
     /// that is unique across the store satisfies that and keeps a bare id of
     /// another pool's provider from resolving in this one.
     provider_id_seq: u64,
+    /// The counter the discriminator of a provider's managed secrets is derived from,
+    /// so two providers of one name created at the same instant still name distinct
+    /// secrets.
+    secret_mint_seq: u64,
 }
 
 impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
@@ -677,7 +716,9 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
     /// The seam a test uses to observe a settled record without waiting out
     /// [`LIFECYCLE_TRANSITION`]; no handler calls it.
     pub fn settle_now(&mut self) {
-        let now = SystemTime::now();
+        // At the granularity this store MINTS a lifecycle instant at, since whatever
+        // becomes due here is reported as a lifecycle timestamp.
+        let now = lifecycle_instant(SystemTime::now());
         for pool in self.pools.values_mut() {
             if let Some(pending) = pool.pending.as_mut() {
                 pending.due = now;
@@ -814,6 +855,29 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         pool.providers.get(pool.provider_client_tokens.get(client_token)?)
     }
 
+    /// Mint the discriminator the managed secrets of a provider named `provider_name`
+    /// in the pool `pool_id` are named with
+    /// ([`managed_secrets::managed_secret_discriminator`]).
+    ///
+    /// Minted ONCE per provider, by the create that mints the provider, and kept on
+    /// its record: every later write of that provider's material goes into the secret
+    /// of the same name, so an update replaces the material the provider reports
+    /// rather than leaving a second secret behind it.
+    pub fn mint_managed_secret_discriminator(
+        &mut self,
+        pool_id: &str,
+        provider_name: &str,
+        at: SystemTime,
+    ) -> String {
+        self.secret_mint_seq = self.secret_mint_seq.wrapping_add(1);
+        managed_secrets::managed_secret_discriminator(
+            pool_id,
+            provider_name,
+            self.secret_mint_seq,
+            at,
+        )
+    }
+
     /// Create the pool `new_pool` names, or replay the one its `clientToken`
     /// already created.
     ///
@@ -826,6 +890,11 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         now: SystemTime,
         new_pool: NewPool,
     ) -> Result<Pool, CreateRefusal> {
+        let now = lifecycle_instant(now);
+        // A pool that named no configuration still HAS one, so the resolved union is
+        // what the store holds and what an idempotent replay is compared against.
+        let encryption_configuration =
+            pool_encryption::or_service_managed(new_pool.encryption_configuration);
         if let Some(client_token) = new_pool.client_token.as_deref() {
             if let Some(pool) = self
                 .pool_client_tokens
@@ -836,7 +905,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
                 // pool": the same request replays it, a different one is the
                 // modelled idempotent-parameter mismatch.
                 return if pool.name == new_pool.name
-                    && pool.encryption_configuration == new_pool.encryption_configuration
+                    && pool.encryption_configuration == encryption_configuration
                     && pool.identity_center_configuration == new_pool.identity_center_configuration
                     && pool.tags == new_pool.tags
                 {
@@ -868,7 +937,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             name: new_pool.name,
             status: STATUS_CREATING.to_string(),
             status_reason: None,
-            encryption_configuration: new_pool.encryption_configuration,
+            encryption_configuration,
             identity_center_configuration: new_pool.identity_center_configuration,
             identity_center_application_arn: None,
             tags: new_pool.tags,
@@ -897,6 +966,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         pool_id: &str,
         new_provider: NewProvider,
     ) -> Result<Provider, CreateRefusal> {
+        let now = lifecycle_instant(now);
         let Some(pool) = self.pools.get(pool_id) else {
             // The caller resolved the pool before resolving the configuration, so
             // a pool that is gone by now is a pool whose removal fell due: report
@@ -964,6 +1034,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             status: STATUS_CREATING.to_string(),
             status_reason: None,
             provider_configuration: new_provider.provider_configuration,
+            managed_secret_discriminator: new_provider.managed_secret_discriminator,
             tags: new_provider.tags,
             created_at: now,
             updated_at: now,
@@ -994,6 +1065,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         now: SystemTime,
         update: PoolUpdate,
     ) -> Result<Pool, UpdateRefusal> {
+        let now = lifecycle_instant(now);
         if !self.pools.contains_key(pool_id) {
             return Err(UpdateRefusal::Missing);
         }
@@ -1023,7 +1095,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             pool.name = name;
         }
         if let Some(encryption_configuration) = update.encryption_configuration {
-            pool.encryption_configuration = Some(encryption_configuration);
+            pool.encryption_configuration = encryption_configuration;
         }
         if let Some(identity_center) = update.identity_center {
             // "Disassociate Identity Center from the pool. The existing application is
@@ -1056,6 +1128,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         now: SystemTime,
         update: ProviderUpdate,
     ) -> Result<Provider, UpdateRefusal> {
+        let now = lifecycle_instant(now);
         let pool = self.pools.get_mut(pool_id).ok_or(UpdateRefusal::Missing)?;
         if pool.status == STATUS_DELETING {
             return Err(UpdateRefusal::StateConflict {
@@ -1133,6 +1206,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         pool_id: &str,
         now: SystemTime,
     ) -> Result<Pool, DeletionRefusal> {
+        let now = lifecycle_instant(now);
         let pool = self.pools.get_mut(pool_id).ok_or(DeletionRefusal::Missing)?;
         if !pool.providers.is_empty() {
             return Err(DeletionRefusal::ChildrenHeld);
@@ -1158,6 +1232,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         provider_id: &str,
         now: SystemTime,
     ) -> Option<Provider> {
+        let now = lifecycle_instant(now);
         let provider = self.pools.get_mut(pool_id)?.providers.get_mut(provider_id)?;
         if provider.status != STATUS_DELETING {
             provider.status = STATUS_DELETING.to_string();

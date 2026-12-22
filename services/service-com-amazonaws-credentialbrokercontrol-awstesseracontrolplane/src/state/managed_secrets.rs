@@ -21,11 +21,42 @@
 //!
 //! Secrets Manager is reached the way an emulated service reaches another — through
 //! the in-process callback ([`smithy_server_runtime::OperationContext::callback`]) —
-//! so this crate names no other service crate.
+//! so this crate names no other service crate. A secret this service OWNS is written
+//! as this service's own principal ([`super::service_principal_call`]), since its name
+//! is in the namespace Secrets Manager reserves for such a secret; a secret the caller
+//! owns is read as the emulator's own identity.
 
 /// The prefix of every secret this service creates for a provider: its own
 /// namespace, so a secret it owns is recognisable among the account's secrets.
-const MANAGED_SECRET_PREFIX: &str = "credentialbroker";
+///
+/// It is this service's own id (its `arnNamespace`, [`super::ARN_SERVICE`]), which is
+/// the id such a secret reports as the service that owns it and the first label of
+/// the principal the write is made as
+/// ([`super::service_principal_call::SERVICE_PRINCIPAL`]).
+pub const MANAGED_SECRET_PREFIX: &str = super::ARN_SERVICE;
+
+/// The character AWS joins a service's id to the rest of a secret that service owns
+/// (`rds!db-…`, `events!connection/…`).
+///
+/// `SecretArn`'s own pattern admits it in a secret's name
+/// (`^arn:…:secret:[a-zA-Z0-9-_/+=.@!]+$`, `smithy_query(query="shape",
+/// shape="SecretArn")`) for exactly that reason, while no name a caller chooses for
+/// itself may carry it: the separator is what tells a secret of this service's own
+/// namespace from a path segment inside it, so a client that reads the name back
+/// recovers the namespace from it.
+const MANAGED_SECRET_NAMESPACE_SEPARATOR: char = '!';
+
+/// How many characters the DISCRIMINATOR that ends a managed secret's name carries,
+/// in lower-case hex.
+///
+/// The name of a secret this service mints for a provider ends in a value of its own
+/// after the provider's name, which Secrets Manager then appends its own six random
+/// characters to — so the name carries TWO values after the provider's own: one this
+/// service mints per provider, and one the secret's owner mints per secret. What is
+/// fixed is that the discriminator is there, is this width, and comes between the
+/// provider's name and Secrets Manager's suffix; the characters themselves are a
+/// per-provider value, which is why nothing reads them back.
+pub const MANAGED_SECRET_DISCRIMINATOR_LEN: usize = 8;
 
 /// The purpose segment of the secret holding an API key provider's key.
 pub const MANAGED_SECRET_API_KEY: &str = "apikey";
@@ -71,18 +102,60 @@ pub enum SecretProblem {
     Unavailable { detail: String },
 }
 
-/// The name of the secret this service creates for one provider's material:
-/// its own prefix, the pool the provider belongs to, the provider's name and what
-/// the secret holds — a function of the resource rather than of anything else the
-/// caller sent.
+/// The name of the secret this service creates for one provider's material: this
+/// service's own namespace, then the path of the resource the secret belongs to — the
+/// pool holding the provider, what the secret holds, the provider's name and the
+/// discriminator minted for that provider. A function of the resource rather than of
+/// anything else the caller sent.
 ///
 /// Every character of it is one Secrets Manager admits in a secret name (ASCII
-/// letters, digits and `/_+=.@-`): a `ProviderName` is `^[a-zA-Z0-9_.-]{1,128}$`
+/// letters, digits and `/_+=.@-!`): a `ProviderName` is `^[a-zA-Z0-9_.-]{1,128}$`
 /// (`smithy_query(query="shape", shape="ProviderName")`) and a pool id is
 /// `^[a-z0-9]{1,64}$`, so the whole name stays well inside `CreateSecret`'s own
 /// 1..512 length.
-pub fn managed_secret_name(pool_id: &str, provider_name: &str, purpose: &str) -> String {
-    format!("{MANAGED_SECRET_PREFIX}/{pool_id}/{provider_name}/{purpose}")
+pub fn managed_secret_name(
+    pool_id: &str,
+    provider_name: &str,
+    purpose: &str,
+    discriminator: &str,
+) -> String {
+    format!(
+        "{MANAGED_SECRET_PREFIX}{MANAGED_SECRET_NAMESPACE_SEPARATOR}{pool_id}/{purpose}/\
+         {provider_name}-{discriminator}"
+    )
+}
+
+/// The discriminator the secrets this service manages for ONE credential provider are
+/// named with: [`MANAGED_SECRET_DISCRIMINATOR_LEN`] characters of `[0-9a-f]`, derived
+/// from the pool the provider belongs to, the provider's name, the store's mint
+/// counter and the instant the provider was created, so two providers created under
+/// the same name in the same pool still get distinct secret names.
+///
+/// Derived rather than drawn from a random source, for the reason every minted
+/// identifier of this service is: a value a response carries has to be reproducible
+/// from what was stored. It names a SECRET's path, never a credential — the material
+/// itself is in Secrets Manager.
+pub fn managed_secret_discriminator(
+    pool_id: &str,
+    provider_name: &str,
+    counter: u64,
+    at: ::std::time::SystemTime,
+) -> String {
+    use ::sha2::{Digest, Sha256};
+
+    let nanos = at
+        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut hasher = Sha256::new();
+    hasher.update(pool_id.as_bytes());
+    hasher.update(provider_name.as_bytes());
+    hasher.update(counter.to_be_bytes());
+    hasher.update(nanos.to_be_bytes());
+    ::hex::encode(hasher.finalize())
+        .chars()
+        .take(MANAGED_SECRET_DISCRIMINATOR_LEN)
+        .collect()
 }
 
 /// The value a managed secret is stored with: the JSON document carrying the
@@ -101,15 +174,30 @@ fn managed_secret_value(json_key: &str, material: &str) -> String {
 /// derived from the provider — so the value goes into it as a new version rather
 /// than being refused.
 ///
+/// The write is made as this service's OWN principal
+/// ([`super::service_principal_call`]), on behalf of the pool `pool_arn` names: the
+/// name is in the namespace Secrets Manager reserves for this service's own managed
+/// secrets, which only this service may write in. A call that cannot be made that way
+/// falls back to this emulator's own identity, which is the narrower of the two.
+///
 /// Call it with NO state guard held: it awaits.
 pub async fn store_managed_secret(
+    engine: &(dyn ::std::any::Any + Send + Sync),
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    pool_arn: &str,
     name: &str,
     json_key: &str,
     material: &str,
 ) -> Result<String, SecretProblem> {
-    let client = secrets_manager_client(ctx, region);
+    let own_call = super::service_principal_call::ServicePrincipalCall::begin(engine, ctx, pool_arn);
+    let client = secrets_manager_client_signed_by(
+        ctx,
+        region,
+        own_call
+            .as_ref()
+            .map(super::service_principal_call::ServicePrincipalCall::credentials),
+    );
     let value = managed_secret_value(json_key, material);
     // A document larger than a secret value may be has nowhere to go: asking Secrets
     // Manager to store it would be refused at ITS boundary, which is a fact about the
@@ -202,15 +290,29 @@ fn secrets_manager_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_secretsmanager::Client {
+    secrets_manager_client_signed_by(ctx, region, None)
+}
+
+/// [`secrets_manager_client`], signed with `credentials` — an access key id and its
+/// secret — when the call is made as something other than this emulator's own
+/// identity, and with the emulator's own credentials otherwise.
+///
+/// One client configuration, so a read and a write of the same secret cannot differ in
+/// transport, Region or endpoint; only the identity the call presents differs, which
+/// is the whole point of the distinction.
+fn secrets_manager_client_signed_by(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    credentials: Option<(&str, &str)>,
+) -> ::aws_sdk_secretsmanager::Client {
     let region = if region.is_empty() {
         super::DEFAULT_REGION.to_string()
     } else {
         region.to_string()
     };
-    let config = ::aws_sdk_secretsmanager::Config::builder()
+    let builder = ::aws_sdk_secretsmanager::Config::builder()
         .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
         .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
         .region(::aws_sdk_secretsmanager::config::Region::new(
             region.clone(),
         ))
@@ -224,7 +326,22 @@ fn secrets_manager_client(
         .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
         .stalled_stream_protection(
             ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
+        );
+    // Only the IDENTITY the call presents differs: the credential minted for one call
+    // this service makes as its own principal, or the emulator's own.
+    let config = match credentials {
+        Some((access_key_id, secret)) => builder
+            .credentials_provider(::aws_sdk_secretsmanager::config::Credentials::new(
+                access_key_id,
+                secret,
+                None,
+                None,
+                "aws-emulator",
+            ))
+            .build(),
+        None => builder
+            .credentials_provider(ctx.callback().aws_credentials_provider())
+            .build(),
+    };
     ::aws_sdk_secretsmanager::Client::from_conf(config)
 }

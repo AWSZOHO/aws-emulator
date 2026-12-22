@@ -16,7 +16,10 @@
 //! ([`::service_common::kms_key`]), which reads the identifier the one way and
 //! resolves an ARN in the Region that ARN names.
 
-use crate::ops::types::{CustomerManagedEncryption, EncryptionConfiguration, ValidationException};
+use crate::ops::types::{
+    CustomerManagedEncryption, EncryptionConfiguration, ServiceManagedEncryption,
+    ValidationException,
+};
 
 use super::kms_key_not_found;
 
@@ -38,6 +41,24 @@ use super::kms_key_not_found;
 ///   identifier is persisted as the request spelled it rather than being refused on
 ///   an answer nobody gave.
 ///
+/// The configuration a pool HAS, for the one its create or update resolved: a pool
+/// that named none still has one.
+///
+/// `EncryptionConfiguration` is documented "How cached tokens are encrypted at rest
+/// for the providers in this pool. Omit to encrypt with a service-owned key", and
+/// `serviceManaged` is "a service-owned, AWS-managed key" that "carries no
+/// parameters" — so an omitted member is not an absent setting but that variant.
+/// Resolved HERE, where the record is written, so the stored pool carries the union a
+/// read reports and every projection of it (the create, the read, the update) answers
+/// the same resolved value for the whole life of the pool.
+pub fn or_service_managed(
+    configuration: Option<EncryptionConfiguration>,
+) -> EncryptionConfiguration {
+    configuration.unwrap_or(EncryptionConfiguration::ServiceManaged(
+        ServiceManagedEncryption {},
+    ))
+}
+
 /// Call it with NO state guard held: it awaits.
 pub async fn resolved(
     ctx: &::smithy_server_runtime::OperationContext<'_>,

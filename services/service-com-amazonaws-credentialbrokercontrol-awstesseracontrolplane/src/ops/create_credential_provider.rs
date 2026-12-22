@@ -175,13 +175,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+            let pool_id = pool.id.clone();
+            let pool_arn = pool.arn.clone();
+            let encryption_configuration = pool.encryption_configuration.clone();
+            let idc_instance_arn = pool
+                .identity_center_configuration
+                .as_ref()
+                .map(|configuration| configuration.idc_instance_arn.clone());
+            // Minted here, once, by the create that mints the provider: the secrets
+            // this service manages for it are named with it, and the provider's record
+            // keeps it so a later update writes those same secrets.
+            let secret_discriminator =
+                store.mint_managed_secret_discriminator(&pool_id, &input.name, now);
             crate::state::provider_configuration::PoolContext {
-                pool_id: pool.id.clone(),
-                encryption_configuration: pool.encryption_configuration.clone(),
-                idc_instance_arn: pool
-                    .identity_center_configuration
-                    .as_ref()
-                    .map(|configuration| configuration.idc_instance_arn.clone()),
+                engine: &*self.engine,
+                pool_id,
+                pool_arn,
+                encryption_configuration,
+                idc_instance_arn,
+                secret_discriminator,
             }
         };
 
@@ -206,6 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_token: input.client_token,
                 provider_type,
                 provider_configuration,
+                managed_secret_discriminator: pool_context.secret_discriminator.clone(),
                 tags,
             },
         );

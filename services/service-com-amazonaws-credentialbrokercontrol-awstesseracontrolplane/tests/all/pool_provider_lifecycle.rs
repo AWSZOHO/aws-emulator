@@ -421,10 +421,18 @@ async fn a_created_pool_is_read_back_as_it_was_stored() {
             pool_id,
             "case {case:?}: the read must answer the created pool, got {by_id:?}"
         );
+        // A pool always HAS an encryption configuration: the one the create named, or
+        // the service-managed variant for a create that named none ("Omit to encrypt
+        // with a service-owned key").
+        let expected_encryption = request
+            .get("encryptionConfiguration")
+            .cloned()
+            .unwrap_or_else(|| json!({"serviceManaged": {}}));
         assert_eq!(
             by_id.at("encryptionConfiguration"),
-            request.get("encryptionConfiguration"),
-            "case {case:?}: the encryption configuration must round-trip, got {by_id:?}"
+            Some(&expected_encryption),
+            "case {case:?}: the read must report the resolved encryption configuration, got \
+             {by_id:?}"
         );
         assert_eq!(
             by_id.at("identityCenterConfiguration"),

@@ -90,8 +90,8 @@ impl<Eng> UpdateCredentialProvider<Eng> {
 
 /// What the store holds about the provider an update names, read under the guard and
 /// carried out of it so the configuration can be resolved without one held.
-struct Addressed {
-    pool: crate::state::provider_configuration::PoolContext,
+struct Addressed<'a> {
+    pool: crate::state::provider_configuration::PoolContext<'a>,
     provider_id: String,
     /// The name the provider carries once this update is applied: the new one when
     /// the request carried one, otherwise the one it already holds. The secret a
@@ -139,14 +139,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            let pool_context = crate::state::provider_configuration::PoolContext {
-                pool_id: pool.id.clone(),
-                encryption_configuration: pool.encryption_configuration.clone(),
-                idc_instance_arn: pool
-                    .identity_center_configuration
-                    .as_ref()
-                    .map(|configuration| configuration.idc_instance_arn.clone()),
-            };
+            let pool_id = pool.id.clone();
+            let pool_arn = pool.arn.clone();
+            let encryption_configuration = pool.encryption_configuration.clone();
+            let idc_instance_arn = pool
+                .identity_center_configuration
+                .as_ref()
+                .map(|configuration| configuration.idc_instance_arn.clone());
             let Some(provider) =
                 store.provider_for_identifiers(&pool_identifier, &provider_identifier)
             else {
@@ -156,7 +155,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             Addressed {
-                pool: pool_context,
+                pool: crate::state::provider_configuration::PoolContext {
+                    engine: &*self.engine,
+                    pool_id,
+                    pool_arn,
+                    encryption_configuration,
+                    idc_instance_arn,
+                    // The discriminator the provider's secrets were named with when
+                    // it was created: an update writes the material into the SAME
+                    // secrets rather than leaving a second set behind it.
+                    secret_discriminator: provider.managed_secret_discriminator.clone(),
+                },
                 provider_id: provider.id.clone(),
                 resulting_name: input
                     .name

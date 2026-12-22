@@ -99,14 +99,26 @@ pub enum ConfigurationRefusal {
     Unavailable(String),
 }
 
-/// What the pool a provider is created in contributes to that provider's stored
-/// configuration: its encryption configuration, which a provider inherits unless
-/// it overrides it, and the Identity Center instance it is associated with.
-#[derive(Debug, Clone, Default)]
-pub struct PoolContext {
+/// What the pool a provider belongs to, and the emulator serving the call,
+/// contribute to that provider's stored configuration: the pool's encryption
+/// configuration, which a provider inherits unless it overrides it, the Identity
+/// Center instance the pool is associated with, and everything the secrets this
+/// service manages for the provider are named and written through.
+pub struct PoolContext<'a> {
+    /// The shared engine, for the directory the write of a secret this service OWNS
+    /// presents its own identity through
+    /// ([`super::service_principal_call::ServicePrincipalCall`]).
+    pub engine: &'a (dyn ::std::any::Any + Send + Sync),
     pub pool_id: String,
-    pub encryption_configuration: Option<EncryptionConfiguration>,
+    /// The pool's own ARN: the resource a write made as this service's principal is
+    /// made on behalf of.
+    pub pool_arn: String,
+    pub encryption_configuration: EncryptionConfiguration,
     pub idc_instance_arn: Option<String>,
+    /// The discriminator the secrets this service manages for THIS provider are named
+    /// with: minted by the create that mints the provider, read off the record by a
+    /// later update, so both write the same secret.
+    pub secret_discriminator: String,
 }
 
 /// The provider type the configuration member a create set fixes: "The provider
@@ -131,7 +143,7 @@ pub fn provider_type_of(input: &CredentialProviderConfigurationInput) -> &'stati
 pub async fn resolve(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     provider_name: &str,
     input: CredentialProviderConfigurationInput,
 ) -> Result<(String, CredentialProviderConfigurationOutput), ConfigurationRefusal> {
@@ -213,7 +225,7 @@ pub async fn resolve(
 /// the parent pool uses", and `encryptionSource` says "whether
 /// encryptionConfiguration comes from the pool or the provider override".
 fn provider_encryption(
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     override_configuration: Option<ProviderEncryptionConfiguration>,
 ) -> (Option<EncryptionConfiguration>, Option<String>) {
     match override_configuration {
@@ -222,14 +234,13 @@ fn provider_encryption(
             Some(ENCRYPTION_SOURCE_PROVIDER_OVERRIDE.to_string()),
         ),
         // An omitted override and an explicit `inheritFromPool` are the same
-        // provider: one that uses whatever the pool uses.
-        Some(ProviderEncryptionConfiguration::InheritFromPool(_)) | None => {
-            let inherited = pool.encryption_configuration.clone();
-            let source = inherited
-                .is_some()
-                .then(|| ENCRYPTION_SOURCE_INHERITED.to_string());
-            (inherited, source)
-        }
+        // provider: one that uses whatever the pool uses. A pool always has an
+        // encryption configuration, so such a provider always reports one, and it
+        // always comes from the pool.
+        Some(ProviderEncryptionConfiguration::InheritFromPool(_)) | None => (
+            Some(pool.encryption_configuration.clone()),
+            Some(ENCRYPTION_SOURCE_INHERITED.to_string()),
+        ),
     }
 }
 
@@ -237,7 +248,7 @@ fn provider_encryption(
 async fn resolve_api_key_secret(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     provider_name: &str,
     secret_input: ApiKeySecretInput,
 ) -> Result<ApiKeySecretOutput, ConfigurationRefusal> {
@@ -252,11 +263,23 @@ async fn resolve_api_key_secret(
                 API_KEY_LENGTH.1,
             )
             .map_err(ConfigurationRefusal::Validation)?;
-            let name = managed_secret_name(&pool.pool_id, provider_name, MANAGED_SECRET_API_KEY);
-            let arn =
-                store_managed_secret(ctx, region, &name, MANAGED_API_KEY_JSON_KEY, &material)
-                    .await
-                    .map_err(refused("apiKeyConfiguration.apiKeySecretInput.apiKey"))?;
+            let name = managed_secret_name(
+                &pool.pool_id,
+                provider_name,
+                MANAGED_SECRET_API_KEY,
+                &pool.secret_discriminator,
+            );
+            let arn = store_managed_secret(
+                pool.engine,
+                ctx,
+                region,
+                &pool.pool_arn,
+                &name,
+                MANAGED_API_KEY_JSON_KEY,
+                &material,
+            )
+            .await
+            .map_err(refused("apiKeyConfiguration.apiKeySecretInput.apiKey"))?;
             Ok(ApiKeySecretOutput {
                 api_key_secret_arn: arn,
                 api_key_secret_source: SECRET_SOURCE_MANAGED.to_string(),
@@ -285,7 +308,7 @@ async fn resolve_api_key_secret(
 async fn resolve_vendor(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     provider_name: &str,
     vendor: OAuthVendorConfigurationInput,
 ) -> Result<OAuthVendorConfigurationOutput, ConfigurationRefusal> {
@@ -494,7 +517,7 @@ async fn resolve_vendor(
 async fn resolve_client_authentication(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     provider_name: &str,
     purpose: &str,
     input: Option<ClientAuthenticationConfigurationInput>,
@@ -527,10 +550,17 @@ async fn resolve_client_authentication(
                 CLIENT_SECRET_LENGTH.1,
             )
             .map_err(ConfigurationRefusal::Validation)?;
-            let name = managed_secret_name(&pool.pool_id, provider_name, purpose);
+            let name = managed_secret_name(
+                &pool.pool_id,
+                provider_name,
+                purpose,
+                &pool.secret_discriminator,
+            );
             let arn = store_managed_secret(
+                pool.engine,
                 ctx,
                 region,
+                &pool.pool_arn,
                 &name,
                 MANAGED_CLIENT_SECRET_JSON_KEY,
                 &material,
@@ -565,7 +595,7 @@ async fn resolve_client_authentication(
 async fn resolve_token_exchange(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    pool: &PoolContext,
+    pool: &PoolContext<'_>,
     provider_name: &str,
     input: Option<OnBehalfOfTokenExchangeConfigurationInput>,
 ) -> Result<Option<OnBehalfOfTokenExchangeConfigurationOutput>, ConfigurationRefusal> {
