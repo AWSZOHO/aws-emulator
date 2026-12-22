@@ -15,7 +15,10 @@
 //! `Description` come from [`crate::state::CONFIGURATION_CHECK_CATALOGUE`], which is the
 //! same prose every `ConfigurationCheckOperation` of that check reports. It is therefore
 //! identical for every caller and every Region: this listing resolves no per-account
-//! record and writes nothing at all.
+//! record, and the only thing it writes is the store-maintenance pass every request of
+//! this service runs ([`crate::state::ComAmazonawsSsmsapSsmsapState::settle`]), which
+//! materialises what the clock already owed and reclaims the Region partitions that hold
+//! nothing — none of which this listing's own answer depends on.
 //!
 //! ## Shape of an operation
 //!
@@ -159,13 +162,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The one thing the store decides about this listing: the secret its continuation
         // tokens are authenticated under, so a token names a position only in the store
-        // that handed it out. Nothing else is read, and nothing is written.
+        // that handed it out. Nothing of this account's records is read.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListConfigurationCheckDefinitionsErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
             )
         })?;
-        let page_tokens = state.lock().page_token_key();
+        let mut state = state.lock();
+        // The store-maintenance pass every request of this service runs, this one
+        // included: what the clock already owed was due at its own instant whether or not
+        // anybody called, and a Region partition left holding nothing is dropped here, so
+        // what this request reports is unaffected while the store it leaves behind is the
+        // same one any sibling operation arriving at this instant would have left.
+        state.settle(::std::time::SystemTime::now());
+        let page_tokens = state.page_token_key();
 
         // The page the request asked for, taken by the pager every listing of this
         // service shares: at most `MaxResults` definitions, with a `NextToken` only

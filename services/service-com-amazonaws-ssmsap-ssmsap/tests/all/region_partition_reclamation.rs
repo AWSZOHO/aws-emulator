@@ -15,7 +15,8 @@
 //!
 //! The rows span what the rule generalises over: the operation that drives the
 //! reclamation (a listing, a read, a refused grant, a refused start, a refused
-//! deregistration, a listing of operations), the HTTP method and route that operation is
+//! deregistration, a listing of operations, a listing that resolves no record of the
+//! account or the Region at all), the HTTP method and route that operation is
 //! modelled with (`POST` with a JSON body, and the `GET /tags/{resourceArn}` route whose
 //! every member is bound to the URI), the endpoint the request is signed for versus the
 //! Regions whose partitions are reclaimed, and how many empty partitions the store holds
@@ -107,6 +108,16 @@ fn drives() -> Vec<Drive> {
             method: "POST",
             path: |_| "/list-operations".to_string(),
             body: |_| Some(json!({ "ApplicationId": MISSING_APP })),
+        },
+        Drive {
+            // The widest row: a listing whose answer is the SERVICE's own catalogue, so
+            // it resolves no record of the account and none of the Region it is signed
+            // for. The pass is owed by the request, not by what the request reports, so
+            // this operation reclaims exactly like the ones above.
+            label: "a listing of the configuration check catalogue, which resolves no record",
+            method: "POST",
+            path: |_| "/list-configuration-check-definitions".to_string(),
+            body: |_| Some(json!({})),
         },
     ]
 }
