@@ -232,22 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // Members that select a resource this slice does not own: the sending
-        // authorization policies, multi-region endpoints and per-request tracking
-        // overrides they name are kept by operations nobody has written yet. A request
-        // that names one is answered as unwritten, rather than accepted as if the member
-        // had not been sent.
+        // Members that select a resource this slice does not own: the multi-region
+        // endpoints and per-request tracking overrides they name are kept by operations
+        // nobody has written yet. A request that names one is answered as unwritten, rather
+        // than accepted as if the member had not been sent.
         for (present, member) in [
-            (
-                input.from_email_address_identity_arn.is_some(),
-                "FromEmailAddressIdentityArn",
-            ),
-            (
-                input
-                    .feedback_forwarding_email_address_identity_arn
-                    .is_some(),
-                "FeedbackForwardingEmailAddressIdentityArn",
-            ),
             (input.endpoint_id.is_some(), "EndpointId"),
             (
                 input.configuration_overrides.is_some(),
@@ -395,6 +384,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
 
+        // The identity the request NOMINATES for each address it names, read exactly as a
+        // single send reads it (`crate::ops::send_email`): the ARN of "the identity that is
+        // associated with the sending authorization policy that permits you to use the email
+        // address specified in the FromEmailAddress parameter", and the same for the address
+        // feedback is forwarded to ([`crate::state::SendAuthorities`]).
+        let authorities = crate::state::SendAuthorities {
+            sender: input.from_email_address_identity_arn.as_deref(),
+            feedback_forwarding: input
+                .feedback_forwarding_email_address_identity_arn
+                .as_deref(),
+        };
+
         // Everything about the REQUEST is settled first, under the lock, and the template's
         // content and the state of the configuration set it names are copied out of the
         // store: substituting a destination's values into a template is work the CALLER
@@ -449,6 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &store,
                     &region,
                     &from,
+                    authorities.sender,
                     input.configuration_set_name.as_deref(),
                     template_name_of(template).as_deref(),
                 ),
@@ -520,6 +522,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &from,
                 &call_recipients,
                 input.feedback_forwarding_email_address.as_deref(),
+                authorities,
             ) {
                 let named: Vec<&str> = failed.iter().map(String::as_str).collect();
                 return Err(SendBulkEmailErrorModeled::MessageRejected(MessageRejected {

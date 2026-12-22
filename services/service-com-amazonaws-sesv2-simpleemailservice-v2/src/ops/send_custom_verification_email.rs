@@ -267,9 +267,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sender as every other send of this service, so a verified domain covers its
         // mailboxes here too, and the same sentence reporting the identities that failed
         // the check. The RECIPIENT is not weighed — verifying it is what this call is for —
-        // so the sender alone is handed to the check.
-        if let Some(failed) = store.identities_refusing_send(&region, &from_email_address, &[], None)
-        {
+        // so the sender alone is handed to the check, and this operation's model carries no
+        // member nominating an identity for it: the sender stands on the account's own
+        // identities ([`crate::state::SendAuthorities`]).
+        if let Some(failed) = store.identities_refusing_send(
+            &region,
+            &from_email_address,
+            &[],
+            None,
+            crate::state::SendAuthorities::default(),
+        ) {
             let named: Vec<&str> = failed.iter().map(String::as_str).collect();
             return Err(
                 SendCustomVerificationEmailErrorModeled::MessageRejected(MessageRejected {

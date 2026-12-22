@@ -99,6 +99,10 @@ mod tenant_associations;
 /// send paths run before the message is weighed against the account's sending identities,
 /// and the sentence an unresolvable name is refused with.
 mod send_tenant;
+/// The identity a send is AUTHORISED by for each address it names: the one its
+/// sending-authorization ARN addresses, else the one of the account that covers the
+/// address.
+mod send_authorization;
 /// The account's Virtual Deliverability Manager configuration as a gate: whether the
 /// feature is on, and how a call that can only be answered from its data is refused
 /// while it is off.
@@ -165,6 +169,7 @@ pub use minted_ids::*;
 pub use pricing::*;
 pub use suppression::*;
 pub use templates::*;
+pub use send_authorization::*;
 pub use send_tenant::*;
 pub use tenant_associations::*;
 pub use tenant_reputation::*;
@@ -1161,9 +1166,10 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// SES identities are per Region ([`request_region`]), so the refusal names the Region
 /// whose identity list the check failed in — upper-cased, as the service writes it — and
 /// then EVERY identity that failed it, comma-separated, in the order the check consulted
-/// them. Each is named by the mailbox its value names ([`addr_spec`]), since that is the
-/// identity the request asked SES to use. One wording, so two send paths cannot disagree
-/// about how the same failed check reads.
+/// them. Each is named as the request asked SES to use it: the mailbox an address member
+/// names ([`addr_spec`]), or — for an address the request nominated an identity for — the
+/// ARN of that identity, exactly as the request spelled it. One wording, so two send paths
+/// cannot disagree about how the same failed check reads.
 pub fn unverified_identities_message(region: &str, identities: &[&str]) -> String {
     let failed: Vec<&str> = identities.iter().map(|identity| addr_spec(identity)).collect();
     format!(
@@ -1994,10 +2000,12 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     ///
     /// The verification check covers every identity ONE message involves: the sending
     /// identity the message is sent from, each recipient it addresses, and the address
-    /// bounce and complaint notifications are forwarded to, whose use is authorised by that
-    /// identity's own policy (`FeedbackForwardingEmailAddressIdentityArn`). The mailbox
-    /// SIMULATOR's own mailboxes are not identities of any account and need none
-    /// ([`is_mailbox_simulator`]), so they never fail the check.
+    /// bounce and complaint notifications are forwarded to. Each of the two the request may
+    /// nominate an identity for — `FromEmailAddressIdentityArn` and
+    /// `FeedbackForwardingEmailAddressIdentityArn` — is weighed on the identity it nominates
+    /// ([`SendAuthorities`]), and every other address on the identity of the account that
+    /// covers it. The mailbox SIMULATOR's own mailboxes are not identities of any account
+    /// and need none ([`is_mailbox_simulator`]), so they never fail the check.
     ///
     /// This is the list a failed check REPORTS ([`unverified_identities_message`]), which is
     /// why it names every identity the check rejected rather than only the first. Each is
@@ -2016,15 +2024,20 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
         sender: &str,
         recipients: &[String],
         feedback_forwarding: Option<&str>,
+        authorities: SendAuthorities<'_>,
     ) -> Vec<String> {
-        let asked = ::std::iter::once(sender)
-            .chain(recipients.iter().map(String::as_str))
-            .chain(feedback_forwarding);
+        let asked = ::std::iter::once((sender, authorities.sender))
+            .chain(recipients.iter().map(|to| (to.as_str(), None)))
+            .chain(feedback_forwarding.map(|address| (address, authorities.feedback_forwarding)));
         self.unverified_among(region, asked)
     }
 
     /// Those of `addresses` this account holds no identity verified for sending in
-    /// `region` for, in the order they arrive and each mailbox named once.
+    /// `region` for, in the order they arrive and each mailbox named once. Each address
+    /// arrives with the identity the request nominated for it, if any
+    /// ([`send_is_authorised`]) — which is then the identity a failed check NAMES for it,
+    /// since what the request asked SES to use for that address is the identity it
+    /// nominated and not the address itself.
     ///
     /// The one pass behind the reading above: one store lookup per address and nothing
     /// more, with the mailbox simulator's own mailboxes passing it
@@ -2032,22 +2045,19 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     fn unverified_among<'a>(
         &self,
         region: &str,
-        addresses: impl Iterator<Item = &'a str>,
+        addresses: impl Iterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Vec<String> {
         let mut failed: Vec<String> = Vec::new();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for address in addresses {
+        for (address, identity_arn) in addresses {
             let mailbox = addr_spec(address);
             if is_mailbox_simulator(mailbox) || !seen.insert(mailbox) {
                 continue;
             }
-            let verified = self
-                .sending_identity_in(region, mailbox)
-                .is_some_and(|identity| self.verified_for_sending(identity));
-            if verified {
+            if send_is_authorised(self, region, mailbox, identity_arn) {
                 continue;
             }
-            failed.push(mailbox.to_string());
+            failed.push(identity_arn.unwrap_or(mailbox).to_string());
         }
         failed
     }
@@ -2078,18 +2088,27 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     ///
     /// What this returns is what the refusal REPORTS
     /// ([`unverified_identities_message`]): every identity the check weighed and rejected,
-    /// in the order the request states them.
+    /// in the order the request states them. `authorities` carries the identity the request
+    /// nominated for an address it names ([`SendAuthorities`]), which is the identity that
+    /// address is weighed on.
     pub fn identities_refusing_send(
         &self,
         region: &str,
         sender: &str,
         recipients: &[String],
         feedback_forwarding: Option<&str>,
+        authorities: SendAuthorities<'_>,
     ) -> Option<Vec<String>> {
         let failed = if self.account.production_access_enabled {
-            self.unverified_send_identities(region, sender, &[], None)
+            self.unverified_send_identities(region, sender, &[], None, authorities)
         } else {
-            self.unverified_send_identities(region, sender, recipients, feedback_forwarding)
+            self.unverified_send_identities(
+                region,
+                sender,
+                recipients,
+                feedback_forwarding,
+                authorities,
+            )
         };
         (!failed.is_empty()).then_some(failed)
     }

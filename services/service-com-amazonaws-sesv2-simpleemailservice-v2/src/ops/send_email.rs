@@ -257,23 +257,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::send_validation`]).
         validate_request(&input)?;
 
-        // Members that select a resource this slice does not own: the sending
-        // authorization policies and multi-region endpoints they name are kept by
-        // operations nobody has written yet. A request that names one is answered as
-        // unwritten, rather than accepted as if the member had not been sent. Behind the
-        // validation above: a request that is malformed is refused for that whichever of
-        // these members it also carries.
+        // Members that select a resource this slice does not own: the multi-region
+        // endpoints they name are kept by operations nobody has written yet. A request that
+        // names one is answered as unwritten, rather than accepted as if the member had not
+        // been sent. Behind the validation above: a request that is malformed is refused for
+        // that whichever of these members it also carries.
         for (present, member) in [
-            (
-                input.from_email_address_identity_arn.is_some(),
-                "FromEmailAddressIdentityArn",
-            ),
-            (
-                input
-                    .feedback_forwarding_email_address_identity_arn
-                    .is_some(),
-                "FeedbackForwardingEmailAddressIdentityArn",
-            ),
             (input.endpoint_id.is_some(), "EndpointId"),
             (
                 input.configuration_overrides.is_some(),
@@ -363,6 +352,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle(now);
 
+        // The identity the request NOMINATES for each address it names: "the ARN of the
+        // identity that is associated with the sending authorization policy that permits you
+        // to use the email address specified in the FromEmailAddress parameter", and the same
+        // for the address feedback is forwarded to. The nominated identity is the one the
+        // message's address is used under, so it is the identity this send is weighed on and
+        // the identity it references ([`crate::state::SendAuthorities`]).
+        let authorities = crate::state::SendAuthorities {
+            sender: input.from_email_address_identity_arn.as_deref(),
+            feedback_forwarding: input
+                .feedback_forwarding_email_address_identity_arn
+                .as_deref(),
+        };
+
         // "The name of the tenant through which this email will be sent": the member NAMES
         // a tenant of the caller's account, so it is resolved against the account's tenant
         // table — ahead of every gate on the account's sending and on the sending identity
@@ -395,6 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &store,
                 &region,
                 &from,
+                authorities.sender,
                 configuration_set_name.as_deref(),
                 referenced_template.as_deref(),
             ),
@@ -508,7 +511,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The address that you specify has to be verified." An address identity
         // authorises itself; a domain identity authorises every address in that
-        // domain and its subdomains. WHICH of this message's identities the check
+        // domain and its subdomains — and an address the request nominated an identity
+        // for is weighed on THAT identity ([`crate::state::SendAuthorities`]). WHICH of
+        // this message's identities the check
         // weighs is the account's production access: the sending identity always, and
         // — while the account is in the sandbox, where it "can only send email to
         // verified identities" — the addresses the message would be mailed to as well,
@@ -520,6 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &from,
             &addressed,
             input.feedback_forwarding_email_address.as_deref(),
+            authorities,
         ) {
             let named: Vec<&str> = failed.iter().map(String::as_str).collect();
             return Err(SendEmailErrorModeled::MessageRejected(MessageRejected {

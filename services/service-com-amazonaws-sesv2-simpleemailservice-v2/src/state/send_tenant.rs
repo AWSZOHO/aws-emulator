@@ -171,9 +171,11 @@ pub fn resolved_sending_identity(
 /// These are the resources a tenant has to hold for a send through it to be served
 /// ([`send_tenant_refusal`]) — the three kinds a tenant association may name
 /// ([`super::TENANT_RESOURCE_TYPES`]), of which a send can reference one of each. The
-/// SENDING IDENTITY is the identity the send resolves to rather than the address it spells
-/// ([`resolved_sending_identity`]): a verified domain identity authorises every address under
-/// it, and it is that domain the association is held against.
+/// SENDING IDENTITY is the identity the send is sent UNDER rather than the address it
+/// spells: the one its `FromEmailAddressIdentityArn` names when the request nominates one
+/// ([`super::nominated_identity_in`]), and otherwise the identity the sender resolves to
+/// ([`resolved_sending_identity`]) — a verified domain identity authorises every address
+/// under it, and it is that domain the association is held against.
 ///
 /// Only a resource the account HOLDS is referenced: a configuration set or a template the
 /// account holds nothing under is reported as not found by the gate that resolves it, so it
@@ -182,6 +184,7 @@ pub fn send_referenced_resources(
     store: &ComAmazonawsSesv2SimpleemailserviceV2State,
     region: &str,
     sender: &str,
+    sender_identity_arn: Option<&str>,
     configuration_set_name: Option<&str>,
     template_name: Option<&str>,
 ) -> Vec<String> {
@@ -191,7 +194,15 @@ pub fn send_referenced_resources(
     {
         referenced.push(super::configuration_set_arn(region, name));
     }
-    if let Some(identity) = resolved_sending_identity(store, region, sender) {
+    let sending_identity = match sender_identity_arn {
+        // The identity the request NOMINATES is the one the send is made under, so it is the
+        // one the tenant has to hold — and a value naming no identity that authorises the
+        // sender names no resource of the account at all.
+        Some(identity_arn) => super::nominated_identity_in(store, region, sender, identity_arn)
+            .map(|record| record.name.clone()),
+        None => resolved_sending_identity(store, region, sender),
+    };
+    if let Some(identity) = sending_identity {
         referenced.push(super::identity_arn(region, &identity));
     }
     if let Some(name) = template_name.filter(|name| store.email_templates.contains_key(*name)) {
