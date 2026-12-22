@@ -25,6 +25,10 @@
 //!   types a scope grants are the ones either of them names;
 //! * an `AdminScope` that breaks one of the constraints the model documents is
 //!   refused and writes nothing;
+//! * the "you cannot specify both" rule that `AccountScope` and
+//!   `OrganizationalUnitScope` each state is ONE judgement over both of them, so
+//!   each member's refusal is the same sentence over that member's own names and
+//!   each accepts the same combinations;
 //! * an administrator manages the calling account exactly when its
 //!   `AccountScope` covers it, which `ListAdminsManagingAccount` reports;
 //! * both operations are organisation-scoped, so with no administrator
@@ -41,7 +45,7 @@ use service_com_amazonaws_fms_awsfms_20180101::state::{
     admin_scope_manages_policy_type, default_admin_scope, SECURITY_SERVICE_THIRD_PARTY_FIREWALL,
 };
 
-use crate::administrator_gated_operations::associate_admin;
+use crate::administrator_gated_operations::{associate_admin, error_message};
 use crate::policy_lifecycle::{call, call_in, emulator, error_code, ACCOUNT, REGION};
 
 /// A second Region, to assert an answer does not depend on which Region the
@@ -742,6 +746,180 @@ async fn an_admin_scope_that_breaks_a_documented_constraint_is_refused_and_write
             normalize_scope(&held),
             "case {case:?}: a refused PutAdminAccount must leave the stored scope untouched, got \
              {scope_after:?}"
+        );
+    }
+}
+
+/// Both scope members that state the model's "you cannot specify both" rule are
+/// weighed by ONE judgement, so each member's refusal is that one sentence over
+/// that member's own three names, and each member accepts the same
+/// combinations: the flag with nothing listed beside it (an absent and an empty
+/// list specify the same nothing), and a list with an exclusion but no flag.
+#[tokio::test]
+async fn the_all_or_specified_rule_is_one_judgement_over_both_scope_members() {
+    /// One `AdminScope` a client sends, and what that one judgement must answer
+    /// for it: the refusal verbatim, or `None` for a scope it lets stand.
+    struct Row {
+        case: &'static str,
+        scope: Value,
+        refusal: Option<String>,
+    }
+
+    // One list entry per member, in the form the member's own model shape
+    // takes: `AWSAccountId` is `^[0-9]+$`, an organizational unit id is an
+    // AWS Organizations OU id.
+    let listed_account = DELEGATED_ACCOUNTS[0];
+    let listed_unit = "ou-abc1-11111111";
+    let rows = vec![
+        Row {
+            case: "all accounts and a list of accounts",
+            scope: json!({
+                "AccountScope": { "AllAccountsEnabled": true, "Accounts": [listed_account] },
+            }),
+            refusal: Some(
+                "AccountScope$AllAccountsEnabled and AccountScope$Accounts cannot both be \
+                 specified: either enable management of all accounts or list the accounts to \
+                 manage"
+                    .to_string(),
+            ),
+        },
+        Row {
+            case: "all accounts and an exclusion",
+            scope: json!({
+                "AccountScope": { "AllAccountsEnabled": true, "ExcludeSpecifiedAccounts": true },
+            }),
+            refusal: Some(
+                "AccountScope$AllAccountsEnabled and AccountScope$ExcludeSpecifiedAccounts \
+                 cannot both be specified: either enable management of all accounts or exclude \
+                 the accounts in AccountScope$Accounts"
+                    .to_string(),
+            ),
+        },
+        Row {
+            case: "all organizational units and a list of them",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "AllOrganizationalUnitsEnabled": true,
+                    "OrganizationalUnits": [listed_unit],
+                },
+            }),
+            refusal: Some(
+                "OrganizationalUnitScope$AllOrganizationalUnitsEnabled and \
+                 OrganizationalUnitScope$OrganizationalUnits cannot both be specified: either \
+                 enable management of all organizational units or list the ones to manage"
+                    .to_string(),
+            ),
+        },
+        Row {
+            case: "all organizational units and an exclusion",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "AllOrganizationalUnitsEnabled": true,
+                    "ExcludeSpecifiedOrganizationalUnits": true,
+                },
+            }),
+            refusal: Some(
+                "OrganizationalUnitScope$AllOrganizationalUnitsEnabled and \
+                 OrganizationalUnitScope$ExcludeSpecifiedOrganizationalUnits cannot both be \
+                 specified: either enable management of all organizational units or exclude the \
+                 ones in OrganizationalUnitScope$OrganizationalUnits"
+                    .to_string(),
+            ),
+        },
+        Row {
+            case: "all accounts with no account listed",
+            scope: json!({ "AccountScope": { "AllAccountsEnabled": true } }),
+            refusal: None,
+        },
+        Row {
+            case: "all accounts with an empty list of accounts",
+            scope: json!({ "AccountScope": { "AllAccountsEnabled": true, "Accounts": [] } }),
+            refusal: None,
+        },
+        Row {
+            case: "all organizational units with an empty list of them",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "AllOrganizationalUnitsEnabled": true,
+                    "OrganizationalUnits": [],
+                },
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "a list of accounts excluded, without the flag",
+            scope: json!({
+                "AccountScope": {
+                    "Accounts": [listed_account],
+                    "ExcludeSpecifiedAccounts": true,
+                },
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "a list of organizational units excluded, without the flag",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "OrganizationalUnits": [listed_unit],
+                    "ExcludeSpecifiedOrganizationalUnits": true,
+                },
+            }),
+            refusal: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let router = emulator();
+        associate_admin(&router).await;
+        let account = DELEGATED_ACCOUNTS[1];
+        let (status, body) = call(
+            &router,
+            "PutAdminAccount",
+            &json!({ "AdminAccount": account, "AdminScope": row.scope }),
+        )
+        .await;
+
+        let Some(expected) = row.refusal.as_deref() else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a scope that specifies nothing beside the flag must be accepted, \
+                 got {status} with {body:?}"
+            );
+            let (status, code, stored, _) = admin_scope(&router, account).await;
+            assert_eq!(
+                (status, code.as_str()),
+                (200, ""),
+                "case {case:?}: GetAdminScope must report the accepted scope, got {status} / \
+                 {code:?}"
+            );
+            assert_eq!(
+                stored,
+                normalize_scope(&row.scope),
+                "case {case:?}: expected the stored scope to be {:?}, got {stored:?}",
+                normalize_scope(&row.scope)
+            );
+            continue;
+        };
+
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidInputException"),
+            "case {case:?}: expected 400 InvalidInputException, got {status} / {code:?} with \
+             {body:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
+        );
+        let (status, code, _, _) = admin_scope(&router, account).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case:?}: a refused PutAdminAccount must write nothing, but \
+             GetAdminScope({account}) answers {status} / {code:?}"
         );
     }
 }

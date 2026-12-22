@@ -29,72 +29,19 @@
 //! read is answered from its own lookup of the account it names, so it reports
 //! the modelled `ResourceNotFoundException` while the organization holds no
 //! administration rather than naming the management account.
+//!
+//! The two control planes are mounted, called and read through the harness that
+//! sibling suite publishes, the way the other suites of this family already do,
+//! rather than through a second copy of it here: this target links every service
+//! crate of the workspace, so a helper copied per suite is compiled once per copy.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names `service` and
-/// `region`. The signature is never checked: the router here runs with request
-/// authentication off.
-fn authorization(service: &str, region: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0"
-    )
-}
-
-/// The emulator with Firewall Manager and Organizations mounted on ONE engine,
-/// as `core/router/src/lib.rs` mounts them, with the membership that mount presents —
-/// a member of an organization ANOTHER account manages — left behind, so each case
-/// below arranges the standing it is about from an account that belongs to none.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_fms_awsfms_20180101::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
-    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
-    router
-}
-
-/// One awsJson1_1 call, by target prefix and signing name, returning
-/// `(http status, parsed body)`.
-async fn call(
-    router: &MultiServiceRouter,
-    service: &str,
-    target_prefix: &str,
-    operation: &str,
-    region: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .header("authorization", authorization(service, region))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("build the request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
+use crate::fms_admin_scope_is_the_management_accounts_read::{
+    build_router_with_engine, error_code, error_message, fms, organizations,
+    reported_management_account, REGIONS,
+};
 
 /// The account AWS Organizations reports as the management account of the
 /// organization this account belongs to, with the CALLER as that account.
@@ -104,48 +51,14 @@ async fn call(
 /// REQUEST — "the account whose user is calling the CreateOrganization operation
 /// automatically becomes the management account of the new organization" — so past
 /// it the caller is the management account every refusal below names.
-async fn management_account(router: &MultiServiceRouter) -> String {
-    let (status, body) = call(
-        router,
-        "organizations",
-        "AWSOrganizationsV20161128",
-        "CreateOrganization",
-        "us-east-1",
-        &json!({}),
-    )
-    .await;
+async fn management_account(router: &MultiServiceRouter, case: &str) -> String {
+    let (status, created) = organizations(router, "CreateOrganization", &json!({})).await;
     assert_eq!(
         status, 200,
-        "CreateOrganization must establish the organization, got {status} with {body}"
+        "case {case:?}: CreateOrganization must establish the organization, got {status} with \
+         {created}"
     );
-    let (status, body) = call(
-        router,
-        "organizations",
-        "AWSOrganizationsV20161128",
-        "DescribeOrganization",
-        "us-east-1",
-        &json!({}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "DescribeOrganization must report the organization, got {status} with {body}"
-    );
-    body["Organization"]["MasterAccountId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The modelled error code an awsJson1_1 error envelope carries in `__type`.
-fn error_code(body: &Value) -> String {
-    body.get("__type")
-        .and_then(Value::as_str)
-        .unwrap_or("<no __type>")
-        .rsplit('#')
-        .next()
-        .unwrap_or_default()
-        .to_string()
+    reported_management_account(router, case).await
 }
 
 /// Every Firewall Manager call that only the organization's management account
@@ -186,24 +99,16 @@ const UNADMINISTERED_ACCOUNTS: &[&str] = &["123456789012", "7"];
 /// request is signed for.
 #[tokio::test]
 async fn the_firewall_manager_refusal_names_the_management_account_organizations_reports() {
-    let router = build_router();
-    let management = management_account(&router).await;
+    let (router, _engine) = build_router_with_engine();
+    let management = management_account(&router, "an organization of the caller's own").await;
     assert!(
         !management.is_empty(),
         "Organizations must report a management account for the organization"
     );
 
-    for region in ["us-west-2", "eu-central-1"] {
+    for region in REGIONS {
         for (case, operation, request) in management_account_only_calls() {
-            let (status, body) = call(
-                &router,
-                "fms",
-                "AWSFMS_20180101",
-                operation,
-                region,
-                &request,
-            )
-            .await;
+            let (status, body) = fms(&router, operation, region, &request).await;
             let code = error_code(&body);
             assert_eq!(
                 (status, code.as_str()),
@@ -211,7 +116,7 @@ async fn the_firewall_manager_refusal_names_the_management_account_organizations
                 "case {case:?} in {region}: expected the modelled InvalidOperationException, got \
                  {status} / {code:?} with {body}"
             );
-            let message = body["Message"].as_str().unwrap_or_default().to_string();
+            let message = error_message(&body);
             assert!(
                 message.ends_with(&format!(
                     "The Organization management account is {management}"
@@ -230,20 +135,18 @@ async fn the_firewall_manager_refusal_names_the_management_account_organizations
 /// instead of reporting what the identifier resolves to.
 #[tokio::test]
 async fn the_scope_read_answers_its_own_not_found_for_an_unadministered_organization() {
-    let router = build_router();
-    let management = management_account(&router).await;
+    let (router, _engine) = build_router_with_engine();
+    let management = management_account(&router, "an organization of the caller's own").await;
 
-    for region in ["us-west-2", "eu-central-1"] {
+    for region in REGIONS {
         let mut accounts: Vec<&str> = UNADMINISTERED_ACCOUNTS.to_vec();
         // The organization's own management account too: it administers the
         // organization, but it is no Firewall Manager administrator until one is
         // associated, which is what this read reports on.
         accounts.push(management.as_str());
         for account in accounts {
-            let (status, body) = call(
+            let (status, body) = fms(
                 &router,
-                "fms",
-                "AWSFMS_20180101",
                 "GetAdminScope",
                 region,
                 &json!({ "AdminAccount": account }),
@@ -256,7 +159,7 @@ async fn the_scope_read_answers_its_own_not_found_for_an_unadministered_organiza
                 "case {account} in {region}: an account that is no administrator is this read's \
                  own not-found, got {status} / {code:?} with {body}"
             );
-            let message = body["Message"].as_str().unwrap_or_default().to_string();
+            let message = error_message(&body);
             assert!(
                 !message.contains(&management),
                 "case {account} in {region}: the not-found text is the service-wide constant, so \
@@ -271,15 +174,13 @@ async fn the_scope_read_answers_its_own_not_found_for_an_unadministered_organiza
 /// about the organization's administration, not about the caller's credentials.
 #[tokio::test]
 async fn an_onboarded_organization_answers_the_same_calls_from_firewall_manager_state() {
-    let router = build_router();
-    let management = management_account(&router).await;
+    let (router, _engine) = build_router_with_engine();
+    let management = management_account(&router, "an organization of the caller's own").await;
 
-    let (status, body) = call(
+    let (status, body) = fms(
         &router,
-        "fms",
-        "AWSFMS_20180101",
         "AssociateAdminAccount",
-        "us-west-2",
+        REGIONS[0],
         &json!({ "AdminAccount": management }),
     )
     .await;
@@ -288,12 +189,10 @@ async fn an_onboarded_organization_answers_the_same_calls_from_firewall_manager_
         "AssociateAdminAccount must onboard the organization, got {status} with {body}"
     );
 
-    let (status, body) = call(
+    let (status, body) = fms(
         &router,
-        "fms",
-        "AWSFMS_20180101",
         "ListAdminAccountsForOrganization",
-        "us-west-2",
+        REGIONS[0],
         &json!({}),
     )
     .await;

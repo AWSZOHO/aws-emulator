@@ -126,10 +126,13 @@ pub(crate) fn join_an_organization_managed_by_another_account(
 
 /// Record that the caller belongs to NO organization, so the organization it manages can be
 /// created over the Organizations wire again.
+///
+/// One line over the suite that already owns this move for every suite of this target
+/// ([`crate::organizations_presented_membership::leave_the_presented_organization`]), rather
+/// than a second reach into the Organizations store: this target links every service crate
+/// of the workspace, so each copy of a helper is compiled into it again.
 pub(crate) fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
-    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
-    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
-    handle.lock().clear_membership();
+    crate::organizations_presented_membership::leave_the_presented_organization(engine);
 }
 
 /// Record `account` as a member account of the organization the caller manages, through the

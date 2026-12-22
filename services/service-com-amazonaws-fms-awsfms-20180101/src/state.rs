@@ -3239,6 +3239,69 @@ pub fn admin_scope_manages_region(scope: &AdminScope, region: &str) -> bool {
             .any(|listed| listed == region)
 }
 
+/// How one `AdminScope` member states its all-or-specified rule: the three
+/// member names the refusal names, and the words it refers to what the member
+/// grants management of by.
+///
+/// The two members that carry the rule differ in nothing else, so the rule
+/// itself is stated once, in [`all_or_specified_scope_error`], and each member
+/// contributes only its own wording.
+struct AllOrSpecifiedWording<'a> {
+    /// The all-enabled flag, e.g. `AccountScope$AllAccountsEnabled`.
+    all_enabled_member: &'a str,
+    /// The list of what the member manages, which that flag may not be combined
+    /// with, e.g. `AccountScope$Accounts`.
+    listed_member: &'a str,
+    /// The exclusion of that list, which that flag may not be combined with
+    /// either, e.g. `AccountScope$ExcludeSpecifiedAccounts`.
+    exclude_member: &'a str,
+    /// What the member grants management of, in the plural ("accounts").
+    subjects: &'a str,
+    /// How the refusal refers back to the entries of `listed_member` ("the
+    /// accounts").
+    listed_subjects: &'a str,
+}
+
+/// Why a scope member's all-enabled flag may not be combined with what the
+/// request sent beside it, or `None` when nothing was sent beside it.
+///
+/// The rule is the model's own, stated identically by every member that has it:
+/// management of all of something can either be enabled wholesale, or a list of
+/// that something can be specified — to manage, or to exclude — but not both.
+/// "Specified" is a list the request put entries in, so an absent and an empty
+/// list are alike in specifying nothing; judging it is this function's, which
+/// is why there is one of it rather than one per member.
+fn all_or_specified_scope_error(
+    wording: AllOrSpecifiedWording<'_>,
+    all_enabled: bool,
+    listed: &[String],
+    exclude_specified: bool,
+) -> Option<String> {
+    if !all_enabled {
+        return None;
+    }
+    let AllOrSpecifiedWording {
+        all_enabled_member,
+        listed_member,
+        exclude_member,
+        subjects,
+        listed_subjects,
+    } = wording;
+    if !listed.is_empty() {
+        return Some(format!(
+            "{all_enabled_member} and {listed_member} cannot both be specified: either enable \
+             management of all {subjects} or list {listed_subjects} to manage"
+        ));
+    }
+    if exclude_specified {
+        return Some(format!(
+            "{all_enabled_member} and {exclude_member} cannot both be specified: either enable \
+             management of all {subjects} or exclude {listed_subjects} in {listed_member}"
+        ));
+    }
+    None
+}
+
 /// Why `scope` is not an administrative scope this service can grant, or `None`
 /// when it is — the service-level validation of an `AdminScope` a caller sends,
 /// built from the request so the refusal names the member and the constraint it
@@ -3253,7 +3316,9 @@ pub fn admin_scope_manages_region(scope: &AdminScope, region: &str) -> bool {
 ///   accounts (`AccountScope$ExcludeSpecifiedAccounts`);
 /// * the identical pair for organizational units
 ///   (`OrganizationalUnitScope$AllOrganizationalUnitsEnabled` /
-///   `$ExcludeSpecifiedOrganizationalUnits`);
+///   `$ExcludeSpecifiedOrganizationalUnits`) — identical, so both are weighed by
+///   the one [`all_or_specified_scope_error`], which each member hands only its
+///   own values and its own wording;
 /// * "Third-party policy types can only be managed by the Firewall Manager
 ///   default administrator" (`PolicyTypeScope$AllPolicyTypesEnabled`), so a
 ///   delegated administrator's `PolicyTypes` may not name one;
@@ -3265,21 +3330,19 @@ pub fn admin_scope_manages_region(scope: &AdminScope, region: &str) -> bool {
 pub fn admin_scope_error(scope: &AdminScope) -> Option<String> {
     if let Some(account_scope) = scope.account_scope.as_ref() {
         let listed = account_scope.accounts.as_deref().unwrap_or_default();
-        if account_scope.all_accounts_enabled && !listed.is_empty() {
-            return Some(
-                "AccountScope$AllAccountsEnabled and AccountScope$Accounts cannot both be \
-                 specified: either enable management of all accounts or list the accounts to \
-                 manage"
-                    .to_string(),
-            );
-        }
-        if account_scope.all_accounts_enabled && account_scope.exclude_specified_accounts {
-            return Some(
-                "AccountScope$AllAccountsEnabled and AccountScope$ExcludeSpecifiedAccounts \
-                 cannot both be specified: either enable management of all accounts or exclude \
-                 the accounts in AccountScope$Accounts"
-                    .to_string(),
-            );
+        if let Some(reason) = all_or_specified_scope_error(
+            AllOrSpecifiedWording {
+                all_enabled_member: "AccountScope$AllAccountsEnabled",
+                listed_member: "AccountScope$Accounts",
+                exclude_member: "AccountScope$ExcludeSpecifiedAccounts",
+                subjects: "accounts",
+                listed_subjects: "the accounts",
+            },
+            account_scope.all_accounts_enabled,
+            listed,
+            account_scope.exclude_specified_accounts,
+        ) {
+            return Some(reason);
         }
         if let Some(invalid) = listed.iter().find(|id| !is_account_id(id)) {
             return Some(format!(
@@ -3290,24 +3353,19 @@ pub fn admin_scope_error(scope: &AdminScope) -> Option<String> {
     }
     if let Some(ou_scope) = scope.organizational_unit_scope.as_ref() {
         let listed = ou_scope.organizational_units.as_deref().unwrap_or_default();
-        if ou_scope.all_organizational_units_enabled && !listed.is_empty() {
-            return Some(
-                "OrganizationalUnitScope$AllOrganizationalUnitsEnabled and \
-                 OrganizationalUnitScope$OrganizationalUnits cannot both be specified: either \
-                 enable management of all organizational units or list the ones to manage"
-                    .to_string(),
-            );
-        }
-        if ou_scope.all_organizational_units_enabled
-            && ou_scope.exclude_specified_organizational_units
-        {
-            return Some(
-                "OrganizationalUnitScope$AllOrganizationalUnitsEnabled and \
-                 OrganizationalUnitScope$ExcludeSpecifiedOrganizationalUnits cannot both be \
-                 specified: either enable management of all organizational units or exclude the \
-                 ones in OrganizationalUnitScope$OrganizationalUnits"
-                    .to_string(),
-            );
+        if let Some(reason) = all_or_specified_scope_error(
+            AllOrSpecifiedWording {
+                all_enabled_member: "OrganizationalUnitScope$AllOrganizationalUnitsEnabled",
+                listed_member: "OrganizationalUnitScope$OrganizationalUnits",
+                exclude_member: "OrganizationalUnitScope$ExcludeSpecifiedOrganizationalUnits",
+                subjects: "organizational units",
+                listed_subjects: "the ones",
+            },
+            ou_scope.all_organizational_units_enabled,
+            listed,
+            ou_scope.exclude_specified_organizational_units,
+        ) {
+            return Some(reason);
         }
     }
     if let Some(policy_type_scope) = scope.policy_type_scope.as_ref() {
