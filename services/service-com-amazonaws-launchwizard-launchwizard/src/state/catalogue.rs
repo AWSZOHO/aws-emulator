@@ -1648,12 +1648,13 @@ pub(super) struct SeededWorkload {
     pub(super) description: &'static str,
     /// What `documentationUrl` points at: the document published for THIS entry — a page
     /// of the Launch Wizard user guide for an application Launch Wizard deploys itself,
-    /// and the solution's own implementation guide for a solution entry, which is
+    /// a guide of the application's own where one is published, and the solution's own
+    /// implementation guide for a solution entry, which is
     /// documented by the team that publishes the solution. Stated per entry as the
     /// absolute URL published WITH that entry, never built out of the entry's name or out
     /// of the slug of another row: the addresses follow no one template (one application
-    /// entry is documented at `launch-wizard-sap.html`, another at
-    /// `launch-wizard-active-directory-landing.html`, a solution at its own guide's
+    /// entry is documented at `launch-wizard-active-directory-landing.html` of the user
+    /// guide, another in a guide of its own, a solution at its own guide's
     /// `solution-overview.html`), so a document derived from an entry's name addresses a
     /// page the publisher does not serve.
     ///
@@ -1667,6 +1668,11 @@ pub(super) struct SeededWorkload {
     /// The versions THIS entry is published at, newest first: the line
     /// [`catalogue_pattern_versions`] reports for it, whose first entry every one of its
     /// deployment patterns reports as both of its version members.
+    ///
+    /// The first entry is the release the catalogue publishes the entry at today; the
+    /// entries behind it are that entry's own earlier releases, the newest of them being
+    /// the release it was published at before, so a version a client already holds goes on
+    /// resolving once the published release moves on.
     pub(super) versions: &'static [&'static str],
     /// The deployment patterns this workload offers.
     pub(super) patterns: &'static [SeededPattern],
@@ -1738,7 +1744,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // The first entry is the version the catalogue publishes this entry at (recorded,
         // like the pattern names and text below); the entries behind it are this entry's
         // own history in the emulator, so its version listing has versions to tell apart.
-        versions: &["1.0.0", "0.9.1", "0.9.0"],
+        versions: &["1.0.2", "1.0.1", "1.0.0"],
         // The patterns of this entry are the DIRECTORY TYPE each one deploys — an AWS
         // Directory Service managed directory, domain controllers the caller administers,
         // or an extension of a directory the caller runs on premises — crossed with the
@@ -1823,7 +1829,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // Wizard catalogue's, which is why its line looks nothing like an application
         // entry's; the newest is the version this entry publishes (recorded) and the two
         // behind it are the emulator's line for it.
-        versions: &["8.1.1", "8.0.0", "7.0.0"],
+        versions: &["8.1.2", "8.1.1", "8.0.0"],
         patterns: &[
             SeededPattern {
                 // The two architectures this solution publishes are an Amazon ECS one and
@@ -1857,15 +1863,17 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
-        // The page of the Launch Wizard user guide this entry is published with
-        // (recorded, like the version line and the pattern names below). The guide's
-        // page names follow no one convention across its applications — this entry's is
-        // `launch-wizard-sap`, the Active Directory entry's
+        // The page this entry is published with (recorded, like the version line and the
+        // pattern names below). This entry is documented in a guide of ITS OWN rather
+        // than in a page of the Launch Wizard user guide its sibling application entries
+        // are documented in, and the page names follow no one convention across the
+        // guides — the Active Directory entry's is
         // `launch-wizard-active-directory-landing` — so a row's document is the address
-        // published WITH that entry and never a slug built from another row's.
+        // published WITH that entry and never a slug built from another row's or from
+        // the guide a neighbouring row is documented in.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-sap.html",
+            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
+             lw-sap-what-is.html",
         ),
         // This entry publishes NO owner: the owner is per-entry catalogue metadata and
         // the catalogue names one for some entries only, so this row states none and the
@@ -1875,7 +1883,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // The first entry is the version Launch Wizard's own catalogue publishes for its
         // SAP deployment patterns (recorded, like the pattern names and text below); the
         // entries behind it are this entry's own history in the emulator.
-        versions: &["1.0.27", "1.0.1", "1.0.0"],
+        versions: &["1.0.39", "1.0.27", "1.0.1"],
         // The patterns of this entry are the SAP application each one deploys — an SAP
         // HANA database, an SAP NetWeaver stack on SAP HANA, an SAP NetWeaver stack on SAP
         // ASE — crossed with the deployment model it deploys it under: a scale-up single
@@ -2002,7 +2010,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         owner_display_name: Some(SOLUTION_OWNER),
         // The solution's own version line, like the image-transformation row's: the
         // newest is the version this entry publishes (recorded).
-        versions: &["4.3.0", "4.2.0", "4.0.0"],
+        versions: &["4.3.8", "4.3.0", "4.2.0"],
         // The architectures this solution publishes differ in how the load-testing console
         // is reached — behind an Application Load Balancer, behind Amazon CloudFront, or
         // not at all for a deployment driven through the API alone — each under the
@@ -2073,7 +2081,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // The first entry is the version the catalogue publishes this entry's deployment
         // patterns at (recorded); the entries behind it are this entry's own history in
         // the emulator.
-        versions: &["1.0.30", "1.0.1", "1.0.0"],
+        versions: &["1.0.37", "1.0.30", "1.0.1"],
         // The patterns of this entry are the SQL Server deployment models it publishes:
         // an Always On availability group across zones on Windows and on each Linux
         // distribution SQL Server is supported on, a failover cluster instance on each
@@ -2261,7 +2269,7 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         // The solution's own version line, like the other solution rows': the newest is
         // the version this entry publishes (recorded), the entries behind it are this
         // entry's own history in the emulator.
-        versions: &["1.3.1", "1.3.0", "1.2.0"],
+        versions: &["1.4.5", "1.3.1", "1.3.0"],
         // This solution publishes ONE architecture, under the pattern name, display name
         // and description the catalogue publishes it with — the entry's own sentence with
         // the publisher's trailing space ([`DEEP_RACER_PATTERN_DESCRIPTION`]).

@@ -21,7 +21,7 @@
 //! three, six and eight), the form
 //! their pattern names take (`SapHanaHA`, `adAwsManagedNewVpc`, `SQLHAFCIONTAP`,
 //! `ecs-deployment`, `ALB-ECS`, `RDGWNewVpc`) and the version line they are published at
-//! (`1.0.0`, `1.0.27`, `1.0.30`, `1.1.0`, `1.3.1`, `8.1.1`, `4.3.0`).
+//! (`1.0.2`, `1.0.39`, `1.0.37`, `1.1.0`, `1.4.5`, `8.1.2`, `4.3.8`).
 
 use std::collections::BTreeSet;
 
@@ -79,7 +79,9 @@ pub(crate) struct PublishedEntry {
 ///
 /// The ORDER of the rows is the catalogue's publication order, which is what the listing
 /// reports and what it pages over — not `workloadName` order, which would put `SAP` ahead
-/// of the solution entry it is published behind.
+/// of the solution entry it is published behind. The listing is compared against it
+/// POSITIONALLY below, entry by entry, so a row that moves is a divergence at that
+/// position rather than a set that still holds the same names.
 pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
     PublishedEntry {
         workload: "MicrosoftActiveDirectory",
@@ -92,7 +94,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
              launch-wizard-active-directory-landing.html",
         ),
         owner_display_name: Some("AWS Launch Wizard"),
-        version: "1.0.0",
+        version: "1.0.2",
         patterns: &[
             (
                 "adAwsManagedExistingVpc",
@@ -143,7 +145,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
              dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
         ),
         owner_display_name: Some("AWS Specialist Engineering"),
-        version: "8.1.1",
+        version: "8.1.2",
         patterns: &[
             (
                 "ecs-deployment",
@@ -164,15 +166,17 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
+        // This entry is documented in a guide of its own rather than in a page of the
+        // Launch Wizard user guide its sibling application entries are documented in.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-sap.html",
+            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
+             lw-sap-what-is.html",
         ),
         // This entry publishes no owner at all: the member is per-entry catalogue
         // metadata, so an entry the catalogue names no owner for reports it by leaving it
         // out.
         owner_display_name: None,
-        version: "1.0.27",
+        version: "1.0.39",
         patterns: &[
             (
                 "SapHanaHA",
@@ -242,7 +246,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
              distributed-load-testing-on-aws/solution-overview.html",
         ),
         owner_display_name: Some("AWS Specialist Engineering"),
-        version: "4.3.0",
+        version: "4.3.8",
         patterns: &[
             (
                 "ALB-ECS",
@@ -280,7 +284,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         ),
         // Another entry the catalogue publishes no owner for, like the SAP row above.
         owner_display_name: None,
-        version: "1.0.30",
+        version: "1.0.37",
         patterns: &[
             (
                 "SQLHAAlwaysOn",
@@ -396,7 +400,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         // than at a page inside it: the published address of an entry follows no template.
         documentation_url: Some("https://docs.aws.amazon.com/solutions/latest/deepracer-on-aws/"),
         owner_display_name: Some("AWS Specialist Engineering"),
-        version: "1.3.1",
+        version: "1.4.5",
         // The one entry of the catalogue that publishes a SINGLE deployment pattern, which
         // is why the suites that compare two patterns of one entry skip it.
         patterns: &[("Default", "DeepRacer on AWS", DEEP_RACER_PATTERN_DESCRIPTION)],

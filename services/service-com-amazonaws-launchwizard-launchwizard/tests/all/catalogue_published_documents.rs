@@ -9,8 +9,9 @@
 //! address built from the entry's name or from the page name another entry is documented
 //! at, and never an address at all for an entry the catalogue publishes no document for.
 //! The publishers' addresses follow no one template (one application entry of the
-//! Launch Wizard user guide is documented at `launch-wizard-sap.html`, another at
-//! `launch-wizard-active-directory-landing.html`, one solution at the `solution-overview`
+//! Launch Wizard user guide is documented at
+//! `launch-wizard-active-directory-landing.html`, another application entry in a guide of
+//! its own, one solution at the `solution-overview`
 //! page of its own implementation guide and another at that guide's own address), so a
 //! document derived from an entry's name addresses a page the publisher does not serve.
 //!

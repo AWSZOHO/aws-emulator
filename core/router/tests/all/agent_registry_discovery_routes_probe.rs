@@ -7,10 +7,12 @@
 //! Agent Registry model earns that endpoint's own modelled refusal. Both halves are read by the
 //! suites that own them, over the same assembled router:
 //! [`crate::agent_registry_signing_name_routing`] pins the claim rule over the two services that
-//! share the `agent-registry` signing name, and
-//! [`crate::agent_registry_discovery_surface_on_the_assembled_emulator`] pins the discovery
-//! surface — the routes it serves and the refusals it answers — with every other service mounted
-//! beside them. What this file held was a third driving of those rules.
+//! share the `agent-registry` signing name, with every other service mounted beside them, and the
+//! owning crates pin the discovery surface — the routes each read serves and the refusals it
+//! answers —
+//! in `services/service-com-amazonaws-agentregistry-agentregistry/tests/all/discovery_read_path.rs`,
+//! `.../discovery_read_authorization.rs` and `.../registry_read_refusals.rs`. What this file held
+//! was a third driving of those rules.
 //!
 //! The file is left without items because this crate's one integration-test target links every
 //! service crate of the workspace, and the x86-64 release refuses to link a binary whose code
