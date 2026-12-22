@@ -132,7 +132,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
@@ -160,6 +160,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // A block this update REPLACES is written whole, so the defaults the model
+        // documents are materialised into it exactly as the create materialises them — an
+        // SLO read back after an update reports the same objective it would after a create
+        // of the same definition.
+        crate::state::materialize_definition_defaults(
+            input.sli.as_mut(),
+            input.objective.as_mut(),
+        );
 
         let mut store = state.lock();
 

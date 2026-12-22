@@ -21,17 +21,21 @@
 //!    caller through, so the principal a refusal blames is the one IAM holds the key under),
 //!    else the account's own published credential;
 //! 2. **what it may do** — the identity-based policy documents the IAM store holds for that
-//!    principal and the permissions boundary that caps them, read through the IAM service's
-//!    OWN accessors (`principal_policies`, `permissions_boundary_document`), where the
-//!    collection rule itself lives — so a document `iam:PutRolePolicy` wrote takes effect on
-//!    the next request and deleting it lifts it again;
+//!    principal, the permissions boundary that caps them and the SESSION POLICIES the mint of
+//!    this very credential scoped it with, read through the IAM service's OWN accessors
+//!    (`principal_policies`, `permissions_boundary_document`, `role_session` and
+//!    `session_scoping_documents`), where the collection rule itself lives — so a document
+//!    `iam:PutRolePolicy` wrote takes effect on the next request and deleting it lifts it
+//!    again;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the tree's ONE evaluation
 //!    of those documents against `(action, resource)`, so this service and every other one
 //!    handed the same documents answer alike: an explicit `Deny` wins, otherwise an `Allow`
 //!    about the request grants it, and with neither the request falls to IAM's default deny.
 //!    The SENTENCE a refusal carries is that module's
-//!    [`::service_common::iam_authorization::not_authorized_by_identity_policy`] and the
-//!    reason clauses beside it, so nothing of IAM's wording is spelled here.
+//!    [`::service_common::iam_authorization::not_authorized_to_perform_action`] — the wording
+//!    of this family for a call that addresses no single resource, which is every call this
+//!    gate decides — followed by that module's reason clause for the rule that withheld the
+//!    grant, so nothing of IAM's wording is spelled here.
 //!
 //! Only the store LOOKUPS live here; neither the decision nor the reading of a principal ARN
 //! does. The lookups stay in this crate because the IAM service crate is reached from here
@@ -44,6 +48,9 @@
 //! against) on this service, so a dependency back on it is a cycle Cargo refuses. The
 //! directory is the one place in this tree where the facts about a session live for every
 //! service that serves a call made with it, which is exactly the position this gate is in.
+//! What the mint SCOPED that session down to travels with the session into the IAM store
+//! (`record_role_session`), which is reachable from here, so the cap is read where the
+//! policies it caps are read.
 //!
 //! ## The action, and which operations this decides
 //!
@@ -217,8 +224,13 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     let action = action_for(operation);
     let caller = caller(engine, ctx);
     // Nothing this gate can read bears on the request: there is no document that could deny
-    // it, no boundary that could cap it, and the credential is one the gate does not bound.
-    if caller.documents.is_empty() && caller.boundary.is_none() && caller.unbounded() {
+    // it, no scope that could cap it, no boundary that could cap it, and the credential is
+    // one the gate does not bound.
+    if caller.documents.is_empty()
+        && caller.scope.caps_nothing()
+        && caller.boundary.is_none()
+        && caller.unbounded()
+    {
         return None;
     }
     // The principal spellings travel with the request because that is what a statement's
@@ -231,6 +243,13 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     // only lifts the DEFAULT deny of a request no readable statement allows.
     let reason = if identity_said == Decision::Denied {
         iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+    } else if let Some(capped) = session_scope_reason(&caller.scope, &request, &action) {
+        // The cap on THIS CREDENTIAL is named before the identity's own documents: a session
+        // the mint scoped is refused by that scope, which is the narrower of the two the
+        // session's permissions are the intersection of, and is what a caller holding such a
+        // credential has to read to know its call was withheld by the scope rather than by
+        // the policies of the principal it speaks for.
+        capped
     } else if !(iam::is_allowed(identity_said, Decision::NotStated) || caller.unbounded()) {
         iam::no_identity_policy_allows(&action)
     } else {
@@ -249,8 +268,15 @@ pub fn refusal<Eng: Send + Sync + 'static>(
             Some(Decision::NotStated) => iam::no_permissions_boundary_allows(&action),
         }
     };
-    let message =
-        iam::not_authorized_by_identity_policy(&caller.arn, &action, EVERY_RESOURCE, &reason);
+    // The sentence names the principal, the action and the rule that withheld the grant, and
+    // NO resource: the operations this gate decides are the ones IAM judges over every
+    // resource, so there is no single resource for the sentence to name
+    // ([`::service_common::iam_authorization::not_authorized_to_perform_action`], the wording
+    // of this family for a call that addresses none).
+    let message = format!(
+        "{} {reason}",
+        iam::not_authorized_to_perform_action(&caller.arn, &action)
+    );
     tracing::info!(
         operation = %operation,
         action = %action,
@@ -267,6 +293,33 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         }),
         req,
     ))
+}
+
+/// Why the SESSION POLICIES the mint of this credential passed do not leave `request`
+/// allowed, or `None` when they do.
+///
+/// "The resulting session's permissions are the intersection of the role's identity-based
+/// policies and the session policies" (`sts:AssumeRole`): such a document GRANTS nothing and
+/// caps what the identity's own documents grant, so it is read exactly as the permissions
+/// boundary is — after the identity-based grant, and only for a credential a mint scoped at
+/// all. A credential no mint scoped caps nothing, and so does a scope naming a managed
+/// session policy whose document this emulator does not hold
+/// ([`iam_store::ScopingPolicies::caps_nothing`]).
+fn session_scope_reason(
+    scope: &iam_store::ScopingPolicies,
+    request: &iam::Request<'_>,
+    action: &str,
+) -> Option<String> {
+    if scope.caps_nothing() {
+        return None;
+    }
+    match scope.decision(request) {
+        Decision::Allowed => None,
+        // An explicit deny is a fact about the scope's own document, so the refusal names it;
+        // a scope that merely states nothing withheld the grant the policies gave.
+        Decision::Denied => Some(iam::SESSION_POLICY_EXPLICIT_DENY.to_string()),
+        Decision::NotStated => Some(iam::no_session_policy_allows(action)),
+    }
 }
 
 /// Every spelling of the principal THIS REQUEST speaks for, as a resource-based policy of
@@ -303,6 +356,10 @@ struct Caller {
     /// The permissions boundary in force on the principal, when it carries one whose document
     /// this emulator holds.
     boundary: Option<String>,
+    /// What the MINT of this credential scoped the session down to: the session policies the
+    /// vend passed, as they read at the instant of this request. Empty for a credential no
+    /// mint scoped, which caps nothing.
+    scope: iam_store::ScopingPolicies,
     /// Set when this request presents the account's own published credential, which holds no
     /// IAM policies (see the module docs).
     account_credential: bool,
@@ -345,6 +402,7 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         principals: vec![AMBIENT_PRINCIPAL()],
         documents: Vec::new(),
         boundary: None,
+        scope: iam_store::ScopingPolicies::default(),
         account_credential: true,
         unreadable_attachment: false,
     };
@@ -364,6 +422,17 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         caller.account_credential = false;
         caller.arn = session.arn.clone();
         caller.principals = vec![session.arn];
+        // "The resulting session's permissions are the intersection of the role's
+        // identity-based policies and the session policies": what the mint of THIS credential
+        // passed travels with the session into the IAM store, resolved through IAM's own
+        // reading of it, so a managed session policy says what its default version says NOW.
+        let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
+        if let Some(scope) = store
+            .role_session(&access_key_id, now)
+            .map(|session| iam_store::session_scoping_documents(Some(&store), &session.scope))
+        {
+            caller.scope = scope;
+        }
         // "The permissions of the temporary security credentials are determined by the role
         // that was assumed": the documents are the ISSUER's, under the ARN the account holds
         // the role by — which carries its PATH, where the session ARN does not.

@@ -63,10 +63,33 @@ pub const DEFAULT_SLO_PAGE_SIZE: i32 = 50;
 /// The period lengths a time-slice SLI may ask for.
 ///
 /// `SliPeriods.periodMinutes`'s model doc: "The length of each period in minutes,
-/// aligned to the clock: 1 or 5. Defaults to 1." The default is NOT materialised into
-/// the record: a read reports the SLI as it was written, so an SLI that named no period
-/// length reports none.
+/// aligned to the clock: 1 or 5. Defaults to 1."
 pub const SLI_PERIOD_MINUTES: &[i32] = &[1, 5];
+
+/// The period length a time-slice SLI that names none is measured over — the default the
+/// member above documents, materialised into the record
+/// ([`materialize_definition_defaults`]).
+pub const DEFAULT_SLI_PERIOD_MINUTES: i32 = 1;
+
+/// The time zone a calendar window that names none has its period boundaries in.
+///
+/// `SloCalendarWindow.timeZone`'s model doc: "The IANA time zone that defines the period
+/// boundaries, such as Europe/London. Defaults to UTC."
+pub const DEFAULT_CALENDAR_TIME_ZONE: &str = "UTC";
+
+/// The day a week-unit calendar window that names none starts on.
+///
+/// `SloCalendarWindow.weekStartDay`'s model doc: "The day a week starts on. Allowed only
+/// when the unit is WEEK. Defaults to MONDAY."
+pub const DEFAULT_WEEK_START_DAY: &str = "MONDAY";
+
+/// The placeholder a time-slice SLI's period query names its evaluation range with.
+///
+/// `SliPeriods.query`'s model doc: the query is "evaluated once per period over that
+/// period's data only", so the range it covers is the PERIOD's — the expression leaves that
+/// length to this placeholder rather than fixing a range of its own
+/// ([`slo_definition_rejection`]).
+pub const PERIOD_INTERVAL_PLACEHOLDER: &str = "$__interval";
 
 /// The window lengths a rolling SLO window may ask for.
 ///

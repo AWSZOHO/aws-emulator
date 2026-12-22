@@ -59,6 +59,9 @@ fn sli_rejection(sli: &Sli) -> Option<String> {
             if let Some(reason) = query_rejection("sli.periods.query", &periods.query) {
                 return Some(reason);
             }
+            if let Some(reason) = period_range_rejection("sli.periods.query", &periods.query) {
+                return Some(reason);
+            }
             if let Some(minutes) = periods.period_minutes {
                 if !SLI_PERIOD_MINUTES.contains(&minutes) {
                     return Some(format!(
@@ -103,6 +106,54 @@ fn query_rejection(path: &str, query: &AlertRuleQuery) -> Option<String> {
         query.language,
         QUERY_LANGUAGE_VALUES.join(", ")
     ))
+}
+
+/// Why `query` does not take its evaluation range from the period it is evaluated over, or
+/// `None` when it does.
+///
+/// `SliPeriods.query`'s model doc: the query is "evaluated once per period over that
+/// period's data only", so the range it covers is the PERIOD's, whatever language it is
+/// written in — the expression names that length with [`PERIOD_INTERVAL_PLACEHOLDER`], and
+/// one that carries no placeholder fixes a range of its own instead of the period's.
+fn period_range_rejection(path: &str, query: &AlertRuleQuery) -> Option<String> {
+    if query.expression.contains(PERIOD_INTERVAL_PLACEHOLDER) {
+        return None;
+    }
+    Some(format!(
+        "{path}.expression must contain {PERIOD_INTERVAL_PLACEHOLDER}"
+    ))
+}
+
+/// Write into `sli` and `objective` every value the model documents as the DEFAULT of a
+/// member the request left out.
+///
+/// A documented default is part of the resource rather than of the request that omitted it,
+/// so it is materialised where the definition is WRITTEN — by the create and by an update
+/// that replaces the block — and every reader of the record then reports it: the full SLO,
+/// the listing's summary and any later update that preserves the half it did not supply.
+pub fn materialize_definition_defaults(
+    sli: Option<&mut Sli>,
+    objective: Option<&mut SloObjective>,
+) {
+    if let Some(Sli::Periods(periods)) = sli {
+        // `SliPeriods.periodMinutes`: "Defaults to 1."
+        periods.period_minutes.get_or_insert(DEFAULT_SLI_PERIOD_MINUTES);
+    }
+    if let Some(SloTimeWindow::Calendar(window)) =
+        objective.map(|objective| &mut objective.time_window)
+    {
+        // `SloCalendarWindow.timeZone`: "Defaults to UTC."
+        window
+            .time_zone
+            .get_or_insert_with(|| DEFAULT_CALENDAR_TIME_ZONE.to_string());
+        // `SloCalendarWindow.weekStartDay`: "Allowed only when the unit is WEEK. Defaults
+        // to MONDAY" — so a window of any other unit carries no day to default.
+        if window.unit == CALENDAR_UNIT_WEEK {
+            window
+                .week_start_day
+                .get_or_insert_with(|| DEFAULT_WEEK_START_DAY.to_string());
+        }
+    }
 }
 
 /// Why `objective` is not a reliability target this service can measure against, or

@@ -303,15 +303,18 @@ fn router() -> MultiServiceRouter {
 }
 
 /// The refusal a publish no readable identity-based document allows carries, worded by the one
-/// place this tree words it: the session that signed, the action it asked for, the resource it
-/// was judged over, and IAM's own reason.
+/// place this tree words it: the session that signed, the action it asked for, and IAM's own
+/// reason. The publish action is one IAM judges over every resource, so it addresses no single
+/// resource and the sentence names none.
 fn implicit_denial(row: &Row) -> String {
     let action = format!("{CLOUDWATCH}:{PUBLISH_ACTION}");
-    iam_wording::not_authorized_by_identity_policy(
-        &session_arn(&row.role(), &row.function()),
-        &action,
-        EVERY_RESOURCE,
-        &iam_wording::no_identity_policy_allows(&action),
+    format!(
+        "{} {}",
+        iam_wording::not_authorized_to_perform_action(
+            &session_arn(&row.role(), &row.function()),
+            &action
+        ),
+        iam_wording::no_identity_policy_allows(&action)
     )
 }
 

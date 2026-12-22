@@ -18,8 +18,11 @@
 //!   telemetry for an SLI's query to read, so the SLO cannot be measured and reports
 //!   NODATA;
 //! * the definition rules the model documents — which SLI halves combine, the target's
-//!   published bounds, the published window lengths — are enforced on the create AND on
-//!   the update, and nothing is persisted for a refused request;
+//!   published bounds, the published window lengths, a period query whose range comes from
+//!   the period — are enforced on the create AND on the update, and nothing is persisted for
+//!   a refused request;
+//! * a member the model documents a default for is stored with that default when the request
+//!   omits it, so every reader reports it;
 //! * an update applies each supplied member, leaves every omitted one alone, and moves
 //!   `revision` exactly when the SLI is replaced;
 //! * a listing reports the space's SLOs in the order and page size asked for, narrowed
@@ -77,6 +80,13 @@ const ACCESS_KEY_ID: &str = "AKIDEMULATOR";
 
 /// A role ARN satisfying `Arn`'s `^arn:.+$`, which `CreateSpace` requires.
 const DATA_ACCESS_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/OmniData";
+
+/// The placeholder a time-slice SLI's period query names its evaluation range with: the
+/// query is "evaluated once per period over that period's data only"
+/// (`smithy_query(query="doc",shape="SliPeriods",member="query")`), so the range is the
+/// period's and the expression leaves its length to this token. Spelled here independently
+/// of the crate under test.
+const INTERVAL_PLACEHOLDER: &str = "$__interval";
 
 /// A well-formed `SpaceId` (its modelled pattern) that names nothing.
 const MISSING_SPACE_ID: &str = "00000000-0000-4000-8000-000000000000";
@@ -405,11 +415,14 @@ fn events_sli() -> Sli {
     })
 }
 
-/// A time-slice SLI: one value per period, judged against a threshold.
+/// A time-slice SLI: one value per period, judged against a threshold. Its query leaves the
+/// evaluation range to the period, which the expression names with the interval placeholder.
 fn periods_sli(period_minutes: Option<i32>) -> Sli {
     Sli::Periods(SliPeriods {
         period_minutes,
-        query: query("SELECT avg(latency_ms) FROM requests"),
+        query: query(&format!(
+            "SELECT avg(latency_ms) FROM requests WHERE ts > now() - {INTERVAL_PLACEHOLDER}"
+        )),
         good: None,
         bad: Some(SliPeriodCondition {
             comparator: "GT".to_string(),
@@ -629,6 +642,35 @@ async fn an_unmeasurable_definition_is_refused_and_nothing_is_persisted() {
         (
             "a period length the model does not publish",
             periods_sli(Some(2)),
+            rolling_objective(99.9, 7),
+        ),
+        (
+            "a period query fixing a range of its own",
+            Sli::Periods(SliPeriods {
+                period_minutes: Some(1),
+                query: AlertRuleQuery {
+                    language: "PROMQL".to_string(),
+                    expression: "avg(rate(queue_wait_seconds_sum[5m]))".to_string(),
+                },
+                good: None,
+                bad: Some(SliPeriodCondition {
+                    comparator: "GTE".to_string(),
+                    threshold: 2.0,
+                }),
+            }),
+            rolling_objective(99.9, 7),
+        ),
+        (
+            "a period query fixing no range at all",
+            Sli::Periods(SliPeriods {
+                period_minutes: Some(5),
+                query: query("SELECT avg(latency_ms) FROM requests"),
+                good: None,
+                bad: Some(SliPeriodCondition {
+                    comparator: "GT".to_string(),
+                    threshold: 250.0,
+                }),
+            }),
             rolling_objective(99.9, 7),
         ),
         (
@@ -926,7 +968,11 @@ async fn an_update_applies_each_supplied_member_and_moves_the_revision_only_for_
         (
             "a new objective",
             UpdateOmniSloInput {
-                objective: Some(calendar_objective(99.5, "WEEK")),
+                // A calendar MONTH window naming its own time zone: every member of it is
+                // supplied, so this row is about the block being replaced WHOLE rather than
+                // about the defaults a window that omits one is stored with (those have
+                // their own case, below).
+                objective: Some(calendar_objective(99.5, "MONTH")),
                 ..Default::default()
             },
             0,
@@ -1437,5 +1483,159 @@ async fn an_alert_built_on_an_slo_needs_that_slo_in_its_space() {
             "case {:?}: expected an SLO rule, got {other:?}",
             "the rule as written"
         ),
+    }
+}
+
+/// RULE: a definition member the model documents a DEFAULT for is stored with that default
+/// when the request omits it, so the create's answer, `GetOmniSlo` and the `ListOmniSlos`
+/// summary all report it; a value the request supplied is reported as it was written.
+#[tokio::test]
+async fn an_omitted_default_is_materialized_and_every_reader_reports_it() {
+    let omni = Omni::new();
+    let space_id = omni.space("documented defaults").await;
+    // Rows span each member of a definition whose model doc states a default — `timeZone`
+    // ("Defaults to UTC"), `weekStartDay` ("Allowed only when the unit is WEEK. Defaults to
+    // MONDAY") and `periodMinutes` ("Defaults to 1") — omitted and supplied, over both
+    // calendar units the model enumerates.
+    for (case, name, unit, day, zone, minutes, expected_day, expected_zone, expected_minutes) in [
+        (
+            "a week window naming neither default",
+            "defaults-week",
+            "WEEK",
+            None,
+            None,
+            None,
+            Some("MONDAY"),
+            Some("UTC"),
+            Some(1),
+        ),
+        (
+            "a week window naming both",
+            "defaults-week-named",
+            "WEEK",
+            Some("SUNDAY"),
+            Some("Europe/London"),
+            Some(5),
+            Some("SUNDAY"),
+            Some("Europe/London"),
+            Some(5),
+        ),
+        (
+            "a month window, which carries no day to default",
+            "defaults-month",
+            "MONTH",
+            None,
+            None,
+            None,
+            None,
+            Some("UTC"),
+            Some(1),
+        ),
+    ] {
+        let objective = SloObjective {
+            target: 99.0,
+            warning_budget_consumed_ratio: None,
+            time_window: SloTimeWindow::Calendar(SloCalendarWindow {
+                unit: unit.to_string(),
+                week_start_day: day.map(str::to_string),
+                time_zone: zone.map(str::to_string),
+            }),
+        };
+        let created = omni
+            .create_slo(&create_input(
+                &space_id,
+                name,
+                periods_sli(minutes),
+                objective,
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: CreateOmniSlo failed: {error:?}"))
+            .slo;
+        let read = omni
+            .get_slo(&space_id, &created.slo_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: GetOmniSlo failed: {error:?}"))
+            .slo;
+        let listed = omni
+            .list_slos(&ListOmniSlosInput {
+                space_id: space_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: ListOmniSlos failed: {error:?}"))
+            .items;
+        let summary = listed
+            .iter()
+            .find(|item| item.slo_id == created.slo_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the listing reports the created SLO"));
+
+        for (reader, objective) in [
+            ("the create's own answer", Some(created.objective.clone())),
+            ("GetOmniSlo", Some(read.objective.clone())),
+            ("the ListOmniSlos summary", summary.objective.clone()),
+        ] {
+            let objective = objective
+                .unwrap_or_else(|| panic!("case {case:?}: {reader} reports the objective"));
+            let SloTimeWindow::Calendar(window) = &objective.time_window else {
+                panic!("case {case:?}: {reader} reports the calendar window, got {objective:?}");
+            };
+            assert_eq!(
+                (window.week_start_day.as_deref(), window.time_zone.as_deref()),
+                (expected_day, expected_zone),
+                "case {case:?}: expected {reader} to report ({expected_day:?}, \
+                 {expected_zone:?}), got {window:?}"
+            );
+        }
+        let Sli::Periods(periods) = &read.sli else {
+            panic!("case {case:?}: GetOmniSlo reports the time-slice SLI, got {:?}", read.sli);
+        };
+        assert_eq!(
+            periods.period_minutes, expected_minutes,
+            "case {case:?}: expected GetOmniSlo to report periodMinutes {expected_minutes:?}, \
+             got {:?}",
+            periods.period_minutes
+        );
+
+        // An update replaces the block WHOLE, so a block it writes is stored with the same
+        // defaults a create writes into one.
+        omni.update_slo(&UpdateOmniSloInput {
+            space_id: space_id.clone(),
+            slo_id: created.slo_id.clone(),
+            objective: Some(SloObjective {
+                target: 95.0,
+                warning_budget_consumed_ratio: None,
+                time_window: SloTimeWindow::Calendar(SloCalendarWindow {
+                    unit: unit.to_string(),
+                    week_start_day: None,
+                    time_zone: None,
+                }),
+            }),
+            sli: Some(periods_sli(None)),
+            ..Default::default()
+        })
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: UpdateOmniSlo failed: {error:?}"));
+        let patched = omni
+            .get_slo(&space_id, &created.slo_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: GetOmniSlo failed: {error:?}"))
+            .slo;
+        let SloTimeWindow::Calendar(window) = &patched.objective.time_window else {
+            panic!(
+                "case {case:?}: the update's window is the calendar window it was written as, \
+                 got {:?}",
+                patched.objective.time_window
+            );
+        };
+        let patched_day = match unit {
+            "WEEK" => Some("MONDAY"),
+            _ => None,
+        };
+        assert_eq!(
+            (window.week_start_day.as_deref(), window.time_zone.as_deref()),
+            (patched_day, Some("UTC")),
+            "case {case:?}: expected the update to store ({patched_day:?}, Some(\"UTC\")), got \
+             {window:?}"
+        );
     }
 }

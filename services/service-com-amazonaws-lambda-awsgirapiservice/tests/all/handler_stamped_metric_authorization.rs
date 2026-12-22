@@ -125,13 +125,13 @@ fn router() -> MultiServiceRouter {
 }
 
 /// The refusal the publish carries while no readable identity-based document allows it, spelled
-/// out as AWS words one: the principal that signed, the action it asked for, the resource it
-/// addressed, and the fact that no identity-based policy allows that action.
+/// out as AWS words one: the principal that signed, the action it asked for, and the fact that
+/// no identity-based policy allows that action. The publish action is one IAM judges over every
+/// resource, so it addresses no single resource and the sentence names none.
 fn denial_sentence() -> String {
     format!(
-        "User: {} is not authorized to perform: {CLOUDWATCH}:{PUBLISH_ACTION} on resource: \
-         {EVERY_RESOURCE} because no identity-based policy allows the \
-         {CLOUDWATCH}:{PUBLISH_ACTION} action",
+        "User: {} is not authorized to perform: {CLOUDWATCH}:{PUBLISH_ACTION} because no \
+         identity-based policy allows the {CLOUDWATCH}:{PUBLISH_ACTION} action",
         session_arn(ROLE_NAME, FUNCTION)
     )
 }

@@ -69,6 +69,11 @@ service-common = { path = "../common" }
 # shared engine: the users and groups a search reports are the ones `CreateUser` and
 # `CreateGroup` wrote in the service that OWNS them, not a second copy kept here.
 service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
+# The account's session registry: the credentials `GetSpaceDataAccess` returns are a SESSION
+# of the space's data access role, minted through that service's one role-session mint
+# (`state::space_data_access_session`), so every service that serves a call signed with them
+# — `sts:GetCallerIdentity` included — resolves them as that session.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

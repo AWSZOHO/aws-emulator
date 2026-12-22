@@ -15,6 +15,10 @@
 //!   from the emulator's credential store rather than from the request: the access key id is
 //!   not the caller's, no two calls report the same set, and the set the response carries is
 //!   the set the store holds;
+//! * they are a SESSION of the space's own data access role, capped by the scope below: the
+//!   account's session registry holds a session whose identity is the assumed-role ARN of
+//!   that role, so a call signed with them is resolved as that session rather than as the
+//!   caller;
 //! * `expiration` is the lifetime the request asked for past the call, and the lifetime a
 //!   request that named none leaves is the documented default of 3600 seconds;
 //! * the credentials are SCOPED to the actions the request listed, over the space's own ARN:
@@ -56,6 +60,7 @@ use smithy_server_runtime::{
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
+use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
 
 use omni::ops::create_domain::CreateDomain;
 use omni::ops::create_space::CreateSpace;
@@ -67,8 +72,8 @@ use omni::ops::types::{
 };
 use omni::state::{
     data_access_scope_policy, policy_too_large, ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
-    AUTHORIZATION_FAILED, DEFAULT_DATA_ACCESS_DURATION_SECONDS, MAX_SESSION_POLICY_CHARACTERS,
-    POLICY_LANGUAGE_VERSION, POLICY_TOO_LARGE_MESSAGE,
+    AUTHORIZATION_FAILED, DEFAULT_DATA_ACCESS_DURATION_SECONDS, EVERY_SCOPED_RESOURCE,
+    MAX_SESSION_POLICY_CHARACTERS, POLICY_LANGUAGE_VERSION, POLICY_TOO_LARGE_MESSAGE,
 };
 
 use super::domain_space_lifecycle::SPACE_REGIONS;
@@ -154,6 +159,12 @@ impl Omni {
     /// A space to issue credentials for, created through the handlers that own those
     /// resources, with its ARN.
     async fn space(&self, case: &str) -> (String, String) {
+        self.space_with_role(case, DATA_ACCESS_ROLE_ARN).await
+    }
+
+    /// The same, for a space whose `dataAccessRoleArn` is `role_arn` — the role the
+    /// credentials issued for it are a session of.
+    async fn space_with_role(&self, case: &str, role_arn: &str) -> (String, String) {
         let domain_id = CreateDomain::new(Arc::clone(&self.engine))
             .handle(
                 CreateDomainInput {
@@ -186,7 +197,7 @@ impl Omni {
                 CreateSpaceInput {
                     name: format!("space-{index}"),
                     domain_id,
-                    data_access_role_arn: DATA_ACCESS_ROLE_ARN.to_string(),
+                    data_access_role_arn: role_arn.to_string(),
                     ..Default::default()
                 },
                 &ctx,
@@ -481,7 +492,7 @@ async fn credentials_are_issued_from_the_credential_store_and_expire_after_the_l
 #[tokio::test]
 async fn the_credentials_are_scoped_to_the_actions_the_request_listed() {
     let omni = Omni::new();
-    let (space_id, space_arn) = omni.space("the space the scope is over").await;
+    let (space_id, _) = omni.space("the space the scope is over").await;
 
     // Rows differ along the shape of the scope: one action, several of one service, the same
     // service in two groups (`DataAccessTarget`'s doc: "The same service may appear in more
@@ -518,13 +529,13 @@ async fn the_credentials_are_scoped_to_the_actions_the_request_listed() {
 
         let expected: Vec<(Vec<String>, String)> = scopes
             .iter()
-            .map(|scope| (scope.actions.clone(), space_arn.clone()))
+            .map(|scope| (scope.actions.clone(), EVERY_SCOPED_RESOURCE.to_string()))
             .collect();
         let statements = policy_statements(case, &policy);
         assert_eq!(
             statements, expected,
-            "case {case:?}: expected one statement per group over the space's own ARN, got \
-             {statements:?}"
+            "case {case:?}: expected one statement per group, each naming no resource of its \
+             own, got {statements:?}"
         );
     }
 }
@@ -532,7 +543,7 @@ async fn the_credentials_are_scoped_to_the_actions_the_request_listed() {
 #[tokio::test]
 async fn a_scope_that_does_not_fit_a_session_policy_is_refused_and_issues_nothing() {
     let omni = Omni::new();
-    let (space_id, space_arn) = omni.space("the space the scope is too large for").await;
+    let (space_id, _) = omni.space("the space the scope is too large for").await;
 
     // Rows straddle the published limit on a session policy's plaintext: the largest scope
     // whose rendered policy still fits, and the smallest number of further actions that puts
@@ -545,16 +556,13 @@ async fn a_scope_that_does_not_fit_a_session_policy_is_refused_and_issues_nothin
     // request that trips it is one the model itself accepts.
     let action = |index: usize| format!("logs:StartQueryVariant{index}{}", "A".repeat(80));
     let mut fitting: Vec<String> = Vec::new();
-    while !policy_too_large(&data_access_scope_policy(
-        &space_arn,
-        &[DataAccessTarget {
-            actions: {
-                let mut actions = fitting.clone();
-                actions.push(action(fitting.len()));
-                actions
-            },
-        }],
-    )) {
+    while !policy_too_large(&data_access_scope_policy(&[DataAccessTarget {
+        actions: {
+            let mut actions = fitting.clone();
+            actions.push(action(fitting.len()));
+            actions
+        },
+    }])) {
         fitting.push(action(fitting.len()));
     }
     assert!(
@@ -583,12 +591,9 @@ async fn a_scope_that_does_not_fit_a_session_policy_is_refused_and_issues_nothin
             panic!("case \"the largest scope that fits\": GetSpaceDataAccess failed: {error:?}")
         })
         .credentials;
-    let fitting_policy = data_access_scope_policy(
-        &space_arn,
-        &[DataAccessTarget {
-            actions: fitting.clone(),
-        }],
-    );
+    let fitting_policy = data_access_scope_policy(&[DataAccessTarget {
+        actions: fitting.clone(),
+    }]);
     assert!(
         fitting_policy.chars().count() <= MAX_SESSION_POLICY_CHARACTERS,
         "case \"the largest scope that fits\": expected a policy within {MAX_SESSION_POLICY_CHARACTERS} characters, got {}",
@@ -695,6 +700,134 @@ async fn a_space_the_account_holds_no_record_under_authorizes_nobody() {
     );
 }
 
+/// One session of the account's registry: the principal the credential speaks for, the role
+/// it is a session of, how long it lasts and the scope that caps it.
+///
+/// Read from the registry every service resolves a temporary credential against — the record
+/// `sts:GetCallerIdentity` answers from — so a credential that speaks for nobody has no
+/// record here at all.
+fn minted_session(case: &str, omni: &Omni, access_key_id: &str) -> sts_state::Session {
+    let registry = sts_state::service_state(&*omni.engine)
+        .expect("the account's session registry lives in this emulator's engine");
+    let held = registry.lock();
+    held.session(access_key_id)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: no session is held for the issued credential {access_key_id}")
+        })
+        .clone()
+}
+
+/// What `scope` says about `action` over `resource`, read through the shared evaluator every
+/// service decides a request against.
+fn scope_allows(scope: &str, action: &str, resource: &str) -> bool {
+    use service_common::iam_authorization::{identity_decision, Decision, Request};
+    identity_decision(
+        std::slice::from_ref(&scope.to_string()),
+        &Request::new(action, resource, &[]),
+    ) == Decision::Allowed
+}
+
+#[tokio::test]
+async fn the_issued_credentials_are_a_session_of_the_spaces_data_access_role() {
+    let omni = Omni::new();
+    // The rule: the credentials are a session of the space's `dataAccessRoleArn`, so the
+    // access key id they carry names a session whose identity is the assumed-role ARN of
+    // THAT role — `arn:aws:sts::<account>:assumed-role/<role name>/<session name>`, the
+    // account and the name read off the role the space was created with. The rows differ
+    // along the form of that ARN: the account it names, whether the role sits under an IAM
+    // path (only the last segment is the role's name) and the symbols its name uses.
+    for (case, role_arn, account, role_name) in [
+        (
+            "a role at the account root",
+            "arn:aws:iam::000000000000:role/OmniData",
+            "000000000000",
+            "OmniData",
+        ),
+        (
+            "a role under a path",
+            "arn:aws:iam::111122223333:role/service-role/omni/SpaceData",
+            "111122223333",
+            "SpaceData",
+        ),
+        (
+            "a role name using the symbols the pattern admits",
+            "arn:aws-us-gov:iam::777788889999:role/space+data=1.2@omni-eu",
+            "777788889999",
+            "space+data=1.2@omni-eu",
+        ),
+    ] {
+        let (space_id, space_arn) = omni.space_with_role(case, role_arn).await;
+        let issued = omni
+            .get_space_data_access(&GetSpaceDataAccessInput {
+                duration_seconds: Some(900),
+                ..access_input(&space_id, vec![scope(&["cloudwatch:GetMetricData"])])
+            })
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: GetSpaceDataAccess failed: {error:?}"))
+            .credentials;
+
+        let session = minted_session(case, &omni, &issued.access_key_id);
+        let expected_prefix = format!("arn:aws:sts::{account}:assumed-role/{role_name}/");
+        assert!(
+            session.identity.arn.starts_with(&expected_prefix)
+                && session.identity.arn.len() > expected_prefix.len(),
+            "case {case:?}: expected an identity under {expected_prefix:?} with a session name, \
+             got {:?}",
+            session.identity.arn
+        );
+        assert_eq!(
+            (session.role_arn.as_deref(), session.duration_seconds),
+            (Some(role_arn), 900),
+            "case {case:?}: expected a 900-second session of {role_arn}, got {:?} for {} seconds",
+            session.role_arn,
+            session.duration_seconds
+        );
+        assert_eq!(
+            session.identity.account, account,
+            "case {case:?}: expected the account that holds the role, got {:?}",
+            session.identity.account
+        );
+
+        // The session policy recorded on it is the scope the request asked for: the action it
+        // listed is allowed, and one it did not list is withheld — over the space's own ARN
+        // and over the `*` a service whose action supports no resource type is judged on
+        // alike, since what the request named is actions and no resource.
+        let capped = session
+            .policies
+            .inline
+            .as_deref()
+            .unwrap_or_else(|| panic!("case {case:?}: the session carries the requested scope"));
+        for (action, allowed) in [
+            ("cloudwatch:GetMetricData", true),
+            ("cloudwatch:ListMetrics", false),
+            ("logs:StartQuery", false),
+        ] {
+            for resource in [space_arn.as_str(), EVERY_SCOPED_RESOURCE] {
+                assert_eq!(
+                    scope_allows(capped, action, resource),
+                    allowed,
+                    "case {case:?}: expected the scope to allow {action} on {resource} = \
+                     {allowed}, got {capped}"
+                );
+            }
+        }
+
+        // The session stops being accepted at exactly the instant the response advertised.
+        let expires_at = session
+            .expires_at
+            .duration_since(UNIX_EPOCH)
+            .expect("a session expires past the epoch");
+        assert_eq!(
+            i64::try_from(expires_at.as_secs()).expect("epoch seconds fit an i64"),
+            issued.expiration.secs(),
+            "case {case:?}: expected the session to end at the advertised expiration {}",
+            issued.expiration.secs()
+        );
+    }
+}
+
+/// RULE: a session issued for a space is given up with the credential material — so a space
+/// that has been deleted leaves nothing a later request could be resolved against.
 #[tokio::test]
 async fn credentials_are_released_with_the_space_they_were_issued_for() {
     let omni = Omni::new();
@@ -748,7 +881,7 @@ async fn credentials_are_released_with_the_space_they_were_issued_for() {
 #[tokio::test]
 async fn the_issued_credentials_reach_a_real_client_over_the_rpcv2cbor_wire() {
     let omni = Omni::new();
-    let (space_id, space_arn) = omni.space("the space served over the wire").await;
+    let (space_id, _) = omni.space("the space served over the wire").await;
 
     let before = epoch_seconds();
     let (status, body) = omni
@@ -798,7 +931,7 @@ async fn the_issued_credentials_reach_a_real_client_over_the_rpcv2cbor_wire() {
                 "logs:StartQuery".to_string(),
                 "logs:GetQueryResults".to_string()
             ],
-            space_arn
+            EVERY_SCOPED_RESOURCE.to_string()
         )],
         "case \"over the wire\": the scope must be the actions the request listed"
     );
@@ -974,7 +1107,7 @@ fn audit_capture() -> &'static Capture {
 async fn every_outcome_of_a_credential_issue_leaves_an_audit_record() {
     let capture = audit_capture();
     let omni = Omni::new();
-    let (space_id, space_arn) = omni.space("the space the records are about").await;
+    let (space_id, _) = omni.space("the space the records are about").await;
 
     // Rows differ along the outcome: the issue, the space that authorizes nobody, and the
     // scope that does not fit a session policy.
@@ -997,12 +1130,9 @@ async fn every_outcome_of_a_credential_issue_leaves_an_audit_record() {
     // uses, so the row is a refusal rather than a guess at a size.
     let action = |index: usize| format!("logs:StartQueryVariant{index}{}", "A".repeat(80));
     let mut too_large: Vec<String> = Vec::new();
-    while !policy_too_large(&data_access_scope_policy(
-        &space_arn,
-        &[DataAccessTarget {
-            actions: too_large.clone(),
-        }],
-    )) {
+    while !policy_too_large(&data_access_scope_policy(&[DataAccessTarget {
+        actions: too_large.clone(),
+    }])) {
         too_large.push(action(too_large.len()));
     }
     expect_modelled_error(

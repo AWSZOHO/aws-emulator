@@ -139,17 +139,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.release_space_access_control(&input.space_id);
         // So do the temporary data-access credentials issued for the space: they confer
         // access to the data of THAT space, so none of them may stay signable once it is
-        // gone — in this store and in the emulator's credential store together.
-        crate::state::end_space_data_access_sessions(
-            &mut store,
-            ctx.credential_store(),
-            &input.space_id,
-        );
+        // gone — here and in the session the token service holds for each.
+        let released = store.release_space_data_access_sessions(&input.space_id);
         // The create token that minted this space no longer names a live resource, so a
         // later replay of that create must mint a new space rather than resurrect this one.
         store
             .create_space_tokens
             .retain(|_, space_id| *space_id != input.space_id);
+        // This store's guard is given up before the token service's is reached, which is the
+        // lock order every reach out of this service keeps.
+        drop(store);
+        for access_key_id in &released {
+            crate::state::forget_data_access_session(
+                &*self.engine,
+                ctx.credential_store(),
+                access_key_id,
+            );
+        }
 
         Ok(DeleteSpaceOutput {})
     }

@@ -3,12 +3,13 @@
 //! @op GetSpaceDataAccess
 //!
 //! Issues the temporary credentials a caller works with a space's data under, and RECORDS
-//! them: the credential set is minted by the emulator's own credential store, held against
-//! the space it was issued for with the policy its requested actions are scoped by and the
-//! instant it falls due ([`crate::state::StoredDataAccessSession`]), and reported back out
-//! of that record. The clock ends a spent set here and in the credential store together, so
-//! the emulator stops accepting it for signing at exactly the `expiration` this operation
-//! advertised.
+//! them: the credential set is a SESSION of the space's own data access role, minted through
+//! the token service's role-session mint off the emulator's credential store
+//! ([`crate::state::vend_space_data_access`]), held against the space it was issued for with
+//! the policy its requested actions are scoped by and the instant it falls due
+//! ([`crate::state::StoredDataAccessSession`]), and reported back out of that record. The
+//! clock ends a spent set here and in that session together, so the emulator stops accepting
+//! it for signing at exactly the `expiration` this operation advertised.
 //!
 //! Three rules decide a call, in this order:
 //!
@@ -17,7 +18,9 @@
 //!   (`crate::state::space_authorization`), and that decision is taken before anything is
 //!   scoped or minted;
 //! * "limited to the actions you request" is the SCOPE: the requested groups of actions are
-//!   rendered as the policy the credentials carry, over the space's own ARN. Every action a
+//!   rendered as the policy the credentials carry, which is the session policy capping the
+//!   role session the call hands back — so what the holder may do is what the space's data
+//!   access role allows, narrowed to those actions. Every action a
 //!   request names is conferrable in a space this store holds, because creating a space
 //!   provisions an administrator grant for the account that owns it
 //!   (`crate::state::service_managed`) and `AccessGrantPermission` documents CUSTOM alone as
@@ -164,26 +167,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let issued_at = crate::state::now();
 
+        // The one write that is owed to nobody's request: a credential set whose advertised
+        // expiry has passed is spent at that instant, so it is dropped here and in the
+        // session the token service holds for it whether or not anybody called. The store's
+        // guard is given up before that session is reached.
+        let expired = {
+            let mut store = state.lock();
+            store.expire_data_access_sessions(issued_at)
+        };
+        for access_key_id in &expired {
+            crate::state::forget_data_access_session(
+                &*self.engine,
+                ctx.credential_store(),
+                access_key_id,
+            );
+        }
+
         // Authorization comes first: a `spaceId` the account holds no space record under
         // authorizes nobody, so nothing is scoped, minted or recorded for it. Reaching the
-        // space IS that decision, and the ARN read off the record is what the credentials
-        // are scoped to — so the scope comes from the stored space rather than from the
-        // request.
-        let space_arn = {
-            let mut store = state.lock();
-            // The one write that is owed to nobody's request: a credential set whose
-            // advertised expiry has passed is spent at that instant, so it is dropped here
-            // and in the emulator's credential store whether or not anybody called.
-            crate::state::end_expired_data_access_sessions(
-                &mut store,
-                ctx.credential_store(),
-                issued_at,
-            );
+        // space IS that decision, and what is read off the record is what the credentials
+        // are: a session of the space's own data access role — so the role comes from the
+        // stored space rather than from the request.
+        let data_access_role_arn = {
+            let store = state.lock();
             let reached = store
                 .authorized_space(&input.space_id)
-                .map(|stored| stored.space.space_arn.clone());
+                .map(|stored| stored.space.data_access_role_arn.clone());
             match reached {
-                Ok(space_arn) => space_arn,
+                Ok(reached) => reached,
                 Err(refused) => {
                     drop(store);
                     audit(ctx, &input.space_id, "refused_not_authorized");
@@ -194,12 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The scope the credentials carry, rendered from the requested groups of actions
-        // over the space's own ARN. A scope that does not fit a session policy cannot be
-        // conferred, which is what this operation's `PolicyTooLargeException` is for — and
-        // it is decided before anything is minted, so a refused request leaves no
-        // credential behind.
-        let scope_policy = crate::state::data_access_scope_policy(&space_arn, &input.target_scopes);
+        // The scope the credentials carry, rendered from the requested groups of actions. A
+        // scope that does not fit a session policy cannot be conferred, which is what this
+        // operation's `PolicyTooLargeException` is for — and it is decided before anything is
+        // minted, so a refused request leaves no credential behind.
+        let scope_policy = crate::state::data_access_scope_policy(&input.target_scopes);
         if crate::state::policy_too_large(&scope_policy) {
             audit(ctx, &input.space_id, "refused_policy_too_large");
             return Err(GetSpaceDataAccessErrorModeled::PolicyTooLargeException(
@@ -224,32 +234,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
 
         // The emulator mints every id and secret: a handler never invents one. These come
-        // from the emulator's credential store, so the credentials this call hands back are
-        // ones the emulator itself accepts for signing.
-        let minted = ctx
-            .credential_store()
-            .create(&::emulator_server::aws_credentials::AWS_SESSION);
-        let (Some(secret_access_key), Some(session_token)) = (
-            minted
-                .secret(::emulator_server::aws_credentials::SECRET_ACCESS_KEY)
-                .map(str::to_string),
-            minted
-                .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
-                .map(str::to_string),
+        // from the emulator's credential store, through the token service's role-session
+        // mint, so the credentials this call hands back are ones the emulator accepts for
+        // signing AND ones every service resolves as a session of the space's data access
+        // role, capped by the scope above.
+        let plan = crate::state::SpaceDataAccessPlan {
+            role_arn: data_access_role_arn,
+            scope_policy: scope_policy.clone(),
+            duration_seconds,
+            session_name: crate::state::mint_data_access_session_name(),
+        };
+        let Some(vended) = crate::state::vend_space_data_access(
+            &*self.engine,
+            ctx.credential_store(),
+            session_instant(issued_at),
+            &plan,
         ) else {
-            // The session kind always mints both secrets, so this is a failure on this
-            // service's own side rather than anything the caller can fix.
-            let _ = ctx.credential_store().delete(&minted.id);
+            // A credential this emulator cannot make a session of the space's role is one
+            // that would act as the whole account, so nothing is handed back at all.
             return Err(internal_server_error(
-                "a session credential was created without its secrets",
+                "a session of the space's data access role could not be minted",
             ));
         };
 
         let session = crate::state::StoredDataAccessSession {
             space_id: input.space_id.clone(),
-            access_key_id: minted.id.clone(),
-            secret_access_key,
-            session_token,
+            access_key_id: vended.access_key_id.clone(),
+            secret_access_key: vended.secret_access_key,
+            session_token: vended.session_token,
             scope_policy,
             // Recorded for auditing, as the member's doc says, and read by nothing that
             // decides this call.
@@ -266,7 +278,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             if let Some(refused) = store.space_authorization_rejection(&input.space_id) {
                 drop(store);
-                let _ = ctx.credential_store().delete(&minted.id);
+                crate::state::forget_data_access_session(
+                    &*self.engine,
+                    ctx.credential_store(),
+                    &vended.access_key_id,
+                );
                 audit(ctx, &input.space_id, "refused_not_authorized");
                 return Err(GetSpaceDataAccessErrorModeled::AccessDeniedException(refused).into());
             }
@@ -275,7 +291,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .is_err()
             {
                 drop(store);
-                let _ = ctx.credential_store().delete(&minted.id);
+                crate::state::forget_data_access_session(
+                    &*self.engine,
+                    ctx.credential_store(),
+                    &vended.access_key_id,
+                );
                 audit(ctx, &input.space_id, "refused_throttled");
                 return Err(GetSpaceDataAccessErrorModeled::ThrottlingException(
                     ThrottlingException {
@@ -288,10 +308,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Reported FROM the record rather than from the local values: what the caller
             // is told is what this service stored, so the credential set the emulator
             // holds is the one the response hands out.
-            let Some(stored) = store.data_access_session(&minted.id, issued_at) else {
+            let Some(stored) = store.data_access_session(&vended.access_key_id, issued_at) else {
                 // Nothing is left signable that no record accounts for.
                 drop(store);
-                let _ = ctx.credential_store().delete(&minted.id);
+                crate::state::forget_data_access_session(
+                    &*self.engine,
+                    ctx.credential_store(),
+                    &vended.access_key_id,
+                );
                 return Err(internal_server_error(
                     "the minted credential set was not recorded",
                 ));
@@ -307,6 +331,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         audit(ctx, &input.space_id, "issued");
         Ok(GetSpaceDataAccessOutput { credentials })
     }
+}
+
+/// `issued_at` as the wall-clock instant the token service records a session against.
+///
+/// The SAME instant this service measures the credential set's advertised `expiration` from,
+/// so the session the token service holds stops being accepted at exactly the instant the
+/// response advertised ([`crate::state::data_access_expiry`]).
+fn session_instant(issued_at: ::aws_smithy_types::DateTime) -> ::std::time::SystemTime {
+    ::std::time::UNIX_EPOCH
+        + ::std::time::Duration::from_secs(u64::try_from(issued_at.secs()).unwrap_or(0))
 }
 
 /// Record this credential issue, or the refusal of one, the way this service's other state

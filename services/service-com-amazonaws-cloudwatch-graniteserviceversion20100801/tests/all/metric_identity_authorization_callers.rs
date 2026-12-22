@@ -35,7 +35,7 @@
 
 use serde_json::{json, Value};
 use service_common::iam_authorization::{
-    no_identity_policy_allows, no_permissions_boundary_allows, not_authorized_by_identity_policy,
+    no_identity_policy_allows, no_permissions_boundary_allows, not_authorized_to_perform_action,
     IDENTITY_POLICY_EXPLICIT_DENY, PERMISSIONS_BOUNDARY_EXPLICIT_DENY,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -83,8 +83,15 @@ fn document(entries: &[(&str, &str)]) -> String {
 
 /// The whole sentence a refusal of `action` carries for `principal`, built by the tree's own
 /// wording of this refusal rather than re-spelled here.
+///
+/// The operations this gate decides are the ones IAM judges over every resource, so the
+/// sentence names NO resource and closes after the action and the reason clause
+/// ([`not_authorized_to_perform_action`]).
 fn refusal_message(principal: &str, action: &str, reason: &str) -> String {
-    not_authorized_by_identity_policy(principal, action, EVERY_RESOURCE, reason)
+    format!(
+        "{} {reason}",
+        not_authorized_to_perform_action(principal, action)
+    )
 }
 
 /// The request body of one catalogue operation under test.

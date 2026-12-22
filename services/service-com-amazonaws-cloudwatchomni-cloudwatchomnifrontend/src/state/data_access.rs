@@ -12,12 +12,13 @@
 //! * a credential set is RECORDED against the space it was issued for
 //!   ([`StoredDataAccessSession`]), with the instant it falls due: what the response
 //!   reports is read back out of that record, and the clock ends it there and in the
-//!   emulator's credential store together ([`end_expired_data_access_sessions`]), so the
-//!   emulator stops accepting it for signing at exactly the `expiration` it advertised;
+//!   session the token service holds together, so the emulator stops accepting it for
+//!   signing at exactly the `expiration` it advertised;
 //! * "limited to the actions you request" is a SCOPE, so the requested actions are
 //!   rendered as the policy the credentials carry ([`data_access_scope_policy`]) and that
-//!   document is held with the record — the credentials are scoped by something the store
-//!   holds rather than by a claim in a response;
+//!   document is held with the record and recorded on the session as the policy that caps
+//!   it — the credentials are scoped by something the emulator holds rather than by a claim
+//!   in a response;
 //! * a scope whose policy is larger than a session policy may be is what the modelled
 //!   `PolicyTooLargeException` is for ([`MAX_SESSION_POLICY_CHARACTERS`]), so the size of
 //!   that same document decides the refusal.
@@ -128,25 +129,36 @@ pub struct StoredDataAccessSession {
     pub expires_at: ::aws_smithy_types::DateTime,
 }
 
-/// The policy a credential set issued for `space_arn` with `target_scopes` is scoped by.
+/// The policy a credential set issued with `target_scopes` is scoped by.
 ///
-/// One statement per requested scope, in the order the request listed them:
+/// One ALLOW statement per requested scope, in the order the request listed them:
 /// `DataAccessTarget`'s model doc is "One requested scope: an explicit list of actions for
 /// one service … The same service may appear in more than one entry", so a group of actions
-/// stays one statement rather than being merged with another group's. Every statement allows
-/// its own actions on the space the credentials are for, which is the only resource they
-/// confer anything over.
+/// stays one statement rather than being merged with another group's. Nothing else: a
+/// session policy GRANTS nothing and CAPS what the identity's own policies grant, so an
+/// action it says nothing about is withheld already — which is what makes the credentials
+/// "limited to the actions you request" without the document having to deny anything.
+///
+/// What a request names is ACTIONS and nothing else — a scope is "an explicit list of
+/// actions for one service", each "with its service prefix", and the shape carries no
+/// resource at all — so what the credentials are limited to is those actions, each over
+/// the resources the service that serves it judges it against
+/// ([`EVERY_SCOPED_RESOURCE`]). Narrowing the resource here would withhold every action
+/// whose own service authorizes it over something other than this service's space — which is
+/// every data action a caller asks for — and so confer nothing at all. What the credentials
+/// may then reach is what the space's data access role's own policies allow, capped by this
+/// document to the requested actions.
 ///
 /// Rendered by the JSON serializer rather than assembled as text, so an action a caller
 /// sent is a JSON string value rather than something spliced into a document.
-pub fn data_access_scope_policy(space_arn: &str, target_scopes: &[DataAccessTarget]) -> String {
+pub fn data_access_scope_policy(target_scopes: &[DataAccessTarget]) -> String {
     let statements: Vec<::serde_json::Value> = target_scopes
         .iter()
         .map(|scope| {
             ::serde_json::json!({
                 "Effect": "Allow",
                 "Action": scope.actions,
-                "Resource": space_arn,
+                "Resource": EVERY_SCOPED_RESOURCE,
             })
         })
         .collect();
@@ -156,6 +168,11 @@ pub fn data_access_scope_policy(space_arn: &str, target_scopes: &[DataAccessTarg
     })
     .to_string()
 }
+
+/// The resource element a scope statement carries: every resource, as IAM writes one for a
+/// grant that names no resource of its own (IAM User Guide, *IAM JSON policy elements:
+/// Resource*).
+pub const EVERY_SCOPED_RESOURCE: &str = "*";
 
 /// Whether `policy` is larger than a credential set can carry its scope in — the condition
 /// `PolicyTooLargeException` is declared for.
@@ -238,8 +255,8 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     }
 
     /// Forget every credential set whose advertised expiry `now` has passed, and answer the
-    /// access key id of each so the caller can end it in the emulator's credential store
-    /// too ([`end_expired_data_access_sessions`]).
+    /// access key id of each so the caller can end the session it names too
+    /// ([`super::forget_data_access_session`]).
     ///
     /// The expiry is the instant the CLOCK makes a credential spent, so ending it is owed
     /// then — whether or not anybody asks for credentials again. Nothing about the request
@@ -278,40 +295,6 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     }
 }
 
-/// End every credential set the clock has made spent at `now`: drop its record here and
-/// forget the credential it names in the emulator's credential store, so the emulator stops
-/// accepting it for signing at exactly the `expiration` the response that issued it
-/// advertised.
-///
-/// Called before an issue is served, because the expiry falls due at its own instant rather
-/// than at the next call about the same space. It materialises only what the clock already
-/// owed, so no response changes because it ran, and a credential still inside its lifetime
-/// is untouched.
-///
-/// A credential store that no longer holds the credential is already in the state this asks
-/// for, so a delete that fails is nothing to report.
-pub fn end_expired_data_access_sessions(
-    state: &mut super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
-    credential_store: &::emulator_server::CredentialStore,
-    now: ::aws_smithy_types::DateTime,
-) {
-    for access_key_id in state.expire_data_access_sessions(now) {
-        let _ = credential_store.delete(&access_key_id);
-    }
-}
-
-/// End every credential set issued for the space `space_id`, in the store and in the
-/// emulator's credential store together — what deleting the space owes.
-pub fn end_space_data_access_sessions(
-    state: &mut super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
-    credential_store: &::emulator_server::CredentialStore,
-    space_id: &str,
-) {
-    for access_key_id in state.release_space_data_access_sessions(space_id) {
-        let _ = credential_store.delete(&access_key_id);
-    }
-}
-
 /// The map a state struct holds its live data-access credential sets in, keyed by access
 /// key id.
 pub type DataAccessSessions = HashMap<String, StoredDataAccessSession>;
@@ -319,10 +302,6 @@ pub type DataAccessSessions = HashMap<String, StoredDataAccessSession>;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A space ARN standing for the one resource a credential set confers access over.
-    const SPACE_ARN: &str = "arn:aws:cloudwatch:us-west-2:000000000000:space/\
-                             3f6b1d20-7c84-4d1a-9f0e-2b5c8a71d4e3";
 
     /// A scope of the actions in `actions`, as a request carries one.
     fn scope(actions: &[&str]) -> DataAccessTarget {
@@ -332,7 +311,7 @@ mod tests {
     }
 
     /// RULE: the policy is one statement per requested scope, in request order, each
-    /// allowing its own actions on the space alone.
+    /// allowing its own actions and naming no resource of its own.
     #[test]
     fn the_scope_policy_is_one_statement_per_requested_group() {
         // Rows differ along the number of groups and the number of actions in each, which
@@ -367,7 +346,7 @@ mod tests {
                 ],
             ),
         ] {
-            let policy = data_access_scope_policy(SPACE_ARN, &scopes);
+            let policy = data_access_scope_policy(&scopes);
             let document: ::serde_json::Value = ::serde_json::from_str(&policy)
                 .unwrap_or_else(|error| panic!("case {case:?}: the policy is JSON: {error}"));
             assert_eq!(
@@ -398,9 +377,9 @@ mod tests {
                         rendered,
                         statement["Resource"].as_str()
                     ),
-                    (Some("Allow"), actions.clone(), Some(SPACE_ARN)),
-                    "case {case:?}: statement {index} must allow its own actions on the space, \
-                     got {statement}"
+                    (Some("Allow"), actions.clone(), Some(EVERY_SCOPED_RESOURCE)),
+                    "case {case:?}: statement {index} must allow its own actions, and name no \
+                     resource of its own, got {statement}"
                 );
             }
         }
@@ -414,7 +393,7 @@ mod tests {
         // exactly at the limit, one a character past it, and the largest scope the model
         // admits (`targetScopes`' `@length(min: 1, max: 10)` of `DataAccessActionList`'s
         // `@length(min: 1, max: 50)`).
-        let smallest = data_access_scope_policy(SPACE_ARN, &[scope(&["logs:StartQuery"])]);
+        let smallest = data_access_scope_policy(&[scope(&["logs:StartQuery"])]);
         assert!(
             !policy_too_large(&smallest),
             "case \"the smallest scope\": expected a policy that fits, got {} characters",
@@ -438,7 +417,7 @@ mod tests {
         let actions: Vec<String> = (0..50)
             .map(|index| format!("logs:StartQueryVariant{index}"))
             .collect();
-        let largest = data_access_scope_policy(SPACE_ARN, &vec![DataAccessTarget { actions }; 10]);
+        let largest = data_access_scope_policy(&vec![DataAccessTarget { actions }; 10]);
         assert!(
             policy_too_large(&largest),
             "case \"the largest scope the model admits\": expected a policy past the limit, got \
@@ -477,7 +456,7 @@ mod tests {
             access_key_id: access_key_id.to_string(),
             secret_access_key: "secret".to_string(),
             session_token: "token".to_string(),
-            scope_policy: data_access_scope_policy(SPACE_ARN, &[scope(&["logs:StartQuery"])]),
+            scope_policy: data_access_scope_policy(&[scope(&["logs:StartQuery"])]),
             audit_context: HashMap::new(),
             issued_at,
             expires_at: data_access_expiry(issued_at, duration_seconds),

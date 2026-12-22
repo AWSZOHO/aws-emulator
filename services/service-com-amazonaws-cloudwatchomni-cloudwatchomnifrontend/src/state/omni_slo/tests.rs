@@ -18,6 +18,17 @@ fn query() -> AlertRuleQuery {
     }
 }
 
+/// The same, for the PERIOD query of a time-slice SLI: its range comes from the period,
+/// which the expression names with [`PERIOD_INTERVAL_PLACEHOLDER`].
+fn period_query() -> AlertRuleQuery {
+    AlertRuleQuery {
+        language: "SQL".to_string(),
+        expression: format!(
+            "SELECT avg(latency_ms) FROM requests WHERE ts > now() - {PERIOD_INTERVAL_PLACEHOLDER}"
+        ),
+    }
+}
+
 /// An objective every rule admits, so an SLI case is judged on its SLI alone.
 fn objective() -> SloObjective {
     SloObjective {
@@ -79,7 +90,7 @@ fn an_sli_names_exactly_one_of_its_two_optional_halves() {
             "periods with good alone",
             Sli::Periods(SliPeriods {
                 period_minutes: Some(5),
-                query: query(),
+                query: period_query(),
                 good: Some(condition.clone()),
                 bad: None,
             }),
@@ -89,7 +100,7 @@ fn an_sli_names_exactly_one_of_its_two_optional_halves() {
             "periods with bad alone",
             Sli::Periods(SliPeriods {
                 period_minutes: None,
-                query: query(),
+                query: period_query(),
                 good: None,
                 bad: Some(condition.clone()),
             }),
@@ -99,7 +110,7 @@ fn an_sli_names_exactly_one_of_its_two_optional_halves() {
             "periods with both",
             Sli::Periods(SliPeriods {
                 period_minutes: None,
-                query: query(),
+                query: period_query(),
                 good: Some(condition.clone()),
                 bad: Some(condition.clone()),
             }),
@@ -109,7 +120,7 @@ fn an_sli_names_exactly_one_of_its_two_optional_halves() {
             "periods with neither",
             Sli::Periods(SliPeriods {
                 period_minutes: None,
-                query: query(),
+                query: period_query(),
                 good: None,
                 bad: None,
             }),
@@ -377,5 +388,206 @@ fn the_state_rank_follows_the_published_descending_order() {
         absent, 0,
         "case {:?}: expected an unmeasured SLO to rank lowest, got {absent}",
         "no state at all"
+    );
+}
+
+/// RULE: a time-slice SLI's period query takes its evaluation range from the PERIOD, which
+/// its expression names with the interval placeholder — an expression that carries none is
+/// refused, naming the member path and the placeholder.
+#[test]
+fn a_period_query_takes_its_range_from_the_period() {
+    // Rows span both query languages `QueryLanguage` declares
+    // (`smithy_query(query="shape",shape="QueryLanguage")`: SQL, PROMQL) against an
+    // expression that fixes a range of its own, one that fixes none at all, and one that
+    // leaves the range to the placeholder — including the placeholder inside a longer
+    // expression and beside a range the expression also writes.
+    for (case, language, expression, admitted) in [
+        (
+            "a PromQL range selector of its own",
+            "PROMQL",
+            "avg(rate(queue_wait_seconds_sum[5m]))".to_string(),
+            false,
+        ),
+        (
+            "a PromQL expression fixing no range at all",
+            "PROMQL",
+            "avg(queue_wait_seconds)".to_string(),
+            false,
+        ),
+        (
+            "a PromQL range left to the placeholder",
+            "PROMQL",
+            format!("avg(rate(queue_wait_seconds_sum[{PERIOD_INTERVAL_PLACEHOLDER}]))"),
+            true,
+        ),
+        (
+            "a SQL expression fixing no range at all",
+            "SQL",
+            "SELECT avg(latency_ms) FROM requests".to_string(),
+            false,
+        ),
+        (
+            "a SQL window bounded by the placeholder",
+            "SQL",
+            format!(
+                "SELECT avg(latency_ms) FROM requests WHERE ts > now() - \
+                 {PERIOD_INTERVAL_PLACEHOLDER} GROUP BY 1"
+            ),
+            true,
+        ),
+    ] {
+        let sli = Sli::Periods(SliPeriods {
+            period_minutes: Some(1),
+            query: AlertRuleQuery {
+                language: language.to_string(),
+                expression: expression.clone(),
+            },
+            good: None,
+            bad: Some(SliPeriodCondition {
+                comparator: "GTE".to_string(),
+                threshold: 2.0,
+            }),
+        });
+        let rejection = slo_definition_rejection(Some(&sli), Some(&objective()));
+        assert_eq!(
+            rejection.is_none(),
+            admitted,
+            "case {case:?}: expected admitted={admitted} for {expression:?}, got {rejection:?}"
+        );
+        if !admitted {
+            assert_eq!(
+                rejection.as_deref(),
+                Some("sli.periods.query.expression must contain $__interval"),
+                "case {case:?}: expected the refusal to name the member path and the \
+                 placeholder, got {rejection:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a member the model documents a DEFAULT for is materialised with that default when
+/// the request omits it, and a value the request supplied is kept as it was written.
+#[test]
+fn a_definition_materializes_the_defaults_the_model_documents() {
+    // Rows span every member of a definition whose model doc states a default
+    // (`smithy_query(query="shape",shape="SloCalendarWindow,SliPeriods")`:
+    // `timeZone` "Defaults to UTC", `weekStartDay` "Allowed only when the unit is WEEK.
+    // Defaults to MONDAY", `periodMinutes` "Defaults to 1"), each omitted and each supplied,
+    // and the calendar unit the day does not belong to.
+    for (case, unit, day, zone, minutes, expected_day, expected_zone, expected_minutes) in [
+        (
+            "a week window naming neither default",
+            "WEEK",
+            None,
+            None,
+            None,
+            Some("MONDAY"),
+            Some("UTC"),
+            Some(1),
+        ),
+        (
+            "a week window naming both",
+            "WEEK",
+            Some("SUNDAY"),
+            Some("Europe/London"),
+            Some(5),
+            Some("SUNDAY"),
+            Some("Europe/London"),
+            Some(5),
+        ),
+        (
+            "a week window naming only the day",
+            "WEEK",
+            Some("THURSDAY"),
+            None,
+            None,
+            Some("THURSDAY"),
+            Some("UTC"),
+            Some(1),
+        ),
+        (
+            "a month window, which carries no day to default",
+            "MONTH",
+            None,
+            None,
+            Some(1),
+            None,
+            Some("UTC"),
+            Some(1),
+        ),
+        (
+            "a month window naming its zone",
+            "MONTH",
+            None,
+            Some("Australia/Sydney"),
+            None,
+            None,
+            Some("Australia/Sydney"),
+            Some(1),
+        ),
+    ] {
+        let mut sli = Sli::Periods(SliPeriods {
+            period_minutes: minutes,
+            query: period_query(),
+            good: None,
+            bad: Some(SliPeriodCondition {
+                comparator: "GT".to_string(),
+                threshold: 250.0,
+            }),
+        });
+        let mut objective = SloObjective {
+            target: 99.0,
+            warning_budget_consumed_ratio: None,
+            time_window: SloTimeWindow::Calendar(SloCalendarWindow {
+                unit: unit.to_string(),
+                week_start_day: day.map(str::to_string),
+                time_zone: zone.map(str::to_string),
+            }),
+        };
+        materialize_definition_defaults(Some(&mut sli), Some(&mut objective));
+
+        let SloTimeWindow::Calendar(window) = &objective.time_window else {
+            panic!("case {case:?}: the window stays the calendar window it was written as");
+        };
+        assert_eq!(
+            (window.week_start_day.as_deref(), window.time_zone.as_deref()),
+            (expected_day, expected_zone),
+            "case {case:?}: expected ({expected_day:?}, {expected_zone:?}), got {window:?}"
+        );
+        let Sli::Periods(periods) = &sli else {
+            panic!("case {case:?}: the SLI stays the time-slice SLI it was written as");
+        };
+        assert_eq!(
+            periods.period_minutes, expected_minutes,
+            "case {case:?}: expected periodMinutes {expected_minutes:?}, got {:?}",
+            periods.period_minutes
+        );
+    }
+
+    // A rolling window documents no default of its own, so nothing is written into one, and
+    // an events SLI carries no period to default either.
+    let mut sli = Sli::Events(SliEvents {
+        good: Some(query()),
+        bad: None,
+        total: query(),
+    });
+    let mut objective = objective();
+    materialize_definition_defaults(Some(&mut sli), Some(&mut objective));
+    assert_eq!(
+        format!("{:?}", (&sli, &objective.time_window)),
+        format!(
+            "{:?}",
+            (
+                &Sli::Events(SliEvents {
+                    good: Some(query()),
+                    bad: None,
+                    total: query(),
+                }),
+                &SloTimeWindow::Rolling(SloRollingWindow { days: 28 })
+            )
+        ),
+        "case {:?}: expected the definition to stay as written, got {sli:?} and {:?}",
+        "an events SLI over a rolling window",
+        objective.time_window
     );
 }

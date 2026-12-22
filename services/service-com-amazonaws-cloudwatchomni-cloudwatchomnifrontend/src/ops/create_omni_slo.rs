@@ -142,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -190,6 +190,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // What the model documents as a member's DEFAULT belongs to the resource, not to
+        // the request that omitted it: it is written into the definition HERE, so the
+        // create's own answer, `GetOmniSlo` and the `ListOmniSlos` summary all report it.
+        crate::state::materialize_definition_defaults(
+            Some(&mut input.sli),
+            Some(&mut input.objective),
+        );
 
         // An SLO is created WITHIN a space, so the parent is resolved from the store
         // rather than echoed back from the request.

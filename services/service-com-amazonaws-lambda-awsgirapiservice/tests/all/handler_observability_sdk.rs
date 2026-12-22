@@ -155,9 +155,20 @@ fn router() -> MultiServiceRouter {
 
 /// The refusal a request no readable identity-based document allows carries, worded by the one
 /// place this tree words it ([`::service_common::iam_authorization`]): the principal that
-/// signed, the action it asked for, the resource it addressed, and the fact that no
-/// identity-based policy allows that action.
+/// signed, the action it asked for, the resource it addressed where it addressed one, and the
+/// fact that no identity-based policy allows that action.
+///
+/// A call whose action IAM judges over EVERY resource addresses no single resource, so its
+/// sentence names none and closes after the action and the reason clause
+/// ([`iam_wording::not_authorized_to_perform_action`]); a call that does address one names it.
 fn implicit_denial(action: &str, resource: &str) -> String {
+    if resource == EVERY_RESOURCE {
+        return format!(
+            "{} {}",
+            iam_wording::not_authorized_to_perform_action(&session_arn(ROLE_NAME, FUNCTION), action),
+            iam_wording::no_identity_policy_allows(action)
+        );
+    }
     iam_wording::not_authorized_by_identity_policy(
         &session_arn(ROLE_NAME, FUNCTION),
         action,
@@ -171,8 +182,8 @@ fn implicit_denial(action: &str, resource: &str) -> String {
 /// itself and not only its composition.
 fn spelled_out_denial_of_the_publish() -> String {
     format!(
-        "User: {} is not authorized to perform: cloudwatch:PutMetricData on resource: * because \
-         no identity-based policy allows the cloudwatch:PutMetricData action",
+        "User: {} is not authorized to perform: cloudwatch:PutMetricData because no \
+         identity-based policy allows the cloudwatch:PutMetricData action",
         session_arn(ROLE_NAME, FUNCTION)
     )
 }

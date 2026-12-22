@@ -1756,10 +1756,12 @@ pub use resource_not_found::{
 mod omni_slo;
 
 pub use omni_slo::{
-    decode_slo_page_token, encode_slo_page_token, mint_slo_id, slo_arn, slo_definition_rejection,
-    slo_filter_rejection, slo_in_use_message, slo_matches_filter, slo_rule_rejection,
-    slo_state_rank, slo_summary, slo_view, StoredSlo, BURN_RATE_WINDOW_GRANULARITY_MINUTES,
-    CONFLICT_TYPE_RESOURCE_IN_USE, DEFAULT_SLO_PAGE_SIZE, SLI_PERIOD_MINUTES,
+    decode_slo_page_token, encode_slo_page_token, materialize_definition_defaults, mint_slo_id,
+    slo_arn, slo_definition_rejection, slo_filter_rejection, slo_in_use_message,
+    slo_matches_filter, slo_rule_rejection, slo_state_rank, slo_summary, slo_view, StoredSlo,
+    BURN_RATE_WINDOW_GRANULARITY_MINUTES, CONFLICT_TYPE_RESOURCE_IN_USE,
+    DEFAULT_CALENDAR_TIME_ZONE, DEFAULT_SLI_PERIOD_MINUTES, DEFAULT_SLO_PAGE_SIZE,
+    DEFAULT_WEEK_START_DAY, PERIOD_INTERVAL_PLACEHOLDER, SLI_PERIOD_MINUTES,
     SLO_ARN_RESOURCE_TYPE, SLO_FIRST_REVISION, SLO_QUOTA, SLO_RESOURCE_TYPE,
     SLO_ROLLING_WINDOW_DAYS, SLO_STATE_NODATA,
 };
@@ -1826,12 +1828,23 @@ mod domain_endpoint;
 mod data_access;
 
 pub use data_access::{
-    data_access_expiry, data_access_scope_policy, end_expired_data_access_sessions,
-    end_space_data_access_sessions, policy_too_large, AtDataAccessSessionQuota, DataAccessSessions,
-    StoredDataAccessSession, DATA_ACCESS_SESSION_QUOTA, DATA_ACCESS_THROTTLED_MESSAGE,
-    DEFAULT_DATA_ACCESS_DURATION_SECONDS, MAX_DATA_ACCESS_DURATION_SECONDS,
-    MAX_SESSION_POLICY_CHARACTERS, MIN_DATA_ACCESS_DURATION_SECONDS, POLICY_LANGUAGE_VERSION,
-    POLICY_TOO_LARGE_MESSAGE,
+    data_access_expiry, data_access_scope_policy, policy_too_large, AtDataAccessSessionQuota,
+    DataAccessSessions, StoredDataAccessSession, DATA_ACCESS_SESSION_QUOTA,
+    DATA_ACCESS_THROTTLED_MESSAGE, DEFAULT_DATA_ACCESS_DURATION_SECONDS, EVERY_SCOPED_RESOURCE,
+    MAX_DATA_ACCESS_DURATION_SECONDS, MAX_SESSION_POLICY_CHARACTERS,
+    MIN_DATA_ACCESS_DURATION_SECONDS, POLICY_LANGUAGE_VERSION, POLICY_TOO_LARGE_MESSAGE,
+};
+
+/// WHAT a set of those credentials IS: a session of the space's own data access role, capped
+/// by the policy its requested actions render as. It lives beside the store because the role
+/// is the stored space's own, and because the session is held by the token service rather
+/// than here — every service that serves a call signed with the credentials resolves it
+/// there.
+mod space_data_access_session;
+
+pub use space_data_access_session::{
+    forget as forget_data_access_session, mint_data_access_session_name,
+    vend as vend_space_data_access, SpaceDataAccessPlan, VendedSpaceDataAccess,
 };
 
 pub use domain_endpoint::{

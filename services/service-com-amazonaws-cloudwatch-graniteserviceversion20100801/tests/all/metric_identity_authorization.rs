@@ -505,10 +505,12 @@ async fn a_metric_call_is_decided_against_the_callers_identity_policies() {
             )),
             "case {case:?}: the refusal must name the session and the action, got {message:?}"
         );
+        // And NO resource: IAM judges these actions over every resource, so the sentence has
+        // no single resource to name and closes after the action and the reason clause.
         assert!(
-            message.contains("on resource: *"),
-            "case {case:?}: the refusal must name the resource it was judged against, got \
-             {message:?}"
+            !message.contains("on resource:"),
+            "case {case:?}: the refusal of an action with no resource type names no resource, \
+             got {message:?}"
         );
     }
 }
