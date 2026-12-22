@@ -7,10 +7,10 @@
 //!
 //! * `DeploymentAlreadyCompletedException` says
 //!   `The deployment <deploymentId> has already completed, current state <STATE>.`
-//!   for an operation that acts on a deployment still making PROGRESS, and
+//!   for the wait-skip, which acts on a deployment still making PROGRESS, and
 //!   `The deployment <deploymentId> is already in state <STATE>` for a STOP of one
-//!   that has already settled — each operation's own sentence, both carrying the
-//!   id the
+//!   that has already settled and for a CONTINUE of one — each operation's own
+//!   sentence, both carrying the id the
 //!   request named and the deployment's INTERNAL state name, the upper-snake form
 //!   of its `DeploymentStatus`, in which a deployment a caller stopped is
 //!   `ABORTED` rather than `Stopped`. Rows span the three outcomes a deployment
@@ -179,8 +179,8 @@ fn blue_green_style() -> Value {
 
 /// RULE: `DeploymentAlreadyCompletedException` carries the sentence the refused
 /// operation words it with — `has already completed, current state <STATE>.` for
-/// an operation over a deployment's progress, `is already in state <STATE>` for a
-/// stop — and either way the deployment
+/// the wait-skip, `is already in state <STATE>` for a stop and for a continue —
+/// and either way the deployment
 /// id the request carried and the deployment's internal state name, which for a
 /// stopped deployment is `ABORTED` and not its API status, however the deployment
 /// reached its outcome.
@@ -307,10 +307,12 @@ async fn a_completed_deployment_is_refused_with_its_internal_state() {
 
         for operation in row.operations {
             let case = format!("{}/{operation}", row.case);
-            // Each operation's own sentence: a stop of a settled deployment reports
-            // the state it is ALREADY IN, the operations over a deployment's
-            // progress report that it has completed. Both name the same state.
-            let expected = if *operation == "StopDeployment" {
+            // Each operation's own sentence: a stop of a settled deployment and a
+            // continue of one both report the state it is ALREADY IN — neither has
+            // anything left to do — while the wait-skip, which acts on a deployment
+            // still making progress, reports that it has completed. All of them
+            // name the same state.
+            let expected = if matches!(*operation, "StopDeployment" | "ContinueDeployment") {
                 format!("The deployment {deployment_id} is already in state {}", row.state)
             } else {
                 format!(

@@ -66,6 +66,10 @@ pub mod application_precedence;
 /// at all.
 pub mod enum_refusal_precedence;
 
+/// What a request naming a deployment this service can never continue answers
+/// before a refusal of the request's own members: the deployment itself.
+pub mod deployment_precedence;
+
 /// Whether IAM lets the principal that signed a request perform the action it asked
 /// for, on the resource it addressed: who the caller is, what the account's IAM
 /// records say it may do, and the sentence a refusal is worded with.
@@ -667,6 +671,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     application_precedence: application_precedence::ApplicationPrecedence<Eng>,
     /// The enum-refusal layer, held for the same reason.
     enum_refusal_precedence: enum_refusal_precedence::EnumRefusalPrecedence<Eng>,
+    /// The deployment-precedence layer, held for the same reason.
+    deployment_precedence: deployment_precedence::DeploymentPrecedence<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -680,7 +686,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             application_precedence: application_precedence::ApplicationPrecedence::new(Arc::clone(
                 &engine,
             )),
-            enum_refusal_precedence: enum_refusal_precedence::EnumRefusalPrecedence::new(engine),
+            enum_refusal_precedence: enum_refusal_precedence::EnumRefusalPrecedence::new(
+                Arc::clone(&engine),
+            ),
+            deployment_precedence: deployment_precedence::DeploymentPrecedence::new(engine),
         }
     }
 }
@@ -747,7 +756,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if self.application_precedence.has_a_question(key, protocol, req) {
             return Some(&self.application_precedence as &dyn ErasedOperation);
         }
-        // Last of the three, because everything above is answered AHEAD of the
+        // Last of the four, because everything above is answered AHEAD of the
         // body's own members: this layer only words two members' refusals, one in
         // the sentence that names the compute platform of the deployment group the
         // request is about — a platform no member of the request carries — and one
@@ -758,6 +767,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .has_a_question(key, protocol, req)
         {
             return Some(&self.enum_refusal_precedence as &dyn ErasedOperation);
+        }
+        // The DEPLOYMENT a request names, where that deployment is one this
+        // operation can never continue: its type reroutes no traffic, or it has
+        // already settled, so the deployment is answered ahead of the wait the
+        // request named. See [`deployment_precedence`], which claims nothing else.
+        if self.deployment_precedence.has_a_question(key, protocol, req) {
+            return Some(&self.deployment_precedence as &dyn ErasedOperation);
         }
         None
     }

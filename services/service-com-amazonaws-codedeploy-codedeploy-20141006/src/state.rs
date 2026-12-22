@@ -419,6 +419,23 @@ pub fn application_not_found(application_name: &str) -> String {
     format!("No application found for name: {application_name}")
 }
 
+/// `ApplicationDoesNotExistException` (HTTP 400) as the BATCH read of an
+/// application's deployment groups raises it: the account the batch was resolved
+/// against, and no name from the request at all.
+///
+/// CodeDeploy does not word this refusal the same way for every operation that
+/// raises it, exactly as `DeploymentAlreadyCompletedException` is worded one way
+/// for a stop and another for a call about a deployment in flight
+/// ([`deployment_stop_already_completed`], [`deployment_already_completed`]). A
+/// batch resolves the applications of an ACCOUNT, so the subject of its refusal
+/// is the account that holds none matching — the plural sentence, carrying the
+/// caller's account id and never the `applicationName` the request sent — while
+/// the singular readers name the application they could not find
+/// ([`application_not_found`]).
+pub fn batch_applications_not_found() -> String {
+    format!("Applications not found for {}", ::engine::emulator_account_id())
+}
+
 /// `DeploymentGroupDoesNotExistException` (HTTP 400): the group name alone — the
 /// application the group was looked up in is NOT part of this sentence, which is
 /// scoped to the group.
@@ -505,15 +522,31 @@ pub fn deployment_stop_already_completed(deployment_id: &str, status: &str) -> S
     deployment_is_already_in_state(deployment_id, status)
 }
 
+/// `DeploymentAlreadyCompletedException` (HTTP 400) as a CONTINUE of a deployment
+/// that has already settled is refused: the deployment id the request named and
+/// the state that deployment is already in ([`deployment_internal_state`]).
+///
+/// A continue asks a deployment to move ON from a wait, and a settled deployment
+/// has no wait and no move left, so the refusal reports the state it is ALREADY IN
+/// — the sentence a stop of such a deployment carries
+/// ([`deployment_stop_already_completed`]) rather than the one an operation acting
+/// on a deployment still making progress carries
+/// ([`deployment_already_completed`]). Each sentence is what the service answers
+/// for that call, and all of them carry the same state token, so a client reads the
+/// outcome it was refused for out of any of them.
+pub fn continue_deployment_already_completed(deployment_id: &str, status: &str) -> String {
+    deployment_is_already_in_state(deployment_id, status)
+}
+
 /// The sentence CodeDeploy refuses a call about a deployment's PROGRESS with when
 /// there is nothing left for that call to do: the deployment id the request named
 /// and the INTERNAL state the deployment is in ([`deployment_internal_state`]).
 ///
-/// Held in one place because two refusals carry it — a stop of a deployment that
-/// has already settled ([`deployment_stop_already_completed`]) and a report for a
-/// lifecycle event that has already completed
-/// ([`lifecycle_event_already_completed`]) — so the sentence and the state token in
-/// it cannot differ between them.
+/// Held in one place because three refusals carry it — a stop of a deployment that
+/// has already settled ([`deployment_stop_already_completed`]), a continue of one
+/// ([`continue_deployment_already_completed`]) and a report for a lifecycle event
+/// that has already completed ([`lifecycle_event_already_completed`]) — so the
+/// sentence and the state token in it cannot differ between them.
 fn deployment_is_already_in_state(deployment_id: &str, status: &str) -> String {
     format!(
         "The deployment {deployment_id} is already in state {}",
@@ -551,6 +584,24 @@ pub fn deployment_already_active(
 /// deployment went on from reads the progress it made.
 pub fn lifecycle_event_already_completed(deployment_id: &str, status: &str) -> String {
     deployment_is_already_in_state(deployment_id, status)
+}
+
+/// `InvalidDeploymentStatusException` (HTTP 400) as `ContinueDeployment` raises
+/// it: the fixed sentence naming the operation, with the `deploymentWaitType`
+/// the request asked to continue past appended.
+///
+/// A deployment is continued past a wait it is CURRENTLY HOLDING, which only a
+/// deployment in progress is. So a deployment that holds no such wait — one whose
+/// group keeps the original environment alive, or one whose traffic has not been
+/// shifted yet — is refused for the STATUS it is in rather than for the wait type
+/// it was asked about, which is a value set member and valid. The sentence states
+/// the status required and the wait asked for, and interpolates nothing else: the
+/// deployment the request named is already the subject of the call.
+pub fn continue_deployment_not_in_progress(deployment_wait_type: &str) -> String {
+    format!(
+        "Deployment is not in InProgress state for continueDeployment operation on \
+         {deployment_wait_type}"
+    )
 }
 
 /// `UnsupportedActionForDeploymentTypeException` (HTTP 400): the deployment id
@@ -615,23 +666,21 @@ pub fn malformed_target_id_message(target_id: &str) -> String {
     )
 }
 
-/// `InvalidTargetFilterNameException` (HTTP 400): the shape's own sentence, with
-/// the filter name the caller sent after the delimiter. The names a target
-/// filter may carry are the members of `TargetFilterName`
+/// `InvalidTargetFilterNameException` (HTTP 400): the filter name the caller
+/// sent LEADS the sentence, which then states what is wrong with it. The names a
+/// target filter may carry are the members of `TargetFilterName`
 /// (`smithy_query(query="shape",shape="TargetFilterName")`: TargetStatus |
 /// ServerInstanceLabel).
 pub fn invalid_target_filter_name(name: &str) -> String {
-    format!("The target filter name is invalid: {}", echoed(name))
+    format!("{} is not a valid target filter name.", echoed(name))
 }
 
-/// `InvalidInstanceStatusException` (HTTP 400): the shape's own sentence, with
-/// the status the caller asked to filter on. The statuses that exist are the
-/// members of `TargetStatus` (`crate::ops::types::TARGET_STATUS_VALUES`).
+/// `InvalidInstanceStatusException` (HTTP 400): the status the caller asked to
+/// filter on LEADS nothing — the sentence states the error class's own fixed text
+/// and then the value, which is the only part that varies. The statuses that exist
+/// are the members of `TargetStatus` (`crate::ops::types::TARGET_STATUS_VALUES`).
 pub fn invalid_target_status(value: &str) -> String {
-    format!(
-        "The specified instance status does not exist: {}",
-        echoed(value)
-    )
+    format!("Invalid instance status: {}", echoed(value))
 }
 
 /// `InvalidInstanceTypeException` (HTTP 400): the shape's own sentence, with the

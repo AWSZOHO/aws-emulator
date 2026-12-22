@@ -120,7 +120,10 @@ fn name_forms(prefix: &str) -> Vec<(String, String)> {
 
 /// RULE: `ApplicationDoesNotExistException` says
 /// `No application found for name: <applicationName>` — the requested name after
-/// the delimiter — whichever operation looked the application up.
+/// the delimiter — for every operation ADDRESSED TO ONE application. The BATCH
+/// read of an application's deployment groups is not such an operation: it
+/// resolves the account's applications and words its refusal against that
+/// account, which `tests/all/refusal_sentence_subjects.rs` pins.
 #[tokio::test]
 async fn an_unknown_application_is_named_after_the_delimiter() {
     let emulator = Emulator::new();
@@ -202,10 +205,11 @@ async fn an_unknown_application_is_named_after_the_delimiter() {
             // `InvalidRoleException`), because deleting a group nothing holds is a
             // success rather than a refusal. The suite
             // `tests/all/delete_deployment_group.rs` pins that instead.
-            (
-                "BatchGetDeploymentGroups",
-                json!({"applicationName": ghost, "deploymentGroupNames": ["any-group"]}),
-            ),
+            //
+            // `BatchGetDeploymentGroups` is NOT in this table either: the batch
+            // read reports the ACCOUNT its applications were resolved against
+            // rather than the name the request carried, which
+            // `tests/all/refusal_sentence_subjects.rs` pins.
             (
                 "BatchGetApplicationRevisions",
                 json!({

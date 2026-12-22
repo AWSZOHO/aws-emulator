@@ -216,14 +216,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let outcome = crate::state::with_state(&*self.engine, |state| {
             // The application OWNS its deployment groups, so a batch under an
             // application this account does not hold is refused for the
-            // application rather than answered as a batch that found nothing.
+            // application rather than answered as a batch that found nothing —
+            // and refused the way a BATCH reports it, against the account whose
+            // applications were resolved rather than against the name the
+            // request carried (`crate::state::batch_applications_not_found`).
             let Some(application) = state.applications.get(&application_name) else {
                 return Err(
                     BatchGetDeploymentGroupsErrorModeled::ApplicationDoesNotExistException(
                         ApplicationDoesNotExistException {
-                            message: Some(crate::state::application_not_found(
-                                &application_name,
-                            )),
+                            message: Some(crate::state::batch_applications_not_found()),
                         },
                     ),
                 );

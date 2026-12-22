@@ -244,12 +244,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             // A deployment that already reached a terminal status has no wait
-            // left to continue past.
+            // left to continue past, and that state is what this call is
+            // refused for — ahead of anything the request said about WHICH wait
+            // to continue, which a settled deployment holds none of.
             if deployment.is_complete() {
                 return Err(
                     ContinueDeploymentErrorModeled::DeploymentAlreadyCompletedException(
                         DeploymentAlreadyCompletedException {
-                            message: Some(crate::state::deployment_already_completed(
+                            message: Some(crate::state::continue_deployment_already_completed(
                                 &deployment_id,
                                 &deployment.status,
                             )),
@@ -296,29 +298,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            // The wait AFTER the traffic shift, which only a deployment whose
-            // group terminates the original environment's instances has.
-            if !deployment.terminates_original_instances {
-                return Err(
-                    ContinueDeploymentErrorModeled::InvalidDeploymentWaitTypeException(
-                        InvalidDeploymentWaitTypeException {
-                            message: Some(format!(
-                                "The deployment {deployment_id} does not terminate the instances \
-                                 of its original environment, so it has no {TERMINATION_WAIT} \
-                                 to continue past"
-                            )),
-                        },
-                    ),
-                );
-            }
-            if !deployment.is_started() {
+            // The wait AFTER the traffic shift. A deployment is continued past a
+            // wait it is CURRENTLY HOLDING, so the request is answered by the
+            // STATUS the deployment is in rather than by the wait type it named:
+            // a deployment whose group keeps the original environment's
+            // instances alive holds no termination wait at all, and one whose
+            // traffic has not been shifted yet is not holding it yet. Either way
+            // the wait type is a valid member of the value set, so the refusal is
+            // `InvalidDeploymentStatusException` ("The specified deployment
+            // status doesn't exist or cannot be determined") carrying this
+            // service's sentence for it, not a complaint about the member.
+            if !deployment.terminates_original_instances || !deployment.is_started() {
                 return Err(
                     ContinueDeploymentErrorModeled::InvalidDeploymentStatusException(
                         InvalidDeploymentStatusException {
-                            message: Some(format!(
-                                "The deployment {deployment_id} has not started yet, so its \
-                                 traffic has not been shifted and there is no \
-                                 {TERMINATION_WAIT} to continue past"
+                            message: Some(crate::state::continue_deployment_not_in_progress(
+                                &wait_type,
                             )),
                         },
                     ),

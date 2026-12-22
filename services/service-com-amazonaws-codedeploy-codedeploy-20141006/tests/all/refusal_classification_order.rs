@@ -417,11 +417,19 @@ async fn an_unknown_application_is_answered_before_another_members_length_bound(
                  {body:?}"
             );
             if *expected == "ApplicationDoesNotExistException" {
+                // The SUBJECT of the sentence is the one the operation reports:
+                // the batch read resolves the account's applications and reports
+                // that account, while the readers addressed to one application
+                // name the application they could not find.
+                let subject = if *operation == "BatchGetDeploymentGroups" {
+                    format!("Applications not found for {}", engine::emulator_account_id())
+                } else {
+                    format!("No application found for name: {application}")
+                };
                 assert_eq!(
                     body["message"].as_str(),
-                    Some(format!("No application found for name: {application}").as_str()),
-                    "case {case:?}: {operation} must name the application it could not find, got \
-                     {body:?}"
+                    Some(subject.as_str()),
+                    "case {case:?}: {operation} must answer {subject:?}, got {body:?}"
                 );
             }
         }

@@ -11,10 +11,13 @@
 //! — ahead of refusals CodeDeploy answers BEFORE it judges the body's member
 //! values. The one seam a service has before dispatch
 //! (`smithy_server_runtime::Service::override_operation`) is where that order is
-//! restored, and the two layers that restore it —
+//! restored, and the four layers that restore it —
 //! [`super::role_precedence`] for the service role a deployment group runs as,
-//! and [`super::application_precedence`] for the application a request is
-//! addressed to — read the request, decide, and answer the same way:
+//! [`super::application_precedence`] for the application a request is
+//! addressed to, [`super::enum_refusal_precedence`] for the two member refusals
+//! the refusal seam cannot word, and [`super::deployment_precedence`] for a
+//! deployment that can never be continued — read the request, decide, and answer
+//! the same way:
 //!
 //! * the body is read through [`refused_input`], which runs the same
 //!   `aws_smithy_schema_server::constraints::validate` and the same generated

@@ -958,6 +958,40 @@ pub(crate) fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The `$.message` of a failure body: the sentence a refusal carries.
+///
+/// Held here beside [`error_code`] so a suite asserting a refusal's SENTENCE reads
+/// it the same way every other suite does.
+pub(crate) fn error_sentence(body: &Value, case: &str) -> String {
+    body["message"]
+        .as_str()
+        .or_else(|| body["Message"].as_str())
+        .unwrap_or_else(|| panic!("case {case:?}: expected a string $.message, got {body}"))
+        .to_string()
+}
+
+/// Call `operation`, require HTTP 400 with the error code `code`, and answer the
+/// sentence the refusal carried ([`error_sentence`]).
+pub(crate) async fn refused_sentence(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    request: Value,
+    code: &str,
+) -> String {
+    let (status, body) = emulator.call(operation, request).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from {operation}, got {status} {body:?}"
+    );
+    assert_eq!(
+        error_code(&body),
+        code,
+        "case {case:?}: expected {code} from {operation}, got {body:?}"
+    );
+    error_sentence(&body, case)
+}
+
 /// The hex SHA-256 of an inline revision's content — the digest CodeDeploy records
 /// beside that content, and the only digest a request may state for it. Computed
 /// here the way a client computes one: over the bytes of the content it sends.

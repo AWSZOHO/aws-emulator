@@ -80,12 +80,35 @@ struct Addressed {
     /// one the service names ([`crate::service::EmulatedService::override_refusal`]
     /// answers for that one), so it is the refusal this layer is about.
     violations: Vec<Violation>,
+    /// Whether the operation words a missing application the way a BATCH read of
+    /// one does; see [`reports_the_account`].
+    reports_the_account: bool,
+}
+
+/// Whether the operation `key` names reports a missing application against the
+/// ACCOUNT whose applications it resolved rather than against the name the
+/// request carried.
+///
+/// The sentence belongs to the error class AS THAT CALL raises it: the batch read
+/// of an application's deployment groups resolves the account's applications and
+/// reports that account ([`crate::state::batch_applications_not_found`]), where
+/// every other reader of this service names the application it could not find
+/// ([`crate::state::application_not_found`]) — which is the sentence recorded for
+/// each of them, `BatchGetApplicationRevisions` included, so this is a table of
+/// the operations observed to report the account and not a property derived from
+/// an operation's name. This layer answers for the same operations the handlers
+/// do, so it has to word the refusal the way the handler it stands in front of
+/// would.
+fn reports_the_account(key: &str) -> bool {
+    const REPORTS_THE_ACCOUNT: &[&str] = &["BatchGetDeploymentGroups"];
+    REPORTS_THE_ACCOUNT.contains(&key)
 }
 
 /// Read one claimed operation's request and name the application question it
 /// carries, or `None` when the walk accepts the body (so there is no question) or
 /// the body cannot be read at all.
 fn addressed_with<T: DeserializableStruct + ::aws_smithy_schema::serde::SerializableStruct>(
+    key: &str,
     protocol: &dyn ServerHttpProtocol,
     schema: &'static Schema,
     req: &RtRequest,
@@ -95,6 +118,7 @@ fn addressed_with<T: DeserializableStruct + ::aws_smithy_schema::serde::Serializ
     Some(Addressed {
         application_name: application(&input),
         violations,
+        reports_the_account: reports_the_account(key),
     })
 }
 
@@ -109,78 +133,91 @@ fn addressed_with<T: DeserializableStruct + ::aws_smithy_schema::serde::Serializ
 fn addressed(key: &str, protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Option<Addressed> {
     match key {
         "BatchGetApplicationRevisions" => addressed_with(
+            key,
             protocol,
             BATCH_GET_APPLICATION_REVISIONS_INPUT_SCHEMA,
             req,
             |input: &BatchGetApplicationRevisionsInput| Some(input.application_name.clone()),
         ),
         "BatchGetDeploymentGroups" => addressed_with(
+            key,
             protocol,
             BATCH_GET_DEPLOYMENT_GROUPS_INPUT_SCHEMA,
             req,
             |input: &BatchGetDeploymentGroupsInput| Some(input.application_name.clone()),
         ),
         "CreateDeployment" => addressed_with(
+            key,
             protocol,
             CREATE_DEPLOYMENT_INPUT_SCHEMA,
             req,
             |input: &CreateDeploymentInput| Some(input.application_name.clone()),
         ),
         "CreateDeploymentGroup" => addressed_with(
+            key,
             protocol,
             CREATE_DEPLOYMENT_GROUP_INPUT_SCHEMA,
             req,
             |input: &CreateDeploymentGroupInput| Some(input.application_name.clone()),
         ),
         "GetApplication" => addressed_with(
+            key,
             protocol,
             GET_APPLICATION_INPUT_SCHEMA,
             req,
             |input: &GetApplicationInput| Some(input.application_name.clone()),
         ),
         "GetApplicationRevision" => addressed_with(
+            key,
             protocol,
             GET_APPLICATION_REVISION_INPUT_SCHEMA,
             req,
             |input: &GetApplicationRevisionInput| Some(input.application_name.clone()),
         ),
         "GetDeploymentGroup" => addressed_with(
+            key,
             protocol,
             GET_DEPLOYMENT_GROUP_INPUT_SCHEMA,
             req,
             |input: &GetDeploymentGroupInput| Some(input.application_name.clone()),
         ),
         "ListApplicationRevisions" => addressed_with(
+            key,
             protocol,
             LIST_APPLICATION_REVISIONS_INPUT_SCHEMA,
             req,
             |input: &ListApplicationRevisionsInput| Some(input.application_name.clone()),
         ),
         "ListDeploymentGroups" => addressed_with(
+            key,
             protocol,
             LIST_DEPLOYMENT_GROUPS_INPUT_SCHEMA,
             req,
             |input: &ListDeploymentGroupsInput| Some(input.application_name.clone()),
         ),
         "ListDeployments" => addressed_with(
+            key,
             protocol,
             LIST_DEPLOYMENTS_INPUT_SCHEMA,
             req,
             |input: &ListDeploymentsInput| input.application_name.clone(),
         ),
         "RegisterApplicationRevision" => addressed_with(
+            key,
             protocol,
             REGISTER_APPLICATION_REVISION_INPUT_SCHEMA,
             req,
             |input: &RegisterApplicationRevisionInput| Some(input.application_name.clone()),
         ),
         "UpdateApplication" => addressed_with(
+            key,
             protocol,
             UPDATE_APPLICATION_INPUT_SCHEMA,
             req,
             |input: &UpdateApplicationInput| input.application_name.clone(),
         ),
         "UpdateDeploymentGroup" => addressed_with(
+            key,
             protocol,
             UPDATE_DEPLOYMENT_GROUP_INPUT_SCHEMA,
             req,
@@ -266,7 +303,11 @@ impl<Eng: Send + Sync + 'static> ApplicationPrecedence<Eng> {
         if self.holds_application(name) {
             return None;
         }
-        let message = crate::state::application_not_found(name);
+        let message = if addressed.reports_the_account {
+            crate::state::batch_applications_not_found()
+        } else {
+            crate::state::application_not_found(name)
+        };
         Some(Answer::new(
             ApplicationDoesNotExistException {
                 message: Some(message.clone()),

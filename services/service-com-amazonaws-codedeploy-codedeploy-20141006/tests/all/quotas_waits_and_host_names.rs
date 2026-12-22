@@ -532,9 +532,12 @@ async fn continue_deployment_refuses_by_type_before_progress() {
             "DeploymentIsNotInReadyStateException",
         ),
         (
+            // The deployment holds no termination wait at all, so the request is
+            // answered by the STATUS it is in rather than by the wait it named,
+            // which is a valid member of the value set.
             "a blue/green deployment that terminates nothing",
             json!({"deploymentId": kept, "deploymentWaitType": "TERMINATION_WAIT"}),
-            "InvalidDeploymentWaitTypeException",
+            "InvalidDeploymentStatusException",
         ),
         (
             "no wait type at all",
