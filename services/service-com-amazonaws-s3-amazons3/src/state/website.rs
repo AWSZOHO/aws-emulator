@@ -302,6 +302,14 @@ pub enum WebsiteConfigurationRejection {
     /// A `Condition` naming neither of its members. See
     /// [`WebsiteRoutingCondition::is_empty`].
     EmptyCondition,
+    /// A routing rule's `Redirect` whose `HostName` element carries no text: "the host name to
+    /// use in the redirect request" (that member's own documentation), so an element naming no
+    /// host states a redirect to nowhere, which the request makes by leaving the element out
+    /// — "not required if one of the siblings is present" (the same documentation).
+    ///
+    /// Carries nothing of the request: the sentence S3 states for it names the member and what
+    /// to do instead, and echoes nothing that was sent.
+    BlankRedirectHostName,
     /// A `Redirect` naming both `ReplaceKeyPrefixWith` and `ReplaceKeyWith`: each "can be
     /// present only if" the other "is not provided" (both members' documentation).
     ConflictingKeyReplacement,
@@ -342,6 +350,7 @@ impl WebsiteConfigurationRejection {
             | Self::MalformedErrorDocumentKey { .. } => INVALID_ARGUMENT_CODE,
             Self::TooManyRoutingRules { .. }
             | Self::EmptyCondition
+            | Self::BlankRedirectHostName
             | Self::ConflictingKeyReplacement
             | Self::UnsupportedProtocol
             | Self::MissingRedirectAllHostName
@@ -424,6 +433,14 @@ impl std::fmt::Display for WebsiteConfigurationRejection {
             Self::ConflictingKeyReplacement => write!(
                 f,
                 "You can only define ReplaceKeyPrefix or ReplaceKey but not both."
+            ),
+            // The sentence S3 publishes for a redirect naming an EMPTY host: it states what the
+            // element may not be and what a request that means the same thing does instead,
+            // and echoes nothing of the document.
+            Self::BlankRedirectHostName => write!(
+                f,
+                "The HostName cannot be blank. To redirect within the same domain, the element \
+                 should not be present."
             ),
             Self::UnsupportedProtocol => write!(
                 f,
@@ -533,6 +550,18 @@ pub fn validate_website_configuration(
                     });
                 }
             }
+        }
+        // The host a rule redirects to, judged before the rest of the container the way the
+        // redirect-all container's own host is: an element that states no host states a
+        // redirect to nowhere, which is what S3's refusal of it says
+        // ([`WebsiteConfigurationRejection::BlankRedirectHostName`]).
+        if rule
+            .redirect
+            .host_name
+            .as_deref()
+            .is_some_and(str::is_empty)
+        {
+            return Err(WebsiteConfigurationRejection::BlankRedirectHostName);
         }
         if rule.redirect.replace_key_prefix_with.is_some()
             && rule.redirect.replace_key_with.is_some()
@@ -661,21 +690,25 @@ pub const WEBSITE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
 /// is worded:
 ///
 /// * a document that does not validate against the schema S3 publishes for it
-///   ([`website_document_validates`]), which is a DIFFERENT answer from a refusal of the
-///   configuration the document describes: a codec reads an element it does not know by
+///   ([`website_document_validates`]) — a misspelled, misnested or invented element, a list
+///   container naming no entry, and an element the schema types as a number stating something
+///   that is no number — which is a DIFFERENT answer from a refusal of the configuration the
+///   document describes: a codec reads an element it does not know by
 ///   ignoring it, so a document that misspells, misnests or invents an element parses to a
 ///   configuration MISSING the member that element was meant to carry, and refusing that
 ///   configuration would state the absence of a member the caller did spell, under a code
 ///   saying the value was wrong rather than the document;
-/// * a LIST container that names no entry, which restXml spells by leaving the container out
-///   altogether ([`website_document_names_an_empty_list_container`]), so a container naming
-///   none states a list no document the schema admits can state;
 /// * an `ErrorDocument` whose `Key` is EMPTY, which `ObjectKey`'s `length {min 1}` makes a
 ///   modelled violation;
 /// * a `RedirectAllRequestsTo` whose `HostName` element carries no text, which names no host
 ///   to redirect to; and
 /// * a `Protocol` outside the two published schemes, which the modelled `Protocol` enum makes
 ///   one.
+///
+/// The document's own SHAPE is judged FIRST, before any value it carries and before the
+/// exclusivity of the container it names: what S3 answers a document that departs from the
+/// published schema is that the document did not validate, whatever the configuration it
+/// parses to would be refused for.
 ///
 /// Read from the document and not from the input because that is the only place these values
 /// survive: a parsed input carries no element the codec did not know, and carries nothing at
@@ -698,12 +731,6 @@ pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfiguratio
         return Some(WebsiteConfigurationRejection::MalformedErrorDocumentKey {
             key: String::new(),
         });
-    }
-    // A LIST container that names no entry: the published schema declares the container for
-    // the entries inside it, so one carrying none states a list restXml spells by leaving the
-    // container out altogether ([`website_document_names_an_empty_list_container`]).
-    if website_document_names_an_empty_list_container(document) {
-        return Some(WebsiteConfigurationRejection::MalformedDocument);
     }
     // A redirect-all container whose `HostName` element carries no text names no host to
     // redirect to, which is the one thing that container is for — so S3 answers the sentence
@@ -972,18 +999,45 @@ fn website_document_names_an_empty_child(
 /// reader can walk, an element left unclosed, an end tag naming another element, or no
 /// element whatever — which is the same refusal: the code's own sentence states both ("not
 /// well-formed or did not validate against our published schema").
+///
+/// A LIST container that names no entry does not validate either
+/// ([`website_document_names_an_empty_list_container`]): the published schema declares the
+/// container for the entries inside it, and restXml spells a list with no entry by leaving the
+/// container out altogether, so a container naming none states a list no document the schema
+/// admits can state. It is judged HERE, with the rest of the document's shape, because the
+/// shape of a document is what S3 answers before it reads any value in it.
 pub(super) fn website_document_validates(document: &[u8]) -> bool {
     document_fault(&WEBSITE_DOCUMENT, document).is_none()
+        && !website_document_names_an_empty_list_container(document)
 }
 
-/// The two tables above as the one schema a website document is walked against
+/// The tables above as the one schema a website document is walked against
 /// (`super::document_schema`), which is the one reading of "validates" every document of this
 /// service is judged by.
 const WEBSITE_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: WEBSITE_DOCUMENT_SCHEMA,
     required: WEBSITE_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS,
+    numeric: WEBSITE_DOCUMENT_NUMERIC_ELEMENTS,
 };
+
+/// The elements of [`WEBSITE_DOCUMENT_SCHEMA`] the published schema types as a NUMBER: the two
+/// that carry an HTTP STATUS CODE.
+///
+/// A status code is a number — "the HTTP redirect code to use on the response" and "the HTTP
+/// error code when the redirect is applied" (both members' own documentation) — and the model
+/// types each of them a plain string (`smithy_query(query="shape",
+/// shape="HttpRedirectCode,HttpErrorCodeReturnedEquals")`), so the codec binds whatever text the
+/// element carried and this walk is the only place the number is owed. Text stating something
+/// that is no number at all is therefore a document that does not validate against the published
+/// schema ([`WebsiteConfigurationRejection::MalformedDocument`]), judged BEFORE the class each
+/// code has to fall in ([`HTTP_REDIRECT_CODES`], [`HTTP_ERROR_CODES`]), which is a question
+/// about the VALUE a number states.
+///
+/// `pub` for the reason [`WEBSITE_DOCUMENT_SCHEMA`] is: `tests/all/bucket_website_refusals.rs`
+/// drives both of them.
+pub const WEBSITE_DOCUMENT_NUMERIC_ELEMENTS: &[&str] =
+    &["HttpRedirectCode", "HttpErrorCodeReturnedEquals"];
 
 /// The one child of [`WEBSITE_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE.
 ///

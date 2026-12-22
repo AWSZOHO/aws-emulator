@@ -656,7 +656,7 @@ async fn a_refused_website_configuration_changes_nothing() {
         (
             "a redirect code that is not a number".to_string(),
             redirect_code_configuration("found"),
-            "InvalidRequest",
+            "MalformedXML",
         ),
         (
             "a protocol outside the published set".to_string(),

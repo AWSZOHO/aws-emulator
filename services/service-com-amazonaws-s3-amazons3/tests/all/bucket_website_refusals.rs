@@ -19,7 +19,7 @@
 //!
 //! Each table spans its class rather than restating the one document an issue recorded: the
 //! rows differ in WHICH member is at fault, in what that member held (empty, a slash, a
-//! status in each neighbouring class, a value that is no number at all), in HOW MANY rules
+//! status in each neighbouring class), in HOW MANY rules
 //! the document carries, and — for the schema rows — in HOW the document departs from the
 //! schema (a misspelled container, a member at the wrong level, an undeclared element, a
 //! wrong root, a document that is not well formed).
@@ -201,8 +201,11 @@ fn redirect_all_rows() -> Vec<Row> {
 
 /// A status code outside the class the member it arrived on may name: each published bound of
 /// the two ranges, one value past each, a value INSIDE the bounds the specification defines no
-/// response for, a code from the other member's class, a value that is no number at all, and
-/// an element stating no value.
+/// response for, a code from the other member's class, and an element stating no value.
+///
+/// Every row states a NUMBER, which is what makes the refusal one about the value: text stating
+/// something that is no number at all is a document that does not validate against the published
+/// schema, which `tests/all/website_status_code_lexical_space.rs` spans.
 fn status_code_rows() -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for code in [
@@ -212,7 +215,6 @@ fn status_code_rows() -> Vec<Row> {
         "418".to_string(),
         "200".to_string(),
         "301".to_string(),
-        "teapot".to_string(),
     ] {
         rows.push((
             format!("a routing rule conditioned on HTTP code {code}"),
@@ -232,7 +234,6 @@ fn status_code_rows() -> Vec<Row> {
         "306".to_string(),
         "200".to_string(),
         "404".to_string(),
-        "found".to_string(),
     ] {
         rows.push((
             format!("a routing rule redirecting with HTTP code {code}"),

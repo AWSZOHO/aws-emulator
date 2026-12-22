@@ -55,6 +55,7 @@ const OWNERSHIP_CONTROLS_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: OWNERSHIP_CONTROLS_DOCUMENT_SCHEMA,
     required: OWNERSHIP_CONTROLS_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: OWNERSHIP_CONTROLS_DOCUMENT_REPEATABLE_ELEMENTS,
+    numeric: &[],
 };
 
 /// Whether S3 would refuse the ownership-controls `document` for its SHAPE: an element the

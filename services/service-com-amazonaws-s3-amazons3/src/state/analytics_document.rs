@@ -89,6 +89,7 @@ const ANALYTICS_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: ANALYTICS_DOCUMENT_SCHEMA,
     required: ANALYTICS_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: ANALYTICS_DOCUMENT_REPEATABLE_ELEMENTS,
+    numeric: &[],
 };
 
 /// The one child of [`ANALYTICS_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE.

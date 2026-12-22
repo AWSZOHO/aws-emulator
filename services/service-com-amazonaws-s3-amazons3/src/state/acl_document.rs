@@ -56,6 +56,7 @@ const ACL_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: ACL_DOCUMENT_SCHEMA,
     required: &[],
     repeatable: ACL_DOCUMENT_REPEATABLE_ELEMENTS,
+    numeric: &[],
 };
 
 /// Whether S3 would refuse the ACL `document` for its SHAPE: an element the published schema

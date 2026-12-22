@@ -37,6 +37,15 @@ pub struct DocumentSchema {
     /// element of that name is a child the published schema does not declare there a second
     /// time, so such a document does not validate ([`DocumentFault::RepeatedChild`]).
     pub repeatable: &'static [(&'static str, &'static str)],
+    /// The LEAF elements the published schema types as a NUMBER, so that text stating
+    /// something which is no number does not validate ([`DocumentFault::NonNumericText`]).
+    ///
+    /// EMPTY for a document whose numeric elements the MODEL types as numbers too: the codec
+    /// reading such a document binds the member from the text itself, so text outside the
+    /// lexical space never reaches a schema walk. A row is needed where the model types the
+    /// element a plain string and the published schema types it a number — the text then binds
+    /// happily and this walk is the only place the number is owed.
+    pub numeric: &'static [&'static str],
 }
 
 impl DocumentSchema {
@@ -87,6 +96,12 @@ impl DocumentSchema {
             .iter()
             .any(|(parent, repeatable)| *parent == container && *repeatable == child)
     }
+
+    /// Whether `element` is one the published schema types as a NUMBER. See
+    /// [`DocumentSchema::numeric`].
+    fn is_numeric(&self, element: &str) -> bool {
+        self.numeric.contains(&element)
+    }
 }
 
 /// Why a document does not validate against the schema published for it.
@@ -109,6 +124,12 @@ pub enum DocumentFault {
         /// The child element it named none of.
         child: &'static str,
     },
+    /// An element the schema types as a NUMBER carried text stating something that is no
+    /// number. See [`DocumentSchema::numeric`].
+    NonNumericText {
+        /// The element that carried it, as the schema declares it.
+        element: &'static str,
+    },
 }
 
 /// Why `document` — the XML a request carried as its payload — does not validate against
@@ -124,6 +145,13 @@ pub enum DocumentFault {
 /// not declare there, so the document does not validate for the same reason an undeclared name
 /// does not. Only a LIST member of that container may be named again
 /// ([`DocumentSchema::repeatable`]).
+///
+/// An element the schema types as a NUMBER ([`DocumentSchema::numeric`]) whose text states
+/// something that is no number is [`DocumentFault::NonNumericText`]: the published schema
+/// declares a value space for that element, and text outside the lexical space of a number is
+/// not a value of it, so such a document does not validate however well spelled its elements
+/// are. An element stating NO text states no value at all rather than a value outside the
+/// space, which is the member's own absence and judged where the member is read.
 ///
 /// The FIRST fault in document order is what answers, the way every other refusal of this
 /// service names one; a container's missing child is noticed where that container closes.
@@ -188,6 +216,17 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
                 }
                 None => return Some(DocumentFault::Undeclared),
             },
+            // Text inside an element the schema types as a NUMBER: the one judgement this walk
+            // makes about an element's CONTENT rather than about its name.
+            ::quick_xml::events::Event::Text(text) => {
+                let Some(element) = parent.filter(|element| schema.is_numeric(element)) else {
+                    continue;
+                };
+                let spelled = text.xml10_content().unwrap_or_default();
+                if numeric_element_states_no_number(&spelled) {
+                    return Some(DocumentFault::NonNumericText { element });
+                }
+            }
             ::quick_xml::events::Event::Eof => {
                 return match rooted && open.is_empty() {
                     true => None,
@@ -197,6 +236,36 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
             _ => {}
         }
     }
+}
+
+/// Whether `text` — the text an element the schema types as a NUMBER carried — states
+/// something that is NO number.
+///
+/// Text stating nothing at all is excepted: an element that carries no text, or only the
+/// whitespace that surrounds markup, states no value rather than a value outside the space, and
+/// what the member's own absence makes of the request is judged where that member is read.
+fn numeric_element_states_no_number(text: &str) -> bool {
+    let spelled = text.trim();
+    !spelled.is_empty() && !document_states_an_integer(spelled)
+}
+
+/// Whether `text` is written in the lexical space of an INTEGER: an optional sign followed by
+/// one or more decimal digits, with the whitespace around it collapsed away.
+///
+/// Source: W3C XML Schema Part 2, §3.3.13 — `xsd:integer`, whose lexical representation is "a
+/// finite-length sequence of decimal digits with an optional leading sign". The space is
+/// UNBOUNDED, so a figure too large for any Rust type is still written in it: whether the
+/// number it states is one the member may carry is a question about the VALUE, which the member's
+/// own rule answers, and not about whether the document validates.
+///
+/// `pub`: the suites that drive a numeric element of a request document span the space by
+/// generating text in it and text outside it, so what a test calls a number and what the walk
+/// does cannot drift apart.
+#[must_use]
+pub fn document_states_an_integer(text: &str) -> bool {
+    let spelled = text.trim();
+    let digits = spelled.strip_prefix(['+', '-']).unwrap_or(spelled);
+    !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit())
 }
 
 /// One element the walk is INSIDE: its name, the children the schema still owes inside it,

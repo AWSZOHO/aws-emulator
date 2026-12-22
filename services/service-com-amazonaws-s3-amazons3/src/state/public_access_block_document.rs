@@ -58,6 +58,7 @@ const PUBLIC_ACCESS_BLOCK_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: PUBLIC_ACCESS_BLOCK_DOCUMENT_SCHEMA,
     required: &[],
     repeatable: &[],
+    numeric: &[],
 };
 
 /// Whether S3 would refuse the Block Public Access `document` for its SHAPE: an element the
