@@ -54,10 +54,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::query_wire::{element, elements, form_encode, opt_element, path_encode};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// The Region every call below is signed for and addressed in.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The destination the export role is granted the export's calls on.
 const GRANTED_BUCKET: &str = "rds-export-signed-granted";
@@ -102,17 +102,17 @@ const MASTER_PASSWORD: &str = "signed-Secret-99";
 /// How many times a wait looks again before it gives up. The transitions this control plane
 /// owes are due on a sub-second clock, so this leaves generous room on a loaded machine while
 /// never waiting on something that is not coming.
-const POLL_LOOKS: usize = 300;
+pub(crate) const POLL_LOOKS: usize = 300;
 
 /// How long one look waits before the next. Inside a poll loop only: nothing here sleeps for
 /// a state instead of looking for it.
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The credential every call below signs with: the pair this process publishes once request
 /// authentication is on.
-struct Signer {
-    key_id: String,
-    secret: String,
+pub(crate) struct Signer {
+    pub(crate) key_id: String,
+    pub(crate) secret: String,
 }
 
 impl Signer {
@@ -162,14 +162,14 @@ impl Signer {
 }
 
 /// What one call answered.
-struct Answer {
-    status: u16,
-    body: String,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 impl Answer {
     /// Assert the call was served, and hand back its body.
-    fn served(self, case: &str) -> String {
+    pub(crate) fn served(self, case: &str) -> String {
         assert_eq!(
             self.status, 200,
             "case {case:?}: the call must be served, got HTTP {} with {}",
@@ -180,7 +180,7 @@ impl Answer {
 }
 
 /// One SIGNED call of `method` to the service `signing_name` at `path`, with `body`.
-async fn dispatch(
+pub(crate) async fn dispatch(
     router: &MultiServiceRouter,
     signer: &Signer,
     signing_name: &str,
@@ -212,7 +212,7 @@ async fn dispatch(
 }
 
 /// One awsQuery call to the service `signing_name`, as an SDK client sends one.
-async fn query(
+pub(crate) async fn query(
     router: &MultiServiceRouter,
     signer: &Signer,
     signing_name: &str,
@@ -240,7 +240,7 @@ async fn query(
 }
 
 /// One awsQuery call to Amazon RDS.
-async fn rds(
+pub(crate) async fn rds(
     router: &MultiServiceRouter,
     signer: &Signer,
     action: &str,
@@ -309,8 +309,10 @@ macro_rules! params {
     };
 }
 
+pub(crate) use params;
+
 /// The `Message` of an awsQuery error answer.
-fn message_of(body: &str) -> String {
+pub(crate) fn message_of(body: &str) -> String {
     elements(body, "Message")
         .into_iter()
         .next()
@@ -698,7 +700,7 @@ async fn drive() {
 }
 
 /// Look again until `probe` answers, so a wait is for the CONDITION rather than for a span.
-async fn poll_until<Probe, Fut>(case: &str, mut probe: Probe) -> String
+pub(crate) async fn poll_until<Probe, Fut>(case: &str, mut probe: Probe) -> String
 where
     Probe: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<String>>,

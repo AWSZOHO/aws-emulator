@@ -81,7 +81,7 @@ const SNAPSHOT: &str = "rds-export-estate-snapshot";
 /// The master user the declared DB instance is created with, and its password — test
 /// credentials, and the only place in this suite they appear.
 const MASTER_USER: &str = "estateadmin";
-const MASTER_PASSWORD: &str = "estate-Secret-99";
+pub(crate) const MASTER_PASSWORD: &str = "estate-Secret-99";
 
 /// `ExportTask$Status` — the status an accepted export is reported at before it is running.
 const STARTING: &str = "STARTING";
@@ -191,7 +191,11 @@ fn invalid_bucket_sentence(bucket: &str) -> String {
 
 /// The estate's template: the four resources an export needs, and the outputs a deploy reads
 /// the identities of what it created from.
-fn template() -> String {
+///
+/// Also what `crate::cloudformation_rds_export_estate_on_a_signing_router` deploys: that suite
+/// differs from this one along the ROUTER the estate is deployed through, so the declaration
+/// itself is this one, shared rather than copied.
+pub(crate) fn template() -> String {
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Parameters": {
