@@ -211,6 +211,12 @@ service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # objects back through its own front door
 # (tests/all/browser_session_recording.rs).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# CloudWatch Logs, mounted beside this one in the test harness: a batch evaluation reads the
+# agent sessions it rates out of that service's log groups and writes one result per session
+# back into them, so the delivery is driven end to end against the service that holds them
+# (tests/all/batch_evaluation_results_reach_their_log_group.rs). Amazon CloudWatch, which the
+# same suite reads the published scores from, is already a dependency of this crate.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # Percent-encodes an `@httpLabel` / `@httpQuery` value the way an AWS SDK does, so the
 # test harness never hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"
