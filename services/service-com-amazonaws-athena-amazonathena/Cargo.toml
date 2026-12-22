@@ -224,6 +224,11 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # query whose results are written under SSE-KMS is stored under a customer managed key that
 # service holds, so without it mounted there is no key for the write to resolve.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# CloudWatch Logs, mounted beside Athena on one engine in the session-driver-log suite: a
+# Spark session whose monitoring configuration names a log group delivers its driver's output
+# into that group, so the suite reads the delivered streams and events back out of the service
+# that holds them.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

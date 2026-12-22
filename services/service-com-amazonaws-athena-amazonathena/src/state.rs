@@ -192,6 +192,10 @@ pub use session_endpoint::*;
 mod sessions;
 pub use sessions::*;
 
+/// Where a session's Spark driver output is delivered, and what it carries.
+mod session_logs;
+pub use session_logs::*;
+
 /// The interface one session serves, and the ARN that addresses it.
 mod session_dashboards;
 pub use session_dashboards::*;

@@ -416,6 +416,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let session_id = record.id.clone();
         let started_state = record.state_at(now).to_string();
         let session_arn = record.arn(&region);
+        // WHERE this session's driver output goes, decided HERE and nowhere else: the
+        // configuration resolved above is what names the group, so the destination is bound to
+        // the session at the instant it was started and a later change to the workgroup moves
+        // nothing for it (`crate::state::session_logs`). The driver's first records are owed at
+        // the instant the session's resources are, so the delivery waits for that instant on a
+        // task of its own rather than on this call.
+        crate::state::deliver_driver_start(ctx, &region, &record);
         store.sessions.insert(record);
 
         Ok(StartSessionOutput {

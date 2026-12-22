@@ -260,7 +260,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is held for the SUBMISSION alone and released before the code block is
         // run: the run is a synchronous, CPU-bound evaluation on a thread of its own, and no
         // store of this service is held across it.
-        let (calculation_execution_id, state_reached, session_id, working_directory, execution_role) = {
+        let (
+            calculation_execution_id,
+            state_reached,
+            session_id,
+            working_directory,
+            execution_role,
+            log_delivery,
+        ) = {
             let mut store = state.lock();
 
             // "A unique case-sensitive string used to ensure the request to create the
@@ -354,6 +361,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .execution_role
                 .clone()
                 .unwrap_or_default();
+            // WHERE what this cell writes on each console stream is delivered: the CloudWatch
+            // Logs group the SESSION was started with, read off the session's own record
+            // (`crate::state::session_logs`) — the driver's output is the session's, so a cell
+            // of it writes into the group its session is bound to whatever the workgroup
+            // configures now.
+            let log_delivery = crate::state::session_log_delivery(session);
 
             // Athena hands back a calculation that has been created, and the states it walks
             // from there are owed by the clock
@@ -391,6 +404,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 session_id,
                 working_directory,
                 execution_role,
+                log_delivery,
             )
         };
 
@@ -449,6 +463,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's own callback, address and chain, read off it here because the objects are
         // saved on the task below, after this call has been answered.
         let publication = crate::state::query_results::Publication::of_request(ctx);
+        // The in-process transport the cell's own output is delivered to CloudWatch Logs over,
+        // and the Region that write is made in: read off this request here, because the lines
+        // are delivered on the task below, after this call has been answered.
+        let logs_callback = ctx.callback().clone();
+        let logs_region = region.clone();
         ::tokio::spawn(async move {
             let run = ::tokio::time::timeout(
                 crate::state::calculation_engine::CALCULATION_CALL_CEILING,
@@ -486,6 +505,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // notification configuration is notified of it — the same deliveries an object a
             // client wrote itself owes.
             publication.publish(&*engine, &recorded);
+            // What the cell WROTE is also the output of the session's Spark driver, so it is
+            // delivered to the driver's own log streams in the group the session was started
+            // with: its standard output to that stream and its standard error to the other,
+            // line for line (`crate::state::session_logs`). A cell that printed nothing leaves
+            // no event, and one that raised leaves its own traceback where a client debugging
+            // the session reads it.
+            if let Some(delivery) = log_delivery {
+                crate::state::deliver_driver_output(
+                    &logs_callback,
+                    &logs_region,
+                    &delivery,
+                    &crate::state::log_lines(&run.stdout),
+                    &crate::state::log_lines(&run.stderr),
+                )
+                .await;
+            }
         });
 
         Ok(StartCalculationExecutionOutput {
