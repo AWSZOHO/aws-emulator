@@ -8,8 +8,10 @@
 //! package's content that is IN PLACE at the moment of the call. A call that IMPORTS
 //! content reports the copy it performed (`PackageStatus`'s own `COPYING` value) and names
 //! the revision that was in place before it — none at all for a package whose first content
-//! this is — while every call reporting the package AFTER it — a listing, and the DELETE
-//! that takes the package out of the account — names the revision that import put in place.
+//! this is — while every READ of the package after it names the revision that import put in
+//! place. The DELETE that takes the package out of the account is not such a read: it
+//! answers the record as its last content import left it, so it names the revision that
+//! import superseded, exactly as that import's own answer did.
 //!
 //! The copy itself is work the importing call PERFORMS: it reads the bytes of the Amazon S3
 //! object the request names inside that call (`crate::state::PACKAGE_COPY`), so nothing is
@@ -17,9 +19,9 @@
 //! of a client's own calls with nothing having landed it.
 //!
 //! The rows differ along what the rule generalises over: how many revisions the package's
-//! content has had (one, two, three). Each row asserts the SAME value through two paths —
-//! the listing read just before the delete and the delete's own answer — so no call can
-//! report a different revision as available from the one its neighbour reports.
+//! content has had (one, two, three). Each row asserts the listing read just before the
+//! delete AND the delete's own answer, so what a read reports and what the removal echoes
+//! are pinned against each other.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -142,9 +144,9 @@ async fn a_revision_is_available_to_every_call_after_the_import_that_landed_it()
             );
         }
 
-        // Every call after it names the revision that import put in place. A listing made
-        // just before the delete reports it, so the delete's answer below cannot disagree
-        // with the read before it.
+        // Every READ after it names the revision that import put in place. A listing made
+        // just before the delete reports it, which is what the delete's own answer below is
+        // pinned against.
         let expected = package_version_label(row.revisions);
         let before = listed(&emulator, &package_id, row.case)
             .await
@@ -176,10 +178,18 @@ async fn a_revision_is_available_to_every_call_after_the_import_that_landed_it()
             "case {:?}: the delete is done when the call returns, got {details}",
             row.case
         );
+        // The delete answers the record as its last content import left it, so it names the
+        // revision that import superseded — the one the listing above reported before that
+        // import, and none at all for a package the create's import is the only one of.
+        let superseded = row
+            .revisions
+            .checked_sub(1)
+            .filter(|revision| *revision > 0)
+            .map(package_version_label);
         assert_eq!(
             details["AvailablePackageVersion"].as_str(),
-            Some(expected.as_str()),
-            "case {:?}: expected the delete to name {expected:?} as available, got {details}",
+            superseded.as_deref(),
+            "case {:?}: expected the delete to name {superseded:?} as available, got {details}",
             row.case
         );
     }

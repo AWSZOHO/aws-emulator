@@ -18,8 +18,9 @@
 //!   flight reports the version that import replaces, and only a package no import has
 //!   landed for reports none;
 //! * a delete is done when the call returns: it answers the terminal `DELETED` status,
-//!   still names the version the content was last in place at, and the package it
-//!   released — its name included — is the account's no longer;
+//!   names the version the package was serving when its content was last imported — the
+//!   version that import superseded — and the package it released, its name included, is
+//!   the account's no longer;
 //! * every `PackageID` a create mints is addressed by the form an account's OWN package
 //!   takes and is unique, while the packages the SERVICE publishes are addressed by the
 //!   other form the model's pattern admits — so a client reads the two populations apart
@@ -269,6 +270,11 @@ async fn a_delete_answers_the_terminal_status_and_releases_the_package_at_once()
             settled(&emulator, &package_id, &case).await;
         }
 
+        // The revision the LAST import of the content superseded: the one the package
+        // was serving when that import replaced it, and none at all where the create's
+        // import is the only one the package has had.
+        let superseded = imports.checked_sub(1).filter(|version| *version > 0);
+
         let removed = details(&delete(&emulator, &package_id).await, &case);
         assert_eq!(
             member(&removed, "PackageID", &case),
@@ -282,8 +288,8 @@ async fn a_delete_answers_the_terminal_status_and_releases_the_package_at_once()
         );
         assert_eq!(
             removed["AvailablePackageVersion"].as_str(),
-            Some(package_version_label(imports).as_str()),
-            "case {case}: the answer names the version the content was in place at, got \
+            superseded.map(package_version_label).as_deref(),
+            "case {case}: the answer names the version the last import superseded, got \
              {removed:?}"
         );
 

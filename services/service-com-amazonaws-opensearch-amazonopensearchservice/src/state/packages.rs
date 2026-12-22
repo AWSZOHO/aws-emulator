@@ -279,8 +279,9 @@ impl Package {
     /// then — so the status it comes to rest in is the terminal
     /// [`PACKAGE_STATUS_DELETED`] rather than a transient one, and whatever status move
     /// was outstanding is dropped: a package that is gone is on its way to no other
-    /// status. The version its content was last in place at is left as it was, so a
-    /// caller is still told which revision the package it just released held.
+    /// status. The revision sequence is left exactly as it was, so the answer can still
+    /// report which revision the package the account just released was serving
+    /// ([`Self::to_deleted_details`]).
     pub fn complete_deletion(&mut self, now: SystemTime) {
         self.status = PACKAGE_STATUS_DELETED.to_string();
         self.owed = None;
@@ -309,10 +310,29 @@ impl Package {
     /// up: that is the version whose content is in place, whatever the package is doing
     /// at the time — so it is reported from the first landed import onwards, including
     /// while a LATER import is still being copied (the version being copied is not
-    /// available yet) and in the answer of the delete that takes the package out. Only a
-    /// package whose content has never been in place has none.
+    /// available yet). Only a package whose content has never been in place has none.
+    ///
+    /// What the DELETE that takes the package out of the account reports is not this
+    /// version but the one its last import superseded, by the rule
+    /// [`Self::to_deleted_details`] states.
     pub fn available_version_label(&self) -> Option<String> {
         self.available_version.map(package_version_label)
+    }
+
+    /// How the version this package's content was SERVING when it was last imported is
+    /// named on the wire — the revision that import superseded — and `None` where that
+    /// import found none in place.
+    ///
+    /// An import records the next revision of the content and starts the copy that puts
+    /// it in place, and it is admitted for a package whose content IS in place, so the
+    /// revision being served at the instant of an import is the one before the newest
+    /// the sequence holds — and a package whose only import is the one its create made
+    /// was serving none.
+    pub fn superseded_version_label(&self) -> Option<String> {
+        let superseded = self.versions.len().checked_sub(2)?;
+        self.versions
+            .get(superseded)
+            .map(|revision| package_version_label(revision.version))
     }
 
     /// This record as `PackageDetails` — the shape `CreatePackage` answers with and
@@ -347,6 +367,25 @@ impl Package {
             package_owner: Some(self.owner.clone()),
             package_vending_options: self.vending_options.clone(),
             package_encryption_options: self.encryption_options.clone(),
+        }
+    }
+
+    /// This record as the `PackageDetails` the DELETE that took the package out of the
+    /// account answers with: the record as its last content import left it, in the
+    /// terminal status that removal put it in ([`Self::complete_deletion`]).
+    ///
+    /// Every member but one is the stored record's, so the delete names the same
+    /// package, name, type and description a read made just before it reported. The one
+    /// member that is NOT the live one is `AvailablePackageVersion`: the delete echoes
+    /// the revision the package was serving when its content was last imported
+    /// ([`Self::superseded_version_label`]) rather than the revision in place at the
+    /// instant of the removal, so a package whose content was imported once — by the
+    /// create and nothing else — reports no available revision at all, whatever a read
+    /// taken between that import and the removal reported.
+    pub fn to_deleted_details(&self) -> PackageDetails {
+        PackageDetails {
+            available_package_version: self.superseded_version_label(),
+            ..self.to_details()
         }
     }
 }

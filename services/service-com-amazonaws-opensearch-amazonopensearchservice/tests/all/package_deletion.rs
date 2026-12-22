@@ -11,13 +11,13 @@
 //!
 //! The tests assert RULES over sets of inputs, not one recorded call:
 //!
-//! * a package no domain holds is deleted and answered through the same
-//!   `PackageDetails` projection every other package path reports it through, over a
-//!   table spanning every `PackageType` value, the description present and absent, and
-//!   content imported once and updated twice;
+//! * a package no domain holds is deleted and answered from the stored record — the
+//!   package, its name, type and description a read made just before the removal
+//!   reported — over a table spanning every `PackageType` value, the description present
+//!   and absent, and content imported once and updated twice;
 //! * the delete is DONE when the call returns: every row is answered in the terminal
-//!   `DELETED` status, still naming the version its content was last in place at, and no
-//!   later read reports the package at all;
+//!   `DELETED` status, naming the version the package was serving when its content was
+//!   last imported, and no later read reports the package at all;
 //! * a package a domain still holds cannot be deleted — the link being put in place,
 //!   in place, being taken off, and held by two domains at once — and the delete is
 //!   accepted once the package is off every domain;
@@ -319,15 +319,18 @@ async fn a_package_no_domain_holds_is_deleted_and_reported_from_the_stored_recor
             "case {}: the delete is done when the call returns, got {details:?}",
             row.case
         );
-        // "The package version": the version the package's content was last in place at
-        // is what it was, so the answer still names the revision the account just
-        // released — the create's first version plus one per import that landed after it.
+        // "The package version": the delete answers the record as its last content import
+        // left it, so it names the version that import superseded — the create's first
+        // version plus one per import that preceded the last one, and no version at all
+        // for a package whose only import is the create's.
+        let superseded = row
+            .updates
+            .checked_sub(1)
+            .map(|earlier| FIRST_PACKAGE_VERSION + u32::try_from(earlier).unwrap_or_default());
         assert_eq!(
-            member(details, "AvailablePackageVersion", row.case),
-            package_version_label(
-                FIRST_PACKAGE_VERSION + u32::try_from(row.updates).unwrap_or_default()
-            ),
-            "case {}: the answer names the version the content was in place at, got \
+            details["AvailablePackageVersion"].as_str(),
+            superseded.map(package_version_label).as_deref(),
+            "case {}: the answer names the version the last import superseded, got \
              {details:?}",
             row.case
         );

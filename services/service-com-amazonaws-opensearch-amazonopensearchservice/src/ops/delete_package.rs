@@ -2,10 +2,11 @@
 
 //! @op DeletePackage
 //!
-//! Takes one stored [`crate::state::Package`] out of this account, and answers it
-//! through the same `PackageDetails` projection the create and the reads report it
-//! through — so what this call reports and a read made before the removal lands
-//! cannot disagree.
+//! Takes one stored [`crate::state::Package`] out of this account, and answers it as
+//! its last content import left it ([`crate::state::Package::to_deleted_details`]): the
+//! package, its name, type and description are the ones a read made just before the
+//! removal reported, and the revision the answer names as available is the one the
+//! package was serving when that import replaced its content.
 //!
 //! A package that is still in place on a domain is not one this call can remove: the
 //! request's own documentation states that the package "can't be associated with any
@@ -219,9 +220,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         package.complete_deletion(now);
 
         // "Information about the deleted package", answered from the record this call
-        // removed, through the projection every read path reports a package with.
+        // removed, as the import that last replaced its content left it: the revision
+        // reported as available is the one that import superseded, so the account is told
+        // which revision the package it released was serving when its content was last
+        // imported rather than the one a copy has put in place since
+        // ([`crate::state::Package::to_deleted_details`]).
         Ok(DeletePackageAnswer(DeletePackageOutput {
-            package_details: Some(package.to_details()),
+            package_details: Some(package.to_deleted_details()),
         }))
     }
 }
