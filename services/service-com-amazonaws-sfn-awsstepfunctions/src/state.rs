@@ -4057,96 +4057,6 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// The HTTP header an X-Ray trace header is passed in.
-///
-/// From `traceHeader`'s own documentation: "For X-Ray traces, all Amazon Web Services
-/// services use the X-Amzn-Trace-Id header from the HTTP request."
-pub const TRACE_HEADER_HEADER: &str = "x-amzn-trace-id";
-
-/// The most characters a reported `traceHeader` may carry: the modelled `TraceHeader`
-/// shape's own bound (len 0..256, pattern `^\p{ASCII}*$`).
-pub const MAX_TRACE_HEADER_CHARS: usize = 256;
-
-/// The trace header an execution carries, given the one its request body supplied.
-///
-/// From `traceHeader`'s own documentation, on `StartExecution` and
-/// `StartSyncExecution` alike: "Using the header is the preferred mechanism to
-/// identify a trace. StartExecution and StartSyncExecution API operations can also
-/// use traceHeader from the body of the request payload. If both sources are
-/// provided, Step Functions will use the header value (preferred) over the value in
-/// the request body."
-///
-/// A request header is caller text of any length and any bytes, while the modelled
-/// `TraceHeader` the member is reported through is 0..256 ASCII characters — so a
-/// header outside what that shape models is not reported through it and the body
-/// value stands.
-pub fn effective_trace_header(
-    parts: &::http::request::Parts,
-    from_body: Option<String>,
-) -> Option<String> {
-    parts
-        .headers
-        .get(TRACE_HEADER_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| value.is_ascii() && value.chars().count() <= MAX_TRACE_HEADER_CHARS)
-        .map(str::to_string)
-        .or(from_body)
-}
-
-/// The tracing header the execution a start creates is ASSOCIATED with, and the one
-/// value every report of that execution carries.
-///
-/// Every execution belongs to ONE trace chain: the chain the caller named, where the
-/// start supplied a header in X-Ray's own form
-/// ([`::service_common::xray_trace::tracing_header`] — the one reading of that form this
-/// workspace has), and a chain STARTED for the run where the caller named none. A start
-/// that sent no header, sent the empty value the modelled `TraceHeader` (len 0..256)
-/// admits, or sent text naming no chain at all has named none, so what is reported is
-/// never empty and a reader can always take the run's chain back out of it.
-///
-/// The sampling decision is the caller's where its header took one — a decision a client
-/// takes travels the whole chain — and otherwise the one the run is recorded under:
-/// `recorded` is whether the configuration this run was started with has X-Ray tracing
-/// enabled ([`reported_tracing_configuration`]).
-///
-/// The chain named here is the chain the run's own segment is recorded under
-/// ([`xray_tracing`]), which is what makes the reported header the correlation it exists
-/// for: the trace the header names is the trace the run's work is in.
-pub fn associated_trace_header(
-    parts: &::http::request::Parts,
-    from_body: Option<String>,
-    recorded: bool,
-    started: std::time::SystemTime,
-) -> String {
-    let supplied = effective_trace_header(parts, from_body);
-    if let Some(named) = supplied
-        .as_deref()
-        .and_then(::service_common::xray_trace::tracing_header)
-    {
-        return named.to_string();
-    }
-    let sampled = supplied
-        .as_deref()
-        .and_then(::service_common::xray_trace::sampling_decision)
-        .unwrap_or(recorded);
-    started_chain_header(
-        &::service_common::xray_trace::mint_trace_id(started),
-        sampled,
-    )
-}
-
-/// The tracing header of a chain this service STARTED: the chain's own trace id and the
-/// sampling decision it was started under, in the fields X-Ray writes them in.
-///
-/// A chain that begins here names no parent span, which is what tells it apart from the
-/// header a HOP of an existing chain stamps
-/// ([`::service_common::xray_trace::stamped_tracing_header`]): the run is the beginning of
-/// the chain, so no earlier span's work is its parent.
-fn started_chain_header(root: &str, sampled: bool) -> String {
-    let decision = u8::from(sampled);
-    format!("Root={root};Sampled={decision}")
-}
-
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
@@ -4955,6 +4865,10 @@ pub mod task_credentials;
 pub mod target_addressing;
 pub mod target_resolution;
 pub mod target_resource_policy;
+/// The X-Ray trace header a start supplies: where it is read from, the bound a supplied
+/// one is held to, and the chain the run it starts is associated with.
+mod trace_header;
+pub use trace_header::*;
 /// The second half of a `Wait` state: the span it delays an execution for, and the states
 /// after it, which run when that span has run out.
 pub mod wait_clock;

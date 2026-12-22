@@ -246,10 +246,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `stateMachineArn` (1..256), `name` (1..80), `input` (0..262144) and
-        // `traceHeader`'s ASCII pattern are modelled, so the centralized walk has
-        // already refused anything outside them. The character rule on `name` and the
-        // requirement that `input` be JSON are not modelled, so they are checked here.
+        // `stateMachineArn` (1..256), `name` (1..80), `input` (0..262144) and the
+        // `traceHeader` the request BODY carries (len 0..256, ASCII) are modelled, so
+        // the centralized walk has already refused anything outside them. The character
+        // rule on `name` and the requirement that `input` be JSON are not modelled, so
+        // they are checked here.
+        //
+        // The one modelled constraint of this input the walk is never handed is the
+        // bound on a `traceHeader` the caller supplied through the HTTP HEADER that
+        // member's documentation names as its preferred source: it reaches no member
+        // binding, so a value past the shape's maximum is refused here — before
+        // anything about the run is resolved or recorded, as an input constraint is —
+        // rather than silently left unreported
+        // (`crate::state::supplied_trace_header_refusal`).
+        if let Some(message) = crate::state::supplied_trace_header_refusal(ctx.parts()) {
+            return Err(StartExecutionErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                    reason: None,
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::STORE_UNAVAILABLE,

@@ -204,11 +204,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `stateMachineArn` (1..256), `name` (1..80), `input` (0..262144),
-        // `traceHeader`'s ASCII pattern and `includedData`'s enum are modelled, so the
-        // centralized walk has already refused anything outside them. The character
-        // rule on `name` and the requirement that `input` be JSON are not modelled, so
-        // they are checked here, exactly as `StartExecution` checks them.
+        // `stateMachineArn` (1..256), `name` (1..80), `input` (0..262144), the
+        // `traceHeader` the request BODY carries (len 0..256, ASCII) and
+        // `includedData`'s enum are modelled, so the centralized walk has already
+        // refused anything outside them. The character rule on `name` and the
+        // requirement that `input` be JSON are not modelled, so they are checked here,
+        // exactly as `StartExecution` checks them.
+        //
+        // The same holds for the bound on a `traceHeader` supplied through the HTTP
+        // HEADER that member's documentation names as its preferred source, which
+        // reaches no member binding and so no walk. This operation's model declares no
+        // `ValidationException`, so the refusal goes out through the crate's one
+        // non-modelled channel, carrying the same message `StartExecution` states.
+        if let Some(message) = crate::state::supplied_trace_header_refusal(ctx.parts()) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::STORE_UNAVAILABLE,
