@@ -225,5 +225,53 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
                 "The maximum number of active and pending data grants from a single data \
                  owner.",
             ),
+        // The remaining ASSET planes of ONE REVISION, one per asset kind: the Amazon API
+        // Gateway API assets and the Amazon S3 data access assets a single revision may
+        // contain. Both are planes of the revision rather than of a job or a data set, both
+        // are published as adjustable, and each carries the limit the recorded listing states
+        // under its own code — limits that differ fourfold between the two kinds, so neither
+        // row may borrow the other's. Their names are the ones AWS Data Exchange's own
+        // `LimitName` enum
+        // (`services/service-com-amazonaws-dataexchange-dataexchange/src/ops/types/shared_types.rs`,
+        // `LIMIT_NAME_VALUES`) words these planes with, and each sentence is the one the
+        // recorded listing states under its own code: this service words a count of one
+        // container the same way for every kind it counts (`L-92FCD39C`, `L-D470FF0C`,
+        // `L-375806A0`, `L-70B0F91E`, `L-A15CB065`), with the counted kind of the row in it.
+        quota("Amazon API Gateway API assets per revision", 20.0)
+            .code("L-4F329808")
+            .describe(
+                "The maximum number of Amazon API Gateway API assets that a single revision \
+                 can contain.",
+            ),
+        quota("Amazon S3 data access assets per revision", 5.0)
+            .code("L-60973A49")
+            .describe(
+                "The maximum number of Amazon S3 data access assets that a single revision \
+                 can contain.",
+            ),
+        // The CONCURRENCY plane of the job kind that imports assets from a signed URL,
+        // published as NOT adjustable like the rest of this service's job-concurrency class,
+        // with the sentence the recorded listing states under its code: every import row of
+        // the class (`L-426BE746`, `L-307F71B5`, `L-A1C96D1F`) spells the counted job status
+        // out in full and names the source the assets come from, and this row is published in
+        // that same form with its own source in it.
+        quota(
+            "Concurrent in progress jobs to import assets from a signed URL",
+            10.0,
+        )
+        .code("L-50515269")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from a signed URL.",
+        ),
+        // The DATA-SET plane of one ACCOUNT: how many data sets a single account may hold,
+        // published as adjustable. A plane counted for the account is not a count of one
+        // container of this service's own kinds, and the recorded listing states its sentence
+        // as the quota's own counted phrase read as a maximum — not the wording the
+        // per-container counts above take.
+        quota("Data sets per account", 3_000.0)
+            .code("L-52E2E63A")
+            .describe("The maximum number of data sets per account."),
     ]
 }

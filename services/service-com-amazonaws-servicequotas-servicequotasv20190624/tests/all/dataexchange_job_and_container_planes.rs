@@ -10,10 +10,12 @@
 //! Never a neighbouring plane's name, limit or sentence, and never a paraphrase of one.
 //!
 //! The table below spans what the rule generalises over rather than one recorded row: the
-//! three CLASSES this service publishes planes in (the assets of one JOB, the counts of one
-//! CONTAINER, and the jobs of one KIND that may run at once), both ways round on
-//! `Adjustable`, limits from 10 to 10 000, and both directions of the per-job class
-//! (import and export) and four sources/destinations of the concurrency class. The class
+//! four CLASSES this service publishes planes in (the assets of one JOB, the counts of one
+//! CONTAINER, the jobs of one KIND that may run at once, and the count held for the ACCOUNT,
+//! which has one published plane and is therefore pinned as a single row rather than as a
+//! class), both ways round on `Adjustable`, limits from 5 to 10 000, and both directions of
+//! the per-job class (import and export) and five sources/destinations of the concurrency
+//! class. The class
 //! tests then assert the name/sentence correspondence over every member of a class, so a row
 //! cannot quietly carry a sibling's noun.
 //!
@@ -139,6 +141,46 @@ fn rows() -> Vec<PublishedRow> {
             "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS state) \
              to import assets from an AWS Lake Formation tag policy.",
         ),
+        published_row(
+            SERVICE_CODE,
+            "L-50515269",
+            "Concurrent in progress jobs to import assets from a signed URL",
+            10.0,
+        )
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS state) \
+             to import assets from a signed URL.",
+        ),
+        // The remaining ASSET kinds of ONE REVISION: the Amazon API Gateway API assets and the
+        // Amazon S3 data access assets a revision may contain, published under their own codes
+        // at their own limits — a fourfold difference between two kinds of the same container,
+        // so neither row may carry the other's figure.
+        published_row(
+            SERVICE_CODE,
+            "L-4F329808",
+            "Amazon API Gateway API assets per revision",
+            20.0,
+        )
+        .describe(
+            "The maximum number of Amazon API Gateway API assets that a single revision can \
+             contain.",
+        ),
+        published_row(
+            SERVICE_CODE,
+            "L-60973A49",
+            "Amazon S3 data access assets per revision",
+            5.0,
+        )
+        .describe(
+            "The maximum number of Amazon S3 data access assets that a single revision can \
+             contain.",
+        ),
+        // The plane counted for the ACCOUNT rather than in one of this service's containers:
+        // the data sets a single account may hold, published as adjustable, and described by
+        // its own counted phrase read as a maximum rather than by the per-container wording.
+        published_row(SERVICE_CODE, "L-52E2E63A", "Data sets per account", 3_000.0)
+            .describe("The maximum number of data sets per account."),
     ]
 }
 
@@ -171,6 +213,18 @@ const PER_JOB_ASSET_DIRECTIONS: &[(&str, &str, &str, f64)] = &[
 /// would fail here.
 const PER_CONTAINER_COUNTS: &[(&str, &str, &str, f64)] = &[
     ("L-92FCD39C", "assets", "revision", 10_000.0),
+    (
+        "L-4F329808",
+        "Amazon API Gateway API assets",
+        "revision",
+        20.0,
+    ),
+    (
+        "L-60973A49",
+        "Amazon S3 data access assets",
+        "revision",
+        5.0,
+    ),
     (
         "L-D470FF0C",
         "AWS Lake Formation data permission assets",
@@ -411,7 +465,10 @@ fn the_pinned_table_spans_the_class() {
 
     let limits: std::collections::BTreeSet<u64> = rows.iter().map(|row| row.value as u64).collect();
     assert!(
-        limits.len() >= 4 && limits.contains(&10) && limits.contains(&10_000),
+        limits.len() >= 6
+            && limits.contains(&5)
+            && limits.contains(&10)
+            && limits.contains(&10_000),
         "expected the table to span the limits this catalog publishes, got {limits:?}"
     );
 
@@ -421,7 +478,7 @@ fn the_pinned_table_spans_the_class() {
         "the per-job asset class is asserted on both of its directions"
     );
     assert!(
-        PER_CONTAINER_COUNTS.len() >= 5,
+        PER_CONTAINER_COUNTS.len() >= 7,
         "the per-container class is asserted on every container this catalog publishes a count \
          for, got {}",
         PER_CONTAINER_COUNTS.len()

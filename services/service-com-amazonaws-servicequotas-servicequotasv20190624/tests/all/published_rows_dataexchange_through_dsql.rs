@@ -344,6 +344,62 @@ const ROWS: &[Row] = &[
         false,
         Some("The maximum number of active and pending data grants from a single data owner."),
     ),
+    // The remaining ASSET planes of one revision, one per asset kind: this service counts
+    // each kind under its own code, at its own limit, and words every count of one container
+    // the same way with the counted kind swapped.
+    row(
+        "dataexchange",
+        "L-4F329808",
+        "Amazon API Gateway API assets per revision",
+        20.0,
+        "None",
+        true,
+        Some(
+            "The maximum number of Amazon API Gateway API assets that a single revision can \
+             contain.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-60973A49",
+        "Amazon S3 data access assets per revision",
+        5.0,
+        "None",
+        true,
+        Some(
+            "The maximum number of Amazon S3 data access assets that a single revision can \
+             contain.",
+        ),
+    ),
+    // One more plane of the job-CONCURRENCY class, published as fixed like the rest of it:
+    // the jobs that import assets from a signed URL, with the sentence published under its
+    // own code, which spells the counted job status out in full as every import plane of the
+    // class does.
+    row(
+        "dataexchange",
+        "L-50515269",
+        "Concurrent in progress jobs to import assets from a signed URL",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from a signed URL.",
+        ),
+    ),
+    // The data-set plane of one ACCOUNT, which this service publishes as adjustable: a plane
+    // counted for the account rather than in a container of this service's own kinds, so its
+    // sentence states the counted phrase of its own name rather than the wording the
+    // per-container counts above take.
+    row(
+        "dataexchange",
+        "L-52E2E63A",
+        "Data sets per account",
+        3_000.0,
+        "None",
+        true,
+        Some("The maximum number of data sets per account."),
+    ),
     // Data Pipeline publishes the same measure — UTF-8 bytes — on a field's VALUE and on
     // its NAME, each under its own code with its own limit, beside the retry and
     // scheduling floors of a pipeline activity. All of them are published as fixed; only

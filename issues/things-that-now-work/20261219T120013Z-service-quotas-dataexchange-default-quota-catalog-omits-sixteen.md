@@ -47,3 +47,38 @@ Actual (emulator): HTTP 200, those sixteen codes absent from `Quotas` entirely, 
 3. Index the returned `Quotas` by `QuotaCode` and diff each `ServiceQuota` member against the recorded AWS listing for that service code.
 4. Observed: no row is returned for `L-09B749AD`, `L-237CFF3D`, `L-2BA57A8A`, `L-340ED0B2`, `L-37C425C6`, `L-4F23AFE3`, `L-4F329808`, `L-50515269`, `L-514CB613`, `L-52E2E63A`, `L-60973A49`, `L-7053BE85`, `L-8EB7960E`, `L-9961D71E`, `L-9D7AE86C` or `L-A8722A7A`, and `L-A15CB065` is returned with `Value` 5.0 instead of 20.0.
 5. Re-replay fixture `service-quotas-catalog-list-aws-default-service-quotas-dataexchange` step `task#1` after seeding the missing rows in `services/service-com-amazonaws-servicequotas-servicequotasv20190624/src/state/quota_rows/dataexchange.rs` (row for `L-A15CB065` at lines 189-194) to confirm the fix.
+
+## Resolution
+
+RESOLVED IN PART, and the rest DECLINED for want of registry data — the same disposition as
+`issues/things-that-now-work/20261208T120000Z-service-quotas-default-quota-catalog-group-ab-residue-unsourced-codes.md`.
+
+Served now, each row carrying the quota published under its own code:
+
+* `L-A15CB065` at the limit the recording states (20), and `L-37C425C6`, `L-340ED0B2`,
+  `L-514CB613` and `L-4F23AFE3`, closed by the group-AB residue work that cited this report.
+* `L-4F329808` ("Amazon API Gateway API assets per revision", 20, adjustable),
+  `L-60973A49` ("Amazon S3 data access assets per revision", 5, adjustable),
+  `L-50515269` ("Concurrent in progress jobs to import assets from a signed URL", 10, fixed)
+  and `L-52E2E63A` ("Data sets per account", 3 000, adjustable) — the four codes of this
+  report whose published quota, limit and adjustability a sibling report
+  (`issues/things-that-do-not-work/20261220T231928Z-service-quotas-listawsdefaultservicequotas-catalog-omits-quota-rows-and-re-words.md`,
+  cause 2) states from the recorded listing. Each sentence is the one the recorded listing
+  states under that code, reproduced as this service words that quota's class with the row's
+  own nouns in it.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/dataexchange_job_and_container_planes.rs`
+(the rows, their ARNs, their one-code-per-quota identity, the single-record round trip and
+the per-container and job-concurrency classes), beside
+`tests/all/published_rows_dataexchange_through_dsql.rs` (the whole published set of this
+service code) and `tests/all/catalog_identity.rs` (the codes this catalog may publish in
+AWS's minted namespace).
+
+DECLINED, and left to the default-quota-set gap until the recorded listing itself is
+available: `L-09B749AD`, `L-237CFF3D`, `L-2BA57A8A`, `L-7053BE85`, `L-8EB7960E`,
+`L-9961D71E`, `L-9D7AE86C` and `L-A8722A7A`. No Smithy model states which quota a service
+publishes under a code, no source in this checkout names the quota, limit or adjustability
+behind any of these eight, and AWS Data Exchange's `LimitName` enum leaves more candidate
+planes than there are codes, so a row minted for one of them would resolve the code to a
+quota AWS never published there.
