@@ -173,11 +173,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{member_strings, FilterName, MatchOption, PageTokenKey, StoredAction};
+use crate::state::{
+    member_strings, FilterName, MatchOption, PageTokenKey, StoredAction, STATED_ENUM_VALUE_SETS,
+};
 use aws_smithy_schema_server::constraints;
 use base64::Engine as _;
 use smithy_server_runtime::{Violation, ViolationKind};
-use std::collections::BTreeSet;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -352,31 +353,14 @@ pub fn field_validation_failed(violations: &[Violation]) -> ListRecommendedActio
 /// request shape at any depth and from either refusal path — the boundary's walk
 /// and this handler's own checks alike — and a value set this service publishes no
 /// order for is stated exactly as it was found.
+///
+/// The restatement itself is the workspace's one reader of that rule
+/// ([`service_common::validation_message::in_stated_enum_order`]), which every
+/// service listing a set in an order of its own states its refusals through; this
+/// service's part is the DATA, the rows at
+/// [`crate::state::stated_value_sets`].
 fn as_stated(violation: &Violation) -> Violation {
-    let ViolationKind::EnumValue(allowed) = &violation.kind else {
-        return violation.clone();
-    };
-    match stated_value_set(allowed) {
-        Some(stated) => Violation {
-            kind: ViolationKind::EnumValue(stated),
-            ..violation.clone()
-        },
-        None => violation.clone(),
-    }
-}
-
-/// The order this service lists `allowed` in, when `allowed` is a value set one of
-/// its enums closes; `None` for any other set.
-fn stated_value_set(allowed: &[String]) -> Option<Vec<String>> {
-    let allowed: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
-    [
-        member_strings(FilterName::VALUE_SET_ORDER),
-        member_strings(MatchOption::VALUE_SET_ORDER),
-    ]
-    .into_iter()
-    .find(|stated| {
-        stated.iter().map(String::as_str).collect::<BTreeSet<&str>>() == allowed
-    })
+    service_common::validation_message::in_stated_enum_order(violation, STATED_ENUM_VALUE_SETS)
 }
 
 /// The same violation with the rejected value WITHHELD, so the clause it renders

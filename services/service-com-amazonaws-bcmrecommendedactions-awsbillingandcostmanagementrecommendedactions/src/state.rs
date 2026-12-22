@@ -34,7 +34,15 @@
 /// the decision taken in front of the store.
 pub mod authorization;
 
+/// The value sets this service STATES in an order of its own, as the rows the
+/// workspace's one reader of that rule reads.
+pub mod stated_value_sets;
+
 use std::collections::BTreeMap;
+
+/// The rows a refusal of an enumerated member is restated from, published here so a
+/// handler reaches them beside the records they describe.
+pub use stated_value_sets::STATED_ENUM_VALUE_SETS;
 
 /// The secret one store's page tokens are authenticated under, and how many bytes of
 /// authenticator a minted token carries — the workspace's one reading of a
@@ -72,6 +80,27 @@ macro_rules! wire_enum {
             /// The member `wire` spells, or `None` when the enum has no such member.
             pub fn from_wire(wire: &str) -> Option<Self> {
                 match wire { $($wire => Some(Self::$variant),)+ _ => None }
+            }
+
+            /// The wire values of `members`, in the order given — the form a value
+            /// set travels in once it leaves this enum.
+            ///
+            /// `const`, so a value set this service publishes is laid down at
+            /// compile time from the members themselves rather than respelled as
+            /// text, and `N` is checked against the list it is built from, so a
+            /// listing cannot hold fewer or more values than that list.
+            pub const fn wire_values<const N: usize>(members: &[Self]) -> [&'static str; N] {
+                assert!(
+                    members.len() == N,
+                    "a value set holds exactly the members of the list it is built from"
+                );
+                let mut values = [""; N];
+                let mut index = 0;
+                while index < N {
+                    values[index] = members[index].as_str();
+                    index += 1;
+                }
+                values
             }
         }
 
@@ -218,6 +247,10 @@ impl FilterName {
     /// produces. Every member [`FilterName::ALL`] declares appears here exactly
     /// once, which is what makes a listing a re-ordering of the published set and
     /// not a different set (`tests/all/validation_message_wording.rs` pins it).
+    ///
+    /// The listing is DATA: what a refusal does with it — match a violation's value
+    /// set and restate it in this order — is the shared reader the rows in
+    /// [`stated_value_sets`] are published for.
     pub const VALUE_SET_ORDER: &'static [Self] = &[Self::Feature, Self::Type, Self::Severity];
 }
 
