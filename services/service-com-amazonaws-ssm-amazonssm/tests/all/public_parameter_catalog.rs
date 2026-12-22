@@ -227,17 +227,28 @@ pub(super) fn element(body: &str, tag: &str) -> Option<String> {
 /// `Action=<Operation>`, answered with XML, selected by the `ec2` signing name of the
 /// request's SigV4 credential scope (the EC2 crate's `OPERATIONS.md`, "Wire protocol").
 pub(super) async fn describe_image(router: &MultiServiceRouter, image_id: &str) -> (u16, String) {
+    describe_image_in(router, REGION, image_id).await
+}
+
+/// [`describe_image`] at `region`'s endpoint: Amazon EC2 is regional and an AMI is a resource
+/// of ONE Region, so a suite that reads a published name at several endpoints describes the id
+/// it resolved to at the SAME endpoint it read it from.
+pub(super) async fn describe_image_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    image_id: &str,
+) -> (u16, String) {
     let body = format!(
         "Action=DescribeImages&Version={EC2_API_VERSION}&ImageId.1={image_id}"
     );
     let request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://ec2.{REGION}.amazonaws.com/"))
+        .uri(format!("https://ec2.{region}.amazonaws.com/"))
         .header("content-type", "application/x-www-form-urlencoded")
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20240101/{REGION}/ec2/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20240101/{region}/ec2/aws4_request, \
                  SignedHeaders=host;x-amz-date, Signature=0000"
             ),
         )
