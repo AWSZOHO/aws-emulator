@@ -13,7 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ops::types::{
-    AttachedPermissionsBoundary, ContextProvider, DelegationRequest, Group, InstanceProfile,
+    AttachedPermissionsBoundary, ContextProvider, ContextProviderKeyDefinition, DelegationRequest,
+    Group, InstanceProfile,
     LoginProfile,
     ParameterDefinition, Policy, PolicyVersion, Role, RoleTemplateVersion, SAMLKeyHashEntry,
     SAMLPrivateKey,
@@ -1305,8 +1306,8 @@ pub struct OpenIdConnectProviderRecord {
     /// "The Amazon Resource Name (ARN) of the IAM Identity Center instance associated
     /// with the IAM OIDC provider resource object"
     /// (`GetOpenIDConnectProvider$IdentityCenterInstanceArn`), as the last call that
-    /// supplied one left it. Whether the provider HAS one is also what the listing's
-    /// trusted-identity-propagation flag reports
+    /// supplied one left it. Whether the provider carries one — or a context provider — is
+    /// also what the listing's trusted-identity-propagation flag reports
     /// ([`trusted_identity_propagation_enabled`]).
     pub identity_center_instance_arn: Option<String>,
 }
@@ -1379,8 +1380,8 @@ pub struct SamlProviderRecord {
     pub context_provider: Option<ContextProvider>,
     /// "The Amazon Resource Name (ARN) of the IAM Identity Center instance associated
     /// with the SAML provider" (`GetSAMLProvider$IdentityCenterInstanceArn`), as the last
-    /// call that supplied one left it. Whether the provider HAS one is also what the
-    /// listing's trusted-identity-propagation flag reports
+    /// call that supplied one left it. Whether the provider carries one — or a context
+    /// provider — is also what the listing's trusted-identity-propagation flag reports
     /// ([`trusted_identity_propagation_enabled`]).
     pub identity_center_instance_arn: Option<String>,
 }

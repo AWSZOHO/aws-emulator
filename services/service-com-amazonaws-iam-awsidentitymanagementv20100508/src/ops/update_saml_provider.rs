@@ -173,17 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The context provider derives the subject type of the trusted context it injects
-        // from EITHER a static value or a key of the assertion, never from both: "specify
-        // either `SubjectTypeValue` or `SubjectTypeSourceKey`, but not both"
-        // (`ContextProvider$SubjectTypeValue`). The same reading the create of a provider
-        // gives the configuration it is supplied
-        // (`crate::state::context_provider_subject_type_refusal`), taken before the store is
-        // consulted so a refused update leaves the held provider exactly as it was.
+        // A supplied context provider configuration is read exactly as the create of a
+        // provider reads the one it is supplied (`crate::state::context_provider_refusal`):
+        // the subject type named both ways, and key mappings that write two source values
+        // into one trusted context key, are each an invalid input parameter — taken before
+        // the store is consulted so a refused update leaves the held provider exactly as it
+        // was.
         if let Some(message) = input
             .context_provider
             .as_ref()
-            .and_then(crate::state::context_provider_subject_type_refusal)
+            .and_then(crate::state::context_provider_refusal)
         {
             return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
                 InvalidInputException {
@@ -523,12 +522,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of members asked for: supplied, they replace what the provider held; asked to be
         // removed, they leave the provider associated with none — and removing what the
         // provider does not hold leaves it holding none, so a repeat removal is served.
-        // Whether the provider HAS an instance is what its listing entry reports as trusted
-        // identity propagation, so this write is also what moves that flag.
+        // Whether the provider carries either setting is what its listing entry reports as
+        // trusted identity propagation, so this write is also what moves that flag. A supplied
+        // configuration is stored through the one rule every write storing one follows
+        // (`crate::state::stored_context_provider`), so an update and a create describe one
+        // key mapping the same way.
         match context_provider {
             crate::state::SettingUpdate::Unchanged => {}
             crate::state::SettingUpdate::Set(configuration) => {
-                provider.context_provider = Some(configuration);
+                provider.context_provider =
+                    Some(crate::state::stored_context_provider(configuration));
             }
             crate::state::SettingUpdate::Cleared => {
                 provider.context_provider = None;

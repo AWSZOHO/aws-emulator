@@ -418,6 +418,9 @@ pub const ADD_CLIENT_ID_TO_OPEN_ID_CONNECT_PROVIDER: &str =
 pub const REMOVE_CLIENT_ID_FROM_OPEN_ID_CONNECT_PROVIDER: &str =
     "iam:RemoveClientIDFromOpenIDConnectProvider";
 
+/// `iam:UpdateOpenIDConnectProvider`.
+pub const UPDATE_OPEN_ID_CONNECT_PROVIDER: &str = "iam:UpdateOpenIDConnectProvider";
+
 /// `iam:UpdateOpenIDConnectProviderThumbprint`.
 pub const UPDATE_OPEN_ID_CONNECT_PROVIDER_THUMBPRINT: &str =
     "iam:UpdateOpenIDConnectProviderThumbprint";

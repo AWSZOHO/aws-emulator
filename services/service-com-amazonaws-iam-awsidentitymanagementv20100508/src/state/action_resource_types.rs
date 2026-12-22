@@ -430,6 +430,7 @@ const IAM_ACTION_RESOURCE_TYPES: &[(&str, &str)] = &[
     ("iam:UpdateAssumeRolePolicy", "role"),
     ("iam:UpdateGroup", "group"),
     ("iam:UpdateLoginProfile", "user"),
+    ("iam:UpdateOpenIDConnectProvider", "oidc-provider"),
     (
         "iam:UpdateOpenIDConnectProviderThumbprint",
         "oidc-provider",

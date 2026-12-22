@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateOpenIDConnectProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateOpenIDConnectProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateOpenIDConnectProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -205,18 +196,209 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateOpenIDConnectProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateOpenIDConnectProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateOpenIDConnectProvider"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A supplied context provider configuration is read exactly as the create of a
+        // provider reads the one it is supplied
+        // (`crate::state::context_provider_refusal`): the subject type named both ways, and
+        // key mappings that write two source values into one trusted context key, are each
+        // an invalid input parameter — taken before the store is consulted so a refused
+        // update leaves the held provider exactly as it was.
+        if let Some(message) = input
+            .context_provider
+            .as_ref()
+            .and_then(crate::state::context_provider_refusal)
+        {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A provider's context provider and its associated IAM Identity Center instance are
+        // each taken as a value and a flag that removes it: "for each configuration, provide
+        // either the new value or the corresponding Remove flag in a single request, but not
+        // both". Both pairs are read through the one rule every clearable setting of this
+        // service shares (`crate::state::clearable_setting`) — a request that both supplies
+        // the value and asks for its removal contradicts itself — and read before the store is
+        // consulted, so a refused update writes nothing. Such a value is one IAM cannot accept
+        // rather than one of this operation's modelled failures, so it is refused with the
+        // code IAM answers that class with (`ValidationError`, not the modelled `InvalidInput`)
+        // and in the words measured for it
+        // (`crate::state::conflicting_update_setting_message`).
+        let context_provider = match crate::state::open_id_connect_context_provider_update(
+            input.context_provider,
+            Some(input.remove_context_provider),
+        ) {
+            Ok(update) => update,
+            Err(message) => {
+                return Err(crate::scaffolded::Scaffolded::validation_error(message));
+            }
+        };
+        let identity_center_instance =
+            match crate::state::open_id_connect_identity_center_instance_update(
+                input.identity_center_instance_arn,
+                Some(input.remove_identity_center_instance),
+            ) {
+                Ok(update) => update,
+                Err(message) => {
+                    return Err(crate::scaffolded::Scaffolded::validation_error(message));
+                }
+            };
+
+        // "A single request can change either the context provider or the IAM Identity
+        // Center association, but not both. To change both, make separate
+        // `UpdateOpenIDConnectProvider` requests" — the restriction the operation itself
+        // documents, read off WHICH of the two settings the request asks about rather than
+        // off the values they carry, and taken before the store is consulted so a refused
+        // update writes nothing.
+        let changes_context_provider =
+            !matches!(context_provider, crate::state::SettingUpdate::Unchanged);
+        let changes_identity_center = !matches!(
+            identity_center_instance,
+            crate::state::SettingUpdate::Unchanged
+        );
+        if changes_context_provider && changes_identity_center {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::CONTEXT_PROVIDER_AND_IDENTITY_CENTER_IN_ONE_REQUEST
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The provider is named by an ARN, so the modelled `InvalidInputException` is the
+        // refusal of a value that is not one: an ARN "begins with arn:" (Amazon Resource
+        // Names, Amazon Web Services General Reference). The split between that and a
+        // well-formed ARN naming no held provider is the one every other operation on a
+        // provider in this crate makes on the same member.
+        if !input.open_id_connect_provider_arn.starts_with("arn:") {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(format!(
+                            "Invalid OpenIDConnectProviderArn {}: the value is not an ARN",
+                            input.open_id_connect_provider_arn
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A mutation: the operation "updates the configuration of an existing IAM OpenID
+        // Connect (OIDC) identity provider resource object", so the lock is held for write
+        // across the existence check and the update of the held provider. That single lock
+        // is also why `ConcurrentModificationException` — "multiple requests to change this
+        // object were submitted simultaneously" — cannot arise: concurrent updates of one
+        // provider are serialized rather than refused.
+        let mut store = state.lock();
+
+        // IAM authorizes its own API: the signing principal's identity-based policies are
+        // evaluated before anything is updated, and before the store is consulted for the
+        // provider — so a caller that may not configure a provider learns that it may not,
+        // never whether the account holds that provider. The decision is made on the ARN the
+        // request addresses, and the refusal names the resource the way every other call on
+        // an OIDC provider names it; a refused call updates nothing.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::UPDATE_OPEN_ID_CONNECT_PROVIDER,
+            &input.open_id_connect_provider_arn,
+            &format!("oidc-provider {}", input.open_id_connect_provider_arn),
+        )?;
+
+        let Some(provider) = store
+            .open_id_connect_providers
+            .get_mut(&input.open_id_connect_provider_arn)
+        else {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::open_id_connect_provider_not_found(
+                            &input.open_id_connect_provider_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "To remove the context provider, first remove the IAM Identity Center association
+        // in a separate request": the association is what the context provider injects
+        // trusted context for, so a removal asked for while the provider is still associated
+        // with an instance is refused — read against the HELD provider, before anything is
+        // written, so the refused request leaves the provider as it was. The same rule the
+        // update of a SAML provider applies, in the same words
+        // (`crate::state::CONTEXT_PROVIDER_REMOVAL_NEEDS_NO_INSTANCE`).
+        if matches!(context_provider, crate::state::SettingUpdate::Cleared)
+            && provider.identity_center_instance_arn.is_some()
+        {
+            return Err(
+                UpdateOpenIDConnectProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::CONTEXT_PROVIDER_REMOVAL_NEEDS_NO_INSTANCE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Each setting moves the way its pair of members asked for: supplied, the value
+        // REPLACES what the provider held whole — a configuration is set, never merged into
+        // the held one, so a mapping the new configuration omits is gone; asked to be
+        // removed, the provider is left holding none, and removing what it does not hold
+        // leaves it holding none, so a repeat removal is served. Whether the provider carries
+        // either setting is what its listing entry reports as trusted identity propagation
+        // (`crate::state::trusted_identity_propagation_enabled`), so this write is also what
+        // moves that flag. The provider's URL, its client IDs, its thumbprints ("managed
+        // only by the `UpdateOpenIDConnectProviderThumbprint` operation"), its create date
+        // and its tags are not members of this request at all, so no update moves them. A
+        // supplied configuration is stored through the one rule every write storing one
+        // follows (`crate::state::stored_context_provider`), so an update and a create
+        // describe one key mapping the same way.
+        match context_provider {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(configuration) => {
+                provider.context_provider =
+                    Some(crate::state::stored_context_provider(configuration));
+            }
+            crate::state::SettingUpdate::Cleared => {
+                provider.context_provider = None;
+            }
+        }
+        match identity_center_instance {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(arn) => {
+                provider.identity_center_instance_arn = Some(arn);
+            }
+            crate::state::SettingUpdate::Cleared => {
+                provider.identity_center_instance_arn = None;
+            }
+        }
+
+        // The operation's output shape is `Unit`: what this call changed is reported by a
+        // later `GetOpenIDConnectProvider`, which reads the record this write left.
+        Ok(UpdateOpenIDConnectProviderOutput)
     }
 }

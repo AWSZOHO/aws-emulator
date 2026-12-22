@@ -61,18 +61,28 @@ pub const ASSERTION_ENCRYPTION_REQUIRES_PRIVATE_KEY: &str =
 ///
 /// Reported on every entry of `ListSAMLProviders` and `ListOpenIDConnectProviders`, so a
 /// caller enumerating providers can tell without a per-provider read. It is DERIVED rather
-/// than stored: the flag "is `true` when an IAM Identity Center instance is associated with
-/// the provider" (`SAMLProviderListEntry$IsTrustedIdentityPropagationEnabled`,
-/// `OpenIDConnectProviderListEntry$IsTrustedIdentityPropagationEnabled`), and the instance a
-/// provider is associated with is what the create and the update of it supply and the read
-/// of it reports — so one provider cannot be listed as propagating and read as carrying no
-/// instance.
+/// than stored, from the two settings a provider carries FOR trusted identity propagation: the
+/// context provider that "defines how the subject is derived and how keys from the external
+/// identity provider's assertion or token are mapped into trusted context keys"
+/// (`ContextProvider`), and the IAM Identity Center instance the provider is associated with. A
+/// provider carrying either is configured for trusted identity propagation, which is what the
+/// flag reports — measured behaviour, and wider than the documented sentence that the flag "is
+/// `true` when an IAM Identity Center instance is associated with the provider"
+/// (`SAMLProviderListEntry$IsTrustedIdentityPropagationEnabled`,
+/// `OpenIDConnectProviderListEntry$IsTrustedIdentityPropagationEnabled`): a provider a call gave
+/// a context provider and no instance is reported as propagating too. Both settings are what
+/// the create and the update of a provider supply and the read of it reports, so one provider
+/// cannot be listed as propagating and read as carrying neither.
 ///
 /// Args:
 ///     identity_center_instance_arn: the provider's `IdentityCenterInstanceArn`, as the
 ///         record holds it.
-pub fn trusted_identity_propagation_enabled(identity_center_instance_arn: Option<&str>) -> bool {
-    identity_center_instance_arn.is_some()
+///     context_provider: the provider's `ContextProvider`, as the record holds it.
+pub fn trusted_identity_propagation_enabled(
+    identity_center_instance_arn: Option<&str>,
+    context_provider: Option<&ContextProvider>,
+) -> bool {
+    identity_center_instance_arn.is_some() || context_provider.is_some()
 }
 
 /// The identity store a provider's associated IAM Identity Center instance resolves to,
@@ -155,6 +165,63 @@ pub fn identity_center_instance_update(
     )
 }
 
+/// How this service words the refusal of an UPDATE of an OIDC provider that both supplies one
+/// of its clearable settings and asks for that setting's removal.
+///
+/// Measured behaviour for this class, and entirely fixed text around the two MEMBERS the
+/// request carried: the conflict is between the members being there at all rather than between
+/// the values they hold, so the sentence names them — the REMOVAL flag first, then the member
+/// the value is supplied in — and quotes nothing of what they carried. Its variable parts are
+/// those two member names, taken from the pair that was read, so the setting the request
+/// contradicted itself about is the setting the refusal names.
+///
+/// A refusal of this class is answered with the error code `ValidationError`, the code IAM
+/// answers a value it cannot accept with, rather than the operation's modelled
+/// `InvalidInputException` — the code is what a client branches on, and the two render
+/// different `<Code>` elements (`crate::scaffolded::Scaffolded::validation_error`).
+pub fn conflicting_update_setting_message(value_member: &str, remove_member: &str) -> String {
+    format!("Cannot specify both {remove_member} and {value_member} in the same update request.")
+}
+
+/// How an OIDC provider update's `ContextProvider` and `RemoveContextProvider` read together,
+/// or the refusal when they contradict each other.
+///
+/// The shared reading of a clearable setting ([`setting_update_refused_with`]), bound to this
+/// setting's member names and worded as this operation answers the contradiction
+/// ([`conflicting_update_setting_message`]).
+///
+/// Args:
+///     context_provider: the request's `ContextProvider`.
+///     remove: the request's `RemoveContextProvider`.
+pub fn open_id_connect_context_provider_update(
+    context_provider: Option<ContextProvider>,
+    remove: Option<bool>,
+) -> Result<SettingUpdate<ContextProvider>, String> {
+    setting_update_refused_with(context_provider, remove, || {
+        conflicting_update_setting_message(CONTEXT_PROVIDER_MEMBER, REMOVE_CONTEXT_PROVIDER_MEMBER)
+    })
+}
+
+/// How an OIDC provider update's `IdentityCenterInstanceArn` and
+/// `RemoveIdentityCenterInstance` read together, or the refusal when they contradict each
+/// other: the same reading and the same wording as the pair above, over the other clearable
+/// setting the operation takes.
+///
+/// Args:
+///     identity_center_instance_arn: the request's `IdentityCenterInstanceArn`.
+///     remove: the request's `RemoveIdentityCenterInstance`.
+pub fn open_id_connect_identity_center_instance_update(
+    identity_center_instance_arn: Option<String>,
+    remove: Option<bool>,
+) -> Result<SettingUpdate<String>, String> {
+    setting_update_refused_with(identity_center_instance_arn, remove, || {
+        conflicting_update_setting_message(
+            IDENTITY_CENTER_INSTANCE_ARN_MEMBER,
+            REMOVE_IDENTITY_CENTER_INSTANCE_MEMBER,
+        )
+    })
+}
+
 /// The member a context provider's STATIC subject type is supplied in, as a refusal about
 /// the pair names it: the name the model gives it, which is the name the request spells on
 /// the wire.
@@ -222,6 +289,102 @@ pub fn reported_context_provider(held: Option<&ContextProvider>) -> Option<Conte
     })
 }
 
+/// The trusted context key one key definition writes into: its `TargetKey`, or — for a
+/// definition that names none — its `SourceKey`.
+///
+/// "The trusted context key to map the source value into"
+/// (`ContextProviderKeyDefinition$TargetKey`) is optional, while the source key it reads from
+/// is required (`ContextProviderKeyDefinition$SourceKey`), so a mapping that names no target
+/// carries the source value into the context key of the SAME name — there is no other key it
+/// could be written under.
+fn mapped_context_key(definition: &ContextProviderKeyDefinition) -> &str {
+    definition
+        .target_key
+        .as_deref()
+        .unwrap_or(definition.source_key.as_str())
+}
+
+/// How this service words the refusal of a configuration whose key mappings would write two
+/// source values into ONE trusted context key.
+///
+/// Measured behaviour for this class: entirely FIXED text, naming neither the colliding key nor
+/// any other value of the request — what it reports is that the mapping list defines one
+/// trusted context key twice, which a caller fixes by reading its own list. A sentence carrying
+/// the key would be text AWS never emits, which a client comparing the refusal against AWS's
+/// reads as a different refusal.
+pub const DUPLICATE_CONTEXT_KEY_MESSAGE: &str =
+    "Duplicate target key found in session context provider key definition.";
+
+/// The refusal of a context provider configuration whose key mappings collide, and nothing
+/// for one whose mappings each write a different trusted context key.
+///
+/// A mapping list "defines how keys from the external identity provider's assertion or token
+/// are mapped into trusted context keys" (`ContextProvider`), which is a FUNCTION onto those
+/// keys: two mappings naming one target ask for a single context key to carry two source
+/// values at once, so the injected context is not defined by the configuration at all. That
+/// is "an invalid … value … supplied for an input parameter" (`InvalidInputException`), read
+/// off the request before anything is written. The key a mapping writes is read through the
+/// one reading of it this crate holds ([`mapped_context_key`]), so a mapping that names its
+/// target explicitly and one that leaves the target to its source key collide the same way.
+fn duplicate_context_key_refusal(context_provider: &ContextProvider) -> Option<String> {
+    let mut mapped = ::std::collections::BTreeSet::new();
+    let collides = context_provider
+        .key_definition_list
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|definition| !mapped.insert(mapped_context_key(definition)));
+    collides.then(|| DUPLICATE_CONTEXT_KEY_MESSAGE.to_string())
+}
+
+/// The configuration a provider HOLDS when a request supplies `configuration`: every key
+/// mapping with the trusted context key it writes spelled out.
+///
+/// A mapping that names no `TargetKey` writes the context key its source is named by
+/// ([`mapped_context_key`]), so the key it writes is a property of the MAPPING rather than of
+/// the request that supplied it: the provider holds — and every read of it reports — the
+/// resolved mapping, which is what a client reading how an assertion's keys are mapped needs in
+/// order to tell which trusted context key carries which claim. ONE rule for every write that
+/// stores a configuration, so a create and an update cannot describe one mapping differently.
+///
+/// Args:
+///     configuration: the configuration the request supplied, already read and accepted
+///         ([`context_provider_refusal`]).
+#[must_use]
+pub fn stored_context_provider(configuration: ContextProvider) -> ContextProvider {
+    let key_definition_list = configuration.key_definition_list.map(|definitions| {
+        definitions
+            .into_iter()
+            .map(|definition| ContextProviderKeyDefinition {
+                target_key: Some(mapped_context_key(&definition).to_string()),
+                ..definition
+            })
+            .collect()
+    });
+    ContextProvider {
+        key_definition_list,
+        ..configuration
+    }
+}
+
+/// The refusal of a context provider configuration this service cannot put in force, or
+/// nothing for one it can.
+///
+/// ONE reading of a supplied configuration, shared by every operation that takes one — the
+/// create and the update of either kind of identity provider — so a configuration refused by
+/// one of them is refused by all of them and for the same reason: the subject type named both
+/// ways ([`context_provider_subject_type_refusal`]) and key mappings that collide on one
+/// trusted context key ([`duplicate_context_key_refusal`]). Taken before anything is written,
+/// so a refused call leaves the account exactly as it was.
+///
+/// Args:
+///     context_provider: the configuration the request supplied, whichever operation took it.
+#[must_use]
+pub fn context_provider_refusal(context_provider: &ContextProvider) -> Option<String> {
+    context_provider_subject_type_refusal(context_provider)
+        .or_else(|| duplicate_context_key_refusal(context_provider))
+}
+
 /// The SETTING both of those members supply a form of: each member's name is this setting
 /// followed by the form it carries (`Value`, `SourceKey`), which is how a refusal of the pair
 /// names them.
@@ -262,6 +425,21 @@ fn conflicting_subject_type_message() -> String {
 pub const CONTEXT_PROVIDER_AND_METADATA_IN_ONE_REQUEST: &str =
     "A single request can change either the context provider or the provider metadata, but \
      not both.";
+
+/// How this service refuses one request that would change an OIDC provider's CONTEXT PROVIDER
+/// and its IAM Identity Center association at once.
+///
+/// "A single request can change either the context provider or the IAM Identity Center
+/// association, but not both. To change both, make separate `UpdateOpenIDConnectProvider`
+/// requests" — the same restriction [`CONTEXT_PROVIDER_AND_METADATA_IN_ONE_REQUEST`] states
+/// for a SAML provider, over the settings an OIDC provider carries: the association is all an
+/// OIDC provider holds beside the context provider, since its thumbprints are "managed only by
+/// the `UpdateOpenIDConnectProviderThumbprint` operation". Fixed text, and the documented rule
+/// read back as the sentence that reports it: the conflict is between two GROUPS of members
+/// being asked for at once, not between the values any of them carries.
+pub const CONTEXT_PROVIDER_AND_IDENTITY_CENTER_IN_ONE_REQUEST: &str =
+    "A single request can change either the context provider or the IAM Identity Center \
+     association, but not both.";
 
 /// How this service refuses the removal of a context provider from a provider that is still
 /// associated with an IAM Identity Center instance.

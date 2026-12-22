@@ -308,17 +308,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let thumbprint_list =
             crate::state::stored_open_id_connect_thumbprints(&url, supplied_thumbprints);
 
-        // The context provider derives the subject type of the trusted context it injects
-        // from EITHER a static value or a key of the token, never from both: "specify either
-        // `SubjectTypeValue` or `SubjectTypeSourceKey`, but not both"
-        // (`ContextProvider$SubjectTypeValue`). A configuration naming both is an invalid
-        // input parameter, read through the one reading of that pair this crate holds
-        // (`crate::state::context_provider_subject_type_refusal`) and before anything is
-        // written, so no provider is registered.
+        // A supplied context provider configuration is read through the one reading of one
+        // this crate holds (`crate::state::context_provider_refusal`): the subject type named
+        // both ways ("specify either `SubjectTypeValue` or `SubjectTypeSourceKey`, but not
+        // both", `ContextProvider$SubjectTypeValue`) and key mappings that write two source
+        // values into one trusted context key are each an invalid input parameter, read
+        // before anything is written so no provider is registered.
         if let Some(message) = input
             .context_provider
             .as_ref()
-            .and_then(crate::state::context_provider_subject_type_refusal)
+            .and_then(crate::state::context_provider_refusal)
         {
             return Err(CreateOpenIDConnectProviderErrorModeled::InvalidInputException(
                 InvalidInputException {
@@ -429,13 +428,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 create_date: crate::state::now(),
                 tags: tags.clone(),
                 // "The trusted identity propagation context provider configuration" and the
-                // "IAM Identity Center instance" the create associates with the provider,
-                // held exactly as the request supplied them so the read of the provider
-                // reports what was associated with it. A create naming neither leaves the
-                // provider associated with neither, and its listing entry then reports
-                // trusted identity propagation off
+                // "IAM Identity Center instance" the create associates with the provider, held
+                // as the request supplied them — each key mapping with the trusted context key
+                // it writes spelled out, which is the one rule every write storing a
+                // configuration follows (`crate::state::stored_context_provider`) — so the
+                // read of the provider reports what was associated with it. A create naming
+                // neither leaves the provider associated with neither, and its listing entry
+                // then reports trusted identity propagation off
                 // (`crate::state::trusted_identity_propagation_enabled`).
-                context_provider: input.context_provider,
+                context_provider: input
+                    .context_provider
+                    .map(crate::state::stored_context_provider),
                 identity_center_instance_arn: input.identity_center_instance_arn,
             },
         );

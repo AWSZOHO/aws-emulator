@@ -20,9 +20,10 @@
 //! No single request is the specification, so this is a TABLE whose rows differ along how the
 //! configuration names its subject type (both ways, each way alone, neither, the empty static
 //! value beside a key) and along which operation takes it: `CreateSAMLProvider`,
-//! `CreateOpenIDConnectProvider` and `UpdateSAMLProvider` — the operations that take a
-//! `ContextProvider` and are served, `UpdateOpenIDConnectProvider` being a scaffolded 501 of
-//! its own. The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns and the SAML
+//! `CreateOpenIDConnectProvider` and `UpdateSAMLProvider`. The reading of a supplied
+//! configuration is shared by `UpdateOpenIDConnectProvider` too, whose own suite is
+//! `tests/all/open_id_connect_provider_context_updates.rs`. The awsQuery harness is the one
+//! `tests/all/user_lifecycle.rs` owns and the SAML
 //! fixtures are `tests/all/saml_providers.rs`'s.
 
 use smithy_server_runtime::MultiServiceRouter;

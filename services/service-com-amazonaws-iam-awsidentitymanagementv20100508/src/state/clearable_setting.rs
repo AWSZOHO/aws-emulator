@@ -59,8 +59,26 @@ pub fn setting_update<T>(
     value_member: &str,
     remove_member: &str,
 ) -> Result<SettingUpdate<T>, String> {
+    setting_update_refused_with(value, remove, || {
+        conflicting_setting_message(value_member, remove_member)
+    })
+}
+
+/// [`setting_update`], with the sentence the CALLER's operation refuses the contradiction in.
+///
+/// The READING of the pair is the same wherever a setting is clearable — a value alone sets,
+/// the flag alone clears, neither leaves the record as it is, both at once contradict each
+/// other — so it is written once, here. How a refusal is WORDED is not part of that reading:
+/// an operation answers the contradiction in the words measured FOR IT
+/// ([`super::conflicting_update_setting_message`] for the update of an OIDC provider), and the
+/// sentence is built only for the request that is actually refused.
+pub fn setting_update_refused_with<T>(
+    value: Option<T>,
+    remove: Option<bool>,
+    conflict: impl FnOnce() -> String,
+) -> Result<SettingUpdate<T>, String> {
     match (value, remove) {
-        (Some(_), Some(true)) => Err(conflicting_setting_message(value_member, remove_member)),
+        (Some(_), Some(true)) => Err(conflict()),
         (_, Some(true)) => Ok(SettingUpdate::Cleared),
         (Some(value), _) => Ok(SettingUpdate::Set(value)),
         (None, _) => Ok(SettingUpdate::Unchanged),

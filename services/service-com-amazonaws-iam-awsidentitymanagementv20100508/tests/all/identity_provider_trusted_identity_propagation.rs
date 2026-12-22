@@ -20,7 +20,9 @@
 //! provider derives its subject (a static type value, a source key) and how many key
 //! mappings it carries (none upwards), and which setting an update moves. The awsQuery
 //! harness is the one `tests/all/user_lifecycle.rs` owns and every suite in this crate
-//! shares.
+//! shares. The harness here (the configuration rows, the two provider kinds and the
+//! association assertion) is `pub(crate)`, because the update of an OIDC provider is driven
+//! through the same rule by `tests/all/open_id_connect_provider_context_updates.rs`.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -34,28 +36,28 @@ use crate::user_lifecycle::{call, element, elements, error_code, router};
 /// (`identityCenterInstanceArnType`, see the member's own documentation): the instance is a
 /// resource of that service, so the value is caller input this suite supplies and the
 /// service reports back unchanged.
-const INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
+pub(crate) const INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
 
 /// A second instance ARN, so a replacement is visible as a replacement.
-const OTHER_INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-fedcba09876543210";
+pub(crate) const OTHER_INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-fedcba09876543210";
 
 /// One context provider configuration a row associates with a provider: the members
 /// `ContextProvider` carries (`smithy_query(query="shape", shape="ContextProvider")`).
-struct ContextProviderCase {
-    case: &'static str,
+pub(crate) struct ContextProviderCase {
+    pub(crate) case: &'static str,
     /// `ContextProvider$SubjectSourceKey`, the one required member.
-    subject_source_key: &'static str,
+    pub(crate) subject_source_key: &'static str,
     /// `ContextProvider$SubjectTypeValue`, "a static value for the subject type".
-    subject_type_value: Option<&'static str>,
+    pub(crate) subject_type_value: Option<&'static str>,
     /// `ContextProvider$SubjectTypeSourceKey`, mutually exclusive with the value above.
-    subject_type_source_key: Option<&'static str>,
+    pub(crate) subject_type_source_key: Option<&'static str>,
     /// `ContextProvider$KeyDefinitionList`, "from 0 to" ten source-to-target mappings.
-    key_definitions: &'static [(&'static str, Option<&'static str>)],
+    pub(crate) key_definitions: &'static [(&'static str, Option<&'static str>)],
 }
 
 /// Rows spanning how the subject type is derived (a static value, a source key, neither) and
 /// how many key mappings the configuration carries (none, one, several).
-const CONTEXT_PROVIDERS: &[ContextProviderCase] = &[
+pub(crate) const CONTEXT_PROVIDERS: &[ContextProviderCase] = &[
     ContextProviderCase {
         case: "a subject source key alone",
         subject_source_key: "sub",
@@ -86,7 +88,7 @@ const CONTEXT_PROVIDERS: &[ContextProviderCase] = &[
 impl ContextProviderCase {
     /// The request parameters that carry this configuration under `prefix`, as awsQuery
     /// spells a nested structure and the list inside it.
-    fn params(&self, prefix: &str) -> Vec<(String, String)> {
+    pub(crate) fn params(&self, prefix: &str) -> Vec<(String, String)> {
         let mut params = vec![(
             format!("{prefix}.SubjectSourceKey"),
             self.subject_source_key.to_string(),
@@ -115,7 +117,7 @@ impl ContextProviderCase {
 
     /// Assert that `reported` — the `ContextProvider` element of a read — carries exactly
     /// this configuration.
-    fn assert_reported(&self, case: &str, reported: &str) {
+    pub(crate) fn assert_reported(&self, case: &str, reported: &str) {
         // "You can specify from 0 to 10 mappings" (`ContextProvider$KeyDefinitionList`), so
         // zero mappings is a value the member admits: the read reports the list whatever the
         // configuration maps, and a configuration that maps nothing reports it EMPTY rather
@@ -152,10 +154,11 @@ impl ContextProviderCase {
             elements(reported, "TargetKey"),
             self.key_definitions
                 .iter()
-                .filter_map(|(_, target)| target.map(str::to_string))
+                .map(|(source, target)| (*target).unwrap_or(source).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: the read must report the target key of every mapping that names \
-             one, got {reported}"
+            "case {case:?}: the read must report the trusted context key every mapping writes \
+             — its own target key, or the source key it is named by when it names no target \
+             — got {reported}"
         );
     }
 }
@@ -166,7 +169,7 @@ impl ContextProviderCase {
 
 /// Which kind of identity provider a row is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Provider {
+pub(crate) enum Provider {
     /// A SAML 2.0 provider: `CreateSAMLProvider`, `GetSAMLProvider`, `ListSAMLProviders`.
     Saml,
     /// An OIDC provider: `CreateOpenIDConnectProvider`, `GetOpenIDConnectProvider`,
@@ -176,11 +179,11 @@ enum Provider {
 
 impl Provider {
     /// Both kinds, so each suite runs the same rule over each.
-    const ALL: &'static [Self] = &[Self::Saml, Self::OpenIdConnect];
+    pub(crate) const ALL: &'static [Self] = &[Self::Saml, Self::OpenIdConnect];
 
     /// Register one provider, associating the settings the row names, and answer the ARN the
     /// create reports.
-    async fn create(
+    pub(crate) async fn create(
         self,
         router: &MultiServiceRouter,
         row: usize,
@@ -236,7 +239,7 @@ impl Provider {
     }
 
     /// The read of the provider named by `arn`.
-    async fn read(self, router: &MultiServiceRouter, arn: &str) -> String {
+    pub(crate) async fn read(self, router: &MultiServiceRouter, arn: &str) -> String {
         let (action, key) = match self {
             Self::Saml => ("GetSAMLProvider", "SAMLProviderArn"),
             Self::OpenIdConnect => ("GetOpenIDConnectProvider", "OpenIDConnectProviderArn"),
@@ -250,7 +253,7 @@ impl Provider {
     }
 
     /// The entry the listing reports for the provider named by `arn`.
-    async fn listed_entry(self, router: &MultiServiceRouter, arn: &str) -> String {
+    pub(crate) async fn listed_entry(self, router: &MultiServiceRouter, arn: &str) -> String {
         let (action, list) = match self {
             Self::Saml => ("ListSAMLProviders", "SAMLProviderList"),
             Self::OpenIdConnect => ("ListOpenIDConnectProviders", "OpenIDConnectProviderList"),
@@ -276,7 +279,7 @@ impl Provider {
 
 /// What a provider's read and its listing entry must report for the association: the
 /// instance, no identity store at all, and the flag the instance decides.
-async fn assert_association(
+pub(crate) async fn assert_association(
     router: &MultiServiceRouter,
     provider: Provider,
     case: &str,
@@ -296,11 +299,15 @@ async fn assert_association(
          report none, got {read}"
     );
     let entry = provider.listed_entry(router, arn).await;
+    // The flag follows whether the provider carries a SETTING for trusted identity
+    // propagation: the instance this call names, or the context provider the read itself
+    // reports — so the listing and the read of one provider cannot disagree.
+    let propagating = instance_arn.is_some() || split_element(&read, "ContextProvider").is_some();
     assert_eq!(
         optional(&entry, "IsTrustedIdentityPropagationEnabled").as_deref(),
-        Some(if instance_arn.is_some() { "true" } else { "false" }),
-        "case {case:?}: the entry's flag must follow whether an instance is associated, got \
-         {entry}"
+        Some(if propagating { "true" } else { "false" }),
+        "case {case:?}: the entry's flag must follow whether the provider carries a setting for \
+         trusted identity propagation, got {entry}"
     );
 }
 
