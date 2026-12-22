@@ -579,31 +579,50 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
         self.clusters.get(cluster_id)
     }
 
-    /// The tags held for the resource `resource_id` names, or `None` when this emulator
-    /// holds no such resource.
+    /// The resource the identifier `resource_id` names, or `None` when this service holds
+    /// no such resource any more.
     ///
     /// A tagged resource is identified by the modelled `ResourceId` pattern
     /// `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$`, so an identifier can name a cluster or
     /// a backup. This emulator holds no backups — every backup operation
     /// (`DescribeBackups` through `RestoreBackup`) is still scaffolded, and nothing mints
-    /// one — so only a cluster identifier resolves, and a cluster's tags are listable for
-    /// as long as the store holds its record.
-    pub fn resource_tags(&self, resource_id: &str) -> Option<&[Tag]> {
+    /// one — so only a cluster identifier resolves.
+    ///
+    /// A cluster `DeleteCluster` has accepted is NOT one of them: the record it leaves
+    /// behind keeps reporting its terminal state to the describe that reports records
+    /// ([`Self::ordered_clusters`]), but every operation KEYED by a resource identifier
+    /// resolves against the resources this service still has, so a deleted cluster
+    /// resolves to nothing from the instant its deletion was accepted.
+    pub fn live_resource(&self, resource_id: &str) -> Option<&ClusterRecord> {
         self.cluster(resource_id)
+            .filter(|cluster| !cluster.is_gone())
+    }
+
+    /// The tags held for the resource `resource_id` names, or `None` when this emulator
+    /// holds no such resource.
+    ///
+    /// Resolved through [`Self::live_resource`], so a tag set does not outlive the
+    /// resource that carries it: the same identifiers a tag WRITE resolves
+    /// ([`Self::resource_tags_mut`]), no more.
+    pub fn resource_tags(&self, resource_id: &str) -> Option<&[Tag]> {
+        self.live_resource(resource_id)
             .map(|cluster| cluster.tags.as_slice())
+    }
+
+    /// The resource the identifier `resource_id` names, for an operation that WRITES it:
+    /// [`Self::live_resource`]'s rule, read for writing.
+    pub fn live_resource_mut(&mut self, resource_id: &str) -> Option<&mut ClusterRecord> {
+        self.clusters
+            .get_mut(resource_id)
+            .filter(|cluster| !cluster.is_gone())
     }
 
     /// The tags held for the resource `resource_id` names, for an operation that WRITES
     /// them, or `None` when this emulator holds no such resource.
     ///
-    /// The same identifiers [`Self::resource_tags`] resolves, minus the records that are on
-    /// their way out of the store: a cluster `DeleteCluster` has accepted is no longer a
-    /// resource a tag can be attached to, which is how every other mutation of this
-    /// service resolves one.
+    /// The identifiers [`Self::live_resource`] resolves, read for writing.
     pub fn resource_tags_mut(&mut self, resource_id: &str) -> Option<&mut Vec<Tag>> {
-        self.clusters
-            .get_mut(resource_id)
-            .filter(|cluster| !cluster.is_gone())
+        self.live_resource_mut(resource_id)
             .map(|cluster| &mut cluster.tags)
     }
 
@@ -909,6 +928,76 @@ mod deleted_clusters {
                  got {} live of {} held",
                 store.live_cluster_count(),
                 store.clusters.len()
+            );
+        }
+    }
+
+    /// Every state `ClusterState` models, spelled as the model lists them
+    /// (`smithy_query(query="shape",shape="ClusterState")`), beside whether a cluster the
+    /// store holds in that state is still a resource an operation keyed by a resource
+    /// identifier resolves.
+    const STATE_RESOLUTION: &[(&str, bool)] = &[
+        ("CREATE_IN_PROGRESS", true),
+        ("UNINITIALIZED", true),
+        ("INITIALIZE_IN_PROGRESS", true),
+        ("INITIALIZED", true),
+        ("ACTIVE", true),
+        ("UPDATE_IN_PROGRESS", true),
+        ("MODIFY_IN_PROGRESS", true),
+        ("ROLLBACK_IN_PROGRESS", true),
+        ("PENDING_ROLLBACK", true),
+        ("DELETE_IN_PROGRESS", false),
+        ("DELETED", false),
+        ("DEGRADED", true),
+    ];
+
+    #[test]
+    fn a_tag_set_does_not_outlive_the_resource_that_carries_it() {
+        let accepted = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let only = cluster_id(0);
+
+        for (state, resolves) in STATE_RESOLUTION {
+            let mut store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+            let mut record = cluster(&only, accepted);
+            record.state = (*state).to_string();
+            record.tags = vec![Tag {
+                key: "Team".to_string(),
+                value: "crypto".to_string(),
+            }];
+            store.clusters.insert(record.cluster_id.clone(), record);
+
+            // The tags a READ of the resource reports, and the tags a WRITE of them
+            // reaches, resolve the identifier the same way: one set of resources.
+            let read = store.resource_tags(&only).is_some();
+            assert_eq!(
+                read, *resolves,
+                "case {state:?}: expected the identifier to resolve for a tag read: \
+                 {resolves}, got {read}"
+            );
+            let written = store.resource_tags_mut(&only).is_some();
+            assert_eq!(
+                written, *resolves,
+                "case {state:?}: expected the identifier to resolve for a tag write: \
+                 {resolves}, got {written}"
+            );
+            // Whatever the resolution says, the record itself stays in the store: it is
+            // the describe that reports records, and the resolution that selects
+            // resources, and the two are not the same question.
+            assert!(
+                store.cluster(&only).is_some(),
+                "case {state:?}: expected the record to stay held, got none"
+            );
+        }
+
+        // An identifier of a resource the store never held resolves to nothing either —
+        // a cluster id and, since `ResourceId` admits one, a backup id.
+        let store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+        for unheld in [cluster_id(1), format!("{BACKUP_ID_PREFIX}aabbccddeff")] {
+            assert!(
+                store.resource_tags(&unheld).is_none(),
+                "case {unheld:?}: expected an identifier of no held resource to resolve \
+                 to nothing, got {:?}",
+                store.resource_tags(&unheld)
             );
         }
     }

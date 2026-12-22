@@ -198,9 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A cluster `DeleteCluster` has accepted is no longer a resource that can be
         // claimed, which is how every other mutation of this service resolves one.
         let cluster = store
-            .clusters
-            .get_mut(&input.cluster_id)
-            .filter(|cluster| !cluster.is_gone())
+            .live_resource_mut(&input.cluster_id)
             .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
 
         // A claim applies to a cluster that is WAITING to be claimed: a cluster that is

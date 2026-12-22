@@ -177,9 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cluster, the zone and the address are resolved BEFORE any id is minted, so
         // a request that is refused neither burns ids nor bumps the store's counter.
         let cluster = store
-            .clusters
-            .get(&input.cluster_id)
-            .filter(|cluster| !cluster.is_gone())
+            .live_resource(&input.cluster_id)
             .ok_or_else(|| not_found(&input.cluster_id))?;
 
         // The HSM goes in the cluster's subnet for that Availability Zone; a zone the

@@ -173,9 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         let cluster = store
-            .clusters
-            .get_mut(&input.cluster_id)
-            .filter(|cluster| !cluster.is_gone())
+            .live_resource_mut(&input.cluster_id)
             .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
 
         // "Before you can delete a cluster, you must delete all HSMs in the cluster."

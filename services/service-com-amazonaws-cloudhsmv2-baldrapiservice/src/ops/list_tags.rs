@@ -200,6 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not anybody called in between.
         store.settle(::std::time::SystemTime::now());
 
+        // The listing is keyed by a resource identifier, so it resolves against the
+        // resources this service still has: a cluster whose deletion has been accepted is
+        // no longer one of them, and its tag set does not outlive it.
         let Some(tags) = store.resource_tags(&input.resource_id) else {
             return Err(resource_not_found(&input.resource_id));
         };

@@ -1712,6 +1712,107 @@ async fn list_tags_refuses_an_identifier_and_a_token_it_cannot_resolve() {
     }
 }
 
+/// The tag sets the "a tag set does not outlive its resource" table creates its clusters
+/// with: the rows differ in the tag COUNT the deleted resource's set would hold (none,
+/// one, the modelled maximum), so what is asserted is the resolution of the identifier
+/// rather than the tags behind it.
+fn outliving_tag_rows() -> Vec<(&'static str, Vec<(String, String)>)> {
+    vec![
+        ("no tags at all", Vec::new()),
+        (
+            "one tag",
+            vec![("Team".to_string(), "crypto".to_string())],
+        ),
+        (
+            "the modelled maximum of 50 tags",
+            generated_tags("key", TAG_LIST_MAX),
+        ),
+    ]
+}
+
+/// Every operation of this service keyed by a `ResourceId`, as a request against
+/// `resource_id` (`smithy_query(query="operation",operation="ListTags,TagResource,\
+/// UntagResource")` — each models `CloudHsmResourceNotFoundException`).
+fn resource_keyed_tag_calls(resource_id: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("ListTags", json!({ "ResourceId": resource_id })),
+        (
+            "TagResource",
+            json!({
+                "ResourceId": resource_id,
+                "TagList": [{ "Key": "Team", "Value": "crypto" }],
+            }),
+        ),
+        (
+            "UntagResource",
+            json!({ "ResourceId": resource_id, "TagKeyList": ["Team"] }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_tag_set_does_not_outlive_the_cluster_that_carries_it() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for (row, tags) in outliving_tag_rows() {
+        // The control: a cluster of the account that was NOT deleted reports the tags it
+        // carries, so what the rows below assert is the deletion rather than the tag set.
+        let live = cluster_with_tags(&emulator, row, &subnets[0], &tags).await;
+        let listed = emulator
+            .ok(row, "ListTags", &json!({ "ResourceId": live }))
+            .await;
+        assert_eq!(
+            listed["TagList"].as_array().cloned().unwrap_or_default(),
+            tags_by_key(&tags),
+            "case {row:?}: expected a live cluster to report the tags it carries, got \
+             {listed}"
+        );
+
+        // The two points a cluster's deletion is read at: accepted, and come due.
+        for point in [
+            "the delete has been accepted",
+            "the delete has come due",
+        ] {
+            let case = format!("{row}, {point}");
+            let cluster_id = cluster_with_tags(&emulator, &case, &subnets[0], &tags).await;
+            emulator
+                .ok(&case, "DeleteCluster", &json!({ "ClusterId": cluster_id }))
+                .await;
+            if point == "the delete has come due" {
+                // Owed its terminal state: look again until the record reports it.
+                poll_until(&case, || async {
+                    described_cluster(&emulator, &case, &cluster_id).await["State"]
+                        == json!(DELETED_STATE)
+                })
+                .await;
+            }
+
+            let expected_message = format!("The resource '{cluster_id}' was not found.");
+            for (operation, body) in resource_keyed_tag_calls(&cluster_id) {
+                let (status, response) = emulator.call(operation, &body).await;
+                let message = response["Message"].as_str().unwrap_or_default().to_string();
+                assert_eq!(
+                    (status, error_code(&response).contains(NOT_FOUND), &message),
+                    (400, true, &expected_message),
+                    "case {case:?}: expected {operation} to answer 400 {NOT_FOUND} saying \
+                     {expected_message:?}, got {status} {response}"
+                );
+            }
+
+            // The refusal is the identifier resolving to nothing, not the record leaving
+            // the store: the describe that reports records still reports this cluster.
+            let described = described_cluster(&emulator, &case, &cluster_id).await;
+            assert_eq!(
+                described["ClusterId"].as_str(),
+                Some(cluster_id.as_str()),
+                "case {case:?}: expected the deleted cluster to stay describable, got \
+                 {described}"
+            );
+        }
+    }
+}
+
 // --- `TagResource` ----------------------------------------------------------------
 //
 // The rule: `TagResource` takes each tag of the request and, keyed by the tag's KEY,
