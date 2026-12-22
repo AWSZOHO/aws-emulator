@@ -185,7 +185,12 @@ fn message(
 /// A `@pattern` as this service prints it (rule 3): the expression without the whole-value
 /// anchors the model writes around it, and the partition of an ARN expression in the
 /// service's own spelling ([`PRINTED_PARTITION`]).
-fn as_printed_expression(pattern: &str) -> String {
+///
+/// `pub(crate)` because a layer that states a clause of its own around a requirement — the
+/// constraint a MAP's key shape declares, which no walk ahead of a handler applies
+/// ([`crate::state`]) — has to print the expression the way every reported one is printed, or
+/// one model text would reach a caller in two renderings.
+pub(crate) fn as_printed_expression(pattern: &str) -> String {
     ::service_common::validation::unanchored(pattern).replace(MODELLED_PARTITION, PRINTED_PARTITION)
 }
 

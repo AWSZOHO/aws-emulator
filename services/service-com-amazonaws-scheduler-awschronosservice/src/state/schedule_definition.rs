@@ -339,6 +339,19 @@ fn years_reach(terms: &[(i32, i32, i32)], from: i32, to: i32) -> bool {
     })
 }
 
+/// The body a `cron(...)` expression carries, or `None` for an expression stating one of
+/// the other documented forms or none at all.
+///
+/// The one reading of WHICH form an expression states ([`form_of`]), handed to the rule
+/// about the instants a zone SKIPS ([`super::schedule_dst`]) so that rule asks the same
+/// question of an expression this module asks.
+pub(crate) fn cron_body(expression: &str) -> Option<&str> {
+    match form_of(expression) {
+        Some((ExpressionForm::Cron, body)) => Some(body),
+        _ => None,
+    }
+}
+
 /// Whether `field` carries one of the wildcards this service's cron dialect
 /// documents and the shared parser's grammar does not read.
 fn names_service_wildcard(field: &str) -> bool {
@@ -378,7 +391,11 @@ const ABSENT_INSTANT: &str = "null";
 ///
 /// The instant echoed is the one the service HOLDS ([`to_millisecond_precision`]),
 /// so the sentence states the same boundary a later read of the schedule would.
-fn echoed_instant(at: Option<DateTime>) -> String {
+///
+/// Shared with the sibling sentence about an expression whose instants the schedule's
+/// own ZONE skips ([`super::schedule_dst`]): both state the same window the same way,
+/// so the two cannot echo one boundary differently.
+pub(crate) fn echoed_instant(at: Option<DateTime>) -> String {
     let Some(at) = at.map(to_millisecond_precision) else {
         return ABSENT_INSTANT.to_string();
     };

@@ -277,6 +277,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 )
             })
+            // ...and to the same requirement that those occurrences be instants the
+            // schedule's own ZONE HAS: an update onto an expression whose every occurrence
+            // names a local time inside the hour that zone's clocks jump over is refused
+            // rather than applied (`crate::state::schedule_dst`).
+            .or_else(|| {
+                crate::state::schedule_dst_violation(
+                    &input.schedule_expression,
+                    input.schedule_expression_timezone.as_deref(),
+                    input.start_date,
+                    input.end_date,
+                    now,
+                )
+            })
             // `Target$Arn` is the one ARN-valued member of a schedule the model leaves
             // without a `@pattern`, so the ARN FORM is this service's own check: an update
             // that would leave a target naming no ARN is refused rather than applied.
@@ -305,6 +318,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // would leave a FIFO queue's target stating no message group, or a standard
             // queue's target stating one, is refused rather than applied.
             .or_else(|| crate::state::queue_target_parameters_violation(&input.target))
+            // The same requirement about WHAT a raw-events target's block states: an update
+            // that would leave a metadata key outside what the key shape declares, or a
+            // target of that kind with no event body to publish, is refused rather than
+            // applied — and what is stored stays as it was
+            // (`crate::state::raw_events_target`).
+            .or_else(|| crate::state::raw_events_target_violation(&input.target))
             // The same cross-member requirement a create is held to: an update that
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.

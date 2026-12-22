@@ -45,8 +45,19 @@
 //! redacted, as every service of this family reports it
 //! ([`::service_common::json_parse_fault`], which is the one reading of where a submitted JSON
 //! document stopped parsing).
+//!
+//! The position that clause names is where the offending TOKEN BEGINS, not where the reading
+//! of it ran out: a parser reports the fault at the start of the token it could not read, so a
+//! payload whose very first character is already no legal start of a document is reported at
+//! column 1 even where the parse walked a character or more into the word before giving up on
+//! it (a bare word that opens like one of JSON's three literals). The word and the position it
+//! begins at are the shared reading of the same parse
+//! ([`::service_common::json_parse_fault::unrecognized_token`]), so this service and every
+//! other one that reports a parser's diagnostic locate one fault at one place.
 
-use ::service_common::json_parse_fault::{location_clause, stopped_at, REDACTED_SOURCE};
+use ::service_common::json_parse_fault::{
+    location_clause, stopped_at, unrecognized_token, REDACTED_SOURCE,
+};
 
 /// How this service states a payload that is no JSON document: that the text stated for the
 /// target is a JSON syntax error, and where the reading of it stopped. Fixed text but for the
@@ -82,8 +93,23 @@ pub fn target_input_document_violation(target_arn: &str, input: Option<&str>) ->
         return None;
     }
     let error = ::serde_json::from_str::<::serde_json::Value>(input).err()?;
-    let (line, column) = stopped_at(input, &error);
+    let (line, column) = fault_position(input, &error);
     Some(json_syntax_error_in_input(line, column))
+}
+
+/// Where the refusal reports the fault: the position the offending TOKEN begins at.
+///
+/// A parse that stopped on an unquoted word where a value belongs may already be a character or
+/// more into that word — a word opening with one of JSON's three literals is read as that
+/// literal until it is not one — and the position a parser reports is the word's own start, not
+/// where the reading of it stopped ([`unrecognized_token`] reads both off the same parse). Every
+/// other fault stopped where it is reported ([`stopped_at`]): on a character no value starts
+/// with, or at the end of a document that ran out.
+fn fault_position(input: &str, error: &::serde_json::Error) -> (usize, usize) {
+    match unrecognized_token(input, error) {
+        Some((_, line, column)) => (line, column),
+        None => stopped_at(input, error),
+    }
 }
 
 /// Whether an occurrence of a target this ARN names hands the payload over as a JSON
@@ -174,13 +200,27 @@ mod tests {
         // One payload: the case, the text, and the position the reading of it stops at —
         // `None` for a payload that IS a document.
         type Payload = (&'static str, &'static str, Option<(usize, usize)>);
-        let payloads: [Payload; 8] = [
+        let payloads: [Payload; 12] = [
             ("an object", "{\"a\":1}", None),
             ("a top-level array", "[1,\"two\"]", None),
             ("a JSON string", "\"text as a document\"", None),
             ("a number", "7", None),
             ("the empty object", "{}", None),
+            ("the literal every reading of it admits", "null", None),
             ("text that is no document at all", "some plain text", Some((1, 1))),
+            // A word the reading walks INTO before giving up on it — each opens like one of
+            // JSON's three literals — is still reported where the word begins.
+            (
+                "text opening like the null literal",
+                "nightly ledger close",
+                Some((1, 1)),
+            ),
+            ("text opening like the false literal", "falls back", Some((1, 1))),
+            (
+                "text opening like the true literal",
+                "trial balance",
+                Some((1, 1)),
+            ),
             ("an object that was never closed", "{\"a\":1", Some((1, 7))),
             (
                 "a document whose second line states no value",

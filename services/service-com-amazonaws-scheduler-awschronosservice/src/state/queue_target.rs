@@ -65,7 +65,7 @@ const MESSAGE_GROUP_ID_MEMBER: &str = "MessageGroupId";
 ///
 /// `member` is the block as the API spells it: what the caller has to supply for a target of
 /// that kind to be deliverable at all.
-fn parameters_must_be_specified(member: &str) -> String {
+pub(super) fn parameters_must_be_specified(member: &str) -> String {
     format!(
         "Parameters not valid due to the following reason: Parameters {member} must be specified."
     )

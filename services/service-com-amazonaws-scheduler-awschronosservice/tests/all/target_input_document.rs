@@ -18,9 +18,12 @@
 //! KIND (every templated kind this service invokes, plus the kind the rule says nothing about
 //! — a pipeline, which is handed no payload at all) and along the PAYLOAD (an object, a nested
 //! object, a top-level array, a JSON string, a number, a literal, the empty object — and text
-//! that is no document, an unclosed object, a document with trailing text after it, and a
-//! multi-line document whose fault is on its second line, which is what puts the reported
-//! position under test). A UNIVERSAL target is held to the rule as well, and has its own
+//! that is no document, text whose first word OPENS like one of JSON's three literals, an
+//! unclosed object, a document with trailing text after it, and a multi-line document whose
+//! fault is on its second line, which is what puts the reported position under test). The
+//! position is where the offending TOKEN BEGINS, not where the reading of it ran out, so a
+//! payload whose very first character already starts no document is reported at column 1
+//! however far into the word the parse walked. A UNIVERSAL target is held to the rule as well, and has its own
 //! suite below: its `Input` IS the named operation's own request, which is a JSON document
 //! whichever operation that is — WHICH members that request has to carry being a requirement
 //! of its own, stated in its own sentence
@@ -172,6 +175,30 @@ const PAYLOADS: &[Payload] = &[
         case: "text that is no document at all",
         input: "some plain text",
         stops_at: Some((1, 1)),
+    },
+    Payload {
+        // The recorded bus case: text whose first word OPENS like one of JSON's three
+        // literals, so the reading walks into the word before giving up on it — and the
+        // position reported is still where that word BEGINS.
+        case: "text opening like the null literal",
+        input: "nightly ledger close",
+        stops_at: Some((1, 1)),
+    },
+    Payload {
+        case: "text opening like the false literal",
+        input: "falls back to the dead letter",
+        stops_at: Some((1, 1)),
+    },
+    Payload {
+        case: "text opening like the true literal",
+        input: "trial balance",
+        stops_at: Some((1, 1)),
+    },
+    Payload {
+        // The same reading on the SECOND line: the word begins where the word begins.
+        case: "a multi-line document whose second line opens a literal it does not spell",
+        input: "{\n  \"marker\": nightly\n}",
+        stops_at: Some((2, 13)),
     },
     Payload {
         // A document that ran out: the position is where the next character would have gone.

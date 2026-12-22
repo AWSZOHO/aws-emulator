@@ -246,6 +246,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 )
             })
+            // ...and the occurrences it names have to be instants the schedule's own ZONE
+            // HAS: a local time inside the hour a zone's clocks jump over happens never
+            // there, so an expression whose every occurrence names one would invoke the
+            // target never — the sibling condition, with its own sentence naming the zone
+            // (`crate::state::schedule_dst`).
+            .or_else(|| {
+                crate::state::schedule_dst_violation(
+                    &input.schedule_expression,
+                    input.schedule_expression_timezone.as_deref(),
+                    input.start_date,
+                    input.end_date,
+                    now,
+                )
+            })
             // `Target$Arn` is the one ARN-valued member of a schedule the model leaves
             // without a `@pattern`, so the ARN FORM is this service's own check: a target
             // naming no ARN names nothing an occurrence could be delivered to, and is
@@ -283,6 +297,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // its invocation has nothing to do with, so either write is refused rather than
             // stored (`crate::state::queue_target`).
             .or_else(|| crate::state::queue_target_parameters_violation(&input.target))
+            // ...and the same requirement about WHAT a raw-events target's block states: the
+            // keys its metadata map admits, which no boundary walk applies to a map's KEY,
+            // and the event body a target of that kind publishes nothing without
+            // (`crate::state::raw_events_target`).
+            .or_else(|| crate::state::raw_events_target_violation(&input.target))
             // `AwsVpcConfiguration$AssignPublicIp` states a requirement about TWO
             // members of a target's ECS parameters, which no boundary walk can
             // apply: a task asking for a public address under a launch type that

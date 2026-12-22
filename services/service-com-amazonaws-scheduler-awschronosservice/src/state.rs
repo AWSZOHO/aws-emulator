@@ -11,6 +11,9 @@
 //! zone that expression is read in, and the window its instants bound — live in
 //! [`schedule_definition`] and are re-exported here, so both operations that
 //! write a schedule reach them the way they reach the rest of this module. The
+//! sibling of its never-fires rule — an expression whose every occurrence names a local
+//! time the schedule's own ZONE SKIPS, which no clock of that zone ever reaches — is
+//! [`schedule_dst`]. The
 //! FORM of the ARN its target names — the one ARN-valued member of a schedule
 //! the model leaves without a `@pattern` — is [`target_arn`], which also holds the
 //! dead-letter queue a write names to the Region the write was made in, and WHICH service that
@@ -39,7 +42,9 @@
 //! the bounds the model's tag shapes declare: [`ecs_tags`]. WHICH templated parameter block a target may carry at all — the block's
 //! own API operation and the target's own ARN naming the same service — is
 //! [`target_parameters`], and WHAT a QUEUE target's own block has to state — the message group a
-//! FIFO queue requires and only a FIFO queue takes — is [`queue_target`]. An ECS target's
+//! FIFO queue requires and only a FIFO queue takes — is [`queue_target`]; WHAT a RAW-EVENTS
+//! target's own block has to state — the keys its metadata map admits, and the event body such
+//! a target publishes nothing without — is [`raw_events_target`]. An ECS target's
 //! occurrence RUNS the task those parameters describe:
 //! [`ecs_run_task`]. A target naming a SageMaker PIPELINE is a templated SageMaker target,
 //! whose occurrence STARTS a run of that pipeline with the parameters it carries:
@@ -86,9 +91,11 @@ mod kms_key_authorization;
 mod occurrence;
 mod owed_invocations;
 mod queue_target;
+mod raw_events_target;
 mod reported_timestamps;
 mod sagemaker_pipeline;
 mod schedule_definition;
+mod schedule_dst;
 mod server_defaults;
 mod target_arn;
 mod target_input;
@@ -119,8 +126,10 @@ pub use kms_key_authorization::{
 };
 pub use occurrence::Occurrences;
 pub(crate) use queue_target::queue_target_parameters_violation;
+pub(crate) use raw_events_target::raw_events_target_violation;
 pub use reported_timestamps::to_wire_timestamp;
 pub use schedule_definition::*;
+pub(crate) use schedule_dst::schedule_dst_violation;
 pub use schedule_metrics::ScheduleMetrics;
 pub use server_defaults::{
     fill_server_defaults, DEFAULT_ACTION_AFTER_COMPLETION, DEFAULT_MAXIMUM_EVENT_AGE_IN_SECONDS,

@@ -124,6 +124,19 @@ fn write_body(arn: &str, block: Option<(&str, Value)>) -> Value {
     let mut target = json!({ "Arn": arn, "RoleArn": ROLE });
     if let Some((member, body)) = block {
         target[member] = body;
+        // A RAW-EVENTS target publishes the event body `Target$Input` carries, so a write
+        // stating that block states one too, whichever target it is stated on — the
+        // requirement about those parameters themselves, pinned in
+        // `tests/all/raw_events_target_parameters.rs`. A UNIVERSAL target's `Input` is the
+        // REQUEST its named call is made with, so its row states one that call could be
+        // made from rather than an event body.
+        if member == "EventBridgePutRawEventsParameters" {
+            target["Input"] = if arn.starts_with("arn:aws:scheduler:") {
+                json!("{\"QueueUrl\":\"https://example/q\",\"MessageBody\":\"m\"}")
+            } else {
+                json!("{\"order\":7}")
+            };
+        }
     }
     json!({
         "ScheduleExpression": "rate(1 day)",
