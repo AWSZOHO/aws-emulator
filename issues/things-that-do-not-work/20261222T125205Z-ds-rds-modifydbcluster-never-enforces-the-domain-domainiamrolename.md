@@ -1,0 +1,58 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ds__rds.modify-cluster-domain-without-iam-role-rejected
+Issue-Key: ds__rds.modify-cluster-domain-without-iam-role-rejected|run#18|AssertionError|assert (code, message) == ("InvalidParameterCombination", _ROLE_REFUSAL), (
+Issue-Finder-Service: com.amazonaws.directoryservice#DirectoryService_20150416
+Issue-Trace-Services: com.amazonaws.directoryservice#DirectoryService_20150416 com.amazonaws.rds#AmazonRDSv19
+Issue-Commit: 53d1759d1d6161c0ff90d601ff8f9ba86edbe1e5
+
+# ds__rds: ModifyDBCluster never enforces the Domain/DomainIAMRoleName pairing — a Domain sent with no role falls through to the directory lookup and is refused DomainNotFoundFault instead of InvalidParameterCombination
+
+> _Note: this issue was identified against the code base at commit `53d1759d1d6161c0ff90d601ff8f9ba86edbe1e5`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ModifyDBCluster
+
+## Description
+ONE net-new root cause on the RDS Kerberos-domain surface, grounded in the single ds__rds failing check of this replay that the suite report marks NEITHER 'ALREADY FILED' NOR 'OWNED by' an open issue. The other two ds__rds failures (ds__rds.create-cluster-domain-absent-from-directory-service-rejected, ds__rds.modify-instance-domain-absent-from-directory-service-rejected) carry an 'OWNED by 20261217T020504Z-ds-rds-rds-kerberos-domain-membership-is-never.md — already filed; skip it' marker and are excluded here.
+
+This is NOT a refusal reopen: 20261217T020504Z-ds-rds-rds-kerberos-domain-membership-is-never.md is still OPEN (it is not in the fixed set), and the recorded AWS behavior for this step is itself a refusal — the dispute is which refusal, not whether one is served. That open issue's cause 2 names the same pairing rule and registered its replay key against the OLD signature for this check ('expected a refusal, but the call succeeded'); the emulator has since started refusing the call, so the check now fails on a different signature ('DomainNotFoundFault' where AWS answers 'InvalidParameterCombination') and came back unowned. It should be resolved as one work item with that issue.
+
+Cause 1 of 1: ModifyDBCluster accepts a Domain with no DomainIAMRoleName and resolves the directory id before checking that a role was supplied at all, so the caller is told the directory does not exist rather than that the join request is incomplete. Failing check id: ds__rds.modify-cluster-domain-without-iam-role-rejected.
+AWS: recorded behavior only for the pairing rule — the Smithy model (services/service-com-amazonaws-rds-amazonrdsv19/smithy-model/com-amazonaws-rds-amazonrdsv19.json) types ModifyDBCluster's Domain and DomainIAMRoleName as plain optional Strings, so the pairing is not expressible as a constraint, and InvalidParameterCombination is RDS's shared 400 parameter-combination code rather than a shape bound to this operation (the bound domain error is DomainNotFoundFault, errorKind client, httpError 404, awsQueryError {code DomainNotFoundFault, httpResponseCode 404}). The recording shows the ORDER: a Domain supplied WITHOUT DomainIAMRoleName is refused ('InvalidParameterCombination', 'IAM role provided is not valid, please check that the role exists and has the correct policies') — the whole message is fixed text with no variable part — and only once a valid DomainIAMRoleName is supplied does the same request reach the directory lookup and get refused ('DomainNotFoundFault', 'Requested domain <directory-id> does not exist'), whose fixed text is 'Requested domain ' and ' does not exist' with <directory-id> taken verbatim from the request's Domain member. Either refusal leaves the cluster alone: Status stays 'available' and DomainMemberships stays [].
+Emulator: the role-less request is refused with the WRONG error — ('DomainNotFoundFault', 'Requested domain <directory-id> does not exist') on HTTP 404, i.e. the refusal AWS reserves for the SECOND step. The handler's refusal scope calls crate::state::check_domain_iam_role_trust(ctx, &region, input.domain_iam_role_name.as_deref()) and treats an absent DomainIAMRoleName as nothing to check, so the call falls straight through to crate::state::check_domain_is_held and answers the directory lookup. The pairing precondition is simply absent.
+Why: a client that forgets DomainIAMRoleName is told its directory id is wrong. It then goes looking for a directory that does in fact exist (or re-creates one), instead of adding the role the join needs — and the two failure modes carry different HTTP statuses (400 vs 404) and different error codes, so retry and alerting logic that branches on them takes the wrong branch. The sequencing is also the control that proves the role gate exists at all: a client cannot distinguish 'no role supplied' from 'directory absent'.
+Fix: the Domain/DomainIAMRoleName pairing gate in ModifyDBCluster's refusal scope — require DomainIAMRoleName whenever Domain is present (and is not the removal value 'none'), and raise InvalidParameterCombination with AWS's fixed sentence BEFORE the directory id is resolved against Directory Service, so the directory lookup is reached only once the role half has passed. The same gate belongs on the sibling create/modify handlers that take Domain.
+Traces: ds__rds.modify-cluster-domain-without-iam-role-rejected (verdict mismatch at the role-pairing assertion; every earlier assertion of that check — the cluster reaching 'available' with DomainMemberships [], and the Domain='none' positive control leaving DomainMemberships [] — passed, so only the refusal CLASS and ORDER are wrong here). Code citations in the current checkout: services/service-com-amazonaws-rds-amazonrdsv19/src/ops/modify_db_cluster.rs lines 494-523 (check_domain_iam_role_trust called with input.domain_iam_role_name.as_deref(), then check_domain_is_held raising DomainNotFoundFault) and lines 1104-1112 (where Domain/DomainIAMRoleName are written onto the record).
+
+## Evidence
+Behavioral suite simparity-behavioral-aws-v1 replayed against this checkout: 181/198 passed (91.4%); mismatched 17, errored 0, skipped 0, unloadable 0. ds__rds 0/3 (0%), 3 failed — two of them marked 'OWNED by 20261217T020504Z-ds-rds-rds-kerberos-domain-membership-is-never.md'; this is the third.
+
+### ds__rds
+[mismatch] ds__rds.modify-cluster-domain-without-iam-role-rejected
+  File "check_ds__rds_modify_cluster_domain_without_iam_role_rejected.py", line 238, in run
+    assert (code, message) == ("InvalidParameterCombination", _ROLE_REFUSAL), (
+  AssertionError: Domain without DomainIAMRoleName gave 'DomainNotFoundFault': 'Requested domain d-f17ea72910 does not exist'
+
+Expected (AWS), for ModifyDBCluster(DBClusterIdentifier=<available aurora-postgresql cluster>, Domain=<a d-<10 hex> id DescribeDirectories does not list>, ApplyImmediately=True) with NO DomainIAMRoleName:
+  HTTP 400, Error.Code 'InvalidParameterCombination', Error.Message 'IAM role provided is not valid, please check that the role exists and has the correct policies' — the entire message is fixed text, nothing from the request is interpolated. The cluster is untouched: DescribeDBClusters reports Status 'available' and DomainMemberships [].
+Then, with a valid DomainIAMRoleName added (a role trusting directoryservice.rds.amazonaws.com and holding ds:DescribeDirectories / AuthorizeApplication / UnauthorizeApplication / GetAuthorizedApplicationDetails), the SAME request reaches the next gate: HTTP 404, Error.Code 'DomainNotFoundFault', Error.Message 'Requested domain <the Domain value from the request> does not exist' — fixed text 'Requested domain ' and ' does not exist', the directory id taken from the request. DomainMemberships stays [].
+
+Actual (emulator): the role-less call is already answered with 'DomainNotFoundFault' / 'Requested domain <directory-id> does not exist' (HTTP 404) — the refusal of the SECOND gate served for the FIRST. The role-presence precondition never fires, so the two distinct failure modes are indistinguishable to a caller.
+
+Model evidence (smithy_query, query='operation', operation='ModifyDBCluster', model_path=services/service-com-amazonaws-rds-amazonrdsv19/smithy-model/com-amazonaws-rds-amazonrdsv19.json): input carries Domain: String and DomainIAMRoleName: String, both plain optional Strings with no constraint tying them together; errors include DomainNotFoundFault {errorKind client, httpError 404, awsQueryError {code DomainNotFoundFault, httpResponseCode 404}} and no InvalidParameterCombination shape, confirming the pairing rule is recorded behavior rather than a modelled constraint.
+
+Code evidence (current checkout, read this run): services/service-com-amazonaws-rds-amazonrdsv19/src/ops/modify_db_cluster.rs lines 494-506 call crate::state::check_domain_iam_role_trust(ctx, &region, input.domain_iam_role_name.as_deref()) — an absent role name is nothing to check — and lines 507-523 then call crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref()) and return ModifyDBClusterErrorModeled::DomainNotFoundFault. There is no branch that refuses Domain-without-role.
+
+Per-run values — the generated cluster identifier, the made-up directory id, the generated role and subnet-group names, the master password, timestamps and request ids — are not requirements. The requirements are the refusal CLASS and ORDER: 400 InvalidParameterCombination with the fixed IAM-role sentence when Domain arrives without DomainIAMRoleName, and only then 404 DomainNotFoundFault with 'Requested domain <Domain> does not exist' once a role is supplied.
+
+## Steps to Reproduce
+1. Boot the emulator and create botocore clients for 'ds', 'iam' and 'rds' against it.
+2. Create a DB subnet group over the available subnets, then rds.create_db_cluster(DBClusterIdentifier=<id>, Engine='aurora-postgresql', MasterUsername='domainowner', MasterUserPassword=<24 chars>, DBSubnetGroupName=<that group>) and poll describe_db_clusters until Status == 'available'. Confirm DomainMemberships == [] (it is).
+3. Pick a directory id of the form d-<10 hex chars> that ds.describe_directories does not list.
+4. Positive control: rds.modify_db_cluster(DBClusterIdentifier=<id>, Domain='none', ApplyImmediately=True); wait for 'available' and confirm DomainMemberships == [] (it is).
+5. Call rds.modify_db_cluster(DBClusterIdentifier=<id>, Domain=<the absent directory id>, ApplyImmediately=True) with NO DomainIAMRoleName. Observed: HTTP 404, Error.Code 'DomainNotFoundFault', Error.Message 'Requested domain <that id> does not exist'. Expected: HTTP 400, Error.Code 'InvalidParameterCombination', Error.Message 'IAM role provided is not valid, please check that the role exists and has the correct policies'.
+6. Confirm the refused call changed nothing: describe_db_clusters reports Status 'available' and DomainMemberships [] (it does).
+7. Create an IAM role trusting directoryservice.rds.amazonaws.com with a policy allowing ds:DescribeDirectories, ds:AuthorizeApplication, ds:UnauthorizeApplication and ds:GetAuthorizedApplicationDetails, then repeat step 5 with DomainIAMRoleName=<that role>. Expected now: HTTP 404, Error.Code 'DomainNotFoundFault', Error.Message 'Requested domain <that id> does not exist', with DomainMemberships still [].
+8. Add the pairing gate ahead of the directory lookup in the ModifyDBCluster handler's refusal scope (services/service-com-amazonaws-rds-amazonrdsv19/src/ops/modify_db_cluster.rs lines 494-523) and re-replay ds__rds.modify-cluster-domain-without-iam-role-rejected.
