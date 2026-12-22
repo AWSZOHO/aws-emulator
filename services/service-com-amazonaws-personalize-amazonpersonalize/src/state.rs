@@ -18,6 +18,8 @@ pub mod export;
 pub mod import;
 pub mod ingested;
 #[cfg(test)]
+mod campaign_deletion;
+#[cfg(test)]
 mod mutations_reach_the_next_read;
 pub mod pipeline;
 #[cfg(test)]

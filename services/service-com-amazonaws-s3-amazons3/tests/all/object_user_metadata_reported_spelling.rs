@@ -29,13 +29,13 @@
 //! Every assertion drives a real SIGNED request at an emulator, so what is pinned is the wire
 //! behaviour over the bytes the write really put on the wire.
 
-use super::object_user_metadata_opaque_values::{reported_word, NOTE_HEADER};
+use super::object_user_metadata_opaque_values::{canonical_word, reported_word, NOTE_HEADER};
 use super::signed_request_bytes_as_sent::{emulator_holding, send, Reading, Signed};
 
 /// RULE: a pair carrying a byte outside the visible US-ASCII a text copy of a header value
-/// admits is stored as the text its bytes spell and reported as the encoded word of that text,
-/// and a pair a response field value carries as itself — an encoded word the client wrote among
-/// them — comes back as sent.
+/// admits is stored as the text its bytes spell and reported as the `Q` encoded word of that
+/// text, a pair a response field value carries as itself comes back as sent, and a pair the
+/// client itself spelled as an encoded word comes back as the one canonical word of its text.
 ///
 /// The rows differ along what the value's bytes carry: the ISO-8859-1 spelling of text with a
 /// space in it, bytes that spell no text in any other encoding, US-ASCII text, US-ASCII text
@@ -68,9 +68,9 @@ async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_word_of_its_text
             "left\tright".to_string(),
         ),
         (
-            "a Q word in US-ASCII bytes, which comes back as that word",
+            "a Q word in US-ASCII bytes, which comes back as the canonical word of its text",
             b"=?UTF-8?Q?caf=C3=A9?=".to_vec(),
-            "=?UTF-8?Q?caf=C3=A9?=".to_string(),
+            canonical_word("café"),
         ),
     ];
 

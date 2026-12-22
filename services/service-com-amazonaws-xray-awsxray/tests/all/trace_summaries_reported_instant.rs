@@ -7,21 +7,22 @@
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
 //! — is where the stretch of time THAT PAGE reads its results out of begins,
-//! which is its own step of the requested window, read off the bounds the
-//! request named and off nothing else. So
+//! which is its own bucket of the clock inside the requested window, read off the
+//! bounds the request named and off nothing else. So
 //!
-//! * a step a whole page-length long is read out of the page-length bucket of
+//! * a stretch a whole page-length long is read out of the page-length bucket of
 //!   the clock it ends in, and is labelled by the start of that bucket, so the
 //!   first page of a window at least a page-length wide carries the bucket its
 //!   `EndTime` falls in and each further page the bucket before that;
-//! * a step SHORTER than one page-length — the step that reaches the requested
-//!   `StartTime`, and a whole window narrower than a page-length — is read out
-//!   as the stretch it is, so it is labelled by where that stretch begins,
-//!   which for such a window is its own `StartTime`;
+//! * a stretch SHORTER than one page-length — the one that reaches the requested
+//!   `StartTime`, the part of the bucket the `EndTime` falls in, and a whole
+//!   window narrower than a page-length — is read out as the stretch it is, so it
+//!   is labelled by where that stretch begins, which for such a window is its own
+//!   `StartTime`;
 //! * the label therefore always lies inside the window asked about, never before
 //!   its `StartTime` and never after its `EndTime`;
-//! * every page cut out of ONE step — a step holding more summaries than one
-//!   page carries — reports that step's one label, so the label says WHICH
+//! * every page cut out of ONE stretch — a stretch holding more summaries than one
+//!   page carries — reports that stretch's one label, so the label says WHICH
 //!   stretch of time was read rather than how far into it a page reached;
 //! * and nothing of the clock enters it: the identical query is labelled
 //!   identically however long the host takes between two calls.
@@ -47,7 +48,7 @@ use super::xray_wire::{
 
 /// What the rule says the `index`th page of the window `[start, end)` is
 /// labelled with: the start of the page-length bucket of the clock the page's own
-/// step ends in, and where that step begins when it is shorter than one
+/// stretch ends in, and where that stretch begins when it is shorter than one
 /// page-length.
 ///
 /// Written out here rather than imported from the service, so an assertion
@@ -58,7 +59,7 @@ use super::xray_wire::{
 /// [`super::trace_summaries_window_paging`]) assert against too, so no two of
 /// them can drift apart on the arithmetic. A window naming no interval at all is
 /// labelled by its own `StartTime`, and an end sitting exactly on a bucket
-/// boundary ends in the bucket BEFORE it, the step being half open.
+/// boundary ends in the bucket BEFORE it, the stretch being half open.
 pub fn reported_instant(start: f64, end: f64, index: usize) -> f64 {
     let (step_start, step_end) = step_of(start, end, index);
     if step_end - step_start < HOUR {
@@ -67,17 +68,47 @@ pub fn reported_instant(start: f64, end: f64, index: usize) -> f64 {
     bucket_start(step_end).max(step_start)
 }
 
-/// The step of `[start, end)` the `index`th page serves: page-length stretches
-/// walked back from the window's own end, the last of them clipped to its start.
+/// The stretch of `[start, end)` the `index`th page serves: the page-length
+/// BUCKETS OF THE CLOCK the window reaches back through, walked from the bucket
+/// its own end falls in, each clipped to the window's bounds — and the window
+/// itself when it holds no whole bucket, which is answered in one page.
 pub fn step_of(start: f64, end: f64, index: usize) -> (f64, f64) {
+    // A window holding no whole bucket of the clock reaches back through no
+    // boundary a page could be cut at, so its one page reads the window itself.
+    if end - start < HOUR {
+        return (start, end);
+    }
     #[allow(clippy::cast_precision_loss)]
     let steps = index as f64;
-    let step_end = end - HOUR * steps;
-    ((step_end - HOUR).max(start), step_end)
+    let bucket = bucket_start(end);
+    let step_end = if index == 0 {
+        end
+    } else {
+        bucket - HOUR * (steps - 1.0)
+    };
+    ((bucket - HOUR * steps).max(start), step_end)
+}
+
+/// How many pages the rule serves the window `[start, end)` in: one per bucket of
+/// the clock it reaches back through, and one for a window holding no whole
+/// bucket.
+///
+/// Written out here with [`step_of`], so a suite counts pages by the rule rather
+/// than by what the service answered.
+pub fn page_count(start: f64, end: f64) -> usize {
+    let mut pages = 1;
+    while step_of(start, end, pages - 1).0 > start {
+        pages += 1;
+        assert!(
+            pages <= 64,
+            "a window the read serves is cut into far fewer pages than this: [{start}, {end})"
+        );
+    }
+    pages
 }
 
 /// The start of the page-length bucket of the clock that the stretch ending at
-/// `end` reads its most recent results out of — the instant a whole-bucket step
+/// `end` reads its most recent results out of — the instant a whole-bucket stretch
 /// is labelled by, and the one a shorter stretch must NOT be labelled by.
 pub fn bucket_start(end: f64) -> f64 {
     let floor = (end / HOUR).floor() * HOUR;
@@ -129,8 +160,8 @@ async fn seed(xray: &Xray, offsets: &[f64]) -> Vec<String> {
 // =============================================================================
 
 /// One requested window, and the label the rule says each page of a query over
-/// it reports — the bucket of the clock the page's own step ends in, or where
-/// that step begins when it is shorter than one page-length.
+/// it reports — the bucket of the clock the page's own stretch ends in, or where
+/// that stretch begins when it is shorter than one page-length.
 struct LabelCase {
     label: &'static str,
     start: f64,
@@ -160,8 +191,9 @@ fn label_cases() -> Vec<LabelCase> {
             reported: vec![ALIGNED + 600.0],
         },
         LabelCase {
-            // Straddling the top of an hour changes nothing: the label is read
-            // off the requested bounds, not off the grid the window crosses.
+            // Straddling the top of an hour changes nothing: the window holds no
+            // whole bucket, so it is one page and the label is the `StartTime`
+            // the request named, not the boundary that falls inside it.
             label: "a minute straddling the top of an hour",
             start: ALIGNED - 30.0,
             end: ALIGNED + 30.0,
@@ -180,13 +212,14 @@ fn label_cases() -> Vec<LabelCase> {
             reported: vec![ALIGNED],
         },
         LabelCase {
-            // One page-length off the grid: one page, covering the whole
-            // window, and long enough to be read out of the bucket its end
-            // falls in — the boundary that lies inside it.
+            // One page-length off the grid REACHES BACK through the boundary that
+            // lies inside it, so it is two pages: the part of the bucket its end
+            // falls in, labelled by that bucket's start, and the part of the
+            // bucket before it, labelled where that part begins.
             label: "exactly one page-length, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: vec![ALIGNED + HOUR],
+            reported: vec![ALIGNED + HOUR, ALIGNED + 600.0],
         },
         LabelCase {
             // Two steps, the second of them a second long: the first page is
@@ -208,9 +241,11 @@ fn label_cases() -> Vec<LabelCase> {
             reported: vec![ALIGNED + 2.0 * HOUR, ALIGNED + HOUR, ALIGNED],
         },
         LabelCase {
-            // Off the grid by half an hour: each step is still a whole bucket
-            // long, so each page is labelled by the boundary its own step ends
-            // past — the grid, not the half-hour bounds the request named.
+            // Off the grid by half an hour: the window reaches back through four
+            // buckets of the clock, so it is four pages — the half hour its end
+            // reaches into one, the two whole buckets inside it, and the half
+            // hour its own start leaves of the oldest, which is labelled by that
+            // `StartTime` rather than by the boundary before it.
             label: "three page-lengths, off the grid by half an hour",
             start: ALIGNED + 1_800.0,
             end: ALIGNED + 1_800.0 + 3.0 * HOUR,
@@ -218,6 +253,7 @@ fn label_cases() -> Vec<LabelCase> {
                 ALIGNED + 3.0 * HOUR,
                 ALIGNED + 2.0 * HOUR,
                 ALIGNED + HOUR,
+                ALIGNED + 1_800.0,
             ],
         },
     ]

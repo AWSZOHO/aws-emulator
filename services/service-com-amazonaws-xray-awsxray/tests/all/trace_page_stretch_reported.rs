@@ -7,16 +7,16 @@
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
 //! — where the stretch of time that page reads its results out of begins, which
-//! is its own step of the requested window. A step a whole page-length long is
-//! read out of the page-length bucket of the clock it ends in, so the page
-//! reports the start of that bucket; a step shorter than that — the step that
-//! reaches the requested `StartTime`, and a whole window narrower than a
-//! page-length — is read out as the stretch it is, so the page reports where
-//! that stretch begins. The member is a function of the requested bounds and the
-//! cursor ALONE: one bucket earlier per page while the steps are whole buckets,
-//! the same on every page cut out of ONE step, the same whatever the store holds
-//! and through whichever `TimeRangeType` the window is applied, and never the
-//! clock the response was built at.
+//! is its own bucket of the clock inside the requested window. A stretch a whole
+//! page-length long is read out of the page-length bucket of the clock it ends in,
+//! so the page reports the start of that bucket; a stretch shorter than that — the
+//! one that reaches the requested `StartTime`, the part of the bucket the
+//! `EndTime` falls in, and a whole window narrower than a page-length — is read
+//! out as the stretch it is, so the page reports where that stretch begins. The
+//! member is a function of the requested bounds and the cursor ALONE: one bucket
+//! earlier per page, the same on every page cut out of ONE stretch, the same
+//! whatever the store holds and through whichever `TimeRangeType` the window is
+//! applied, and never the clock the response was built at.
 //!
 //! The rows differ along what the rule generalises over: the width of the window
 //! on both sides of one page-length (a second, minutes, a second short of a
@@ -53,8 +53,8 @@ struct Row {
 }
 
 /// Windows spanning both branches of the rule and every placement of a bound on
-/// the clock's own buckets. `pages` counts the steps the window is cut into,
-/// which is what decides how many pages an empty store answers it in.
+/// the clock's own buckets. `pages` counts the buckets the window reaches back
+/// through, which is what decides how many pages an empty store answers it in.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -85,7 +85,7 @@ fn rows() -> Vec<Row> {
             label: "exactly one page-length, neither bound on a boundary",
             start: 1_500.0,
             end: 1_500.0 + HOUR,
-            pages: 1,
+            pages: 2,
         },
         Row {
             label: "a second more than one page-length, starting on a boundary",
@@ -103,7 +103,7 @@ fn rows() -> Vec<Row> {
             label: "four page-lengths, neither bound on a boundary",
             start: 2_700.0,
             end: 2_700.0 + 4.0 * HOUR,
-            pages: 4,
+            pages: 5,
         },
         Row {
             label: "the widest window the read serves",

@@ -53,13 +53,14 @@ pub fn stored_header_value(
 /// The value a READ reports for a system-metadata header the object holds: that value itself,
 /// wherever a response field value can carry it.
 ///
-/// A read replays what the object holds — the value is the caller's own, so an encoded word a
-/// client wrote comes back as that word rather than decoded and re-spelled. The ONE value a read
-/// cannot replay is one carrying a byte no response field value can state as itself (a byte
+/// A read replays what the object holds — the value is the caller's own, so a header value is
+/// reported byte for byte. Two values it cannot replay as they stand are reported as the RFC 2047
+/// encoded word of the text they state ([`super::reported_metadata_value`] applies the identical
+/// reading to the sibling `x-amz-meta-` value, so one stored text is reported one way whichever
+/// header carries it): one carrying a byte no response field value can state as itself (a byte
 /// outside the visible US-ASCII, which an ISO-8859-1 filename travels as and which only a write
-/// sending raw bytes stores), and that is reported as the RFC 2047 encoded word of the same text
-/// ([`super::reported_metadata_value`] applies the identical reading to the sibling
-/// `x-amz-meta-` value, so one stored text is reported one way whichever header carries it).
+/// sending raw bytes stores), and one that IS an encoded word, which states its text in the one
+/// canonical spelling of it.
 #[must_use]
 pub fn reported_header_value(stored: &str) -> String {
     super::user_metadata::reported_metadata_value(stored)

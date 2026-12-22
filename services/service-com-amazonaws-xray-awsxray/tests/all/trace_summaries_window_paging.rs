@@ -54,7 +54,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_xray_awsxray::ops::get_trace_summaries::TRACE_SUMMARIES_PAGE_SIZE;
 use service_common::page_tokens::{page_token, PageTokenKey, AUTHENTICATOR_BYTES};
 
-use super::trace_summaries_reported_instant::reported_instant;
+use super::trace_summaries_reported_instant::{page_count, reported_instant, step_of};
 use super::xray_wire::{
     array, close, reported, reported_trace_ids, root_document, summaries_body, trace_id, Answer,
     Xray, ALIGNED, HOUR,
@@ -184,7 +184,7 @@ fn window_cases() -> Vec<WindowCase> {
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
             reported: ALIGNED + HOUR,
-            earlier_step: false,
+            earlier_step: true,
         },
         WindowCase {
             label: "one second longer than a step",
@@ -271,9 +271,10 @@ async fn the_first_page_serves_the_windows_last_step() {
 async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     let xray = Xray::new();
     // A window whose bounds sit OFF the absolute hour grid, with one trace in
-    // each of its three steps and one the window excludes: which page a trace
-    // appears on follows from the window's own end, so the steps here are
-    // half-hour offsets from the grid.
+    // each of three clock hours it reaches back through and one the window
+    // excludes: a page is one bucket of the clock, so the window's own half-hour
+    // bounds leave a leading page that reads only the part of the newest bucket
+    // the window covers.
     let stored = seed(
         &xray,
         &[
@@ -286,25 +287,25 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     .await;
     let (start, end) = (ALIGNED + 1_800.0, ALIGNED + 1_800.0 + 3.0 * HOUR);
 
-    // The pages, newest step first: each step's own start, the instant that
-    // page is labelled by — the bucket of the clock its own step ends in — and
-    // the trace that step holds.
+    // The pages, newest bucket first: each stretch's own start, the instant that
+    // page is labelled by, and the traces that stretch holds.
     let expected: Vec<(f64, f64, Vec<String>)> = vec![
         (
-            end - HOUR,
+            ALIGNED + 3.0 * HOUR,
             reported_instant(start, end, 0),
+            Vec::new(),
+        ),
+        (
+            ALIGNED + 2.0 * HOUR,
+            reported_instant(start, end, 1),
             vec![stored[2].clone()],
         ),
         (
-            end - 2.0 * HOUR,
-            reported_instant(start, end, 1),
+            ALIGNED + HOUR,
+            reported_instant(start, end, 2),
             vec![stored[1].clone()],
         ),
-        (
-            end - 3.0 * HOUR,
-            reported_instant(start, end, 2),
-            vec![stored[0].clone()],
-        ),
+        (start, reported_instant(start, end, 3), vec![stored[0].clone()]),
     ];
 
     let mut token: Option<String> = None;
@@ -313,7 +314,7 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         let answered = xray.summaries(start, end, token.as_deref()).await;
         assert_eq!(
             answered.status, 200,
-            "page {page}: the step must be served, got {answered:?}"
+            "page {page}: the stretch must be served, got {answered:?}"
         );
         assert!(
             approximate_time(&answered).is_some_and(|at| close(at, *reports)),
@@ -323,11 +324,10 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         assert_eq!(
             &reported(&answered),
             holds,
-            "page {page}: the step [{step_start}, {}) holds {holds:?}, got {answered:?}",
-            step_start + HOUR
+            "page {page}: the stretch starting at {step_start} holds {holds:?}, got {answered:?}"
         );
         // The count is of the traces the WINDOW holds, so it is the same on
-        // every page of the one query — never of the step just served.
+        // every page of the one query — never of the stretch just served.
         assert_eq!(
             answered.get("TracesProcessedCount").as_i64(),
             Some(3),
@@ -338,13 +338,13 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         assert_eq!(
             token.is_some(),
             page + 1 < expected.len(),
-            "page {page}: a token is due only while an earlier step remains, got {token:?}"
+            "page {page}: a token is due only while an earlier bucket remains, got {token:?}"
         );
     }
     assert_eq!(
         seen,
         vec![stored[2].clone(), stored[1].clone(), stored[0].clone()],
-        "the walk must yield every trace of the window exactly once, newest step first, got \
+        "the walk must yield every trace of the window exactly once, newest hour first, got \
          {seen:?}"
     );
 }
@@ -837,10 +837,9 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
 /// The rows differ along where the translated window then sits relative to that
 /// boundary: anchored on it, a second past it, astride it by a single second,
 /// starting exactly on it, wholly inside one hour, ending a second short of the
-/// next boundary, and inside the hour before it. Which summaries the query
-/// answers, which page each falls on and the instant each page is LABELLED with
-/// are all read from the window asked about rather than from where it sits on the
-/// grid, so every row must answer the same summaries in the same pages
+/// next boundary, and inside the hour before it. A window holding no whole bucket
+/// of the clock answers the same wherever it sits, and a window that reaches back
+/// through buckets is cut at those buckets' own boundaries
 /// ([`super::trace_summaries_reported_instant`]).
 const TRANSLATIONS: [(&str, f64); 7] = [
     ("anchored on an hour boundary", 0.0),
@@ -894,49 +893,60 @@ async fn a_translated_short_window_answers_identically_whatever_the_grid() {
 }
 
 #[tokio::test]
-async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
+async fn a_translated_multi_bucket_window_pages_on_the_clocks_own_buckets() {
     for (label, offset) in TRANSLATIONS {
         let xray = Xray::new();
-        // One trace in each step of a three-step window, the whole query
-        // translated by the case's offset: which page a trace falls on follows
-        // from the window's own end, so each page carries the trace of its own
-        // step and is labelled by where that step begins however many hour
-        // boundaries the window happens to cross.
-        let stored = seed(
-            &xray,
-            &[
-                offset + 10.0,
-                offset + HOUR + 10.0,
-                offset + 2.0 * HOUR + 10.0,
-            ],
-        )
-        .await;
+        // One trace in each hour of a three-hour window, the whole query
+        // translated by the case's offset: the pages of a window that reaches
+        // back through the clock's own buckets ARE those buckets, so a trace of
+        // an older hour never shares a page with one of a newer hour however the
+        // window sits on them — and every trace the window holds is served
+        // exactly once.
+        let anchors = [
+            offset + 10.0,
+            offset + HOUR + 10.0,
+            offset + 2.0 * HOUR + 10.0,
+        ];
+        let stored = seed(&xray, &anchors).await;
         let start = ALIGNED + offset;
         let end = start + 3.0 * HOUR;
 
-        let pages = xray.trace_summary_pages(&summaries_body(start, end, None)).await;
+        let pages = xray
+            .trace_summary_pages(&summaries_body(start, end, None))
+            .await;
         assert_eq!(
             pages.len(),
-            3,
-            "case {label:?}: a three-step window is served in three pages, got {pages:?}"
+            page_count(start, end),
+            "case {label:?}: the window must be served in one page per bucket of the clock it \
+             reaches back through, got {pages:?}"
         );
         for (index, page) in pages.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let step_start = end - HOUR * (index as f64 + 1.0);
-            #[allow(clippy::cast_precision_loss)]
-            let step_end = end - HOUR * index as f64;
+            let (step_start, step_end) = step_of(start, end, index);
             let expected = reported_instant(start, end, index);
             let at = approximate_time(page);
             assert!(
                 at.is_some_and(|at| close(at, expected)),
                 "case {label:?}: page {index} must be labelled {expected}, the start of the \
-                 stretch it reads while serving the step [{step_start}, {step_end}), got {at:?}"
+                 stretch it reads while serving [{step_start}, {step_end}), got {at:?}"
             );
+            // The page carries exactly the seeded traces whose own instant falls
+            // in the stretch that page reads — which is what makes the partition
+            // the clock's buckets rather than a count.
+            let holds: Vec<String> = anchors
+                .iter()
+                .enumerate()
+                .filter(|(_, anchor)| {
+                    let at = ALIGNED + **anchor;
+                    at >= step_start && at < step_end
+                })
+                .rev()
+                .map(|(trace, _)| stored[trace].clone())
+                .collect();
             assert_eq!(
                 reported(page),
-                vec![stored[2 - index].clone()],
-                "case {label:?}: page {index} carries the trace of the step at {step_start}, got \
-                 {page:?}"
+                holds,
+                "case {label:?}: page {index} carries the traces of [{step_start}, {step_end}), \
+                 got {page:?}"
             );
             assert_eq!(
                 next_token(page).is_some(),
@@ -945,6 +955,25 @@ async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
                  left to serve, got {page:?}"
             );
         }
+        // And each trace comes back on a STRICTLY LATER page the older its hour
+        // is, which is what a client walking the query from the newest hour
+        // backwards reads it by.
+        let positions: Vec<usize> = stored
+            .iter()
+            .rev()
+            .map(|id| {
+                pages
+                    .iter()
+                    .position(|page| reported(page).contains(id))
+                    .unwrap_or_else(|| panic!("case {label:?}: {id} must be served, got {pages:?}"))
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "case {label:?}: each older hour's trace must come on a later page than the newer \
+             ones, got pages {positions:?} of {}",
+            pages.len()
+        );
         assert_eq!(
             reported_trace_ids(&pages),
             vec![stored[2].clone(), stored[1].clone(), stored[0].clone()],
@@ -1248,12 +1277,12 @@ fn token_cases() -> Vec<TokenCase> {
             pages: vec![vec![1], Vec::new(), vec![0]],
         },
         TokenCase {
-            label: "a two-step window whose bounds sit off the hour grid",
+            label: "a window off the hour grid, reaching back through three buckets",
             offsets: vec![1_810.0, HOUR + 1_810.0],
             start: 1_800.0,
             end: 1_800.0 + 2.0 * HOUR,
             filter: None,
-            pages: vec![vec![1], vec![0]],
+            pages: vec![Vec::new(), vec![1], vec![0]],
         },
         TokenCase {
             label: "one step holding two summaries more than a page carries",
