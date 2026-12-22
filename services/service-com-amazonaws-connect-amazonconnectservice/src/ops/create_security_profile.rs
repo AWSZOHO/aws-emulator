@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSecurityProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSecurityProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSecurityProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a security profile inside an existing instance: a parameter the service cannot
+//! accept is a 400 refused before anything is resolved, an unknown `InstanceId` is a 404, a
+//! `SecurityProfileName` already taken within that instance is a 409, and the stored
+//! profile's ARN is the instance's own ARN plus `/security-profile/<SecurityProfileId>`.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +180,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSecurityProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSecurityProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSecurityProfile"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this
+        // request may write, and the whole request is refused for it — the crate's single
+        // tag-key check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // The whole request is checked BEFORE any state is resolved: a parameter the
+        // service cannot accept is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        // Resolving first would report a missing resource for a request that was never
+        // valid, and would mask which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        // The resources a profile may apply hierarchy restrictions to are the ones the model
+        // documents for that member (`crate::state::HIERARCHY_RESTRICTED_RESOURCE_NAMES`): a
+        // name outside that set restricts nothing Connect can restrict, so the request is
+        // refused naming the member that carried it.
+        if crate::state::unsupported_hierarchy_restricted_resource(
+            input.hierarchy_restricted_resources.as_deref().unwrap_or(&[]),
+        )
+        .is_some()
+        {
+            return Err(invalid_parameter("HierarchyRestrictedResources"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateSecurityProfileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateSecurityProfileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // A security profile's name is unique within its instance.
+        if instance
+            .security_profile_id_named(&input.security_profile_name)
+            .is_some()
+        {
+            return Err(CreateSecurityProfileErrorModeled::DuplicateResourceException(
+                DuplicateResourceException {
+                    message: Some(format!(
+                        "A security profile with the name {} already exists",
+                        input.security_profile_name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The store is bounded: a security profile is kept until it is deleted, so a create
+        // that would grow this instance's map past the quota is refused.
+        if instance.security_profiles.len() >= crate::state::SECURITY_PROFILES_PER_INSTANCE_QUOTA {
+            return Err(CreateSecurityProfileErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "The maximum number of security profiles ({}) for this instance has \
+                         been reached; delete a security profile before creating another",
+                        crate::state::SECURITY_PROFILES_PER_INSTANCE_QUOTA
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let arn = instance.security_profile_arn(&id);
+        let record = crate::state::SecurityProfileRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.security_profile_name,
+            description: input.description,
+            permissions: input.permissions.unwrap_or_default(),
+            allowed_access_control_tags: crate::state::tags_in(input.allowed_access_control_tags),
+            tag_restricted_resources: input.tag_restricted_resources.unwrap_or_default(),
+            hierarchy_restricted_resources: input.hierarchy_restricted_resources.unwrap_or_default(),
+            allowed_access_control_hierarchy_group_id: input
+                .allowed_access_control_hierarchy_group_id,
+            granular_access_control_configuration: input.granular_access_control_configuration,
+            applications: input.applications.unwrap_or_default(),
+            allowed_flow_modules: input.allowed_flow_modules.unwrap_or_default(),
+            allowed_ai_agents: input.allowed_ai_agents.unwrap_or_default(),
+            // A profile a caller mints is customer managed: the other value of the modelled
+            // `SecurityProfileType` belongs to the profiles the instance is provisioned with.
+            profile_type: crate::state::SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED.to_string(),
+            tags: crate::state::tags_in(input.tags),
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        instance.security_profiles.insert(id.clone(), record);
+
+        Ok(CreateSecurityProfileOutput {
+            security_profile_id: Some(id),
+            security_profile_arn: Some(arn),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation
+/// cannot accept is refused with, naming the member
+/// ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreateSecurityProfileError {
+    CreateSecurityProfileErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
 }

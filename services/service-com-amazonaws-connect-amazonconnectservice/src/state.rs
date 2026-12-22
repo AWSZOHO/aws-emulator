@@ -329,6 +329,16 @@ pub use routing_profiles::{
     ROUTING_PROFILE_SEGMENT,
 };
 
+/// The security profiles an instance holds and the projection a read of one reports: one
+/// concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here.
+mod security_profiles;
+pub use security_profiles::{
+    unsupported_hierarchy_restricted_resource, SecurityProfileRecord,
+    HIERARCHY_RESTRICTED_RESOURCE_NAMES, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
+    SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
+};
+
 /// What a control-plane search admits a stored resource by — a string condition on the fields
 /// its resource publishes, the tag conditions a search filter carries, and the AND/OR tree
 /// both hang in: one concern of its own, so its own file, re-exported so a handler reaches it
@@ -1438,6 +1448,10 @@ pub struct InstanceRecord {
     /// `CreateRoutingProfile` writes and `DescribeRoutingProfile` projects. Bounded by
     /// [`ROUTING_PROFILES_PER_INSTANCE_QUOTA`].
     pub routing_profiles: BTreeMap<String, RoutingProfileRecord>,
+    /// This instance's security profiles, keyed by security profile id — the records
+    /// `CreateSecurityProfile` writes and `DescribeSecurityProfile` projects. Bounded by
+    /// [`SECURITY_PROFILES_PER_INSTANCE_QUOTA`].
+    pub security_profiles: BTreeMap<String, SecurityProfileRecord>,
 }
 
 impl InstanceRecord {
@@ -1488,6 +1502,7 @@ impl InstanceRecord {
             retired_prompts: VecDeque::new(),
             quick_connects: BTreeMap::new(),
             routing_profiles: BTreeMap::new(),
+            security_profiles: BTreeMap::new(),
         }
     }
 

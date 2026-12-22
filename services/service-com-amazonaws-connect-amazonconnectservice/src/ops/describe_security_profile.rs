@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSecurityProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSecurityProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSecurityProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the security profile stored inside an instance: a label the service cannot accept
+//! is a 400 refused before anything is resolved, and an `InstanceId` or `SecurityProfileId`
+//! the store holds nothing for is a 404. Reads only — the projection is derived from the
+//! stored record ([`crate::state::SecurityProfileRecord::to_security_profile`]).
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +147,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSecurityProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSecurityProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSecurityProfile"))
+        let _ = ctx;
+        // Both path labels are checked BEFORE any state is resolved: a label the service
+        // cannot accept is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        // Resolving first would report a missing resource for a request that was never
+        // valid, and would mask which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.security_profile_id) {
+            return Err(invalid_parameter("SecurityProfileId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeSecurityProfileErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a security-profile lookup.
+        // Connect states ONE not-found sentence for every resource inside an instance
+        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
+        // refusal reads the same whether the instance or the profile inside it is the
+        // resource that resolved to nothing.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            DescribeSecurityProfileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        let security_profile = instance
+            .security_profiles
+            .get(&input.security_profile_id)
+            .ok_or_else(|| {
+                DescribeSecurityProfileErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        Ok(DescribeSecurityProfileOutput {
+            security_profile: Some(security_profile.to_security_profile(&instance.id)),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> DescribeSecurityProfileError {
+    DescribeSecurityProfileErrorModeled::InvalidParameterException(
+        crate::state::invalid_parameter(member),
+    )
+    .into()
 }
