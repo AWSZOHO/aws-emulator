@@ -3691,6 +3691,60 @@ impl ComAmazonawsEc2Amazonec2State {
             .ok_or_else(|| invalid_vpn_connection_id_not_found(vpn_connection_id))
     }
 
+    /// The `vpn` transit gateway attachment that joins the VPN connection
+    /// `vpn_connection_id` to the transit gateway it terminates on, by the
+    /// `TransitGatewayAttachmentId` it is held under — `None` for a connection that terminates
+    /// on a virtual private gateway, which is attached to no transit gateway at all.
+    ///
+    /// Read off the attachment store rather than kept as a second copy on the connection: the
+    /// attachment records the resource it attaches
+    /// ([`TransitGatewayAttachmentView::resource_id`]), so the two cannot drift apart. The ONE
+    /// place that attachment is found, so the delete below and any later reader of it agree.
+    pub fn vpn_transit_gateway_attachment_id(&self, vpn_connection_id: &str) -> Option<&str> {
+        self.transit_gateway_attachments
+            .iter()
+            .find(|(_, record)| {
+                matches!(record.view, TransitGatewayAttachmentView::Vpn(_))
+                    && record.view.resource_id() == Some(vpn_connection_id)
+            })
+            .map(|(attachment_id, _)| attachment_id.as_str())
+    }
+
+    /// Start the deletion of the VPN connection `vpn_connection_id` names, together with the
+    /// transit gateway attachment it is joined to its gateway by.
+    ///
+    /// The ONE write path for that deletion, so the connection and its attachment cannot be
+    /// moved by two different callers: the connection goes into the transient `deleting` state
+    /// with the clock owing it `deleted` ([`VpnConnectionRecord::begin_deletion`]), and the
+    /// attachment follows the very same arrangement the VPC attachment's own delete uses
+    /// ([`TransitGatewayAttachmentRecord::begin_move`]) — transient `deleting` now, terminal
+    /// `deleted` one [`TRANSITION_DELAY`] later, with the RECORD kept in the store, `deleted`
+    /// being a `TransitGatewayAttachmentState` an attachment is still reported in.
+    ///
+    /// A deletion already under way is left exactly as it is on both records, so repeating the
+    /// request neither reports a second deletion nor postpones the first. Answers `false` when
+    /// this account holds no such connection, in which case nothing was written.
+    pub fn begin_vpn_connection_deletion(&mut self, vpn_connection_id: &str) -> bool {
+        let Some(record) = self.vpn_connections.get_mut(vpn_connection_id) else {
+            return false;
+        };
+        record.begin_deletion();
+        let attachment_id = self
+            .vpn_transit_gateway_attachment_id(vpn_connection_id)
+            .map(str::to_string);
+        if let Some(attachment) =
+            attachment_id.and_then(|id| self.transit_gateway_attachments.get_mut(&id))
+        {
+            if transit_gateway_attachment_state_admits_deletion(attachment.view.state()) {
+                attachment.begin_move(
+                    TRANSIT_GATEWAY_ATTACHMENT_STATE_DELETING,
+                    TRANSIT_GATEWAY_ATTACHMENT_STATE_DELETED,
+                );
+            }
+        }
+        true
+    }
+
     /// Store a VPN connection and answer the `VpnConnectionId` it was given — or `None`
     /// when the store is at [`MAX_STORED_RECORDS_PER_STORE`] and NOTHING was stored.
     ///

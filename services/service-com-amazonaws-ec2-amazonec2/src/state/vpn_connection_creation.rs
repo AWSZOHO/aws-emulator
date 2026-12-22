@@ -1251,6 +1251,13 @@ impl ComAmazonawsEc2Amazonec2State {
         if !self.has_vpn_connection_capacity() {
             return None;
         }
+        // Both records or neither: a connection that terminates on a transit gateway is
+        // ATTACHED to it, and the attachment is what the gateway's own attachment listing
+        // reports, so a store with room for only one of the two stores nothing at all.
+        let attached_transit_gateway_id = spec.transit_gateway_id.clone();
+        if attached_transit_gateway_id.is_some() && !self.has_transit_gateway_attachment_capacity() {
+            return None;
+        }
         let charge = STORED_RECORD_OVERHEAD_BYTES.saturating_add(vpn_connection_payload_bytes(&spec));
         let ipv6_tunnels = spec.options.tunnel_inside_ip_version.as_deref()
             == Some(TUNNEL_INSIDE_IP_VERSION_IPV6);
@@ -1345,7 +1352,80 @@ impl ComAmazonawsEc2Amazonec2State {
                 maintenance_applied: BTreeMap::new(),
             },
         );
+        // "If you specify a transit gateway, you cannot specify a virtual private gateway"
+        // (`CreateVpnConnectionRequest$TransitGatewayId`): a connection that terminates on a
+        // transit gateway is joined to it by an attachment of its own, written as part of the
+        // same create so the gateway's attachment listing and the connection cannot disagree
+        // about what is attached to it. One that terminates on a virtual private gateway has
+        // no transit gateway to be attached to, and so no attachment.
+        if let Some(transit_gateway_id) = attached_transit_gateway_id {
+            self.insert_vpn_transit_gateway_attachment(&transit_gateway_id, &vpn_connection_id);
+        }
         Some(vpn_connection_id)
+    }
+
+    /// Store the `vpn` transit gateway attachment that joins the VPN connection
+    /// `vpn_connection_id` to the transit gateway `transit_gateway_id`, and answer the
+    /// `TransitGatewayAttachmentId` it was given — or `None` when the store is at
+    /// [`MAX_STORED_RECORDS_PER_STORE`] and nothing was stored.
+    ///
+    /// On the contract of [`Self::insert_transit_gateway_vpc_attachment`]: the id, the state
+    /// and the owed move are minted HERE rather than taken from a caller, so no path can report
+    /// a VPN attachment in a state the store does not hold, and the id and the byte charge are
+    /// the shared [`Self::insert_transit_gateway_attachment`]'s.
+    ///
+    /// An attachment carries traffic only once the transit gateway it is on carries traffic, so
+    /// the move it owes falls due one [`TRANSITION_DELAY`] after the gateway's own move to
+    /// `available` is due ([`Self::transit_gateway_available_at`]) — and one span after this
+    /// call for a gateway that is in service already. Nothing is slept for either way, and the
+    /// gateway's own DEFAULT route tables take the attachment on as part of the same write, as
+    /// far as its options ask ([`Self::associate_new_attachment_with_default_route_tables`]).
+    fn insert_vpn_transit_gateway_attachment(
+        &mut self,
+        transit_gateway_id: &str,
+        vpn_connection_id: &str,
+    ) -> Option<String> {
+        let now = Instant::now();
+        let gateway_ready_at = self
+            .transit_gateway_available_at
+            .get(transit_gateway_id)
+            .copied()
+            .unwrap_or(now);
+        let due_at = now.max(gateway_ready_at) + TRANSITION_DELAY;
+        let account = ::engine::emulator_account_id().to_string();
+        let attachment_id = self.insert_transit_gateway_attachment(
+            TransitGatewayAttachmentView::Vpn(TransitGatewayAttachment {
+                // Minted by the insert itself, like every other resource id in this store.
+                transit_gateway_attachment_id: None,
+                transit_gateway_id: Some(transit_gateway_id.to_string()),
+                transit_gateway_owner_id: Some(account.clone()),
+                resource_owner_id: Some(account),
+                resource_type: Some(TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPN.to_string()),
+                // "The ID of the resource" (`TransitGatewayAttachment$ResourceId`): the
+                // resource a `vpn` attachment attaches is the VPN connection itself.
+                resource_id: Some(vpn_connection_id.to_string()),
+                state: Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING.to_string()),
+                // An attachment nothing has associated with a route or policy table carries no
+                // association; the one the gateway's defaults make is read off those stores.
+                association: None,
+                creation_time: Some(system_time_to_date_time(SystemTime::now())),
+                // "The tags to apply to the VPN CONNECTION" (`TagSpecifications`): the tags a
+                // create carries are the connection's, not the attachment's.
+                tags: None,
+                // Derived by the reader off the gateway this attachment is on, which is what
+                // decides whether the caller is its owner at all
+                // ([`crate::ops::describe_transit_gateway_attachments`]).
+                nat_gateway_support: None,
+            }),
+        )?;
+        if let Some(record) = self.transit_gateway_attachments.get_mut(&attachment_id) {
+            record.pending = Some(PendingStateMove {
+                to: TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE.to_string(),
+                due_at,
+            });
+        }
+        self.associate_new_attachment_with_default_route_tables(transit_gateway_id, &attachment_id);
+        Some(attachment_id)
     }
 
     /// "The configuration information for the VPN connection's customer gateway (in the

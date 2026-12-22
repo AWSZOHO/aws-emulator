@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Deletes the specified VPN connection" (`DeleteVpnConnection`): an id this account
         // holds no connection for is a refusal, not a no-op — resolved through the one place
         // this crate resolves the connection an operation acts on.
-        let record = store.require_vpn_connection_mut(&input.vpn_connection_id)?;
+        store.require_vpn_connection_mut(&input.vpn_connection_id)?;
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you
         // have the required permissions, the error response is DryRunOperation"
@@ -195,10 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
-        // The write itself: `deleting` now, with the clock owing `deleted`. A connection
-        // already on its way out is left exactly as it is, including the instant its move
-        // falls due at.
-        record.begin_deletion();
+        // The write itself: `deleting` now, with the clock owing `deleted` — for the
+        // connection and for the transit gateway attachment it is joined to its gateway by,
+        // through the one write path for that deletion. A connection already on its way out is
+        // left exactly as it is, including the instant its move falls due at.
+        store.begin_vpn_connection_deletion(&input.vpn_connection_id);
 
         // The operation's modelled output shape is `Unit`, so a success carries nothing
         // beyond the status.

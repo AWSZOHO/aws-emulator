@@ -1374,6 +1374,11 @@ pub const CLIENT_VPN_ATTACHMENT_STATE_PENDING_ACCEPTANCE: &str = "pending-accept
 /// The `TransitGatewayAttachmentResourceType` of a VPC attachment: `vpc`.
 pub const TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPC: &str = "vpc";
 
+/// The `TransitGatewayAttachmentResourceType` of the attachment a Site-to-Site VPN connection
+/// that terminates on a transit gateway is attached through: `vpn`, a member of that enum
+/// (`smithy_query(query="shape",shape="TransitGatewayAttachmentResourceType")`).
+pub const TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPN: &str = "vpn";
+
 /// The `TransitGatewayAttachmentResourceType` of a transit gateway peering attachment:
 /// `tgw-peering`.
 pub const TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_PEERING: &str = "tgw-peering";
@@ -1448,6 +1453,14 @@ pub enum TransitGatewayAttachmentView {
     /// reports it, `DescribeTransitGatewayAttachments`, answers with — on the same terms as
     /// every other variant here: the shape a report of it is built from.
     VpnConcentrator(TransitGatewayAttachment),
+    /// The attachment a Site-to-Site VPN connection that terminates on a transit gateway is
+    /// attached through (`CreateVpnConnection`, "Creates a VPN connection between an existing
+    /// virtual private gateway or transit gateway and a customer gateway").
+    ///
+    /// The model gives this kind no per-kind shape and no describe of its own either, so it
+    /// keeps the kind-independent [`TransitGatewayAttachment`] on the terms
+    /// [`Self::VpnConcentrator`] does: the shape a report of it is built from.
+    Vpn(TransitGatewayAttachment),
 }
 
 impl TransitGatewayAttachmentView {
@@ -1458,7 +1471,11 @@ impl TransitGatewayAttachmentView {
     /// the terminal `rejected` itself.
     pub fn states(&self) -> TransitGatewayAttachmentStates {
         match self {
-            Self::Vpc(_) | Self::Peering(_) | Self::Connect(_) | Self::VpnConcentrator(_) => {
+            Self::Vpc(_)
+            | Self::Peering(_)
+            | Self::Connect(_)
+            | Self::VpnConcentrator(_)
+            | Self::Vpn(_) => {
                 TransitGatewayAttachmentStates {
                     pending_acceptance: TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING_ACCEPTANCE,
                     accepting: TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING,
@@ -1493,7 +1510,9 @@ impl TransitGatewayAttachmentView {
                 .and_then(|info| info.transit_gateway_id.as_deref()),
             Self::ClientVpn(attachment) => attachment.transit_gateway_id.as_deref(),
             Self::Connect(attachment) => attachment.transit_gateway_id.as_deref(),
-            Self::VpnConcentrator(attachment) => attachment.transit_gateway_id.as_deref(),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
+                attachment.transit_gateway_id.as_deref()
+            }
         }
     }
 
@@ -1513,7 +1532,9 @@ impl TransitGatewayAttachmentView {
             Self::Vpc(_) | Self::ClientVpn(_) | Self::Connect(_) => None,
             // The kind-independent shape DOES carry the member, so what it was written with
             // is what it reports; a record left without one falls back to the gateway's own.
-            Self::VpnConcentrator(attachment) => attachment.transit_gateway_owner_id.as_deref(),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
+                attachment.transit_gateway_owner_id.as_deref()
+            }
         }
     }
 
@@ -1529,7 +1550,7 @@ impl TransitGatewayAttachmentView {
             Self::Vpc(attachment) => attachment.creation_time,
             Self::Peering(attachment) => attachment.creation_time,
             Self::Connect(attachment) => attachment.creation_time,
-            Self::VpnConcentrator(attachment) => attachment.creation_time,
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => attachment.creation_time,
             Self::ClientVpn(attachment) => {
                 parse_iso8601_timestamp(attachment.creation_time.as_deref())
             }
@@ -1543,7 +1564,7 @@ impl TransitGatewayAttachmentView {
             Self::Vpc(attachment) => attachment.tags.as_ref(),
             Self::Peering(attachment) => attachment.tags.as_ref(),
             Self::Connect(attachment) => attachment.tags.as_ref(),
-            Self::VpnConcentrator(attachment) => attachment.tags.as_ref(),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => attachment.tags.as_ref(),
             // `TransitGatewayClientVpnAttachment` models no tags at all.
             Self::ClientVpn(_) => None,
         }
@@ -1557,6 +1578,7 @@ impl TransitGatewayAttachmentView {
             Self::ClientVpn(_) => TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_CLIENT_VPN,
             Self::Connect(_) => TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_CONNECT,
             Self::VpnConcentrator(_) => TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPN_CONCENTRATOR,
+            Self::Vpn(_) => TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPN,
         }
     }
 
@@ -1576,8 +1598,11 @@ impl TransitGatewayAttachmentView {
             Self::Connect(attachment) => attachment
                 .transport_transit_gateway_attachment_id
                 .as_deref(),
-            // The resource a concentrator attachment attaches is the concentrator itself.
-            Self::VpnConcentrator(attachment) => attachment.resource_id.as_deref(),
+            // The resource a concentrator attachment attaches is the concentrator itself, and
+            // the resource a `vpn` attachment attaches is the VPN connection itself.
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
+                attachment.resource_id.as_deref()
+            }
         }
     }
 
@@ -1593,7 +1618,9 @@ impl TransitGatewayAttachmentView {
             // `TransitGatewayConnect` carries no owner member: a Connect attachment is made
             // from an attachment of the same account, so there is no second owner to report.
             Self::Connect(_) => None,
-            Self::VpnConcentrator(attachment) => attachment.resource_owner_id.as_deref(),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
+                attachment.resource_owner_id.as_deref()
+            }
         }
     }
 
@@ -1604,7 +1631,7 @@ impl TransitGatewayAttachmentView {
             Self::Peering(attachment) => attachment.state.as_deref(),
             Self::ClientVpn(attachment) => attachment.state.as_deref(),
             Self::Connect(attachment) => attachment.state.as_deref(),
-            Self::VpnConcentrator(attachment) => attachment.state.as_deref(),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => attachment.state.as_deref(),
         }
     }
 
@@ -1626,7 +1653,9 @@ impl TransitGatewayAttachmentView {
             }
             Self::ClientVpn(attachment) => attachment.state = Some(state.to_string()),
             Self::Connect(attachment) => attachment.state = Some(state.to_string()),
-            Self::VpnConcentrator(attachment) => attachment.state = Some(state.to_string()),
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
+                attachment.state = Some(state.to_string());
+            }
         }
     }
 
@@ -1646,7 +1675,7 @@ impl TransitGatewayAttachmentView {
             Self::Connect(attachment) => {
                 attachment.transit_gateway_attachment_id = Some(attachment_id.to_string());
             }
-            Self::VpnConcentrator(attachment) => {
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
                 attachment.transit_gateway_attachment_id = Some(attachment_id.to_string());
             }
         }
@@ -1685,7 +1714,7 @@ impl TransitGatewayAttachmentView {
                         .len(),
                 ),
             Self::Connect(attachment) => transit_gateway_connect_payload_bytes(attachment),
-            Self::VpnConcentrator(attachment) => {
+            Self::VpnConcentrator(attachment) | Self::Vpn(attachment) => {
                 tag_list_bytes(attachment.tags.as_deref().unwrap_or_default())
             }
         }

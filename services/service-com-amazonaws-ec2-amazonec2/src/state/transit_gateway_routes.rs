@@ -29,7 +29,7 @@ use super::{
     ComAmazonawsEc2Amazonec2State, INVALID_ROUTE_NOT_FOUND, MAX_STORED_BYTES,
     MAX_STORED_RECORDS_PER_STORE, PROPAGATION_STATE_ENABLED, ROUTE_LIMIT_EXCEEDED,
     STORED_RECORD_OVERHEAD_BYTES, TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED,
-    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TransitGatewayAttachmentView,
+    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TransitGatewayAttachmentView, VPN_STATE_AVAILABLE,
     canonical_cidr_block, cidr_block_contains_address, cidr_block_prefix_length,
     held_ipv4_cidr_blocks, held_ipv6_cidr_blocks,
 };
@@ -550,6 +550,22 @@ impl ComAmazonawsEc2Amazonec2State {
                 .and_then(|endpoint| endpoint.client_cidr_block.clone())
                 .into_iter()
                 .collect(),
+            // "The static routes associated with the VPN connection" (`VpnConnection$Routes`):
+            // the prefixes a `vpn` attachment announces are the ones the connection it
+            // attaches carries, and only while each of those routes is itself in service.
+            TransitGatewayAttachmentView::Vpn(attachment) => attachment
+                .resource_id
+                .as_deref()
+                .and_then(|vpn_connection_id| self.vpn_connections.get(vpn_connection_id))
+                .map(|connection| {
+                    connection
+                        .routes()
+                        .iter()
+                        .filter(|route| route.state.as_deref() == Some(VPN_STATE_AVAILABLE))
+                        .filter_map(|route| route.destination_cidr_block.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
             TransitGatewayAttachmentView::Peering(_)
             | TransitGatewayAttachmentView::Connect(_)
             | TransitGatewayAttachmentView::VpnConcentrator(_) => Vec::new(),
