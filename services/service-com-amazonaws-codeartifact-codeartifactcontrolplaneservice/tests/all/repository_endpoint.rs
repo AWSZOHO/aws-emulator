@@ -11,14 +11,14 @@
 //!
 //! The rules under test, each over a TABLE rather than one recorded example:
 //!
-//! 1. A repository's endpoint for a package format is built from the repository's own
-//!    stored identity and the region the request addressed, under the base this emulator is
-//!    reached at:
-//!    `<base>/_aws/codeartifact/<region>/<endpointType>/<domain>-<domainOwner>/<format>/<repository>/`
-//!    — so it is reported for EVERY modelled `PackageFormat` and agrees with what
-//!    `DescribeRepository` reports about the same repository. That the announced URL is an
-//!    address a client can DIAL is `tests/all/announced_repository_endpoint.rs`.
-//! 2. `endpointType` is optional and defaults to `ipv4`.
+//! 1. A repository's endpoint for a package format is the address its DOMAIN publishes its
+//!    endpoints at, followed by exactly the two documented segments
+//!    `/<format>/<repository>/` — so it is reported for EVERY modelled `PackageFormat` and
+//!    agrees with what `DescribeRepository` reports about the same repository. That the
+//!    announced URL is an address a client can DIAL is
+//!    `tests/all/announced_repository_endpoint.rs`.
+//! 2. `endpointType` is optional and defaults to `ipv4`; both endpoint types are served at
+//!    the one address this process answers that domain at.
 //! 3. Reporting an endpoint resolves a resource: a domain or a repository the service
 //!    does not hold (including a domain pinned to another `domainOwner`) is
 //!    `ResourceNotFoundException` (404), while a sibling repository in the same domain
@@ -84,23 +84,25 @@ fn endpoint_of(answer: &Answer) -> String {
         .to_string()
 }
 
-/// The endpoint rule, as one string: what this emulator announces for a repository
-/// addressed in `region`. The authority is the base the emulator is reachable at — these
-/// suites drive an unserved router, which reports
-/// [`smithy_server_runtime::UNSERVED_URL_BASE`] — and what AWS's own published host carries
-/// travels in the path ahead of the two documented segments.
-fn expected_endpoint(
-    region: &str,
-    domain: &str,
-    owner: &str,
-    format: &str,
-    repository: &str,
-    endpoint_type: &str,
-) -> String {
-    format!(
-        "{}/_aws/codeartifact/{region}/{endpoint_type}/{domain}-{owner}/{format}/{repository}/",
-        smithy_server_runtime::UNSERVED_URL_BASE,
-    )
+/// The endpoint rule, as one string: the two documented path segments, which are the whole
+/// of the path an announced endpoint carries. The AUTHORITY is the address the domain
+/// publishes its endpoints at — a socket of its own, whose port this suite therefore reads
+/// off the answer rather than predicting (`tests/all/announced_repository_endpoint.rs` pins
+/// what that address is).
+fn expected_path(format: &str, repository: &str) -> String {
+    format!("/{format}/{repository}/")
+}
+
+/// The `(authority, path)` an announced URL splits into — what a client dials it as.
+fn dialable(url: &str) -> (String, String) {
+    let without_scheme = url
+        .split_once("://")
+        .map(|(_scheme, rest)| rest)
+        .unwrap_or_else(|| panic!("the announced URL {url:?} carries no scheme"));
+    match without_scheme.split_once('/') {
+        Some((authority, path)) => (authority.to_string(), format!("/{path}")),
+        None => (without_scheme.to_string(), "/".to_string()),
+    }
 }
 
 /// The (domain, repository) name shapes the table spans: the modelled minimum lengths,
@@ -178,41 +180,49 @@ async fn every_package_format_reports_the_endpoint_of_the_stored_repository() {
                     "case {label:?} format {format:?} endpointType {endpoint_type:?}: \
                      expected 200, got {answer:?}"
                 );
-                let expected = expected_endpoint(
-                    REGION,
-                    &domain_name,
-                    &owner,
-                    format,
-                    &repository,
-                    endpoint_type.unwrap_or("ipv4"),
-                );
                 let reported = endpoint_of(&answer);
+                let (authority, path) = dialable(&reported);
                 assert_eq!(
-                    reported, expected,
+                    path,
+                    expected_path(format, &repository),
                     "case {label:?} format {format:?} endpointType {endpoint_type:?}: \
-                     expected {expected:?}, got {reported:?}"
+                     expected the documented endpoint path, got {reported:?}"
+                );
+                // The domain the endpoint belongs to is the one the repository record
+                // reports, and every endpoint of that domain is published at the one
+                // address this process answers it at.
+                assert_eq!(
+                    authority,
+                    dialable(&endpoint_of(
+                        &get_endpoint(&router, &domain_name, &repository, "npm", None).await
+                    ))
+                    .0,
+                    "case {label:?} format {format:?} endpointType {endpoint_type:?}: \
+                     expected the address the domain publishes, got {reported:?}"
                 );
             }
         }
 
-        // A dual-stack endpoint differs from the default one ONLY in the `EndpointType` it
-        // names: the same repository, the same two documented path segments.
+        // A dual-stack endpoint differs from the default one in nothing a client dials:
+        // this emulator terminates ONE endpoint for a domain, so both endpoint types name
+        // that same address — as the IPv4 and dual-stack hosts AWS publishes both name one
+        // repository.
         let ipv4 = endpoint_of(&get_endpoint(&router, &domain, &repository, "npm", Some("ipv4")).await);
         let dualstack =
             endpoint_of(&get_endpoint(&router, &domain, &repository, "npm", Some("dualstack")).await);
         assert_eq!(
-            ipv4.replace("/ipv4/", "/dualstack/"),
-            dualstack,
-            "case {label:?}: dualstack must be the same endpoint under the dualstack \
-             endpoint type, got {ipv4:?} and {dualstack:?}"
+            ipv4, dualstack,
+            "case {label:?}: both endpoint types must name the address this emulator serves \
+             the domain at, got {ipv4:?} and {dualstack:?}"
         );
     }
 }
 
-/// RULE 1, on the region: the endpoint names the regional endpoint the REQUEST
-/// addressed, while the repository's stored ARN keeps the region it was created in.
+/// RULE 1, on the region: the endpoint is the one address this emulator serves the domain
+/// at whichever regional endpoint the request addressed — a domain holds one address here —
+/// while the repository's stored ARN keeps the region it was created in.
 #[tokio::test]
-async fn the_endpoint_names_the_region_the_request_addressed() {
+async fn the_endpoint_is_the_domains_own_address_in_every_region() {
     let router = emulator();
     let domain = "travelling";
     let repository = "packages";
@@ -231,6 +241,8 @@ async fn the_endpoint_names_the_region_the_request_addressed() {
 
     // The rows are the regional endpoints the same repository is read through,
     // including the one it was created in.
+    let mut reported_endpoints: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for region in [REGION, "us-west-2", "eu-central-1", "ap-southeast-2"] {
         for endpoint_type in ENDPOINT_TYPE_VALUES {
             let answer = get_endpoint_in_region(
@@ -248,18 +260,13 @@ async fn the_endpoint_names_the_region_the_request_addressed() {
                 "case {region:?}/{endpoint_type:?}: expected 200, got {answer:?}"
             );
             let reported = endpoint_of(&answer);
-            let expected = expected_endpoint(
-                region,
-                domain,
-                ACCOUNT,
-                "maven",
-                repository,
-                endpoint_type,
-            );
             assert_eq!(
-                reported, expected,
-                "case {region:?}/{endpoint_type:?}: expected {expected:?}, got {reported:?}"
+                dialable(&reported).1,
+                expected_path("maven", repository),
+                "case {region:?}/{endpoint_type:?}: expected the documented endpoint path, \
+                 got {reported:?}"
             );
+            reported_endpoints.insert(reported);
         }
 
         // Reading through another region neither moves nor re-mints the record.
@@ -270,6 +277,12 @@ async fn the_endpoint_names_the_region_the_request_addressed() {
             "case {region:?}: the stored ARN must keep its creating region, got {described:?}"
         );
     }
+    assert_eq!(
+        reported_endpoints.len(),
+        1,
+        "expected the one address this emulator serves the domain at, got \
+         {reported_endpoints:?}"
+    );
 }
 
 /// RULE 3: the endpoint of a resource the service does not hold is
@@ -355,8 +368,8 @@ async fn an_unheld_domain_or_repository_has_no_endpoint() {
             "case {case:?}: expected 200, got {answer:?}"
         );
         assert_eq!(
-            endpoint_of(&answer),
-            expected_endpoint(REGION, domain, ACCOUNT, "pypi", "beta", "ipv4"),
+            dialable(&endpoint_of(&answer)).1,
+            expected_path("pypi", "beta"),
             "case {case:?}: unexpected endpoint, got {answer:?}"
         );
     }

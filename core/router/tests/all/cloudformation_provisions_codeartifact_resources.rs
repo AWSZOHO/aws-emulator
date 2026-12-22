@@ -764,7 +764,10 @@ async fn a_stack_provisions_the_codeartifact_resources_its_template_declares() {
         );
 
         // The handle the stack published is usable: the repository endpoint a package
-        // manager would be pointed at resolves for it.
+        // manager would be pointed at resolves for it, as the URL AWS documents — the
+        // address this emulator answers that DOMAIN at, then `/<format>/<repository>/` and
+        // nothing else (the address itself is pinned in the CodeArtifact crate's own
+        // `tests/all/announced_repository_endpoint.rs`).
         let (status, endpoint) = codeartifact(
             &router,
             region,
@@ -782,8 +785,10 @@ async fn a_stack_provisions_the_codeartifact_resources_its_template_declares() {
             endpoint
                 .get("repositoryEndpoint")
                 .and_then(Value::as_str)
-                .is_some_and(|url| url.contains(&domain) && url.contains(&repository)),
-            "case {case:?}: expected an endpoint naming the domain and the repository, got \
+                .is_some_and(|url| {
+                    url.starts_with("https://") && url.ends_with(&format!("/npm/{repository}/"))
+                }),
+            "case {case:?}: expected the repository's documented npm endpoint, got \
              {endpoint}"
         );
 

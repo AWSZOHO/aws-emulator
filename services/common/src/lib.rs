@@ -723,6 +723,12 @@ pub mod h264_mp4;
 /// the file written around them — for every service that serves HEVC video out of this
 /// process.
 pub mod hevc_mp4;
+/// The ONE handler type every resource's HTTP data plane is opened through, so the core's
+/// generic HTTP serving stack is compiled once for this tree rather than once per service.
+pub mod http_plane;
+/// The ONE handler type every resource's native-protocol plane is opened through, so the
+/// core's generic connection-serving stack is compiled once for this tree.
+pub mod native_plane;
 /// The writing of the two Avro containers an Apache Iceberg snapshot records its data
 /// files in — the manifest and the manifest list — with the workspace's one declaration of
 /// the entry schemas both carry, so no two writers or readers of such a container state an

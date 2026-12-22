@@ -269,7 +269,18 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     // built with no IO driver, which is what a host driving this emulator in process may
     // hand a request — leaves the create without an address instead of taking the request
     // down with it.
-    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(handler).await.ok() }).await;
+    // Opened through the tree's ONE native-handler type
+    // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
+    // the core builds around a handler is compiled once for the whole workspace.
+    let opened = ::tokio::spawn(async move {
+        ::service_common::native_plane::open_tcp_plaintext(
+            &listeners,
+            ::std::sync::Arc::new(handler),
+        )
+        .await
+        .ok()
+    })
+    .await;
     let listener = opened.ok().flatten()?;
     // The core's OWN reading of the address a client dials, which names the loopback
     // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an

@@ -58,6 +58,9 @@
 //! - [`pypi_registry`] — the same for a repository's `pypi` endpoint, which speaks the PyPI
 //!   upload API and the Simple Repository API (PEP 503 and PEP 691) instead
 //!   ([`pypi_registry::PypiRegistryEndpoint`]).
+//! - [`ruby_registry`] — the same for a repository's `ruby` endpoint, which speaks the
+//!   RubyGems compact index a `gem` or `bundler` client resolves from
+//!   ([`ruby_registry::RubyRegistryEndpoint`]).
 //! - [`repository_data_plane`] — what those two planes share: how a request addresses a
 //!   repository endpoint, which credential authenticates it, what the repository's own
 //!   policy says about it, and how an answer is rendered.
@@ -89,6 +92,8 @@ pub mod pypi_registry;
 pub mod request_validation;
 
 pub mod repository_data_plane;
+
+pub mod ruby_registry;
 
 pub mod token_authorization;
 
@@ -144,6 +149,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`pypi_registry::PypiRegistryEndpoint`]), which speaks the PyPI protocols over the
     /// same records.
     pypi_registry_endpoint: pypi_registry::PypiRegistryEndpoint<Eng>,
+    /// The same for a `ruby` endpoint's traffic
+    /// ([`ruby_registry::RubyRegistryEndpoint`]), which speaks the RubyGems compact index
+    /// over the same records.
+    ruby_registry_endpoint: ruby_registry::RubyRegistryEndpoint<Eng>,
     /// The same modelled operations the generated table holds, each served behind
     /// [`QuotedRefusals`] so a constraint refusal quotes the value the caller submitted.
     /// Keyed by the routing key the protocol resolves — the key the generated table uses —
@@ -218,6 +227,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             npm_registry_endpoint: npm_registry::NpmRegistryEndpoint::new(Arc::clone(&engine)),
             pypi_registry_endpoint: pypi_registry::PypiRegistryEndpoint::new(Arc::clone(&engine)),
+            ruby_registry_endpoint: ruby_registry::RubyRegistryEndpoint::new(Arc::clone(&engine)),
             protocol: wire::JsonMediaTypeRestJson::new(),
             submitted_values,
             engine,
@@ -263,6 +273,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             _ => {
                 npm_registry::claims_parts(&*self.engine, parts)
                     || pypi_registry::claims_parts(&*self.engine, parts)
+                    || ruby_registry::claims_parts(&*self.engine, parts)
             }
         }
     }
@@ -288,6 +299,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         if pypi_registry::claims_request(&*self.engine, req) {
             return Some(&self.pypi_registry_endpoint);
+        }
+        if ruby_registry::claims_request(&*self.engine, req) {
+            return Some(&self.ruby_registry_endpoint);
         }
         // Every OTHER request is served by the operation the generated table resolves for
         // it — NOT a re-route: the key is the one that table's own protocol reads, and the

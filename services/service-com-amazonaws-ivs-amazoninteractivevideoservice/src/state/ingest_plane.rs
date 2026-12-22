@@ -214,7 +214,18 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     // built with no IO driver, which is what a host driving this emulator in process may
     // hand a request — leaves this call without an address instead of taking the request
     // down with it.
-    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(listening).await.ok() }).await;
+    // Opened through the tree's ONE native-handler type
+    // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
+    // the core builds around a handler is compiled once for the whole workspace.
+    let opened = ::tokio::spawn(async move {
+        ::service_common::native_plane::open_tcp_plaintext(
+            &listeners,
+            ::std::sync::Arc::new(listening),
+        )
+        .await
+        .ok()
+    })
+    .await;
     let listener = opened.ok().flatten()?;
     // The address the CORE says the listener is dialable at, read through the one shared
     // reading of it: a wildcard bind has no single address to dial and is published as

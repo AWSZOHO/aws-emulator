@@ -3,24 +3,25 @@
 //! The address `GetRepositoryEndpoint` ANNOUNCES, and that a client can actually dial it.
 //!
 //! The RULE under test: a URL this emulator hands a client to send later requests to is
-//! rooted on the endpoint THIS emulator answers on — the address the request reached it at,
-//! or the base it is served at — and the resource's own identity travels in the PATH
-//! beneath it, under the reserved namespace segment a data plane served at the front door
-//! sits beneath (`/_aws/<plane>/…`). For a repository endpoint that path carries what AWS's
-//! own published host carries — the region, the `EndpointType` its suffix selects, and the
-//! `<domain>-<domainOwner>` identity of the domain — followed by the two documented
-//! segments `/<format>/<repository>/`. A URL on a hostname AWS publishes would resolve away
-//! from this process, so nothing a client then sends to it — an npm publish, a pip install
-//! — would ever arrive.
+//! rooted on an authority THIS emulator answers on, and for a repository endpoint that
+//! authority is the one the repository's DOMAIN publishes its endpoints at — a socket of the
+//! domain's own — so it identifies the domain and the account that owns it exactly as the
+//! first label of AWS's published host
+//! (`<domain>-<domainOwner>.d.codeartifact.<region>.<suffix>`) does, while being an address a
+//! client on this machine can reach. Beneath it the path is exactly the two segments AWS
+//! documents, `/<format>/<repository>/`, so a client that appends a format's own data-plane
+//! suffixes to the URL addresses what AWS documents. A URL on a hostname AWS publishes would
+//! resolve away from this process, so nothing a client then sends to it — an npm publish, a
+//! pip install — would ever arrive.
 //!
 //! Each case is a TABLE rather than one example, spanning what the rule generalises over:
 //!
 //! 1. the base the emulator is reachable at, the `EndpointType` asked for and every
 //!    modelled `PackageFormat` — with no part of the announced URL naming a zone AWS
 //!    publishes its own endpoints in;
-//! 2. the address the REQUEST reached, which is what a client configured with one local
-//!    endpoint URL resolves — against a request that addressed the service's own published
-//!    host, which resolves nothing here and is answered the served base;
+//! 2. the address the REQUEST reached, which does not move the address the DOMAIN publishes
+//!    — including a request that addressed the service's own published host, which resolves
+//!    nothing here;
 //! 3. the npm registry, driven end to end at the announced URL and nowhere else: ping,
 //!    publish, packument and tarball, with the control plane describing what was stored;
 //! 4. two domains holding a repository of the SAME name, whose announced endpoints stay
@@ -42,9 +43,7 @@ use service_com_amazonaws_codeartifact_codeartifactcontrolplaneservice::ops::typ
 };
 
 use crate::domain_repository_lifecycle::create_repository;
-use crate::harness::{
-    auth_for, call, create_domain, emulator_served_at, Answer, ACCOUNT, REGION,
-};
+use crate::harness::{auth_for, call, create_domain, emulator_served_at, Answer, REGION};
 use crate::npm_registry_endpoint::{publish_document, registry, tarball_bytes, token_for};
 
 /// The base a served emulator in these cases reports, with the loopback address and port a
@@ -145,20 +144,19 @@ async fn announced_endpoint(
     announced(&answer, &format!("{domain}/{repository}/{format}"))
 }
 
-/// The rule, as one string: the base the emulator is reached at, then the reserved
-/// namespace segment and this service's plane, then what AWS's published host carries — the
-/// region, the `EndpointType` and the domain's `<domain>-<domainOwner>` identity — then the
-/// two documented path segments.
-fn expected_endpoint(
-    base: &str,
-    region: &str,
-    domain: &str,
-    owner: &str,
-    format: &str,
-    repository: &str,
-    endpoint_type: &str,
-) -> String {
-    format!("{base}/_aws/codeartifact/{region}/{endpoint_type}/{domain}-{owner}/{format}/{repository}/")
+/// The rule, as one string: the path every announced repository endpoint carries, and the
+/// whole of it — the two segments AWS documents, with the trailing slash a client appends
+/// that format's own data-plane suffixes to.
+pub(crate) fn expected_path(format: &str, repository: &str) -> String {
+    format!("/{format}/{repository}/")
+}
+
+/// Whether `authority` is an address THIS process answers on: the loopback interface the
+/// core binds a resource's listener on, with the port it assigned.
+pub(crate) fn answered_here(authority: &str) -> bool {
+    use service_common::data_plane_addressing::{host_only, names_the_loopback_interface};
+
+    names_the_loopback_interface(host_only(authority)) && authority.contains(':')
 }
 
 /// The `(authority, path)` of an announced URL — what a client splits it into to dial it.
@@ -190,13 +188,14 @@ async fn given_repository(router: &MultiServiceRouter, domain: &str, repository:
     token_for(router, domain).await
 }
 
-/// CASE 1: the announced URL is the base the emulator is reachable at, AWS's published host
-/// in the path, and the documented segments — for every base, `EndpointType` and
-/// `PackageFormat`.
+/// CASE 1: the announced URL is the address the repository's DOMAIN publishes its endpoints
+/// at, followed by exactly the two documented segments — for every base the emulator is
+/// served at, every `EndpointType` and every `PackageFormat`.
 #[tokio::test]
-async fn the_announced_endpoint_is_rooted_on_the_base_the_emulator_is_reached_at() {
+async fn the_announced_endpoint_is_the_domains_own_address_and_the_documented_path() {
     // The rows are the bases `OperationContext::endpoint` reports: the unserved default, a
-    // loopback data port, a bracketed IPv6 bind and a named host with a port.
+    // loopback data port, a bracketed IPv6 bind and a named host with a port. None of them
+    // moves the address the domain publishes, which is a socket of its own.
     let bases = [
         UNSERVED_URL_BASE,
         SERVED_BASE,
@@ -214,6 +213,7 @@ async fn the_announced_endpoint_is_rooted_on_the_base_the_emulator_is_reached_at
     for base in bases {
         let router = emulator_served_at(base);
         given_repository(&router, domain, repository).await;
+        let mut authorities: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
         for format in PACKAGE_FORMAT_VALUES {
             for endpoint_type in &endpoint_types {
@@ -233,37 +233,31 @@ async fn the_announced_endpoint_is_rooted_on_the_base_the_emulator_is_reached_at
                 )
                 .await;
                 let url = announced(&answer, &case);
-                let expected = expected_endpoint(
-                    base,
-                    REGION,
-                    domain,
-                    ACCOUNT,
-                    format,
-                    repository,
-                    endpoint_type.unwrap_or("ipv4"),
-                );
-                assert_eq!(
-                    url, expected,
-                    "case {case:?}: expected {expected:?}, got {url:?}"
-                );
 
-                // The AUTHORITY is the emulator's own, never the host AWS publishes: a
-                // client dials what precedes the first path separator.
+                // The PATH is the two documented segments and nothing else, and the
+                // AUTHORITY — what a client dials, everything before the first path
+                // separator — is an address this process answers on.
                 let (authority, path) = dialable(&url);
                 assert_eq!(
-                    format!("https://{authority}"),
-                    base,
-                    "case {case:?}: expected the emulator's own authority, got {url:?}"
+                    path,
+                    expected_path(format, repository),
+                    "case {case:?}: expected the documented endpoint path, got {url:?}"
                 );
                 assert!(
-                    path.ends_with(&format!("/{format}/{repository}/")),
-                    "case {case:?}: expected the documented endpoint path, got {path:?}"
+                    url.starts_with(&format!("https://{authority}")),
+                    "case {case:?}: expected an https URL on the announced authority, got \
+                     {url:?}"
                 );
+                assert!(
+                    answered_here(&authority),
+                    "case {case:?}: expected an address this emulator answers on, got {url:?}"
+                );
+                authorities.insert(authority);
 
                 // And NO part of the URL names a host AWS publishes an endpoint at: the
-                // domain's identity travels as a path segment, so neither the authority a
-                // client dials nor anything beneath it is a name that resolves away from
-                // this process. The zones are the shared list of AWS's own endpoint zones
+                // domain's identity qualifies an address of this process, so neither the
+                // authority a client dials nor anything beneath it is a name that resolves
+                // away from it. The zones are the shared list of AWS's own endpoint zones
                 // (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`).
                 for zone in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
                     assert!(
@@ -274,50 +268,62 @@ async fn the_announced_endpoint_is_rooted_on_the_base_the_emulator_is_reached_at
                 }
             }
         }
+
+        // ONE address per domain: the format and the `EndpointType` choose the PATH beneath
+        // it, not the authority — this emulator terminates one endpoint for a domain, and
+        // that is the address a client of either endpoint type reaches it at.
+        assert_eq!(
+            authorities.len(),
+            1,
+            "case {base:?}: expected one announced authority for the domain, got {authorities:?}"
+        );
     }
 }
 
-/// CASE 2: the announced URL leads back to the address the REQUEST reached — which is what
-/// a client configured with one local endpoint URL can resolve — and a request that
-/// addressed this service's own published host, resolving nothing here, is answered the
-/// base the emulator is served at.
+/// CASE 2: the address the REQUEST reached does not move the address the DOMAIN publishes —
+/// a repository endpoint is announced on the domain's own socket however the client reached
+/// the control plane, including a request that addressed this service's own published host,
+/// which resolves nothing here.
 #[tokio::test]
-async fn the_announced_endpoint_leads_back_to_the_address_the_request_reached() {
+async fn the_announced_endpoint_is_the_domains_own_address_whatever_the_request_reached() {
     let router = emulator_served_at(SERVED_BASE);
     let domain = "reached";
     let repository = "packages";
     given_repository(&router, domain, repository).await;
 
-    // (case, the host the client addressed, the authority the answer must name)
-    let rows: &[(&str, &str, &str)] = &[
-        (
-            "a client on this machine, by address and port",
-            "127.0.0.1:44035",
-            "127.0.0.1:44035",
-        ),
-        ("a client by loopback name", "localhost:9297", "localhost:9297"),
-        ("a client by IPv6 literal", "[::1]:9297", "[::1]:9297"),
+    // (case, the host the client addressed)
+    let rows: &[(&str, &str)] = &[
+        ("a client on this machine, by address and port", "127.0.0.1:44035"),
+        ("a client by loopback name", "localhost:9297"),
+        ("a client by IPv6 literal", "[::1]:9297"),
         (
             "a client that resolves this service's own published host",
             "codeartifact.us-east-1.amazonaws.com",
-            "127.0.0.1:9297",
         ),
     ];
 
-    for (case, host, expected_authority) in rows {
+    let mut announced_urls: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (case, host) in rows {
         let answer = get_endpoint_at(&router, host, domain, repository, "npm", None).await;
         let url = announced(&answer, case);
         let (authority, path) = dialable(&url);
-        assert_eq!(
-            authority, *expected_authority,
-            "case {case:?}: expected the authority {expected_authority:?}, got {url:?}"
+        assert!(
+            answered_here(&authority),
+            "case {case:?}: expected an address this emulator answers on, got {url:?}"
         );
         assert_eq!(
             path,
-            format!("/_aws/codeartifact/{REGION}/ipv4/{domain}-{ACCOUNT}/npm/{repository}/"),
+            expected_path("npm", repository),
             "case {case:?}: expected the documented endpoint path, got {url:?}"
         );
+        announced_urls.insert(url);
     }
+    assert_eq!(
+        announced_urls.len(),
+        1,
+        "expected one announced endpoint for the domain whatever address the request reached, \
+         got {announced_urls:?}"
+    );
 }
 
 /// CASE 3: an npm client pointed at the announced URL — and at no other address — reaches
@@ -612,10 +618,9 @@ async fn a_token_minted_for_any_accepted_period_authenticates_the_announced_endp
     let (host, endpoint) = dialable(&url);
     // The announced authority is one this emulator answers on, which is what makes the rest
     // of this flow reachable at all: a client handed a name AWS publishes never arrives.
-    assert_eq!(
-        host,
-        SERVED_BASE.trim_start_matches("https://"),
-        "case \"the announced authority\": expected the address this emulator is served at, \
+    assert!(
+        answered_here(&host),
+        "case \"the announced authority\": expected an address this emulator answers on, \
          got {url:?}"
     );
 

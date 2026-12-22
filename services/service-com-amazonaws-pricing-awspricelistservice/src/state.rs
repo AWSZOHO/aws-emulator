@@ -594,16 +594,19 @@ pub async fn ensure_file_base_url<Eng: Send + Sync + 'static>(
         return Some(base_url);
     }
 
-    let listener = shared_engine(engine)?
-        .listeners()
-        .http(
-            PriceListFileServer {
-                state: state.clone(),
-            },
-            ::emulator_server::HttpPolicy::default(),
-        )
-        .await
-        .ok()?;
+    // Opened through the tree's ONE handler type
+    // (`service_common::http_plane::open_http`), so the generic HTTP stack the core builds
+    // around a handler is compiled once for the whole workspace rather than once per service.
+    let listeners = shared_engine(engine)?.listeners();
+    let listener = ::service_common::http_plane::open_http(
+        &listeners,
+        ::std::sync::Arc::new(PriceListFileServer {
+            state: state.clone(),
+        }),
+        ::emulator_server::HttpPolicy::default(),
+    )
+    .await
+    .ok()?;
     let base_url = format!("https://{}", authority(&listener));
 
     let mut guard = state.lock();

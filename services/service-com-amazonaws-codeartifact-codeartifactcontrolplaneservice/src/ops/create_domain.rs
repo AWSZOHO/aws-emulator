@@ -197,129 +197,156 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every ARN this domain reports is regional, and the region comes from the
         // request's own SigV4 scope — not from a stored constant.
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
+        // The store is read and written inside ONE block, so its guard is gone before the
+        // domain's endpoint address is opened below: a lock over state shared between
+        // requests may not be held across an await.
+        let description = {
+            let mut store = state.lock();
 
-        if let Some(existing) = store.domains.get(&input.domain) {
-            return Err(CreateDomainErrorModeled::ConflictException(ConflictException {
-                message: crate::state::domain_already_exists_message(
-                    &input.domain,
-                    &existing.owner,
-                ),
-                resource_id: Some(input.domain.clone()),
-                resource_type: Some("domain".to_string()),
-            })
-            .into());
-        }
-
-        // A domain is freed only by an explicit DeleteDomain, so the account's domain
-        // quota is what bounds this store. Refused the way the real service refuses it.
-        if store.domains.len() >= crate::state::MAX_DOMAINS {
-            return Err(CreateDomainErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: format!(
-                        "Cannot create domain {}: the account already holds the maximum of {} domains.",
-                        input.domain,
-                        crate::state::MAX_DOMAINS
+            if let Some(existing) = store.domains.get(&input.domain) {
+                return Err(CreateDomainErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::domain_already_exists_message(
+                        &input.domain,
+                        &existing.owner,
                     ),
                     resource_id: Some(input.domain.clone()),
                     resource_type: Some("domain".to_string()),
-                },
-            )
-            .into());
-        }
-
-        // A resource's tag set is keyed by tag KEY and bounded per resource wherever it
-        // is written, so the create sites apply the same merge and the same cap as
-        // `TagResource`: one entry per distinct key, at most
-        // `MAX_TAGS_PER_RESOURCE` of them. Refused before the domain is stored, so an
-        // over-quota create leaves no domain behind.
-        let tags = crate::state::merged_tags(&[], input.tags.as_deref().unwrap_or_default());
-        if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(CreateDomainErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: crate::state::tag_quota_exceeded_message(),
-                    resource_id: Some(input.domain.clone()),
-                    resource_type: Some("domain".to_string()),
-                },
-            )
-            .into());
-        }
-
-        // Bound once: the domain and the root package group it is created with report the
-        // same owner and the same `createdTime`, because they are created together.
-        let owner = ::engine::emulator_account_id().to_string();
-        let created_time = ::std::time::SystemTime::now();
-
-        // This domain's own ARN, which the record reports and which the grant on its key is
-        // scoped by, so the permission this create takes names the domain it is for.
-        let arn = crate::state::domain_arn(&region, &input.domain);
-
-        // The key this domain is encrypted with, resolved against KMS before the record is
-        // stored: the key the request named, or the managed key this service holds in the
-        // account and Region when it named none. A key of the account's is also READ and
-        // GRANTED on here — "your IAM role must have kms:DescribeKey and kms:CreateGrant
-        // permissions on the encryption key that is used" — so a key KMS does not answer
-        // for, one that is not a symmetric encryption key, one that cannot carry a grant and
-        // one whose authorities refuse this service leave NO domain behind. See
-        // [`crate::state::domain_encryption`] for the rule and each refusal.
-        let encryption_key = match crate::state::domain_encryption::domain_encryption_key(
-            &*self.engine,
-            ctx,
-            &region,
-            &arn,
-            input.encryption_key.as_deref(),
-        ) {
-            Ok(encryption_key) => encryption_key,
-            Err(crate::state::domain_encryption::DomainKeyRefusal::Validation(message)) => {
-                return Err(CreateDomainErrorModeled::ValidationException(ValidationException {
-                    message,
-                    reason: Some(
-                        crate::state::domain_encryption::VALIDATION_REASON_ENCRYPTION_KEY_ERROR
-                            .to_string(),
-                    ),
                 })
-                .into())
+                .into());
             }
-            Err(crate::state::domain_encryption::DomainKeyRefusal::AccessDenied(message)) => {
-                return Err(CreateDomainErrorModeled::AccessDeniedException(
-                    AccessDeniedException { message },
+
+            // A domain is freed only by an explicit DeleteDomain, so the account's domain
+            // quota is what bounds this store. Refused the way the real service refuses it.
+            if store.domains.len() >= crate::state::MAX_DOMAINS {
+                return Err(CreateDomainErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "Cannot create domain {}: the account already holds the maximum of \
+                             {} domains.",
+                            input.domain,
+                            crate::state::MAX_DOMAINS
+                        ),
+                        resource_id: Some(input.domain.clone()),
+                        resource_type: Some("domain".to_string()),
+                    },
                 )
-                .into())
+                .into());
             }
-        };
 
-        let domain = crate::state::Domain {
-            name: input.domain.clone(),
-            owner: owner.clone(),
-            arn,
-            status: crate::state::DOMAIN_STATUS_ACTIVE.to_string(),
-            created_time,
-            // CodeArtifact encrypts a domain with the key the caller named, or with a
-            // managed key it selects for the account and Region when the caller named
-            // none — and reports the key, as its ARN, either way.
-            encryption_key,
-            // The bucket that holds a domain's package assets is the SERVICE's own, one
-            // per Region — so its ARN is derived from the Region alone and its account
-            // component is not this account, which `owner` above reports.
-            s3_bucket_arn: crate::state::asset_bucket_arn(&region),
-            tags,
-            policy: None,
-            repositories: ::std::collections::BTreeMap::new(),
-            // A domain is created WITH its root package group `/*`: it is the ancestor
-            // every later package group inherits its origin restrictions from, so a
-            // domain without it would have no hierarchy to hang them on.
-            package_groups: crate::state::initial_package_groups(
+            // A resource's tag set is keyed by tag KEY and bounded per resource wherever it
+            // is written, so the create sites apply the same merge and the same cap as
+            // `TagResource`: one entry per distinct key, at most
+            // `MAX_TAGS_PER_RESOURCE` of them. Refused before the domain is stored, so an
+            // over-quota create leaves no domain behind.
+            let tags =
+                crate::state::merged_tags(&[], input.tags.as_deref().unwrap_or_default());
+            if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+                return Err(CreateDomainErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::tag_quota_exceeded_message(),
+                        resource_id: Some(input.domain.clone()),
+                        resource_type: Some("domain".to_string()),
+                    },
+                )
+                .into());
+            }
+
+            // Bound once: the domain and the root package group it is created with report
+            // the same owner and the same `createdTime`, because they are created together.
+            let owner = ::engine::emulator_account_id().to_string();
+            let created_time = ::std::time::SystemTime::now();
+
+            // This domain's own ARN, which the record reports and which the grant on its key
+            // is scoped by, so the permission this create takes names the domain it is for.
+            let arn = crate::state::domain_arn(&region, &input.domain);
+
+            // The key this domain is encrypted with, resolved against KMS before the record
+            // is stored: the key the request named, or the managed key this service holds in
+            // the account and Region when it named none. A key of the account's is also READ
+            // and GRANTED on here — "your IAM role must have kms:DescribeKey and
+            // kms:CreateGrant permissions on the encryption key that is used" — so a key KMS
+            // does not answer for, one that is not a symmetric encryption key, one that
+            // cannot carry a grant and one whose authorities refuse this service leave NO
+            // domain behind. See [`crate::state::domain_encryption`] for the rule and each
+            // refusal.
+            let encryption_key = match crate::state::domain_encryption::domain_encryption_key(
+                &*self.engine,
+                ctx,
                 &region,
-                &input.domain,
-                &owner,
+                &arn,
+                input.encryption_key.as_deref(),
+            ) {
+                Ok(encryption_key) => encryption_key,
+                Err(crate::state::domain_encryption::DomainKeyRefusal::Validation(message)) => {
+                    return Err(CreateDomainErrorModeled::ValidationException(
+                        ValidationException {
+                            message,
+                            reason: Some(
+                                crate::state::domain_encryption::VALIDATION_REASON_ENCRYPTION_KEY_ERROR
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into())
+                }
+                Err(crate::state::domain_encryption::DomainKeyRefusal::AccessDenied(message)) => {
+                    return Err(CreateDomainErrorModeled::AccessDeniedException(
+                        AccessDeniedException { message },
+                    )
+                    .into())
+                }
+            };
+
+            let domain = crate::state::Domain {
+                name: input.domain.clone(),
+                owner: owner.clone(),
+                arn,
+                status: crate::state::DOMAIN_STATUS_ACTIVE.to_string(),
                 created_time,
-            ),
+                // CodeArtifact encrypts a domain with the key the caller named, or with a
+                // managed key it selects for the account and Region when the caller named
+                // none — and reports the key, as its ARN, either way.
+                encryption_key,
+                // The bucket that holds a domain's package assets is the SERVICE's own, one
+                // per Region — so its ARN is derived from the Region alone and its account
+                // component is not this account, which `owner` above reports.
+                s3_bucket_arn: crate::state::asset_bucket_arn(&region),
+                tags,
+                policy: None,
+                repositories: ::std::collections::BTreeMap::new(),
+                // A domain is created WITH its root package group `/*`: it is the ancestor
+                // every later package group inherits its origin restrictions from, so a
+                // domain without it would have no hierarchy to hang them on.
+                package_groups: crate::state::initial_package_groups(
+                    &region,
+                    &input.domain,
+                    &owner,
+                    created_time,
+                ),
+            };
+
+            // The response is the projection of the record that was just STORED, so a later
+            // DescribeDomain cannot disagree with it.
+            let description = domain.description();
+            store.domains.insert(input.domain.clone(), domain);
+            description
         };
 
-        // The response is the projection of the record that was just STORED, so a later
-        // DescribeDomain cannot disagree with it.
-        let description = domain.description();
-        store.domains.insert(input.domain.clone(), domain);
+        // The ADDRESS this domain's repository endpoints are published at: a listener of the
+        // domain's OWN, so the authority a package manager dials identifies the domain and
+        // the account that owns it, as the first label of AWS's published endpoint host does
+        // ([`crate::state::repository_plane`]). Opened with the domain, because that is when
+        // AWS's own name for it starts resolving, and closed with it.
+        crate::state::repository_plane::publish(
+            ::std::sync::Arc::clone(&self.engine),
+            &state,
+            &input.domain,
+            ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                ctx.parts(),
+            ),
+            ctx.callback().clone(),
+        )
+        .await;
 
         Ok(CreateDomainOutput {
             domain: Some(description),

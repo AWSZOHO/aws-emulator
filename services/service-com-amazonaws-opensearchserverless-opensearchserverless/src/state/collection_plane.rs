@@ -13,7 +13,9 @@
 //! about.
 //!
 //! So a collection publishes a listener of ITS OWN, opened through the core
-//! (`engine.listeners().http(..)`, which owns the socket, the bind interface and the TLS):
+//! (`service_common::http_plane::open_http`, which hands the core the one handler type this
+//! tree compiles its HTTP stack for; the core owns the socket, the bind interface and the
+//! TLS):
 //! ONE listener per collection, so the ADDRESS identifies the collection and the whole path
 //! of a request stays the client's. AWS's own `<id>.<region>.aoss.amazonaws.com` host
 //! resolves nowhere on the machine this emulator runs on, and the emulator's own front door
@@ -161,23 +163,30 @@ async fn open<Eng: Send + Sync + 'static>(
     // handed to the handler below. `None` on an engine that vends no such records, which
     // records nothing and withdraws nothing.
     let published = ::service_common::published_data_planes::PublishedPlanes::of(&*engine);
-    let handler = CollectionRestServer {
+    let handler = ::std::sync::Arc::new(CollectionRestServer {
         engine,
         state: state.clone(),
         collection_id: collection_id.to_string(),
         served_through,
-    };
+    });
     // The runtime is asked for rather than assumed, and the bind runs on a task of its OWN:
     // a host driving this emulator in process may poll a request on another executor, or on
     // a runtime built with no IO driver, and neither can open a socket — so each leaves the
     // collection with the addresses the create wrote instead of panicking inside the
     // request.
+    //
+    // Opened through the tree's ONE handler type
+    // (`service_common::http_plane::open_http`), so the generic HTTP stack the core builds
+    // around a handler is compiled once for the whole workspace rather than once per service.
     let runtime = ::tokio::runtime::Handle::try_current().ok()?;
     let opened = runtime
         .spawn(async move {
-            listeners
-                .http(handler, ::emulator_server::HttpPolicy::default())
-                .await
+            ::service_common::http_plane::open_http(
+                &listeners,
+                handler,
+                ::emulator_server::HttpPolicy::default(),
+            )
+            .await
         })
         .await;
     let listener = match opened {

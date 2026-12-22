@@ -3,15 +3,16 @@
 //! @op GetRepositoryEndpoint
 //!
 //! Reports the URL a repository serves ONE package format on — the address a package
-//! manager is pointed at. It is a projection of the repository's identity: the domain and
-//! its owning account, the region the request addressed, the endpoint type asked for, the
-//! format and the repository's own name; its AUTHORITY is the endpoint THIS emulator
-//! answers on and that identity travels in the PATH beneath it
-//! ([`crate::service::repository_data_plane::announced_repository_endpoint`]), because the
-//! host AWS publishes resolves away from this process. The identity comes from the STORED
-//! repository, so a domain or a repository this service does not hold is answered with
-//! `ResourceNotFoundException` rather than with a URL. Reporting only: this operation
-//! writes nothing.
+//! manager is pointed at. It is a projection of the repository's identity: the domain it
+//! lives in, the format asked for and the repository's own name. Its AUTHORITY is the
+//! address that DOMAIN publishes its endpoints at ([`crate::state::repository_plane`]) —
+//! which is how the domain and the account that owns it qualify an address a client on this
+//! machine can dial, since the host AWS publishes resolves away from this process — and its
+//! PATH is exactly the `/<format>/<repository>/` segments AWS documents, so a client that
+//! appends that format's own data-plane suffixes to the URL addresses what AWS documents.
+//! The identity comes from the STORED repository, so a domain or a repository this service
+//! does not hold is answered with `ResourceNotFoundException` rather than with a URL.
+//! Reporting only: this operation writes nothing.
 //!
 //! It is an AUTHORIZED read: the decision whether the caller may perform
 //! `codeartifact:GetRepositoryEndpoint` on the addressed repository is taken ahead of
@@ -229,10 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The region the endpoint names is a property of the REQUEST — the regional
-        // endpoint the caller signed for — read the same way every ARN this service
-        // mints reads it.
-        let region = crate::state::request_region(ctx.parts());
+        // The region the request addressed does not qualify the address this emulator
+        // answers a repository endpoint at — this process serves one address per domain,
+        // whichever regional endpoint a caller signed for — so nothing of the endpoint is
+        // read from it here.
         let store = state.lock();
 
         let Some(domain) = store.domain(&input.domain, input.domain_owner.as_deref()) else {
@@ -263,19 +264,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The endpoint of the STORED repository: its domain, that domain's owning account
-        // and its own name are what the URL names, so a repository's endpoint cannot drift
-        // from the record the repository operations report. Its AUTHORITY is the endpoint
-        // this emulator answers on, because that is the address the client is to dial, and
-        // AWS's own published host is carried in the path beneath it.
+        // The endpoint of the STORED repository: its own name and the domain it lives in are
+        // what the URL names, so a repository's endpoint cannot drift from the record the
+        // repository operations report. Its AUTHORITY is the address that DOMAIN publishes
+        // its endpoints at — a socket of the domain's own, which is how the domain and the
+        // account that owns it qualify an address a client here can dial — and its PATH is
+        // exactly the two documented segments.
         Ok(GetRepositoryEndpointOutput {
             repository_endpoint: Some(
                 crate::service::repository_data_plane::announced_repository_endpoint(
                     ctx,
-                    &region,
-                    &repository.domain_name,
-                    &repository.domain_owner,
-                    endpoint_type,
+                    store.domain_plane_base(&repository.domain_name),
                     &input.format,
                     &repository.name,
                 ),

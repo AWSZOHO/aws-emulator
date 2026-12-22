@@ -7,17 +7,19 @@
 //! `GetRepositoryEndpoint` publishes one endpoint per `PackageFormat`, and each of them
 //! speaks the native protocol of that format — an npm registry
 //! ([`crate::service::npm_registry`]), a PyPI index and upload API
-//! ([`crate::service::pypi_registry`]). The PROTOCOLS differ; everything around them does
+//! ([`crate::service::pypi_registry`]), a RubyGems compact index
+//! ([`crate::service::ruby_registry`]). The PROTOCOLS differ; everything around them does
 //! not:
 //!
-//! * the three addressings a client reaches an endpoint through ([`resolve`]) — the
-//!   endpoint this emulator ANNOUNCES ([`announced_repository_endpoint`]), which is rooted
-//!   on the address this process answers on and carries the domain's identity in the PATH,
-//!   under the reserved namespace segment every data plane served at the front door sits
-//!   beneath, because that is the one address a client on this machine can dial; the host
-//!   AWS publishes (`<domain>-<account>.d.codeartifact.<region>.<suffix>`) as the request's
-//!   HOST, for a client whose DNS or proxy for it points here; and the bare
-//!   `/<format>/<repository>/` path on the emulator's own endpoint;
+//! * the three addressings a client reaches an endpoint through ([`resolve`]), each of them
+//!   carrying the documented `/<format>/<repository>/` path and nothing ahead of it — the
+//!   address this emulator ANNOUNCES ([`announced_repository_endpoint`]), which is the
+//!   DOMAIN's own socket ([`crate::state::repository_plane`]), so the authority identifies
+//!   the domain exactly as the first label of AWS's host does while being an address a
+//!   client on this machine can dial; the host AWS publishes
+//!   (`<domain>-<account>.d.codeartifact.<region>.<suffix>`) as the request's HOST, for a
+//!   client whose DNS or proxy for it points here; and that same path on the emulator's own
+//!   front door, which is where a client that reached this process there sends it;
 //! * the credential: a bearer (or HTTP Basic) presentation of the token
 //!   `GetAuthorizationToken` minted, resolved against the tokens this service remembers
 //!   minting ([`authenticated_principal`]) — a token this service did not mint, one the
@@ -50,13 +52,6 @@ const ENDPOINT_HOST_INFIX: &str = "d.codeartifact.";
 /// what makes the domain label of an endpoint address splittable: everything before the last
 /// `-` is the domain name, and those digits are the owning account.
 const ACCOUNT_ID_DIGITS: usize = 12;
-
-/// The segment that names THIS service's data plane behind the reserved path namespace
-/// every data plane this emulator serves on its OWN endpoint sits under
-/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`): the service's own
-/// signing name, so a path under that namespace naming another plane is never read as this
-/// one's.
-const DATA_PLANE_SEGMENT: &str = crate::state::SERVICE_SIGNING_NAME;
 
 /// The media type a JSON document — a packument, a PEP 691 index, every error body — is
 /// served with.
@@ -143,15 +138,7 @@ pub fn resolve<Eng: Send + Sync + 'static>(
     addressed: &Addressed<'_>,
     format: &str,
 ) -> Option<Resolved> {
-    // The path begins with the prefix of an ANNOUNCED endpoint when the request carries the
-    // domain's identity there, and with the format segment otherwise; the endpoint's own
-    // path is whatever follows it.
-    let announced = announced_domain_in_path(addressed.path);
-    let endpoint_path = match announced {
-        Some((_, rest)) => rest,
-        None => addressed.path,
-    };
-    let (addressed_format, rest) = first_segment(endpoint_path)?;
+    let (addressed_format, rest) = first_segment(addressed.path)?;
     if addressed_format != format {
         return None;
     }
@@ -161,29 +148,20 @@ pub fn resolve<Eng: Send + Sync + 'static>(
     }
     let state = service_state(engine)?;
     let store = state.lock();
-    let endpoint_prefix = match announced {
-        // The prefix the request itself carried, so a URL a plane publishes back stays under
-        // the very address the client reached — read as the span of the path ahead of the
-        // endpoint's own path rather than recomposed from its parts, and read with
-        // `str::get` so no request-derived length can index out of the path.
-        Some((_, rest)) => format!(
-            "{}/{format}/{repository}",
-            addressed
-                .path
-                .get(..addressed.path.len().saturating_sub(rest.len()))
-                .unwrap_or_default()
-        ),
-        None => format!("/{format}/{repository}"),
-    };
+    // The endpoint's own path is exactly the two documented segments, whichever address the
+    // request reached it at, so a URL a plane publishes back under it is the URL AWS's own
+    // documentation describes.
+    let endpoint_prefix = format!("/{format}/{repository}");
 
-    // The ANNOUNCED endpoint, whose PATH carries the domain's identity
-    // ([`announced_repository_endpoint`]): a client on this machine resolves none of AWS's
-    // hosts, so it reaches the emulator's own endpoint and carries in the path what it
-    // cannot carry in the host. That identity names the domain and the account that owns it,
-    // so the request addresses exactly that domain's repository whichever address this
-    // process was reached at.
-    if let Some(((domain, account), _)) = announced {
-        let held = store.domain(domain, Some(account))?;
+    // The ANNOUNCED address, which is the DOMAIN'S OWN socket
+    // ([`crate::state::repository_plane`]): the authority identifies the domain and the
+    // account that owns it, exactly as AWS's published host's first label does, so the
+    // request addresses that domain's repository and no other's.
+    if let Some(held) = addressed
+        .host
+        .map(host_with_port)
+        .and_then(|authority| store.domain_at_authority(authority))
+    {
         if !held.repositories.contains_key(repository) {
             return None;
         }
@@ -264,9 +242,8 @@ pub fn endpoint_host_domain(host: &str) -> Option<(&str, &str)> {
 
 /// The domain and the owning account the label `<domain>-<account>` names, or `None` for a
 /// label that names neither — the one reading of the identity
-/// [`crate::state::domain_endpoint_label`] composes, whether an address carries it as the
-/// first label of a HOST ([`endpoint_host_domain`]) or as a path SEGMENT
-/// ([`announced_domain_in_path`]).
+/// [`crate::state::domain_endpoint_label`] composes, which an address carries as the first
+/// label of a HOST ([`endpoint_host_domain`]).
 ///
 /// The account is the last `-`-separated field and the domain is everything before it: a
 /// `DomainName` is modelled `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$` and so may itself contain
@@ -279,93 +256,46 @@ fn domain_label_parts(label: &str) -> Option<(&str, &str)> {
     (!domain.is_empty() && account_shaped).then_some((domain, account))
 }
 
-/// The domain and the owning account the PREFIX of an announced endpoint path names, with
-/// the endpoint's own path that follows it — and `None` for a path that is not one this
-/// service announces.
-///
-/// The inverse of [`announced_endpoint_prefix`], and the reader of the addressing this
-/// service publishes: a request that carried the identity in the path addresses exactly the
-/// domain it names, however the client reached this process. The region and the
-/// `EndpointType` are read as the prefix states them, so a path that names neither — or
-/// names a plane that is not this service's — is no announced endpoint of this service.
-fn announced_domain_in_path(path: &str) -> Option<((&str, &str), &str)> {
-    let (namespace, rest) = first_segment(path)?;
-    if namespace != ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE {
-        return None;
-    }
-    let (plane, rest) = first_segment(rest)?;
-    if plane != DATA_PLANE_SEGMENT {
-        return None;
-    }
-    let (region, rest) = first_segment(rest)?;
-    if region.is_empty() {
-        return None;
-    }
-    let (endpoint_type, rest) = first_segment(rest)?;
-    if !crate::ops::types::ENDPOINT_TYPE_VALUES.contains(&endpoint_type) {
-        return None;
-    }
-    let (label, rest) = first_segment(rest)?;
-    Some((domain_label_parts(label)?, rest))
-}
-
 // ---------------------------------------------------------------------------
 // The address this service ANNOUNCES
 // ---------------------------------------------------------------------------
 
-/// The URL `GetRepositoryEndpoint` ANNOUNCES for the `format` endpoint of `repository` in
-/// the domain `domain` owned by `domain_owner`, read in `region` for the `EndpointType`
-/// `endpoint_type`.
+/// The URL `GetRepositoryEndpoint` ANNOUNCES for the `format` endpoint of `repository`,
+/// rooted on `domain_base` — the base the repository's DOMAIN publishes its endpoints on
+/// ([`crate::state::repository_plane`]), and `None` for a domain this emulator holds no
+/// listener for.
 ///
-/// A client is handed this URL to point a package manager at, so its authority has to be one
-/// THIS responder answers on: AWS's own published host
+/// A client is handed this URL to point a package manager at, and appends that format's own
+/// data-plane suffixes to it verbatim, so two things have to hold: the PATH is exactly the
+/// `/<format>/<repository>/` segments AWS documents
+/// ([`crate::state::repository_endpoint_path`]), with nothing ahead of them; and the
+/// AUTHORITY both identifies the domain — as the first label of AWS's own published host
 /// (`<domain>-<account>.d.codeartifact.<region>.<suffix>`,
-/// [`crate::state::published_endpoint_host`]) resolves away from this process — to public
-/// AWS, where the domain and the repository do not exist, or, with no egress, to nothing at
-/// all. So the authority is the endpoint this emulator is reached at ([`announced_base`]),
-/// what AWS's host carried travels in the PATH beneath it
-/// ([`announced_endpoint_prefix`]), and the `/<format>/<repository>/` segments AWS documents
-/// ([`crate::state::repository_endpoint_path`]) end it — which is the first addressing
-/// [`resolve`] serves. Every part AWS varies is therefore still in the URL, and the address
-/// is a client's to dial.
+/// [`crate::state::published_endpoint_host`]) does — and is an address THIS responder
+/// answers on. AWS's own name resolves away from this process, to public AWS where the
+/// domain does not exist or, with no egress, to nothing at all; the qualification a client
+/// here can dial is therefore the domain's own socket, which is what `domain_base` names.
+///
+/// A domain whose listener could not be opened is announced on the endpoint this emulator is
+/// reached at ([`announced_base`]), where [`resolve`] serves the same path: an address that
+/// answers, rather than one nothing does. That fallback carries no domain qualification at
+/// all, so it resolves only while ONE domain holds a repository of that name — on a host
+/// where no listener can be opened, two domains holding a same-named repository are both
+/// announced an address that resolves to neither, which is the one case this addressing
+/// cannot serve.
 pub fn announced_repository_endpoint(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    domain: &str,
-    domain_owner: &str,
-    endpoint_type: &str,
+    domain_base: Option<&str>,
     format: &str,
     repository: &str,
 ) -> String {
+    let base = match domain_base {
+        Some(base) => base.to_string(),
+        None => announced_base(ctx),
+    };
     format!(
-        "{}{}{}",
-        announced_base(ctx),
-        announced_endpoint_prefix(region, endpoint_type, domain, domain_owner),
+        "{base}{}",
         crate::state::repository_endpoint_path(format, repository)
-    )
-}
-
-/// The path prefix an announced repository endpoint carries ahead of the documented
-/// `/<format>/<repository>/` segments: `/_aws/codeartifact/<region>/<endpointType>` and the
-/// domain's identity ([`crate::state::domain_endpoint_label`]).
-///
-/// It carries what AWS's published host carries — the Region, the endpoint type that host's
-/// suffix selects, the domain and the account that owns it — moved out of a name this
-/// process cannot answer on and into the path, behind the reserved namespace segment every
-/// data plane this emulator serves on its own endpoint sits under
-/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and the segment naming
-/// this service's plane. So two domains' endpoints stay distinct addresses, and neither is
-/// a hostname AWS publishes.
-fn announced_endpoint_prefix(
-    region: &str,
-    endpoint_type: &str,
-    domain: &str,
-    domain_owner: &str,
-) -> String {
-    format!(
-        "/{}/{DATA_PLANE_SEGMENT}/{region}/{endpoint_type}/{}",
-        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
-        crate::state::domain_endpoint_label(domain, domain_owner)
     )
 }
 
@@ -437,6 +367,125 @@ fn host_with_port(host: &str) -> &str {
     host.rsplit('@').next().unwrap_or(host)
 }
 
+// ---------------------------------------------------------------------------
+// The answer at a domain's own published address
+// ---------------------------------------------------------------------------
+
+/// Answer a request that arrived on the LISTENER the domain `domain` publishes its
+/// repository endpoints on ([`crate::state::repository_plane`]), where the ADDRESS names the
+/// domain and the whole path is the client's.
+///
+/// The same functions serve it as serve the front door — each format's own plane, over the
+/// same records — so the two addressings of one repository cannot answer differently. What
+/// is this path's alone is that the domain comes from the SOCKET: the request is read as
+/// addressed to this domain's published authority whatever `Host` the client wrote, so no
+/// header can move it to another domain.
+pub async fn serve_published<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    domain: &str,
+    req: &::http::Request<Vec<u8>>,
+) -> ::http::Response<Vec<u8>> {
+    let authority = {
+        let Some(state) = service_state(engine) else {
+            return as_http(rendered(&Served::json(
+                503,
+                &json!({ "error": "the CodeArtifact store is unavailable" }),
+            )));
+        };
+        let store = state.lock();
+        match store.domain_planes.get(domain) {
+            Some(plane) => plane.authority().to_string(),
+            // The domain was deleted while this request was in flight, so this address
+            // publishes no endpoint any more.
+            None => {
+                return as_http(rendered(&not_found(
+                    "the repository endpoint was not found".to_string(),
+                )))
+            }
+        }
+    };
+    let Some(request) = runtime_request(req, &authority) else {
+        return as_http(rendered(&bad_request(
+            "the request target is not an address this endpoint serves".to_string(),
+        )));
+    };
+    as_http(serve_claimed(engine, &request).await)
+}
+
+/// The plane that serves `req`, out of the formats a repository publishes an endpoint for —
+/// resolved by the same claim the front door's routing seam reads
+/// (`crate::service::EmulatedService::override_operation`), so one request has one claimant
+/// whichever address it arrived at.
+async fn serve_claimed<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtResponse {
+    if crate::service::npm_registry::claims_request(engine, req) {
+        return crate::service::npm_registry::serve(engine, req).await;
+    }
+    if crate::service::pypi_registry::claims_request(engine, req) {
+        return crate::service::pypi_registry::serve(engine, req).await;
+    }
+    if crate::service::ruby_registry::claims_request(engine, req) {
+        return crate::service::ruby_registry::serve(engine, req).await;
+    }
+    rendered(&not_found(
+        "the repository endpoint was not found".to_string(),
+    ))
+}
+
+/// The buffered HTTP request a core listener hands a handler, as the runtime-API request
+/// every plane of this service reads — with the `Host` of the socket it arrived on, which is
+/// the address the answer is resolved and published under.
+///
+/// `None` for a target or a method the runtime API refuses, which is a request no plane
+/// could address a repository with.
+fn runtime_request(req: &::http::Request<Vec<u8>>, authority: &str) -> Option<RtRequest> {
+    let target = req
+        .uri()
+        .path_and_query()
+        .map(::http::uri::PathAndQuery::as_str)
+        .unwrap_or("/");
+    let mut request = RtRequest::new(SdkBody::from(req.body().clone()));
+    request.set_uri(target).ok()?;
+    request.set_method(req.method().as_str()).ok()?;
+    for (name, value) in req.headers() {
+        if let Ok(value) = value.to_str() {
+            // `append`, not `insert`: a repeated or multi-valued header keeps every one of
+            // its values, as the router's own conversion does.
+            request
+                .headers_mut()
+                .append(name.as_str().to_string(), value.to_string());
+        }
+    }
+    if let Err(refused) = request.headers_mut().try_insert("host", authority.to_string()) {
+        ::tracing::warn!(
+            error = %refused,
+            "the published authority cannot be carried as a Host header"
+        );
+        return None;
+    }
+    Some(request)
+}
+
+/// One answer of this surface as a plain HTTP response, which is what a core HTTP listener
+/// writes — the same status, headers and bytes the front door sends.
+fn as_http(response: RtResponse) -> ::http::Response<Vec<u8>> {
+    let status = response.status().as_u16();
+    let mut builder = ::http::Response::builder().status(status);
+    for name in ["content-type", "www-authenticate"] {
+        if let Some(value) = response.headers().get(name) {
+            builder = builder.header(name, value);
+        }
+    }
+    builder
+        .body(response.body().bytes().unwrap_or_default().to_vec())
+        .unwrap_or_else(|_| {
+            // Every part came off a response this module built, so the builder cannot fail;
+            // answer a bare 500 rather than panicking if it ever does.
+            let mut fallback = ::http::Response::new(Vec::new());
+            *fallback.status_mut() = ::http::StatusCode::INTERNAL_SERVER_ERROR;
+            fallback
+        })
+}
+
 /// One path segment with its percent-escapes resolved, or `None` when they do not decode to
 /// UTF-8 — a segment that addresses no name this service could hold.
 pub fn percent_decoded(segment: &str) -> Option<String> {
@@ -450,13 +499,53 @@ pub fn percent_decoded(segment: &str) -> Option<String> {
 // The credential
 // ---------------------------------------------------------------------------
 
+/// How a plane states the `401` a request earns: the SCHEME its clients re-present a
+/// refreshed token under, and the ENVELOPE the refusal body carries.
+///
+/// The envelope travels with the scheme because it is the same question — which client
+/// library reads this answer. A plane states one of these and nothing else, so two planes
+/// cannot word one refusal two ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Challenge {
+    /// The `WWW-Authenticate` scheme.
+    pub scheme: &'static str,
+    /// The shape of the refusal body.
+    pub envelope: RefusalEnvelope,
+}
+
+/// The shape a plane's refusal body carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalEnvelope {
+    /// `{"success": false, "error": …}` — what an npm or a pip client branches on to decide
+    /// whether to log in again.
+    PackageManager,
+    /// `{"errors": [{"detail": …}]}` — the shape the RubyGems API states an error in, which
+    /// is what a `gem` or `bundler` client reads.
+    GemApi,
+}
+
 /// The authentication challenge a plane whose clients present the token as a BEARER
 /// credential states (npm's `//<host>/<path>:_authToken=<token>`).
-pub const BEARER_CHALLENGE: &str = "Bearer";
+pub const BEARER_CHALLENGE: Challenge = Challenge {
+    scheme: "Bearer",
+    envelope: RefusalEnvelope::PackageManager,
+};
 
 /// The challenge a plane whose clients present the token as the PASSWORD of an HTTP Basic
 /// credential states (pip and twine, with `aws` as the user name).
-pub const BASIC_CHALLENGE: &str = "Basic";
+pub const BASIC_CHALLENGE: Challenge = Challenge {
+    scheme: "Basic",
+    envelope: RefusalEnvelope::PackageManager,
+};
+
+/// The challenge a repository's `ruby` endpoint states: the same HTTP Basic credential a
+/// `gem` client is configured with (AWS's own RubyGems guidance adds the source as
+/// `https://aws:<token>@<endpoint host>/ruby/<repository>/`), refused in the envelope the
+/// RubyGems API states an error in.
+pub const GEM_CHALLENGE: Challenge = Challenge {
+    scheme: "Basic",
+    envelope: RefusalEnvelope::GemApi,
+};
 
 /// What a request PRESENTS as its credential, which is what separates a client that sent
 /// none from one whose credential this plane will not accept.
@@ -551,7 +640,7 @@ pub fn authenticated_principal(
     store: &CaState,
     resolved: &Resolved,
     presented: &Presented,
-    challenge: &str,
+    challenge: Challenge,
     now: SystemTime,
 ) -> Result<String, Served> {
     let token = match presented {
@@ -697,15 +786,16 @@ pub fn not_found(reason: String) -> Served {
 /// The refusal a request presenting NO credential at all earns.
 ///
 /// `401` with the challenge, which is what tells a package manager to present (or refresh)
-/// a token rather than to retry the same request, and with the `success`/`error` envelope a
-/// repository endpoint words its refusals in — `success: false` is what a client branches on
-/// to decide whether to log in again. The sentence names the ABSENT header, which is a
-/// different failure from a credential that was presented and not accepted, so the two are
+/// a token rather than to retry the same request, and with the envelope that plane's clients
+/// read ([`RefusalEnvelope`]). The sentence names the ABSENT header, which is a different
+/// failure from a credential that was presented and not accepted, so the two are
 /// distinguishable without comparing anything but the body.
-pub fn unauthenticated_missing_header(challenge: &str) -> Served {
+pub fn unauthenticated_missing_header(challenge: Challenge) -> Served {
     unauthenticated(
         challenge,
         "The request did not include an Authorization header.",
+        "Unauthenticated: request did not include an Authorization header. Please provide your \
+         credentials.",
     )
 }
 
@@ -713,14 +803,24 @@ pub fn unauthenticated_missing_header(challenge: &str) -> Served {
 /// this service did not mint, one the clock has expired, one scoped to another domain, or a
 /// header carrying no token at all. The sentence names the CREDENTIAL, never quoting the
 /// value presented.
-pub fn unauthenticated_invalid_credential(challenge: &str) -> Served {
-    unauthenticated(challenge, "The request used invalid credentials.")
+pub fn unauthenticated_invalid_credential(challenge: Challenge) -> Served {
+    unauthenticated(
+        challenge,
+        "The request used invalid credentials.",
+        "Unauthenticated: request used invalid credentials. Please provide your credentials.",
+    )
 }
 
-/// The `401` both refusals above render: the envelope, the sentence, and the challenge.
-fn unauthenticated(challenge: &str, reason: &str) -> Served {
-    let mut served = Served::json(401, &json!({ "success": false, "error": reason }));
-    served.authenticate = Some(challenge.to_string());
+/// The `401` both refusals above render: the challenge, and the sentence stated in the
+/// envelope the plane's own clients read — `reason` in the package-manager envelope,
+/// `detail` in the RubyGems API's.
+fn unauthenticated(challenge: Challenge, reason: &str, detail: &str) -> Served {
+    let body = match challenge.envelope {
+        RefusalEnvelope::PackageManager => json!({ "success": false, "error": reason }),
+        RefusalEnvelope::GemApi => json!({ "errors": [{ "detail": detail }] }),
+    };
+    let mut served = Served::json(401, &body);
+    served.authenticate = Some(challenge.scheme.to_string());
     served
 }
 
@@ -943,74 +1043,49 @@ mod tests {
         }
     }
 
-    /// RULE: the address this service announces carries the domain's identity in its PATH,
-    /// and the reading of that path is the inverse of the composition — so an endpoint this
-    /// service announced resolves back to exactly the domain and account it names, and a
-    /// path that is not one it announced resolves to none.
+    /// RULE: the endpoint URL this service announces is the base the domain publishes its
+    /// endpoints on, followed by exactly the two documented path segments — so a client that
+    /// appends a format's own data-plane suffixes to it addresses `/<format>/<repository>/…`
+    /// and nothing else.
     #[test]
-    fn an_announced_endpoint_path_names_the_domain_and_the_account_that_owns_it() {
-        // The rows span what the prefix generalises over: both modelled `EndpointType`
-        // values, a region other than the default, a domain name that itself carries `-`,
-        // and the endpoint path that follows the prefix.
-        let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+    fn an_announced_endpoint_is_the_domains_base_and_the_two_documented_segments() {
+        // The rows span what the composition generalises over: the formats, a repository
+        // name carrying the punctuation `RepositoryName` admits, and the bases a domain's
+        // own socket is reported at (a loopback address with a port, and a bracketed IPv6
+        // one).
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("an npm endpoint", "https://127.0.0.1:44035", "npm", "releases"),
             (
-                "the IPv4 endpoint of a plain domain",
-                "us-west-2",
-                crate::state::DEFAULT_ENDPOINT_TYPE,
-                "acme",
-                "000000000000",
-                "/npm/releases/",
+                "a ruby endpoint on the same base",
+                "https://127.0.0.1:44035",
+                "ruby",
+                "releases",
             ),
             (
-                "the dual-stack endpoint",
-                "eu-west-1",
-                crate::state::ENDPOINT_TYPE_DUALSTACK,
-                "acme",
-                "123456789012",
-                "/generic/Releases.one/",
-            ),
-            (
-                "a domain name carrying a hyphen",
-                "ap-south-1",
-                crate::state::DEFAULT_ENDPOINT_TYPE,
-                "sim2real-ca-dom",
-                "123456789012",
-                "/pypi/wheels/simple/",
+                "a dotted repository name on an IPv6 base",
+                "https://[::1]:44036",
+                "generic",
+                "Releases.one-2",
             ),
         ];
-        for (case, region, endpoint_type, domain, account, endpoint_path) in rows {
-            let prefix = announced_endpoint_prefix(region, endpoint_type, domain, account);
-            let path = format!("{prefix}{endpoint_path}");
-            let read = announced_domain_in_path(&path);
-            assert_eq!(
-                read,
-                Some(((*domain, *account), *endpoint_path)),
-                "case {case:?}: expected the domain and account of {path:?}, got {read:?}"
+        for (case, base, format, repository) in rows {
+            let announced = format!(
+                "{base}{}",
+                crate::state::repository_endpoint_path(format, repository)
             );
-        }
-
-        // And the paths that announce no endpoint of this service: another plane's, an
-        // unknown endpoint type, a label naming no account, and the bare endpoint path.
-        let unnamed: &[(&str, &str)] = &[
-            (
-                "another service's plane",
-                "/_aws/s3/us-west-2/ipv4/acme-000000000000/npm/releases/",
-            ),
-            (
-                "an endpoint type outside the modelled set",
-                "/_aws/codeartifact/us-west-2/ipv6/acme-000000000000/npm/releases/",
-            ),
-            (
-                "a label whose last field is not an account id",
-                "/_aws/codeartifact/us-west-2/ipv4/acme-notanaccount/npm/releases/",
-            ),
-            ("no namespace at all", "/npm/releases/"),
-        ];
-        for (case, path) in unnamed {
-            let read = announced_domain_in_path(path);
-            assert!(
-                read.is_none(),
-                "case {case:?}: expected {path:?} to name no announced endpoint, got {read:?}"
+            assert_eq!(
+                announced,
+                format!("{base}/{format}/{repository}/"),
+                "case {case:?}: expected the documented endpoint path under {base:?}, got \
+                 {announced:?}"
+            );
+            // And the path a client dials is exactly those segments: nothing precedes the
+            // format, and the trailing slash is there for the suffixes it appends.
+            let path = announced.strip_prefix(*base).unwrap_or_default();
+            assert_eq!(
+                path,
+                format!("/{format}/{repository}/"),
+                "case {case:?}: expected /<format>/<repository>/, got {path:?}"
             );
         }
     }
@@ -1100,37 +1175,68 @@ mod tests {
         }
     }
 
-    /// RULE: the two `401`s a plane states are told apart by their sentences, and both
-    /// carry the `success: false` envelope a package manager branches on.
+    /// RULE: the two `401`s a plane states are told apart by their sentences, and each is
+    /// stated in the envelope that plane's own clients read — `success: false` with an
+    /// `error` for a package manager, an `errors` array of `detail` objects for a gem
+    /// client — under the scheme the plane challenges with.
     #[test]
     fn the_two_unauthenticated_refusals_state_different_sentences() {
-        let missing = unauthenticated_missing_header(BEARER_CHALLENGE);
-        let invalid = unauthenticated_invalid_credential(BASIC_CHALLENGE);
-        for (case, served) in [("the absent header", &missing), ("the credential", &invalid)] {
-            assert_eq!(served.status, 401, "case {case:?}: expected HTTP 401");
-            let body: Value = ::serde_json::from_slice(&served.body).unwrap_or(Value::Null);
-            assert_eq!(
-                body.get("success"),
-                Some(&Value::Bool(false)),
-                "case {case:?}: expected success=false, got {body:?}"
-            );
+        // The rows span the challenges a repository endpoint states, which is what the
+        // envelope travels with.
+        for (case, challenge) in [
+            ("an npm endpoint", BEARER_CHALLENGE),
+            ("a pypi endpoint", BASIC_CHALLENGE),
+            ("a ruby endpoint", GEM_CHALLENGE),
+        ] {
+            let missing = unauthenticated_missing_header(challenge);
+            let invalid = unauthenticated_invalid_credential(challenge);
+            for (refusal, served) in [("the absent header", &missing), ("the credential", &invalid)]
+            {
+                assert_eq!(
+                    served.status, 401,
+                    "case {case:?}/{refusal:?}: expected HTTP 401, got {}",
+                    served.status
+                );
+                assert_eq!(
+                    served.authenticate.as_deref(),
+                    Some(challenge.scheme),
+                    "case {case:?}/{refusal:?}: expected the challenge {:?}, got {:?}",
+                    challenge.scheme,
+                    served.authenticate
+                );
+            }
+            let sentence = |served: &Served| {
+                let body: Value =
+                    ::serde_json::from_slice(&served.body).unwrap_or(Value::Null);
+                match challenge.envelope {
+                    RefusalEnvelope::PackageManager => {
+                        assert_eq!(
+                            body.get("success"),
+                            Some(&Value::Bool(false)),
+                            "case {case:?}: expected success=false, got {body:?}"
+                        );
+                        body.get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string()
+                    }
+                    RefusalEnvelope::GemApi => body
+                        .pointer("/errors/0/detail")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                }
+            };
+            let (absent, unaccepted) = (sentence(&missing), sentence(&invalid));
             assert!(
-                body.get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|sentence| !sentence.is_empty()),
-                "case {case:?}: expected an error sentence, got {body:?}"
+                !absent.is_empty() && !unaccepted.is_empty(),
+                "case {case:?}: expected a sentence in each refusal, got {absent:?} and \
+                 {unaccepted:?}"
+            );
+            assert_ne!(
+                absent, unaccepted,
+                "case {case:?}: expected different sentences, both are {absent:?}"
             );
         }
-        let sentence = |served: &Served| {
-            ::serde_json::from_slice::<Value>(&served.body)
-                .ok()
-                .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_default()
-        };
-        assert_ne!(
-            sentence(&missing),
-            sentence(&invalid),
-            "case \"the two refusals\": expected different sentences"
-        );
     }
 }

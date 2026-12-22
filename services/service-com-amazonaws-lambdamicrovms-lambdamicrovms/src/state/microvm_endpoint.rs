@@ -246,22 +246,25 @@ pub async fn ensure_endpoint<Eng: Send + Sync + 'static>(
         return Some(endpoint);
     }
 
-    let listener = super::shared_engine(engine)?
-        .listeners()
-        .http(
-            MicrovmEndpointServer {
-                state: state.clone(),
-                // The stores and the in-process handle a guest's outbound connection is
-                // decided against, taken where the listener is opened: the listener is
-                // not a second emulator, it is a second ADDRESS of this one.
-                connectors: super::microvm_network::connector_state(engine),
-                callback,
-                microvm_id: microvm_id.to_string(),
-            },
-            ::emulator_server::HttpPolicy::default(),
-        )
-        .await
-        .ok()?;
+    // Opened through the tree's ONE handler type
+    // (`service_common::http_plane::open_http`), so the generic HTTP stack the core builds
+    // around a handler is compiled once for the whole workspace rather than once per service.
+    let listeners = super::shared_engine(engine)?.listeners();
+    let listener = ::service_common::http_plane::open_http(
+        &listeners,
+        ::std::sync::Arc::new(MicrovmEndpointServer {
+            state: state.clone(),
+            // The stores and the in-process handle a guest's outbound connection is
+            // decided against, taken where the listener is opened: the listener is
+            // not a second emulator, it is a second ADDRESS of this one.
+            connectors: super::microvm_network::connector_state(engine),
+            callback,
+            microvm_id: microvm_id.to_string(),
+        }),
+        ::emulator_server::HttpPolicy::default(),
+    )
+    .await
+    .ok()?;
     let endpoint = authority(&listener);
 
     let mut store = state.lock();

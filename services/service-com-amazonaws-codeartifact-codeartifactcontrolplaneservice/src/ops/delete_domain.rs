@@ -203,6 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Deleted` the domain reached by this call, not the `Active` it carried while held.
         let removed = store.domains.remove(&input.domain);
 
+        // The address the domain published its repository endpoints at goes with the domain:
+        // dropping the handle closes the port, so a deleted domain's endpoints stop
+        // answering at the same instant its records stop being reported
+        // ([`crate::state::repository_plane`]).
+        store.domain_planes.remove(&input.domain);
+
         // The domain's permission on its key goes with the domain: the grant this service
         // took on a customer managed key when the domain was created is retired, so
         // `kms:ListGrants` stops reporting it and this service can no longer reach the key

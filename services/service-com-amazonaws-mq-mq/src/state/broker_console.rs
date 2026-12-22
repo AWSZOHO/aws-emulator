@@ -86,20 +86,27 @@ pub(super) async fn open_broker_console(
     state: &::engine::ServiceState<ComAmazonawsMqMqState>,
     broker_id: &str,
 ) -> Option<BrokerConsole> {
-    let handler = BrokerConsoleServer {
+    let handler = ::std::sync::Arc::new(BrokerConsoleServer {
         state: state.clone(),
         broker_id: broker_id.to_string(),
-    };
+    });
     let listeners = ::std::sync::Arc::clone(listeners);
     // Opened on a task of its OWN, for the same reason the broker's wire socket is: a
     // runtime that cannot bind a socket at all — one built with no IO driver, which is what
     // a host driving this emulator in process may hand a request — leaves this create
     // without a console socket instead of taking the request down with it.
+    //
+    // Opened through the tree's ONE handler type
+    // (`service_common::http_plane::open_http`), so the generic HTTP stack the core builds
+    // around a handler is compiled once for the whole workspace rather than once per service.
     let opened = ::tokio::spawn(async move {
-        listeners
-            .http(handler, ::emulator_server::HttpPolicy::default())
-            .await
-            .ok()
+        ::service_common::http_plane::open_http(
+            &listeners,
+            handler,
+            ::emulator_server::HttpPolicy::default(),
+        )
+        .await
+        .ok()
     })
     .await;
     let listener = opened.ok().flatten()?;

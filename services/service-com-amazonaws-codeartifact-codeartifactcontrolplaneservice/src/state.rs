@@ -48,6 +48,10 @@ pub mod package_version_batch;
 /// millisecond precision this service publishes.
 pub mod wire_timestamps;
 
+/// The ADDRESS one domain publishes its repository endpoints at: the socket this emulator
+/// answers that domain's package-manager traffic on, and the handle that keeps it open.
+pub mod repository_plane;
+
 pub use wire_timestamps::wire_timestamp;
 
 /// This service's SigV4 signing name, which is also the service segment of every ARN
@@ -235,6 +239,11 @@ pub const PACKAGE_FORMAT_NPM: &str = "npm";
 /// (`smithy_query(query="shape",shape="PackageFormat")`).
 pub const PACKAGE_FORMAT_PYPI: &str = "pypi";
 
+/// The `PackageFormat` whose packages are resolved over a RubyGems compact index — the
+/// repository endpoint `crate::service::ruby_registry` serves — as the model spells it
+/// (`smithy_query(query="shape",shape="PackageFormat")`).
+pub const PACKAGE_FORMAT_RUBY: &str = "ruby";
+
 /// The `PackageFormat`s whose namespace is a SCOPE, so the scope is part of how a package
 /// of that format is written: "The namespace of an npm or Swift package version is its
 /// scope" (`PackageVersionDescription$namespace`,
@@ -389,6 +398,20 @@ pub struct ComAmazonawsCodeartifactCodeartifactcontrolplaneserviceState {
     /// this map: the credential is this service's own, so this service is what resolves
     /// it. Bounded by [`MAX_AUTHORIZATION_TOKENS`].
     pub authorization_tokens: BTreeMap<String, AuthorizationToken>,
+    /// The address each domain publishes its repository endpoints at, keyed by domain name
+    /// ([`repository_plane`]).
+    ///
+    /// AWS qualifies a repository endpoint's AUTHORITY with the domain and the account that
+    /// owns it — `<domain>-<domainOwner>.d.codeartifact.<region>.<suffix>` — and keeps the
+    /// documented `/<format>/<repository>/` path beneath it. No resolver on the machine this
+    /// emulator runs on answers that name, so the qualification a client here can actually
+    /// dial is a socket OF THE DOMAIN'S OWN: one listener per domain, so the ADDRESS
+    /// identifies the domain and the path stays exactly the two documented segments. Opened
+    /// when the domain is created; dropping the handle with the domain closes the port.
+    ///
+    /// Bounded by the account's domain quota ([`MAX_DOMAINS`]), which is what bounds how
+    /// many ports one store holds open.
+    pub domain_planes: BTreeMap<String, repository_plane::DomainPlane>,
     /// The package-version state changes this service has committed and not yet announced,
     /// oldest first.
     ///
@@ -419,6 +442,30 @@ impl ComAmazonawsCodeartifactCodeartifactcontrolplaneserviceState {
         self.domains
             .get_mut(name)
             .filter(|domain| owner.is_none_or(|owner| owner == domain.owner))
+    }
+
+    /// The base URL — `https://<authority>`, no path — the domain `name` publishes its
+    /// repository endpoints on, or `None` when this emulator holds no listener for it (one
+    /// a host with no runtime to bind a socket on could not open).
+    ///
+    /// What `GetRepositoryEndpoint` roots the endpoint it reports on, so the address it
+    /// announces is the socket that answers it ([`repository_plane`]).
+    pub fn domain_plane_base(&self, name: &str) -> Option<&str> {
+        self.domain_planes
+            .get(name)
+            .map(repository_plane::DomainPlane::base_url)
+    }
+
+    /// The domain whose repository endpoints are published at `authority` — the inverse of
+    /// [`Self::domain_plane_base`], and how a request that arrived at one of those addresses
+    /// resolves the domain it addressed.
+    pub fn domain_at_authority(&self, authority: &str) -> Option<&Domain> {
+        let named = self
+            .domain_planes
+            .iter()
+            .find(|(_, plane)| plane.authority() == authority)
+            .map(|(name, _)| name.as_str())?;
+        self.domains.get(named)
     }
 
     /// Every repository this account holds, across every domain, in the one account-wide
@@ -3414,11 +3461,12 @@ pub const ENDPOINT_TYPE_DUALSTACK: &str = "dualstack";
 /// The label a repository endpoint's address carries a DOMAIN's identity in:
 /// `<domain>-<domainOwner>`, the domain's own name and the account that owns it.
 ///
-/// It is the first label of the host AWS publishes ([`published_endpoint_host`]) and the
-/// path segment the address this emulator announces carries that identity as
-/// ([`crate::service::repository_data_plane::announced_repository_endpoint`]), so one
-/// composition serves both addressings and the one reading of it
-/// (`crate::service::repository_data_plane::domain_label_parts`) is its inverse.
+/// It is the first label of the host AWS publishes ([`published_endpoint_host`]), which a
+/// client whose DNS or proxy for that name points here still reaches this emulator on, and
+/// the one reading of it (`crate::service::repository_data_plane::domain_label_parts`) is
+/// its inverse. The address this emulator ANNOUNCES carries the same qualification as a
+/// socket of the domain's own ([`repository_plane`]), because no resolver here answers that
+/// name.
 pub fn domain_endpoint_label(domain: &str, domain_owner: &str) -> String {
     format!("{domain}-{domain_owner}")
 }

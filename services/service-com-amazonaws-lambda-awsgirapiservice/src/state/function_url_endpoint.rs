@@ -284,7 +284,18 @@ pub async fn open_function_url_endpoint<Eng: Send + Sync + 'static>(
     // request — leaves this create without an address of its own instead of taking the
     // request down with it: the join answers `Err`, this answers `None`, and the caller falls
     // back to the address the emulator's own endpoint carries.
-    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(handler).await.ok() }).await;
+    // Opened through the tree's ONE native-handler type
+    // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
+    // the core builds around a handler is compiled once for the whole workspace.
+    let opened = ::tokio::spawn(async move {
+        ::service_common::native_plane::open_tcp_plaintext(
+            &listeners,
+            ::std::sync::Arc::new(handler),
+        )
+        .await
+        .ok()
+    })
+    .await;
     let listener = opened.ok().flatten()?;
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
     // An address nobody can read the service off — it is a `host:port`, not an endpoint

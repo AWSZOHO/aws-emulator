@@ -389,7 +389,18 @@ pub async fn ensure_cql_plane<Eng: Send + Sync + 'static>(
     // with no IO driver, which is what a host driving this emulator in process may hand a
     // request — leaves this call without an address instead of taking the request down with
     // it.
-    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(listening).await.ok() }).await;
+    // Opened through the tree's ONE native-handler type
+    // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
+    // the core builds around a handler is compiled once for the whole workspace.
+    let opened = ::tokio::spawn(async move {
+        ::service_common::native_plane::open_tcp_plaintext(
+            &listeners,
+            ::std::sync::Arc::new(listening),
+        )
+        .await
+        .ok()
+    })
+    .await;
     let listener = opened.ok().flatten()?;
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
     // The addresses this plane is reached at, recorded so a client of this emulator that can
