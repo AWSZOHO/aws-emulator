@@ -23,10 +23,10 @@
 //!
 //! The grants themselves are SEEDED through the store's writer seam
 //! ([`Ec2State::insert_network_interface_permission`]), the way the describe's own suite seeds
-//! them: `CreateNetworkInterfacePermission` records none, because the grantee of a
-//! cross-account grant has to be an account Amazon Web Services has enabled to receive one
-//! and no account of this emulator is ([`super::network_interface_permission_grants`] covers
-//! that refusal), so seeding is what gives this suite the grants a revoke acts on.
+//! them, which is what lets one row per published permission type and per grantee kind be a
+//! case — including the service grantee `CreateNetworkInterfacePermission` refuses. What the
+//! grant operation records, and the revoke of a grant it made, are
+//! [`super::network_interface_permission_grants`].
 
 use ec2::ops::types::INTERFACE_PERMISSION_TYPE_VALUES;
 use ec2::state::{

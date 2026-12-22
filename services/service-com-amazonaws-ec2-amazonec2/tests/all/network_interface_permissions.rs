@@ -36,10 +36,9 @@
 //! The permissions themselves are SEEDED through the store's writer seam
 //! ([`Ec2State::insert_network_interface_permission`]) rather than granted over the wire:
 //! seeding is what lets one row per published `InterfacePermissionType` and one per grantee
-//! KIND be a case, and what gives this suite any grant at all —
-//! `CreateNetworkInterfacePermission` records none, the grantee of a cross-account grant
-//! having to be an account Amazon Web Services enabled to receive one. Which grants that
-//! operation refuses, and how, is the sibling
+//! KIND be a case, including the service grantee
+//! `CreateNetworkInterfacePermission` refuses. What that operation records, and what it
+//! refuses, is the sibling
 //! suite `network_interface_permission_grants.rs`. The interfaces the grants are over, and
 //! the delete that takes one away, ARE driven over the wire, so the describe is proven to
 //! report the same store the implemented mutations write.

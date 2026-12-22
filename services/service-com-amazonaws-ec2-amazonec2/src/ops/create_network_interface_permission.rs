@@ -3,14 +3,10 @@
 //! @op CreateNetworkInterfacePermission
 //!
 //! "Grants an Amazon Web Services-authorized account permission to attach the specified
-//! network interface to an instance in their account": the grantee of such a grant is not any
-//! account a request can name — it is an account Amazon Web Services has ENABLED to receive a
-//! cross-account permission over somebody else's interface, a standing granted out of band and
-//! held by no account of this emulator. So this operation RECORDS nothing: it resolves the
-//! request as far as the interface the grant would have been over and then refuses the grantee
-//! ([`crate::state::network_interface_permission_grantee_not_permitted`]), which leaves
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`] exactly as it
-//! found it — so `DescribeNetworkInterfacePermissions` reports no grant this call made.
+//! network interface to an instance in their account": this operation RECORDS one grant in
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`] and answers
+//! it, so `DescribeNetworkInterfacePermissions` reports the grant this call made and
+//! `DeleteNetworkInterfacePermission` has it to revoke.
 //!
 //! What it decides, in the order it decides it:
 //!
@@ -20,20 +16,27 @@
 //!   `InvalidParameterCombination`, one naming a service `UnsupportedOperation`, and an
 //!   account that is not an account id at all `InvalidParameterValue`. None of that reads the
 //!   store: it is a fact of the request;
+//! * "the type of permission to grant" (`$Permission`) has to be one member of the published
+//!   `InterfacePermissionType` catalog ([`crate::ops::types::INTERFACE_PERMISSION_TYPE_VALUES`]):
+//!   a request carrying none is `MissingParameter`, and a word outside the catalog the request
+//!   boundary has already refused, since what is recorded is the catalog's own word;
 //! * the interface the grant is over has to be one the account holds AND manages: a value
 //!   that is not an interface id is refused before the store is read
 //!   (`InvalidNetworkInterfaceId.Malformed`), an id the account holds no interface for is
 //!   `InvalidNetworkInterfaceID.NotFound`, and an interface another Amazon Web Services
 //!   service manages is not the account's to share
 //!   ([`crate::state::network_interface_cannot_be_shared`]);
-//! * the account the grant would be TO is then refused `OperationNotPermitted`, whether or not
-//!   the request is a `DryRun`: "If you have the required permissions, the error response is
-//!   DryRunOperation" (`$DryRun`) asks whether the request would have succeeded, and this one
-//!   would not.
+//! * a request that would have succeeded and carries `DryRun` is answered `DryRunOperation`
+//!   and records nothing — "If you have the required permissions, the error response is
+//!   DryRunOperation" (`$DryRun`) — the point the delete answers the same flag at;
+//! * everything else is a grant: the record goes in through the store's one writer seam
+//!   ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_network_interface_permission`]),
+//!   which mints the `NetworkInterfacePermissionId` and the `GRANTED` state a recorded grant
+//!   is in, and the answer is the record as it was STORED — so this operation and the describe
+//!   cannot report one permission differently.
 //!
-//! The permissions the store does hold — a grant seeded into it — are the delete's and the
-//! describe's to report; a permission is a grant over one interface, so it goes when that
-//! interface does ([`crate::state::ComAmazonawsEc2Amazonec2State::remove_network_interface`]).
+//! A permission is a grant over one interface, so it goes when that interface does
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::remove_network_interface`]).
 //!
 //! ## Shape of an operation
 //!
@@ -178,6 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused whatever interface it names.
         let aws_account_id = grantee_account(&input)?;
 
+        // "The type of permission to grant" (`$Permission`) is the other fact of the request
+        // the grant records, so it is read against the published catalog here rather than
+        // stored as whatever text the request carried.
+        let permission = requested_permission(&input)?;
+
         // A value that is not a network interface id at all is refused BEFORE the store is
         // asked about it, the way this service orders the two: there is nothing to look up.
         let network_interface_id = input.network_interface_id.as_str();
@@ -209,21 +217,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // THE GRANTEE'S OWN STANDING, which is what settles this request: the account named has
-        // to be one Amazon Web Services has enabled to receive a cross-account permission over
-        // somebody else's interface, and none of this emulator's accounts is
-        // ([`crate::state::network_interface_permission_grantee_not_permitted`] states why). So
-        // the account is refused and NOTHING is written — a `DryRun` request included, since a
-        // request that would not have succeeded is answered with the refusal it earns rather
-        // than with `DryRunOperation`.
+        // THE GRANT ITSELF. "Grants an Amazon Web Services-authorized account permission to
+        // attach the specified network interface to an instance in their account": the request
+        // names an interface the account holds and manages, exactly one grantee account and a
+        // published permission type, so there is nothing left to refuse — the grant is
+        // recorded and answered.
         //
-        // The interface the grant would have been over is resolved FIRST, above: a request that
-        // names no interface of the account is answered about the interface it named, which is
-        // the order the recorded refusals of this operation sit in.
-        Err(state::network_interface_permission_grantee_not_permitted(
-            aws_account_id,
-        ))
+        // A request that would have succeeded is where `DryRun` stops: "If you have the
+        // required permissions, the error response is DryRunOperation" (`$DryRun`). Nothing has
+        // been written yet, and nothing is.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The record goes in through the store's ONE writer seam, which mints the
+        // `NetworkInterfacePermissionId` and the state a recorded grant is in, so this
+        // operation cannot report a permission the describe would report differently. `None`
+        // means the request would take this in-memory store past one of its own ceilings,
+        // which is not an AWS quota and so carries EC2's generic resource-limit code.
+        let Some(network_interface_permission_id) = store.insert_network_interface_permission(
+            state::NetworkInterfacePermissionSpec {
+                network_interface_id: network_interface_id.to_string(),
+                aws_account_id: Some(aws_account_id.to_string()),
+                // "The Amazon Web Services service. Currently not supported." — a request
+                // naming one is refused above, so a recorded grant never carries a service.
+                aws_service: None,
+                permission: permission.to_string(),
+            },
+        ) else {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator stores at most {max} network interface permissions and at most \
+                 {bytes} bytes of caller-supplied data, and this request would take it past one \
+                 of the two",
+                max = state::MAX_NETWORK_INTERFACE_PERMISSIONS,
+                bytes = state::MAX_STORED_BYTES,
+            )));
+        };
+
+        // The answer is the record as it was STORED — the grantee, the interface and the
+        // permission type the request named, beside the id and the `GRANTED` state the store
+        // derived — so a caller reading the grant back sees exactly what this call answered.
+        let Some(interface_permission) = store
+            .network_interface_permissions
+            .get(&network_interface_permission_id)
+            .cloned()
+        else {
+            return Err(state::internal_error(format!(
+                "the network interface permission '{network_interface_permission_id}' could \
+                 not be read back"
+            )));
+        };
+        Ok(CreateNetworkInterfacePermissionOutput {
+            interface_permission: Some(interface_permission),
+        })
     }
+}
+
+/// The permission type the request asks to grant, or the refusal the value it names earns.
+///
+/// "The type of permission to grant" (`$Permission`) targets the `InterfacePermissionType`
+/// enum, whose published members this crate carries as
+/// [`crate::ops::types::INTERFACE_PERMISSION_TYPE_VALUES`]. The member is `@required` but
+/// modelled `clientOptional`, so a request that left it out reaches this handler as an empty
+/// string rather than being refused by the boundary validator — EC2's `MissingParameter`. A
+/// value outside the catalog the validator has already refused, and resolving the request's
+/// text against the catalog HERE is what keeps a word the catalog does not hold out of the
+/// store whatever reaches this handler.
+fn requested_permission(
+    input: &CreateNetworkInterfacePermissionInput,
+) -> Result<&str, CreateNetworkInterfacePermissionError> {
+    let requested = input.permission.trim();
+    if requested.is_empty() {
+        return Err(crate::state::missing_parameter(
+            "The request must contain the parameter permission",
+        ));
+    }
+    if !INTERFACE_PERMISSION_TYPE_VALUES.contains(&requested) {
+        return Err(crate::state::invalid_parameter_value(format!(
+            "Value ({requested}) for parameter permission is invalid. Valid values: {valid}",
+            requested = crate::state::echoed_resource_id(requested),
+            valid = INTERFACE_PERMISSION_TYPE_VALUES.join(" | "),
+        )));
+    }
+    Ok(requested)
 }
 
 /// The account the request grants to, or the refusal the grantee it names earns.

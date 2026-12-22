@@ -1371,30 +1371,6 @@ pub fn invalid_network_interface_permission_id_not_found<E>(
     )
 }
 
-/// Refuse a grant to an account that may not RECEIVE a cross-account network interface
-/// permission: HTTP 400 `OperationNotPermitted`, naming the account the request asked to grant
-/// to.
-///
-/// "Grants an Amazon Web Services-authorized account permission to attach the specified network
-/// interface to an instance in their account" (`CreateNetworkInterfacePermission`): the grantee
-/// of such a grant is not any account id, it is one Amazon Web Services has ENABLED to receive
-/// these permissions — a standing granted out of band, exactly as the one
-/// [`trunk_interface_not_permitted`] gates interface trunking behind. No operation of this API
-/// grants that standing and no request can name an account that holds it, so every account a
-/// caller names reads this refusal, a `DryRun` request included: the dry run asks whether the
-/// request would have succeeded, and this one would not.
-///
-/// The sentence names the account the REQUEST asked to grant to, bounded by
-/// [`echoed_resource_id`] like every other caller-chosen value this crate quotes back.
-pub fn network_interface_permission_grantee_not_permitted<E>(
-    aws_account_id: &str,
-) -> Scaffolded<E> {
-    Scaffolded::operation_not_permitted(format!(
-        "The account {account} is not permitted to receive cross account permissions.",
-        account = echoed_resource_id(aws_account_id),
-    ))
-}
-
 /// Refuse a grant over a network interface the account does not manage: HTTP 400
 /// `OperationNotPermitted`, naming the interface the request asked to share.
 ///
