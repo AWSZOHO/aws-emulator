@@ -525,12 +525,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The retention the request asks for is held to the ceiling the service enforces
-        // for it, before anything of this memory is written: a request past that ceiling
-        // leaves the stored retention exactly as it was, so a client that relied on AWS
-        // refusing an out-of-range retention window does not find the value stored.
-        crate::state::checked_event_expiry_duration(input.event_expiry_duration, Self::INPUT_SCHEMA)
-            .map_err(invalid)?;
+        // The retention an update asks for is held to the ceiling THIS operation enforces for
+        // it, before anything of this memory is written: a request past that ceiling leaves
+        // the stored retention exactly as it was, so a client that relied on AWS refusing an
+        // out-of-range retention window does not find the value stored.
+        crate::state::checked_updated_event_expiry_duration(
+            input.event_expiry_duration,
+            Self::INPUT_SCHEMA,
+        )
+        .map_err(invalid)?;
 
         // A memory configured for stream delivery writes its records INTO the stream the
         // configuration names, so that stream is resolved against the account's Kinesis

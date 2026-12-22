@@ -7,21 +7,20 @@
 //! constraint validation and the handlers all run, against the one shared engine — so what a
 //! refused request did NOT write is what the later read reports.
 //!
-//! The rule under test: a memory's `eventExpiryDuration` is held to the ceiling the service
-//! enforces for that member — 365 days, the bound the model itself declares where it states
-//! this member's range most recently
-//! (`HarnessManagedMemoryConfiguration$eventExpiryDuration` is `range 3..365`,
-//! `smithy_query(query="shape",shape="HarnessManagedMemoryConfiguration")`), tighter than the
-//! `range 3..3650` the create and the update inputs declare for it
-//! (`smithy_query(query="operation",operation="CreateMemory,UpdateMemory")`) — so a request
-//! configuring a longer retention is refused with the modelled `ValidationException` (HTTP
-//! 400, `x-amzn-errortype: ValidationException`) carrying AWS's constraint clause for that
-//! member, and nothing of the memory is written.
+//! The rule under test: each operation accepts the whole window IT enforces for
+//! `eventExpiryDuration`, both bounds included, and refuses a value outside it with the
+//! modelled `ValidationException` (HTTP 400, `x-amzn-errortype: ValidationException`) carrying
+//! AWS's constraint clause for that member, writing nothing of the memory. `CreateMemory`
+//! enforces its member's own `@range(min 3, max 3650)`
+//! (`smithy_query(query="operation",operation="CreateMemory")`), whose maximum — like every
+//! `@range` bound — is INCLUSIVE, so ten years of retention creates a memory; `UpdateMemory`
+//! declares the same range but is on record holding the member to a tighter ceiling of 365
+//! days (`state::MAX_UPDATED_EVENT_EXPIRY_DURATION_DAYS`), which belongs to that operation
+//! alone.
 //!
-//! The rows differ along the value: each published bound and one past it, values between
-//! them, the maximum the looser modelled range admits and the largest an `Integer` holds —
-//! and along the operation that carries it, because the ceiling belongs to the member and not
-//! to the create or to the update.
+//! The rows differ along the value: each bound of the window under test and one past it,
+//! values between them, and the largest an `Integer` holds — and along the operation that
+//! carries it, because each operation's window is its own.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,11 +34,12 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 /// The region the tests sign for.
 const REGION: &str = "us-east-1";
 
-/// The longest retention the service accepts, from `state::MAX_EVENT_EXPIRY_DURATION_DAYS`.
-const CEILING: i64 = 365;
+/// The longest retention an UPDATE may set, from
+/// `state::MAX_UPDATED_EVENT_EXPIRY_DURATION_DAYS`.
+const UPDATE_CEILING: i64 = 365;
 
 /// The shortest retention the modelled range admits (`range 3..3650`), which the boundary
-/// walk enforces, and that range's own maximum.
+/// walk enforces, and that range's own maximum — the longest retention a CREATE accepts.
 const FLOOR: i64 = 3;
 const MODELLED_MAXIMUM: i64 = 3650;
 
@@ -47,10 +47,11 @@ const MODELLED_MAXIMUM: i64 = 3650;
 /// to have left the stored value alone.
 const STORED: i64 = 60;
 
-/// AWS's constraint clause for a value past the ceiling, as the memory family words one: the
-/// fixed text, the member the request carried it under, and the limit the service enforces.
-fn ceiling_clause() -> String {
-    clause_for(CEILING)
+/// AWS's constraint clause for a value past the update's ceiling, as the memory family words
+/// one: the fixed text, the member the request carried it under, and the limit the operation
+/// enforces.
+fn update_ceiling_clause() -> String {
+    clause_for(UPDATE_CEILING)
 }
 
 /// The same clause for any maximum, which the boundary walk states for the looser bound the
@@ -188,7 +189,76 @@ struct Row {
     clause: Option<String>,
 }
 
-fn rows() -> Vec<Row> {
+/// What a CREATE does with each retention: the window is the member's own modelled `@range`,
+/// both bounds included, and nothing tighter.
+fn create_rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "the shortest retention the modelled range admits",
+            days: FLOOR,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            case: "a retention in the middle of the window",
+            days: 90,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            case: "the longest retention an update may set",
+            days: UPDATE_CEILING,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            // One day past the ceiling the UPDATE path enforces, which is no bound of this
+            // operation: a create carrying it is accepted.
+            case: "one day past the ceiling the update enforces",
+            days: UPDATE_CEILING + 1,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            case: "one day below the modelled maximum",
+            days: MODELLED_MAXIMUM - 1,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            // The `@range` maximum itself: an inclusive bound, so ten years of retention is a
+            // value the member admits.
+            case: "the modelled maximum itself",
+            days: MODELLED_MAXIMUM,
+            accepted: true,
+            clause: None,
+        },
+        Row {
+            case: "one day past the modelled maximum",
+            days: MODELLED_MAXIMUM + 1,
+            accepted: false,
+            clause: Some(clause_for(MODELLED_MAXIMUM)),
+        },
+        Row {
+            case: "the largest value an Integer holds",
+            days: i64::from(i32::MAX),
+            accepted: false,
+            clause: Some(clause_for(MODELLED_MAXIMUM)),
+        },
+        Row {
+            // Below the modelled floor, so the boundary walk refuses it with its own clause
+            // before a handler runs: the maximum is not the only bound on the member.
+            case: "one day below the modelled floor",
+            days: FLOOR - 1,
+            accepted: false,
+            clause: None,
+        },
+    ]
+}
+
+/// What an UPDATE does with each retention: the same modelled range, held to the tighter
+/// ceiling this operation is on record enforcing.
+fn update_rows() -> Vec<Row> {
     vec![
         Row {
             case: "the shortest retention the modelled range admits",
@@ -204,33 +274,33 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "one day below the ceiling",
-            days: CEILING - 1,
+            days: UPDATE_CEILING - 1,
             accepted: true,
             clause: None,
         },
         Row {
             case: "the ceiling itself",
-            days: CEILING,
+            days: UPDATE_CEILING,
             accepted: true,
             clause: None,
         },
         Row {
             case: "one day past the ceiling",
-            days: CEILING + 1,
+            days: UPDATE_CEILING + 1,
             accepted: false,
-            clause: Some(ceiling_clause()),
+            clause: Some(update_ceiling_clause()),
         },
         Row {
             case: "a year and a half",
             days: 540,
             accepted: false,
-            clause: Some(ceiling_clause()),
+            clause: Some(update_ceiling_clause()),
         },
         Row {
             case: "the maximum the looser modelled range admits",
             days: MODELLED_MAXIMUM,
             accepted: false,
-            clause: Some(ceiling_clause()),
+            clause: Some(update_ceiling_clause()),
         },
         Row {
             // Past the model's own `@range` as well, so the boundary walk refuses it against
@@ -252,13 +322,14 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The CREATE is held to the ceiling: a memory is never created with a retention the service
-/// would not have stored, and an accepted one reads back with the value it carried.
+/// The CREATE accepts its member's whole modelled range, bounds included, and is refused only
+/// outside it — an accepted one reads back with the value it carried, a refused one writes
+/// nothing.
 #[tokio::test]
-async fn a_create_past_the_retention_ceiling_is_refused_and_stores_nothing() {
+async fn a_create_outside_the_modelled_retention_range_is_refused_and_stores_nothing() {
     let router = router();
 
-    for (index, row) in rows().into_iter().enumerate() {
+    for (index, row) in create_rows().into_iter().enumerate() {
         let case = row.case;
         let name = format!("ceilingCreate{index}");
         let answer = create_memory(
@@ -321,13 +392,13 @@ async fn a_create_past_the_retention_ceiling_is_refused_and_stores_nothing() {
     }
 }
 
-/// The UPDATE is held to the same ceiling, and a refused one leaves the stored retention
-/// exactly as it was — the update's own answer included.
+/// The UPDATE is held to the tighter ceiling that operation enforces, and a refused one leaves
+/// the stored retention exactly as it was — the update's own answer included.
 #[tokio::test]
 async fn an_update_past_the_retention_ceiling_is_refused_and_leaves_the_stored_value() {
     let router = router();
 
-    for (index, row) in rows().into_iter().enumerate() {
+    for (index, row) in update_rows().into_iter().enumerate() {
         let case = row.case;
         let created = create_memory(
             &router,

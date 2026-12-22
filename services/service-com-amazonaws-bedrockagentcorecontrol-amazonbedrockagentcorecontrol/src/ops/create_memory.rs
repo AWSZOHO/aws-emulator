@@ -184,14 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
-        // The retention the request asks for is held to the ceiling the service enforces
-        // for it before anything is minted: a memory is never created with a retention
-        // AWS would not have stored.
-        crate::state::checked_event_expiry_duration(
-            Some(input.event_expiry_duration),
-            Self::INPUT_SCHEMA,
-        )
-        .map_err(CreateMemoryErrorModeled::ValidationException)?;
+        // The retention this operation accepts is the whole `@range` its own input declares
+        // for the member, bounds included, which the boundary walk has already applied by the
+        // time a handler runs: no tighter ceiling is enforced here, so the longest retention
+        // the model admits creates a memory rather than a refusal.
 
         // Everything a requested strategy needs that the store does not: read off
         // its union member, filled with what the model requires a reported

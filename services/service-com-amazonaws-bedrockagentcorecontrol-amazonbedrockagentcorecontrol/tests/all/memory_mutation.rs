@@ -802,9 +802,9 @@ async fn the_update_refuses_what_the_model_states_it_must() {
             "<no __type>",
         ),
         (
-            // `eventExpiryDuration` is `range 3..3650` on this request, and the service
+            // `eventExpiryDuration` is `range 3..3650` on this request, and the update path
             // holds the member to a tighter ceiling of 365 days
-            // (`state::MAX_EVENT_EXPIRY_DURATION_DAYS`).
+            // (`state::MAX_UPDATED_EVENT_EXPIRY_DURATION_DAYS`).
             "an eventExpiryDuration one below the published minimum",
             id.clone(),
             json!({"eventExpiryDuration": 2}),

@@ -15,7 +15,8 @@
 //!
 //! The rows differ along WHICH members the update carried (both, one, the other), along the
 //! value each is given — `description` is `length 1..4096` and `eventExpiryDuration` is
-//! `range 3..365` on this request, both ends tested
+//! `range 3..3650` on this request, its floor and the ceiling this operation enforces both
+//! tested
 //! (`smithy_query(query="operation",operation="UpdateMemory")`) — along how many strategies
 //! the memory ends up holding, and along whether a strategy was minted by the create or
 //! added by the update, because the rule is about the record a read projects and not about
@@ -44,9 +45,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// (`smithy_query(query="operation",operation="UpdateMemory")`).
 const MAX_DESCRIPTION_LEN: usize = 4096;
 
-/// `eventExpiryDuration`'s floor on this request (`range 3..3650`) and the ceiling the
-/// service enforces for it (`state::MAX_EVENT_EXPIRY_DURATION_DAYS`), which is the tighter
-/// of the two.
+/// `eventExpiryDuration`'s floor on this request (`range 3..3650`) and the ceiling the UPDATE
+/// path enforces for it (`state::MAX_UPDATED_EVENT_EXPIRY_DURATION_DAYS`), which is the
+/// tighter of the two.
 const MIN_EVENT_EXPIRY_DAYS: i64 = 3;
 const MAX_EVENT_EXPIRY_DAYS: i64 = 365;
 
