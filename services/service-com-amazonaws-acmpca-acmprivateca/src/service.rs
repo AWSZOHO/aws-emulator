@@ -40,11 +40,12 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use service_common::validation_message::in_pattern_first_order;
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
+
+mod clause_order;
 
 /// The `com-amazonaws-acmpca-acmprivateca` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -179,10 +180,14 @@ const CONSTRAINT_PREAMBLE: &str = " failed to satisfy constraint: ";
 ///
 /// A request that fails both is refused by the stage: the service's check runs only on a
 /// request the stage passed, so what the stage found is the whole of what is stated.
+///
+/// The ORDER the clauses about one member are stated in is [`clause_order`]'s, the one place
+/// this crate states it.
 fn constraint_message(violations: &[Violation]) -> String {
-    let (stage, service): (Vec<&Violation>, Vec<&Violation>) = in_pattern_first_order(violations)
-        .into_iter()
-        .partition(|violation| !service_filtered(violation));
+    let (stage, service): (Vec<&Violation>, Vec<&Violation>) =
+        clause_order::in_stated_clause_order(violations)
+            .into_iter()
+            .partition(|violation| !service_filtered(violation));
     if stage.is_empty() && !service.is_empty() {
         return service
             .iter()
@@ -353,12 +358,14 @@ fn value_bucket(value: &str) -> u32 {
 ///
 /// The requirement is the framework's own sentence for the constraint, read back off the
 /// clause it writes, so a constraint cannot be worded one way here and another there.
-/// Three things about the clause are this service's: the submitted value is not stated; a
-/// `@pattern` is quoted as the EXPRESSION the value must match rather than as the model's
-/// anchored literal — the anchors make it a whole-value match, which "must satisfy regular
-/// expression pattern" already says; and an enumerated type's admissible set is listed as
-/// the set this service states for that type ([`admissible_set`]) — the values it offers, in
-/// the order it states them — rather than as the model's whole declared list.
+/// Three things about the clause are this service's: NO value is stated — neither one the
+/// request sent nor a token standing in for one it did not, so a clause about an absent member
+/// opens `Value at` with nothing between; a `@pattern` is quoted as the EXPRESSION the value
+/// must match rather than as the model's anchored literal — the anchors make it a whole-value
+/// match, which "must satisfy regular expression pattern" already says; and an enumerated
+/// type's admissible set is listed as the set this service states for that type
+/// ([`admissible_set`]) — the values it offers, in the order it states them — rather than as
+/// the model's whole declared list.
 fn clause(violation: &Violation) -> String {
     let stated = violation.message();
     let requirement = match stated.split_once(CONSTRAINT_PREAMBLE) {
@@ -381,16 +388,11 @@ fn clause(violation: &Violation) -> String {
         }
         _ => requirement.to_string(),
     };
-    // An absent member has no value to name, and the clause says so; a value that is
-    // present — including one the walk withheld, which was still sent — is not named at
-    // all.
-    let held = if violation.value.is_some() || violation.sensitive {
-        ""
-    } else {
-        " null"
-    };
+    // No clause of this front door names a value: not one that was sent, and not one that was
+    // NOT sent either — an absent member leaves the value token out of the clause entirely
+    // rather than standing the word `null` in for the value it never carried.
     format!(
-        "Value{held} at '{}'{CONSTRAINT_PREAMBLE}{requirement}",
+        "Value at '{}'{CONSTRAINT_PREAMBLE}{requirement}",
         violation.path
     )
 }

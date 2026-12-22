@@ -9,9 +9,12 @@
 //! requirement it failed — `<N> validation error(s) detected: Value at '<member path>'
 //! failed to satisfy constraint: <requirement>` — with
 //!
-//! * the submitted VALUE never stated (only an absent member is named, as `Value null`);
+//! * NO value stated at all — neither one the request sent nor a token standing in for one
+//!   an absent member never carried, so every clause opens `Value at '<member path>'`;
 //! * a `@pattern` quoted as the expression the value must match, with no `^`/`$` anchors;
-//! * one member that failed two of its constraints stating the EXPRESSION before the SIZE;
+//! * one member that failed two of its constraints stating them in the order that member is
+//!   stated in (`crate::refusal_clause_rendering` owns which members lead with their SIZE;
+//!   every member this suite's rows name states the EXPRESSION first);
 //! * a violation of an enumerated type's value set stating the member and the admissible
 //!   set, under the same count prefix as every other constraint class (the ORDER the set
 //!   is listed in is `crate::enum_value_set_order`'s subject).
@@ -260,9 +263,10 @@ async fn a_constraint_violation_is_refused_with_the_member_and_the_requirement()
             operation: "ListTags",
             body: json!({"MaxResults": 10}),
             not_echoed: Vec::new(),
-            expected: "1 validation error detected: Value null at 'certificateAuthorityArn' \
-                       failed to satisfy constraint: Member must not be null"
-                .to_string(),
+            expected: envelope(&[clause(
+                "certificateAuthorityArn",
+                "Member must not be null",
+            )]),
         },
     ];
 
