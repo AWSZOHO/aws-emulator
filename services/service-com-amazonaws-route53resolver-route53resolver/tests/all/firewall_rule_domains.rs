@@ -1041,3 +1041,197 @@ async fn the_managed_list_follows_the_rule_that_owns_it() {
     )
     .await;
 }
+
+/// One row of the coverage table: the entry the rule's managed domain list still
+/// holds once the domain itself is taken off it, whether the caller then denied
+/// the domain, and the review status the rule reports for it afterwards.
+struct CoverageCase {
+    case: &'static str,
+    /// The entry added beside the domain and left on the list by the `REMOVE`,
+    /// or `None` for a row that leaves the list empty.
+    entry: Option<&'static str>,
+    domain: &'static str,
+    /// Whether the row denies the domain after taking it off the list.
+    deny: bool,
+    status: &'static str,
+}
+
+/// A domain the rule's managed domain list still COVERS is allowed, whether or
+/// not the list spells that domain: "`REMOVE` — … the rule no longer allows the
+/// removed domains, unless a wildcard entry that's still on the list matches
+/// them" (`UpdateFirewallDomains$Operation`), and `ALLOWED` is "DNS Firewall
+/// allowed queries for the domain, whether or not the domain is in the rule's
+/// managed domain list" (`FirewallRuleDomain$DomainStatus`).
+///
+/// The table spans what an entry covers: a plain entry covering itself alone, a
+/// wildcard over the domain's parent, over the domain itself and over a name two
+/// labels below it, the bare asterisk in both spellings, a wildcard standing over
+/// another name, and a recorded denial, which decides the status whatever the
+/// list covers.
+#[tokio::test]
+async fn a_domain_an_entry_still_covers_stays_allowed_after_it_leaves_the_list() {
+    let router = emulator();
+
+    let cases = [
+        CoverageCase {
+            case: "nothing left on the list",
+            entry: None,
+            domain: "alone.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_OBSERVED,
+        },
+        CoverageCase {
+            case: "a plain entry, which covers itself alone",
+            entry: Some("sibling.plain.example.test"),
+            domain: "host.plain.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_OBSERVED,
+        },
+        CoverageCase {
+            case: "a wildcard over the domain's parent",
+            entry: Some("*.wild.example.test"),
+            domain: "host.wild.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_ALLOWED,
+        },
+        CoverageCase {
+            case: "a wildcard over the domain itself",
+            entry: Some("*.apex.example.test"),
+            domain: "apex.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_ALLOWED,
+        },
+        CoverageCase {
+            case: "a wildcard two labels above the domain",
+            entry: Some("*.deep.example.test"),
+            domain: "a.b.deep.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_ALLOWED,
+        },
+        CoverageCase {
+            case: "the bare asterisk, which stands over the root",
+            entry: Some("*"),
+            domain: "any.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_ALLOWED,
+        },
+        CoverageCase {
+            case: "the bare asterisk written rooted",
+            entry: Some("*."),
+            domain: "rooted.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_ALLOWED,
+        },
+        CoverageCase {
+            case: "a wildcard standing over another name",
+            entry: Some("*.other.example.test"),
+            domain: "host.outside.example.test",
+            deny: false,
+            status: FIREWALL_DOMAIN_STATUS_OBSERVED,
+        },
+        CoverageCase {
+            case: "a denial, beside a wildcard that covers the domain",
+            entry: Some("*.denied.example.test"),
+            domain: "host.denied.example.test",
+            deny: true,
+            status: FIREWALL_DOMAIN_STATUS_DENIED,
+        },
+    ];
+
+    for (index, case) in cases.into_iter().enumerate() {
+        // "A rule group can contain one AutoAllowlist rule", so each row brings
+        // its own rule group, rule and managed domain list.
+        let group = rule_group(&router, &format!("auto-allowlist-cover-{index}")).await;
+        let created =
+            auto_allowlist_rule(&router, &group, &format!("cover-{index}"), 24, None).await;
+
+        // Allowing the domain is what puts it on record for the rule; the row's
+        // entry goes on the list beside it.
+        update_domains(&router, &created.list_id, "ADD", &[case.domain]).await;
+        if let Some(entry) = case.entry {
+            update_domains(&router, &created.list_id, "ADD", &[entry]).await;
+        }
+        // The domain's own entry leaves the list, so what the list says about it
+        // afterwards is only what the row's entry covers.
+        update_domains(&router, &created.list_id, "REMOVE", &[case.domain]).await;
+        if case.deny {
+            update_domains(&router, &created.list_id, "DENY", &[case.domain]).await;
+        }
+
+        let on_record = walk_rule_domains(
+            &router,
+            json!({
+                "FirewallRuleGroupId": group,
+                "FirewallThreatProtectionId": created.threat_protection_id,
+                "QueryOptions": { "DomainStatus": case.status },
+            }),
+            None,
+            case.case,
+        )
+        .await;
+        assert_eq!(
+            status_of(&on_record, case.domain).as_deref(),
+            Some(case.status),
+            "case {:?}: the rule must report {} for {}, got {on_record:?}",
+            case.case,
+            case.status,
+            case.domain
+        );
+
+        // The two statuses the domain is NOT in report it nowhere, so the row
+        // pins where the domain stands and not merely that it is reported.
+        for other in [
+            FIREWALL_DOMAIN_STATUS_OBSERVED,
+            FIREWALL_DOMAIN_STATUS_ALLOWED,
+            FIREWALL_DOMAIN_STATUS_DENIED,
+        ]
+        .into_iter()
+        .filter(|status| *status != case.status)
+        {
+            let reported = walk_rule_domains(
+                &router,
+                json!({
+                    "FirewallRuleGroupId": group,
+                    "FirewallThreatProtectionId": created.threat_protection_id,
+                    "QueryOptions": { "DomainStatus": other },
+                }),
+                None,
+                case.case,
+            )
+            .await;
+            assert_eq!(
+                status_of(&reported, case.domain),
+                None,
+                "case {:?}: {} is in {}, so {other} must not report it, got {reported:?}",
+                case.case,
+                case.domain,
+                case.status
+            );
+        }
+
+        // Naming the managed list asks for "the domains that the rule currently
+        // allows", which is every domain an entry of the list covers.
+        let allowed = walk_rule_domains(
+            &router,
+            json!({
+                "FirewallRuleGroupId": group,
+                "FirewallDomainListId": created.list_id,
+            }),
+            None,
+            case.case,
+        )
+        .await;
+        assert_eq!(
+            status_of(&allowed, case.domain).is_some(),
+            case.status == FIREWALL_DOMAIN_STATUS_ALLOWED,
+            "case {:?}: the domains the rule allows must {} {}, got {allowed:?}",
+            case.case,
+            if case.status == FIREWALL_DOMAIN_STATUS_ALLOWED {
+                "include"
+            } else {
+                "leave out"
+            },
+            case.domain
+        );
+    }
+}

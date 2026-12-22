@@ -18,14 +18,15 @@ pub const DOMAIN_LIST_TYPE_AUTOALLOWLIST: &str = "AUTOALLOWLIST";
 
 /// The `FirewallDomainStatus` of a domain DNS Firewall has on record for the
 /// rule and the caller has neither allowed nor denied: "`OBSERVED` — DNS
-/// Firewall saw the domain in the VPCs' DNS traffic and you haven't allowed or
-/// denied it … a domain becomes observed … when you remove it from the managed
+/// Firewall saw the domain in the VPCs' DNS traffic and listed it for your
+/// review … a domain becomes observed … when you remove it from the managed
 /// domain list with `REMOVE`."
 pub const FIREWALL_DOMAIN_STATUS_OBSERVED: &str = "OBSERVED";
 
 /// The `FirewallDomainStatus` of a domain the rule allows: "`ALLOWED` — DNS
-/// Firewall allowed queries for the domain", which is the domain being on the
-/// rule's managed domain list.
+/// Firewall allowed queries for the domain, whether or not the domain is in the
+/// rule's managed domain list", which is an entry of that list COVERING the
+/// domain ([`AllowedDomains`]).
 pub const FIREWALL_DOMAIN_STATUS_ALLOWED: &str = "ALLOWED";
 
 /// The `FirewallDomainStatus` of a domain a caller denied: "`DENIED` — The
@@ -177,7 +178,7 @@ pub fn auto_allowlist_list_id(rule: &FirewallRule) -> Option<&str> {
 /// One domain DNS Firewall has on record for an AutoAllowlist rule.
 ///
 /// The REVIEW STATUS is not held here: it follows from the rule's managed domain
-/// list holding the domain or not, and from the denial recorded below, so a
+/// list allowing the domain or not, and from the denial recorded below, so a
 /// status and the list it is read off cannot disagree
 /// ([`FirewallDomainListRecord::auto_allowlist_domain_status`]).
 #[derive(Debug, Clone, Default)]
@@ -225,14 +226,28 @@ impl FirewallDomainListRecord {
             .map(|_| DOMAIN_LIST_TYPE_AUTOALLOWLIST)
     }
 
-    /// The domains this list holds, as a set.
+    /// The entries this list holds, as the domains they allow.
     ///
     /// The review status of every domain on record is decided against the list
-    /// ([`auto_allowlist_domain_status`]), and deciding each one by scanning the
-    /// list itself would cost the PRODUCT of the two — both bounded by
-    /// [`MAX_DOMAINS_PER_LIST`] — so the readers take the set once.
-    pub fn allowed_domains(&self) -> HashSet<&str> {
-        self.domains.iter().map(String::as_str).collect()
+    /// ([`auto_allowlist_domain_status`]), and asking every entry about every
+    /// domain would cost the PRODUCT of the two — both bounded by
+    /// [`MAX_DOMAINS_PER_LIST`] — so the readers take the entries once, by the
+    /// form each one is in ([`firewall_domain_entry_form`]), and ask them by name
+    /// ([`AllowedDomains::allows`]).
+    pub fn allowed_domains(&self) -> AllowedDomains<'_> {
+        let mut allowed = AllowedDomains::default();
+        for entry in &self.domains {
+            match firewall_domain_entry_form(entry) {
+                FirewallDomainEntry::EveryName => allowed.covers_every_name = true,
+                FirewallDomainEntry::Under(suffix) => {
+                    allowed.wildcard_suffixes.insert(suffix);
+                }
+                FirewallDomainEntry::Name(name) => {
+                    allowed.names.insert(name);
+                }
+            }
+        }
+        allowed
     }
 
     /// How many domains would stand on record for this list's rule once `domains`
@@ -332,18 +347,61 @@ pub enum AutoAllowlistReview {
     Denied,
 }
 
+/// The entries of a managed domain list, as the question every review status
+/// asks of them: does this list allow that domain?
+///
+/// An entry stands for the names it COVERS, not for its own spelling alone, so
+/// the entries are held by their form ([`firewall_domain_entry_form`]): the
+/// plain ones by the name each covers, the wildcard ones by their suffix, and
+/// the asterisk alone as the list covering every name. A domain is then decided
+/// by its own name and its covering suffixes
+/// ([`firewall_domain_covering_suffixes`]), so deciding one costs that domain's
+/// labels, whatever the list holds, and allocates nothing.
+#[derive(Debug, Clone, Default)]
+pub struct AllowedDomains<'a> {
+    /// The names the list's plain entries cover, each as the list spells it.
+    names: HashSet<&'a str>,
+    /// The suffixes of the list's wildcard entries: `*.example.com.` is held as
+    /// `example.com.`, which covers that name and every name under it.
+    wildcard_suffixes: HashSet<&'a str>,
+    /// Whether the list holds the asterisk alone, which stands over the root and
+    /// so covers every name there is.
+    covers_every_name: bool,
+}
+
+impl AllowedDomains<'_> {
+    /// Whether the list allows `domain`: an entry of the list covers it.
+    ///
+    /// The domain is spelled as the records spell it
+    /// ([`firewall_domain_canonical`]), which is how the entries are spelled too.
+    pub fn allows(&self, domain: &str) -> bool {
+        self.covers_every_name
+            || self.names.contains(domain)
+            || firewall_domain_covering_suffixes(domain)
+                .any(|suffix| self.wildcard_suffixes.contains(suffix))
+    }
+}
+
 /// The `FirewallDomainStatus` a rule's managed domain list reports for one domain
-/// it has on record: the denial a caller recorded, else the list holding the
+/// it has on record: the denial a caller recorded, else the list ALLOWING the
 /// domain (`allowed`, from [`FirewallDomainListRecord::allowed_domains`]), else
 /// the domain standing observed and unreviewed.
+///
+/// What the list allows is what its entries COVER, not what they spell: `ALLOWED`
+/// is "DNS Firewall allowed queries for the domain", and a `REMOVE` leaves a
+/// domain allowed when "a wildcard entry that's still on the list matches"
+/// it (`UpdateFirewallDomains$Operation`) — the same reading the firewall's own
+/// decision about a query for that name takes
+/// ([`firewall_domain_entry_matches`]), so a status this reports and the
+/// decision a VPC's queries meet cannot disagree.
 pub fn auto_allowlist_domain_status(
     record: &AutoAllowlistDomainRecord,
-    allowed: &HashSet<&str>,
+    allowed: &AllowedDomains<'_>,
 ) -> &'static str {
     if record.denied {
         return FIREWALL_DOMAIN_STATUS_DENIED;
     }
-    if allowed.contains(record.domain.as_str()) {
+    if allowed.allows(&record.domain) {
         return FIREWALL_DOMAIN_STATUS_ALLOWED;
     }
     FIREWALL_DOMAIN_STATUS_OBSERVED
@@ -609,14 +667,15 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             ));
         };
 
-        // The domains the list holds, taken ONCE: every review status below is
+        // The entries of the list, taken ONCE: every review status below is
         // decided against them ([`auto_allowlist_domain_status`]).
         let allowed = list.allowed_domains();
 
         // What the request selected: naming the managed domain list asks for "the
         // domains that the rule currently allows", so the candidates are the
-        // domains the list holds; naming the rule asks for the domains DNS
-        // Firewall observed for it, which is every domain it has on record.
+        // domains an entry of the list covers; naming the rule asks for the
+        // domains DNS Firewall observed for it, which is every domain it has on
+        // record.
         let by_list = query.firewall_domain_list_id.is_some();
         let candidates: Vec<(usize, &AutoAllowlistDomainRecord)> = facts
             .domains
@@ -632,7 +691,7 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         // "Filters the returned domains by review status … if you don't specify a
         // value, the operation returns OBSERVED domains." The default belongs to
         // the review of what the rule observed, which is the set the rule's own
-        // id selects; the managed list selects the domains it holds, each of
+        // id selects; the managed list selects the domains it allows, each of
         // which the rule allows, so only a status the request STATES narrows it.
         let status_filter = match (query.domain_status, by_list) {
             (Some(stated), _) => Some(stated),

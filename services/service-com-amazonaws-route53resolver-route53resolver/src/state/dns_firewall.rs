@@ -209,7 +209,7 @@ impl FirewallView {
                 && rule
                     .domains
                     .iter()
-                    .any(|entry| entry_matches(entry, &asked))
+                    .any(|entry| firewall_domain_entry_matches(entry, &asked))
         })
     }
 }
@@ -222,27 +222,73 @@ fn canonical_domain(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Whether the domain list entry `entry` covers the canonical name `asked`.
+/// What a domain list entry covers, as the entry's own FORM states it ("it can optionally start
+/// with `*` (asterisk)", `UpdateFirewallDomains$Domains`).
 ///
-/// An entry is matched whole: `example.com` covers that name and nothing else, while the
-/// wildcard form `*.example.com` covers it and every name under it — the only form an entry may
-/// take besides a plain domain ("it can optionally start with `*`").
-///
-/// The asterisk's remainder may be EMPTY, and an entry that is nothing but the asterisk stands
-/// over the root: it covers every name, which is how a domain list says "all domains".
-fn entry_matches(entry: &str, asked: &str) -> bool {
+/// Reading the form once is what keeps the two ways of asking what a list covers — asking an
+/// entry about a name ([`firewall_domain_entry_matches`]) and asking a set of entries for a name
+/// ([`super::AllowedDomains`]) — one reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirewallDomainEntry<'a> {
+    /// The asterisk alone, which stands over the root: it covers every name there is, which is
+    /// how a domain list says "all domains".
+    EveryName,
+    /// The wildcard form `*.<suffix>`, which covers the suffix and every name under it. The
+    /// remainder may be EMPTY, which is the rooted spelling of the asterisk alone.
+    Under(&'a str),
+    /// A plain domain, which covers that name and nothing else.
+    Name(&'a str),
+}
+
+/// The form of the domain list entry `entry`.
+pub fn firewall_domain_entry_form(entry: &str) -> FirewallDomainEntry<'_> {
     if entry == WILDCARD_ALONE {
-        return true;
+        return FirewallDomainEntry::EveryName;
     }
     match entry.strip_prefix(WILDCARD_PREFIX) {
-        Some(suffix) => {
-            asked == suffix
-                || asked
-                    .strip_suffix(suffix)
-                    .is_some_and(|label| label.ends_with('.'))
-        }
-        None => entry == asked,
+        Some(suffix) => FirewallDomainEntry::Under(suffix),
+        None => FirewallDomainEntry::Name(entry),
     }
+}
+
+/// Whether the domain list entry `entry` covers the name `asked`.
+///
+/// An entry is matched whole ([`firewall_domain_entry_form`]): a plain domain covers that name
+/// and nothing else, while the wildcard form `*.example.com` covers it and every name under it.
+///
+/// Both sides are compared as written, so one caller spells them one way: a view spells them
+/// canonical without the root dot ([`canonical_domain`]), and the stored records spell them
+/// canonical with it ([`super::firewall_domain_canonical`]). This is the ONE reading of what a
+/// domain list covers — what a query asked in a VPC is decided by, and which domains an
+/// AutoAllowlist rule allows ([`super::AllowedDomains`]) — so the two cannot disagree about the
+/// names an entry stands for.
+pub fn firewall_domain_entry_matches(entry: &str, asked: &str) -> bool {
+    match firewall_domain_entry_form(entry) {
+        FirewallDomainEntry::EveryName => true,
+        FirewallDomainEntry::Under(suffix) => {
+            firewall_domain_covering_suffixes(asked).any(|covering| covering == suffix)
+        }
+        FirewallDomainEntry::Name(name) => name == asked,
+    }
+}
+
+/// The suffixes a WILDCARD entry would carry to cover the name `asked`: the name itself, then
+/// the text after each of its dots, closest first.
+///
+/// This is the inverse of the wildcard form: `*.suffix` covers a name exactly when `suffix` is
+/// the name itself or the text after one of its dots — so a reader holding a domain list's
+/// wildcard entries BY THEIR SUFFIX asks which of these it holds, instead of asking every entry
+/// whether it covers the name. The test below pins that the two answers agree.
+///
+/// The work is the name's own labels, whatever the list holds, and nothing is allocated — which
+/// is what keeps deciding every domain on record against a list bounded by
+/// [`super::MAX_DOMAINS_PER_LIST`] entries from costing the PRODUCT of the two.
+pub fn firewall_domain_covering_suffixes(asked: &str) -> impl Iterator<Item = &str> + '_ {
+    std::iter::once(asked).chain(
+        asked
+            .match_indices('.')
+            .map(move |(dot, _)| &asked[dot + 1..]),
+    )
 }
 
 /// The RFC 1035 number of a `Qtype` as a rule spells it, or `None` for a spelling that names no
@@ -717,11 +763,77 @@ mod tests {
         for (case, entry, asked, expected) in rows {
             // A view holds its entries canonical ([`canonical_domain`]), so the entry is read
             // here exactly as the one a stored domain list puts in the view.
-            let matched = entry_matches(&canonical_domain(entry), &canonical_domain(asked));
+            let matched =
+                firewall_domain_entry_matches(&canonical_domain(entry), &canonical_domain(asked));
             assert_eq!(
                 matched, *expected,
                 "case {case:?}: expected {entry} to cover {asked}: {expected}, got {matched}"
             );
+        }
+    }
+
+    /// RULE: a wildcard entry covers the name after the asterisk and every name under it, so the
+    /// suffixes a name is covered BY are exactly the wildcard entries that cover it — what a
+    /// reader holding the list's wildcard entries by their suffix asks for.
+    ///
+    /// The expectation is written out from the form the model's doc states ("it can optionally
+    /// start with `*` (asterisk)"), not read off the matcher, so the row fails if either reading
+    /// drifts. The rows span both spellings a caller holds entries in (rooted and not), the
+    /// wildcard over a name, over its parent and over a parent further up, the asterisk alone in
+    /// both of its spellings, a wildcard standing over another name entirely, and the plain
+    /// entries a set answers by name.
+    #[test]
+    fn the_coverings_of_a_name_are_the_entries_that_cover_it() {
+        let entries = [
+            "*",
+            "*.",
+            "*.example.com",
+            "*.example.com.",
+            "*.www.example.com.",
+            "*.other.example.com.",
+            "example.com",
+            "example.com.",
+            "www.example.com.",
+        ];
+        let names = [
+            "example.com",
+            "example.com.",
+            "www.example.com.",
+            "a.b.example.com.",
+            "localhost",
+            "notexample.com.",
+        ];
+        for name in names {
+            for entry in entries {
+                // What the entry's form says it covers: the asterisk alone covers every name,
+                // the wildcard form covers the name whose text after a dot — or the whole name —
+                // is its suffix, and a plain entry covers the name it spells.
+                let expected = match entry.strip_prefix(WILDCARD_PREFIX) {
+                    Some(suffix) => {
+                        name == suffix
+                            || name
+                                .strip_suffix(suffix)
+                                .is_some_and(|label| label.ends_with('.'))
+                    }
+                    None => entry == WILDCARD_ALONE || entry == name,
+                };
+                let matched = firewall_domain_entry_matches(entry, name);
+                assert_eq!(
+                    matched, expected,
+                    "case {entry:?} over {name:?}: expected {expected}, got {matched}"
+                );
+                // And the set-side reading answers the same for a wildcard entry: its suffix is
+                // one of the name's covering suffixes exactly when the entry covers the name.
+                if let Some(suffix) = entry.strip_prefix(WILDCARD_PREFIX) {
+                    let covered = firewall_domain_covering_suffixes(name)
+                        .any(|covering| covering == suffix);
+                    assert_eq!(
+                        covered, expected,
+                        "case {entry:?} over {name:?}: the covering suffixes say {covered}, \
+                         the form says {expected}"
+                    );
+                }
+            }
         }
     }
 
