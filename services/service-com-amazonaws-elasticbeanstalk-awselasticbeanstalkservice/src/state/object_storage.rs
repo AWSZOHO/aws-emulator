@@ -520,6 +520,21 @@ pub(super) const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
 /// ("The specified account has reached its limit of Amazon S3 buckets") is about.
 pub(super) const TOO_MANY_BUCKETS_CODE: &str = "TooManyBuckets";
 
+/// The Object Ownership setting the account's Elastic Beanstalk storage bucket is
+/// created with: the one that leaves object ACLs IN FORCE — "`ObjectWriter` - The
+/// uploading account will own the object if the object is uploaded with the
+/// `bucket-owner-full-control` canned ACL"
+/// (`smithy_query(query="doc",shape="ObjectOwnership")` on the Amazon S3 model).
+///
+/// The storage location is the bucket a client uploads its source bundles into, and
+/// Elastic Beanstalk's own tooling writes them with an object ACL; a bucket whose
+/// ownership controls say `BucketOwnerEnforced` has "access control lists (ACLs)
+/// disabled" and refuses such a write outright. Amazon S3 makes that enforced setting
+/// its default ("by default, `ObjectOwnership` is set to `BucketOwnerEnforced` and ACLs
+/// are disabled"), so a bucket whose writers use ACLs has to be created saying
+/// otherwise — which is what [`create_storage_bucket`] says.
+pub(super) const STORAGE_BUCKET_OWNERSHIP: &str = "ObjectWriter";
+
 /// Why object storage would not stand the account's Elastic Beanstalk storage bucket
 /// up, when its answer said something about the bucket at all. Each variant is the
 /// modelled `CreateStorageLocation` error the caller is owed for it; see
@@ -569,7 +584,15 @@ pub async fn create_storage_bucket(
     // request's own region — which on `CreateBucket` is said with the location
     // constraint, not with the signing region. See [`UNCONSTRAINED_BUCKET_REGION`] for
     // the one region that is said by saying nothing.
-    let mut create = s3_client(ctx, region).create_bucket().bucket(bucket);
+    //
+    // The bucket is created with object ACLs ENABLED ([`STORAGE_BUCKET_OWNERSHIP`]),
+    // which the create has to SAY because Amazon S3 disables them by default.
+    let mut create = s3_client(ctx, region)
+        .create_bucket()
+        .bucket(bucket)
+        .object_ownership(::aws_sdk_s3::types::ObjectOwnership::from(
+            STORAGE_BUCKET_OWNERSHIP,
+        ));
     if region != UNCONSTRAINED_BUCKET_REGION {
         create = create.create_bucket_configuration(
             ::aws_sdk_s3::types::CreateBucketConfiguration::builder()
@@ -836,14 +859,36 @@ pub(super) const SOURCE_BUNDLE_DELETE_ACTION: &str = "s3:DeleteObject";
 /// Application version deleted but unable to delete S3 source bundle: <reason>
 /// ```
 ///
-/// Fixed text, then the reason object storage's answer carries — the HTTP reason
-/// phrase of the status it answered ([`archive_reason`]), so `Not Found` for an
-/// object that is not there and `Forbidden` for a delete that is not permitted. The
-/// sentence states both halves of what the modelled `SourceBundleDeletionException`
-/// documents: "Unable to delete the Amazon S3 source bundle associated with the
-/// application version. The application version was deleted successfully."
+/// Fixed text, then what object storage answered: the refusal it worded for a delete
+/// it would not make ([`refused_source_bundle_delete`]), and the HTTP reason phrase of
+/// the status it answered ([`archive_reason`]) for every other answer about the object,
+/// so `Not Found` for an object that is not there. The sentence states both halves of
+/// what the modelled `SourceBundleDeletionException` documents: "Unable to delete the
+/// Amazon S3 source bundle associated with the application version. The application
+/// version was deleted successfully."
 pub fn unable_to_delete_source_bundle_message(reason: &str) -> String {
     format!("Application version deleted but unable to delete S3 source bundle: {reason}")
+}
+
+/// How a source-bundle delete object storage REFUSED is reported: `sentence`, the refusal
+/// that service itself worded, then the Amazon S3 location of the bundle it would not
+/// delete.
+///
+/// The refusal belongs to the service that TOOK the decision, so this service carries the
+/// sentence through as it arrived rather than reducing it to the status's reason phrase:
+/// who was refused, which action, on which resource and which policy in force decided it
+/// is detail nothing else in the answer carries. The location after it is this service's
+/// own, naming WHICH bundle was left behind, as [`unable_to_read_archive_message`] names
+/// the object of the read this delete is the counterpart to. Every value comes from the
+/// relayed answer and from the version's stored `SourceBundle` (`S3Location$S3Bucket`,
+/// `S3Location$S3Key`).
+pub(super) fn refused_source_bundle_delete(sentence: &str, bucket: &str, key: &str) -> String {
+    // The location CONTINUES the sentence that states the refusal, so a full stop that
+    // sentence ended with does not stay in the middle of the message.
+    format!(
+        "{}: S3Bucket={bucket}, S3Key={key}",
+        sentence.trim_end_matches('.')
+    )
 }
 
 /// Delete the Amazon S3 object at `location` — the source bundle a version's stored
@@ -869,6 +914,14 @@ pub fn unable_to_delete_source_bundle_message(reason: &str) -> String {
 /// failure answers nothing at all — so it is logged and the delete is not reported as
 /// failed, the treatment [`archive_download_refusal`] gives the same class of answers.
 ///
+/// A delete object storage REFUSED is carried through as that service answered it
+/// ([`refused_source_bundle_delete`]): its own refusal sentence — who was refused, which
+/// action, on which resource and which policy in force decided it — inside the clause
+/// naming the relayed call, then the location of the bundle left behind. That holds
+/// wherever the refusal was decided: a deny in the CALLER's own identity-based policies
+/// is settled here, by the one gate every authorization question of this service goes
+/// through, and a deny in the policies on the OBJECT is object storage's own answer.
+///
 /// Call it with NO state guard held — it awaits.
 pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -886,13 +939,16 @@ pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
         return Some(ARCHIVE_NOT_FOUND_REASON.to_string());
     }
     let object_arn = archive_object_arn(bucket, key);
-    if !crate::service::authorization::permits(
+    // The delete is made FOR the caller, so a deny in the caller's own policies refuses
+    // it — with the statement that gate words, which is the one object storage would have
+    // answered under the 403 it answers a delete it does not permit with.
+    if let Some(refusal) = crate::service::authorization::classified_refusal(
         engine,
         ctx,
         SOURCE_BUNDLE_DELETE_ACTION,
         &object_arn,
     ) {
-        return Some(archive_reason(Some(ARCHIVE_DENIED_STATUS)).to_string());
+        return Some(refused_source_bundle_delete(&refusal, bucket, key));
     }
     if let Err(failure) = s3_client(ctx, region)
         .head_object()
@@ -905,8 +961,8 @@ pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
             .raw_response()
             .map(|response| response.status().as_u16());
         let code = failure.code().unwrap_or_default().to_string();
-        if let Some(reason) = object_answer_reason(status, &code) {
-            return Some(reason.to_string());
+        if let Some(reason) = object_answer_reason(&failure, status, &code, bucket, key) {
+            return Some(reason);
         }
         ::tracing::warn!(
             bucket,
@@ -930,8 +986,8 @@ pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
             .raw_response()
             .map(|response| response.status().as_u16());
         let code = failure.code().unwrap_or_default().to_string();
-        if let Some(reason) = object_answer_reason(status, &code) {
-            return Some(reason.to_string());
+        if let Some(reason) = object_answer_reason(&failure, status, &code, bucket, key) {
+            return Some(reason);
         }
         ::tracing::warn!(
             bucket,
@@ -950,6 +1006,38 @@ pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
 /// when the answer says nothing about it — the one reading both halves of
 /// [`source_bundle_deletion_refusal`] take, so the metadata read and the delete
 /// cannot disagree about which answers are about the bundle.
-fn object_answer_reason(status: Option<u16>, code: &str) -> Option<&'static str> {
-    answer_is_about_the_object(status, code).then(|| archive_reason(status))
+///
+/// An answer that REFUSED the call is reported as object storage worded it, with the
+/// location of the bundle after it ([`refused_source_bundle_delete`]); every other answer
+/// about the object carries the reason phrase of the status it answered, read off that
+/// status rather than written out per error code. `failure` is the answer itself, which
+/// is where the sentence is read from — a `HeadObject` carries no error document to word
+/// one in, so such an answer falls back to that same reason phrase.
+fn object_answer_reason<E>(
+    failure: &::aws_smithy_runtime_api::client::result::SdkError<
+        E,
+        ::aws_smithy_runtime_api::http::Response,
+    >,
+    status: Option<u16>,
+    code: &str,
+    bucket: &str,
+    key: &str,
+) -> Option<String>
+where
+    E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata,
+{
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    if !answer_is_about_the_object(status, code) {
+        return None;
+    }
+    let reason = archive_reason(status);
+    if status != Some(ARCHIVE_DENIED_STATUS) {
+        return Some(reason.to_string());
+    }
+    Some(refused_source_bundle_delete(
+        failure.message().unwrap_or(reason),
+        bucket,
+        key,
+    ))
 }

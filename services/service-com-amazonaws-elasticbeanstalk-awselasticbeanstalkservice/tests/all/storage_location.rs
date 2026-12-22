@@ -293,6 +293,72 @@ async fn a_bundle_uploaded_to_the_storage_location_creates_an_application_versio
     }
 }
 
+/// RULE: the storage location is created with object ACLs IN FORCE — Amazon S3 reports
+/// ownership controls for it that do NOT say `BucketOwnerEnforced` — so a client that
+/// uploads a bundle WITH an object ACL into it is served rather than refused with
+/// `AccessControlListNotSupported`.
+///
+/// Amazon S3 disables ACLs by default ("by default, `ObjectOwnership` is set to
+/// `BucketOwnerEnforced` and ACLs are disabled",
+/// `smithy_query(query="doc",shape="ObjectOwnership")`), so the setting this bucket comes
+/// into being with is one the create has to state; the Elastic Beanstalk tooling that
+/// writes source bundles into the storage location writes them with a canned ACL.
+#[tokio::test]
+async fn the_storage_location_keeps_object_acls_in_force() {
+    for row in ROWS {
+        let case = row.case;
+        let emulator = Emulator::with_object_storage();
+        let bucket = create_storage_location(&emulator, row.region, case).await;
+
+        let ownership = emulator
+            .s3_in_region(
+                row.region,
+                "GET",
+                &format!("/{bucket}?ownershipControls"),
+                b"",
+            )
+            .await;
+        assert_eq!(
+            ownership.status, 200,
+            "case {case:?}: expected 200 from GetBucketOwnershipControls of {bucket}, got {} \
+             and body {}",
+            ownership.status, ownership.body
+        );
+        let rules = ownership.values_at("Rule/ObjectOwnership");
+        assert!(
+            !rules.is_empty(),
+            "case {case:?}: the storage bucket must report ownership controls, got {}",
+            ownership.body
+        );
+        assert!(
+            !rules.contains(&"BucketOwnerEnforced"),
+            "case {case:?}: the storage bucket must keep object ACLs in force, got {rules:?}"
+        );
+
+        // What those ACLs are FOR: a bundle uploaded with a canned object ACL is stored
+        // rather than refused, which is the write Elastic Beanstalk's own tooling makes.
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDTESTEXAMPLE/20261021/{}/s3/aws4_request, \
+             SignedHeaders=host, Signature=0123456789abcdef",
+            row.region
+        );
+        let request = http::Request::builder()
+            .method("PUT")
+            .uri(format!("/{bucket}/{}", row.key))
+            .header("authorization", authorization)
+            .header("x-amz-acl", "bucket-owner-full-control")
+            .body(bytes::Bytes::from_static(b"PK\x03\x04 a source bundle"))
+            .expect("a well-formed request");
+        let stored = emulator.dispatch(request).await;
+        assert_eq!(
+            stored.status, 200,
+            "case {case:?}: expected 200 storing a bundle with a canned ACL into {bucket}, got \
+             {} and body {}",
+            stored.status, stored.body
+        );
+    }
+}
+
 /// An emulator assembled WITHOUT object storage still reports the storage location: the
 /// S3 request such an emulator answers is the router's own `UnknownService`, which says
 /// nothing about the bucket, so the call is not refused for it.

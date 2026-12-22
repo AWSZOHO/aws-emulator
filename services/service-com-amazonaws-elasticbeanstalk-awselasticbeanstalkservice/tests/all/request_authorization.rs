@@ -44,7 +44,7 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 
 /// The access key id the assumed-role session every row below signs with.
-const SESSION_KEY_ID: &str = "ASIAEXAMPLEGUARD0001";
+pub(crate) const SESSION_KEY_ID: &str = "ASIAEXAMPLEGUARD0001";
 
 /// The role that session is assumed from, its session name, and the name of the
 /// inline policy it carries.
@@ -63,7 +63,7 @@ fn role_arn() -> String {
 
 /// The principal ARN the seeded session speaks for, as `sts:AssumeRole` reports
 /// it — what a refusal names.
-fn session_arn() -> String {
+pub(crate) fn session_arn() -> String {
     format!("arn:aws:sts::{}:assumed-role/{ROLE}/{SESSION}", account())
 }
 
@@ -85,7 +85,7 @@ fn application_arn() -> String {
 
 /// Record the role and the assumed-role session [`SESSION_KEY_ID`] speaks for,
 /// with `scope` as the session policies its mint passed.
-fn given_session(emulator: &Emulator, scope: iam::SessionPolicies) {
+pub(crate) fn given_session(emulator: &Emulator, scope: iam::SessionPolicies) {
     let store = iam::service_state(&**emulator.engine()).expect("the IAM store");
     let mut store = store.lock();
     store.roles.insert(
@@ -124,7 +124,7 @@ fn given_session(emulator: &Emulator, scope: iam::SessionPolicies) {
 
 /// Put `document` on the role as its inline policy, as `iam:PutRolePolicy` does;
 /// `None` leaves it carrying none.
-fn given_role_policy(emulator: &Emulator, document: Option<&str>) {
+pub(crate) fn given_role_policy(emulator: &Emulator, document: Option<&str>) {
     let store = iam::service_state(&**emulator.engine()).expect("the IAM store");
     let mut store = store.lock();
     let Some(document) = document else {
@@ -152,7 +152,7 @@ fn allow(actions: &str) -> String {
 
 /// A policy document allowing every action of every service and denying
 /// `actions`.
-fn allow_everything_but(actions: &str) -> String {
+pub(crate) fn allow_everything_but(actions: &str) -> String {
     format!(
         r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"*","Resource":"*"}},{{"Effect":"Deny","Action":{actions},"Resource":"*"}}]}}"#
     )
