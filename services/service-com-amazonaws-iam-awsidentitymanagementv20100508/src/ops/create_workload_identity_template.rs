@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateWorkloadIdentityTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateWorkloadIdentityTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateWorkloadIdentityTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The template is created UNDER a provider — "a workload identity template under a workload
+//! identity provider" — so the record it is held under keeps the provider's ARN
+//! (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_templates`),
+//! which is the reference that makes the template a SUBORDINATE entity of that provider and
+//! so refuses the provider's delete while it stands.
+//!
+//! The name "is the leaf of the template's own resource ARN", so the ARN is what the template
+//! is held under and a name its collection already holds is a create of a resource that
+//! already exists. The id is minted from the account's counter, because "a template that is
+//! deleted and recreated under the same name keeps the ARN but gets a new identifier"
+//! (`$TemplateId`).
 //!
 //! ## Shape of an operation
 //!
@@ -258,18 +261,318 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateWorkloadIdentityTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateWorkloadIdentityTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateWorkloadIdentityTemplate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The operation accepts two mutually exclusive modes, and the member you supply
+        // decides which one you are in. TemplateDefinition puts the request in template
+        // definition mode, and PathPattern puts it in direct authoring mode" — so the mode is
+        // read off the request before anything else, and a member the chosen mode forbids, or
+        // one it requires and the request omits, is "an invalid or out-of-range value …
+        // supplied for an input parameter" (`InvalidInputException`) with nothing created.
+        let refusal = if input.template_definition.is_some() {
+            // "TemplateDefinition is required in template definition mode and forbidden in
+            // direct authoring mode. Name, WorkloadIdentityProviderArn and PathPattern are
+            // required in direct authoring mode and forbidden in template definition mode,
+            // where IAM renders all three from the definition … In this mode, Tags is the only
+            // other request parameter you can supply."
+            [
+                ("Name", input.name.is_some()),
+                (
+                    "WorkloadIdentityProviderArn",
+                    input.workload_identity_provider_arn.is_some(),
+                ),
+                ("PathPattern", input.path_pattern.is_some()),
+                ("Description", input.description.is_some()),
+                ("PathPrefix", input.path_prefix.is_some()),
+                ("AttestationPolicy", input.attestation_policy.is_some()),
+                ("ResourceScope", input.resource_scope.is_some()),
+            ]
+            .into_iter()
+            .find_map(|(member, supplied)| {
+                supplied.then(|| {
+                    format!("{member} cannot be specified together with TemplateDefinition.")
+                })
+            })
+        } else {
+            [
+                ("Name", input.name.is_some()),
+                (
+                    "WorkloadIdentityProviderArn",
+                    input.workload_identity_provider_arn.is_some(),
+                ),
+                ("PathPattern", input.path_pattern.is_some()),
+            ]
+            .into_iter()
+            .find_map(|(member, supplied)| {
+                (!supplied).then(|| {
+                    format!("{member} is required when TemplateDefinition is not specified.")
+                })
+            })
+        };
+        if let Some(message) = refusal {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Template definition mode renders the template from "the service-owned definition to
+        // render from" (`WorkloadIdentityTemplateDefinitionType$TemplateDefinitionArn`). Those
+        // definitions are the SERVICE's own resources rather than the account's, and this
+        // emulator publishes none — no operation of this service creates or lists one — so
+        // every ARN that member can carry "referenced a resource entity that does not exist"
+        // (`NoSuchEntityException`), and nothing is created for it.
+        if let Some(definition) = input.template_definition.as_ref() {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(
+                            crate::state::workload_identity_template_definition_not_found(
+                                &definition.template_definition_arn,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Direct authoring mode: the three members it requires were checked above, so the
+        // request carries the name, the provider and the pattern.
+        let (Some(name), Some(provider_arn), Some(path_pattern)) = (
+            input.name,
+            input.workload_identity_provider_arn,
+            input.path_pattern,
+        ) else {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the request's mode was resolved inconsistently".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The scope the template is created at … If you do not include this parameter, it
+        // defaults to ACCOUNT" (`$ResourceScope`), and that resolved value is what the
+        // response reports ("the resolved scope, so you learn which scope applied even when
+        // you omitted the parameter"). The boundary validator has already refused any value
+        // outside the set `WorkloadIdentityResourceScopeType` declares.
+        let resource_scope = input
+            .resource_scope
+            .unwrap_or_else(|| crate::state::WORKLOAD_IDENTITY_SCOPE_ACCOUNT.to_string());
+
+        // "If any one of the tags is invalid or if you exceed the allowed maximum number of
+        // tags, then the entire request fails and the resource is not created" (`$Tags`), so
+        // the whole supplied list is judged before anything is written, through the one
+        // validation of a tag list this crate holds (`crate::state::supplied_tag_refusal`),
+        // which every `Tag*` and `Create*` call shares.
+        let supplied_tags = input.tags.unwrap_or_default();
+        if let Some(refusal) = crate::state::supplied_tag_refusal(
+            crate::state::TagListTarget::Resource,
+            supplied_tags.iter().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(refusal.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The template's tags are held sorted by key, as every tagged IAM resource's are.
+        let Some(mut tags) =
+            crate::state::merge_tags(crate::state::TagListTarget::Resource, None, supplied_tags)
+        else {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "Cannot exceed quota for TagsPerResource: {}",
+                            crate::state::MAX_TAGS_PER_ENTITY
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        tags.sort_by(|left, right| left.key.cmp(&right.key));
+        // "The tags attached to the template. Omitted when no tags were supplied" (`$Tags`).
+        let tags = (!tags.is_empty()).then_some(tags);
+
+        let mut store = state.lock();
+
+        // The template lives in the collection `ResourceScope` names, and that collection
+        // fills the account segment of its ARN — so it is resolved BEFORE the ARN the decision
+        // below is made against. An ORGANIZATION-scoped create is served only where the
+        // account's organization owns IAM resources, exactly as the provider's create is.
+        let collection = if resource_scope == crate::state::WORKLOAD_IDENTITY_SCOPE_ORGANIZATION {
+            match store.organization_level_resources_collection() {
+                Ok(organization_id) => organization_id.to_string(),
+                Err(message) => {
+                    return Err(
+                        CreateWorkloadIdentityTemplateErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(message.to_string()),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        } else {
+            ::engine::emulator_account_id().to_string()
+        };
+        let arn = crate::state::workload_identity_template_arn(&collection, &name);
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before the template is created, and before the store is consulted for the provider
+        // or for a name collision — so a caller that may not create a template learns that it
+        // may not, never what the collection already holds. The decision is made on the ARN
+        // the template WOULD carry, which the refusal names too because the template does not
+        // exist yet, with the tags the request attaches handed to the gate.
+        crate::state::authorization::authorize_written(
+            &store,
+            ctx,
+            crate::state::authorization::CREATE_WORKLOAD_IDENTITY_TEMPLATE,
+            &arn,
+            &arn,
+            crate::state::authorization::WrittenTags::Pairs(tags.as_deref().unwrap_or_default()),
+        )?;
+
+        // The template is created UNDER a provider, so the ARN it names has to resolve to one:
+        // an ARN the collection holds no provider under "referenced a resource entity that
+        // does not exist" (`NoSuchEntityException`), and nothing is created.
+        let Some(provider) = store.workload_identity_providers.get(&provider_arn) else {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_provider_not_found(
+                            &provider_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "An ORGANIZATION-scoped template must reference an organization-scoped provider. An
+        // ACCOUNT-scoped template can reference an account-scoped provider in your account or
+        // an organization-scoped provider in your organization" (`$ResourceScope`) — so the
+        // one pair IAM refuses is an organization-scoped template over an account-scoped
+        // provider, which is "an invalid … value … supplied for an input parameter".
+        if resource_scope == crate::state::WORKLOAD_IDENTITY_SCOPE_ORGANIZATION
+            && provider.resource_scope != crate::state::WORKLOAD_IDENTITY_SCOPE_ORGANIZATION
+        {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::WORKLOAD_IDENTITY_TEMPLATE_NEEDS_ORGANIZATION_PROVIDER
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The name is "the leaf of the template's own resource ARN", so a held ARN is a held
+        // name: a second create under it is a create of a resource that already exists.
+        if store.workload_identity_templates.contains_key(&arn) {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::EntityAlreadyExistsException(
+                    EntityAlreadyExistsException {
+                        message: Some(crate::state::workload_identity_template_name_taken(&name)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A collection holds a bounded number of templates, so a caller cannot grow it
+        // without limit; past the quota IAM refuses the create.
+        if store.workload_identity_templates.len() >= crate::state::MAX_WORKLOAD_IDENTITY_TEMPLATES
+        {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "Cannot exceed quota for WorkloadIdentityTemplatesPerAccount: {}",
+                            crate::state::MAX_WORKLOAD_IDENTITY_TEMPLATES
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let template_id = store.next_workload_identity_template_id(&resource_scope);
+        let record = crate::state::WorkloadIdentityTemplateRecord {
+            name,
+            template_id,
+            resource_scope,
+            workload_identity_provider_arn: provider_arn,
+            description: input.description,
+            path_prefix: input.path_prefix,
+            path_pattern,
+            // "A policy supplied here is equivalent to one supplied later by
+            // PutWorkloadIdentityTemplateAttestationPolicy, and a template created without one
+            // admits nothing until a policy is set" (`$AttestationPolicy`).
+            attestation_policy: input.attestation_policy,
+            create_date: crate::state::now(),
+            tags,
+        };
+        store
+            .workload_identity_templates
+            .insert(arn.clone(), record.clone());
+        drop(store);
+
+        // Audit record for the change: the acting principal, the operation and what it
+        // created, so a state-changing call leaves a local record.
+        ::tracing::info!(
+            audit = true,
+            operation = "CreateWorkloadIdentityTemplate",
+            outcome = "created",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            workload_identity_template_arn = %arn,
+            workload_identity_provider_arn = %record.workload_identity_provider_arn,
+            "a workload identity template was created"
+        );
+
+        // The response reports the STORED record, so a caller sees exactly what a later
+        // `GetWorkloadIdentityTemplate` reports — plus the attestation policy, which is
+        // "echoed when a policy was set by this call, and omitted otherwise". The description
+        // and the tag set are reported through the one projection of them this crate holds
+        // (`crate::state::WorkloadIdentityTemplateRecord::reported_description`,
+        // `reported_tags`), so both responses report a template carrying neither the same way.
+        Ok(CreateWorkloadIdentityTemplateOutput {
+            arn,
+            name: record.name.clone(),
+            template_id: record.template_id.clone(),
+            description: record.reported_description(),
+            resource_scope: record.resource_scope.clone(),
+            workload_identity_provider_arn: record.workload_identity_provider_arn.clone(),
+            path_prefix: record.path_prefix.clone(),
+            path_pattern: record.path_pattern.clone(),
+            attestation_policy: record.attestation_policy.clone(),
+            tags: record.reported_tags(),
+            create_date: record.create_date,
+        })
     }
 }

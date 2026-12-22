@@ -10,6 +10,11 @@
 //! for the life of the provider" (`$ProviderId`), and that life ended here, so the account's
 //! counter mints the next one its own id.
 //!
+//! A provider with SUBORDINATE entities is not deleted at all: "the provider must be empty
+//! first. A workload identity template that still references it causes
+//! DeleteConflictException", so the templates held under the provider's ARN are read before
+//! anything is forgotten and a provider that still has one is refused 409.
+//!
 //! The submit RECORDS the deletion
 //! ([`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_provider_deletions`]),
 //! because "the response carries a DeletionTaskId … Pass it to
@@ -198,17 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under its ARN, so the ARN the request carries resolves it directly, and an ARN the
         // collection holds no provider under names no provider at all. Nothing is recorded
         // for such a call, so it hands back no deletion token either.
-        //
-        // The subordinate entities whose presence AWS refuses a delete for — "a workload
-        // identity template that still references it" and the X.509 outbound signers on the
-        // provider — are recorded by operations this emulator does not serve yet, so the
-        // account holds none of either and no delete can conflict with one. The
-        // `DeleteConflictException` those two states are answered with belongs beside the
-        // records that hold them, in the operations that create them.
-        if store
+        if !store
             .workload_identity_providers
-            .remove(&input.workload_identity_provider_arn)
-            .is_none()
+            .contains_key(&input.workload_identity_provider_arn)
         {
             return Err(
                 DeleteWorkloadIdentityProviderErrorModeled::NoSuchEntityException(
@@ -221,6 +218,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // "The provider must be empty first. A workload identity template that still
+        // references it causes DeleteConflictException" — a template created under the
+        // provider is a SUBORDINATE entity of it, and IAM refuses the delete of "a resource
+        // that has attached subordinate entities" (`DeleteConflictException`, HTTP 409)
+        // rather than orphaning them. Read AFTER the provider is known to exist, so an ARN
+        // naming no provider is still the absence it is, and BEFORE anything is forgotten, so
+        // a refused delete leaves the provider and its templates exactly as they were
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::has_workload_identity_templates_under`).
+        //
+        // The X.509 outbound signers that "you delete … before you delete the provider
+        // itself" are the provider's other class of subordinate entity. They are recorded by
+        // an operation this emulator does not serve yet, so the account holds none and no
+        // delete can conflict with one; the refusal for that class belongs beside the record
+        // that holds it, in the operation that creates it.
+        if store.has_workload_identity_templates_under(&input.workload_identity_provider_arn) {
+            return Err(
+                DeleteWorkloadIdentityProviderErrorModeled::DeleteConflictException(
+                    DeleteConflictException {
+                        message: Some(
+                            crate::state::DELETE_CONFLICT_DELETE_REFERENCING_RESOURCES.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        store
+            .workload_identity_providers
+            .remove(&input.workload_identity_provider_arn);
 
         // The deletion is work a caller polls: the submit answers a token, so the instant the
         // deletion is due is STORED rather than slept for, and a caller reading straight

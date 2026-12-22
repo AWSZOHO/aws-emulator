@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetWorkloadIdentityTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetWorkloadIdentityTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetWorkloadIdentityTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The reporting half of `CreateWorkloadIdentityTemplate`: the template is held under its own
+//! ARN
+//! (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_templates`),
+//! so the ARN the request carries resolves it directly and every member is reported off the
+//! stored record — the attestation policy excepted, which has a reader of its own
+//! (`GetWorkloadIdentityTemplateAttestationPolicy`) and is no member of this response.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +171,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetWorkloadIdentityTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetWorkloadIdentityTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetWorkloadIdentityTemplate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetWorkloadIdentityTemplateErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before the template is reported, and before the store is consulted for it, so a
+        // caller that may not read a template learns that it may not rather than whether the
+        // collection holds that template. The decision is made on the ARN the request
+        // addresses, while the refusal NAMES the entity that ARN identifies.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::GET_WORKLOAD_IDENTITY_TEMPLATE,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // The template is held under its ARN, so the ARN the request carries resolves it
+        // directly; an ARN the collection holds no template under names no template at all
+        // (`NoSuchEntityException`).
+        let Some(template) = store
+            .workload_identity_templates
+            .get(&input.workload_identity_template_arn)
+        else {
+            return Err(
+                GetWorkloadIdentityTemplateErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_template_not_found(
+                            &input.workload_identity_template_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(GetWorkloadIdentityTemplateOutput {
+            arn: input.workload_identity_template_arn.clone(),
+            name: template.name.clone(),
+            template_id: template.template_id.clone(),
+            // The description and the tag set are reported through the one projection of them
+            // this crate holds
+            // (`crate::state::WorkloadIdentityTemplateRecord::reported_description`,
+            // `reported_tags`), so this read and the create report a template carrying neither
+            // the same way.
+            description: template.reported_description(),
+            resource_scope: template.resource_scope.clone(),
+            workload_identity_provider_arn: template.workload_identity_provider_arn.clone(),
+            path_prefix: template.path_prefix.clone(),
+            path_pattern: template.path_pattern.clone(),
+            tags: template.reported_tags(),
+            create_date: template.create_date,
+        })
     }
 }

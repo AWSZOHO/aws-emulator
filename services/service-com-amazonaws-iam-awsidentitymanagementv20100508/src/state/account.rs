@@ -697,6 +697,21 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// `GetWorkloadIdentityProviderDeletionStatus` reads one entry of it.
     pub workload_identity_provider_deletions:
         BTreeMap<String, WorkloadIdentityProviderDeletionTask>,
+    /// The persisted workload identity templates, keyed by their ARN — the handle every
+    /// operation on one takes (`GetWorkloadIdentityTemplate$WorkloadIdentityTemplateArn`), and
+    /// the value [`workload_identity_template_arn`] derives from the template's name and the
+    /// collection it was created in. Keying by the ARN keeps enumeration order total and
+    /// stable, and makes the name the template's identity within its collection, which is what
+    /// refuses a second create under a name the collection already holds.
+    ///
+    /// Each record carries the ARN of the provider the template was created under, so the
+    /// templates SUBORDINATE to a provider are the ones that name it
+    /// ([`Self::workload_identity_templates_under`]) — the reference
+    /// `DeleteWorkloadIdentityProvider` refuses a provider's delete for.
+    ///
+    /// `CreateWorkloadIdentityTemplate` is what fills this map, `GetWorkloadIdentityTemplate`
+    /// reads one entry of it and `DeleteWorkloadIdentityTemplate` is what forgets one.
+    pub workload_identity_templates: BTreeMap<String, WorkloadIdentityTemplateRecord>,
     /// The persisted server certificates, keyed by [`name_key`] of the server certificate
     /// name — the handle every operation on one takes
     /// (`GetServerCertificate$ServerCertificateName`) — and case-folded for the same
@@ -936,6 +951,9 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// `DeletionTaskId`
     /// ([`next_workload_identity_provider_deletion_task_id`](Self::next_workload_identity_provider_deletion_task_id)).
     pub workload_identity_provider_deletion_seq: u64,
+    /// Monotonic counter feeding
+    /// [`next_workload_identity_template_id`](Self::next_workload_identity_template_id).
+    pub workload_identity_template_id_seq: u64,
     /// Monotonic counter feeding [`next_user_id`](Self::next_user_id).
     pub user_id_seq: u64,
     /// Monotonic counter feeding [`next_role_id`](Self::next_role_id).
@@ -1085,6 +1103,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             saml_providers: BTreeMap::new(),
             workload_identity_providers: BTreeMap::new(),
             workload_identity_provider_deletions: BTreeMap::new(),
+            workload_identity_templates: BTreeMap::new(),
             server_certificates: BTreeMap::new(),
             fido_security_keys: BTreeMap::new(),
             virtual_mfa_devices: BTreeMap::new(),
@@ -1109,6 +1128,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             saml_private_key_id_seq: 0,
             workload_identity_provider_id_seq: 0,
             workload_identity_provider_deletion_seq: 0,
+            workload_identity_template_id_seq: 0,
             user_id_seq: 0,
             role_id_seq: 0,
             group_id_seq: 0,

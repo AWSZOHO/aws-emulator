@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteWorkloadIdentityTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteWorkloadIdentityTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteWorkloadIdentityTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deleting the template FORGETS the record its ARN was held under
+//! (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_templates`),
+//! which frees both the name its ARN carries and the reference it held to its provider — so a
+//! provider whose last template is deleted is a provider with no subordinate entities left,
+//! and its own delete is no longer refused.
+//!
+//! "The deletion is synchronous, so SUCCEEDED is the only value a response can carry"
+//! (`WorkloadIdentityTemplateDeletionStatusType`): the template is gone by the time the
+//! response is written, and the status says so rather than naming work still to do.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +152,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteWorkloadIdentityTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteWorkloadIdentityTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteWorkloadIdentityTemplate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteWorkloadIdentityTemplateErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before anything is forgotten, and before the store is consulted for the template, so
+        // a caller that may not delete one learns that it may not rather than whether the
+        // collection holds it. The decision is made on the ARN the request addresses, while
+        // the refusal NAMES the entity that ARN identifies, exactly as this template's read
+        // words it.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::DELETE_WORKLOAD_IDENTITY_TEMPLATE,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // "A template that does not exist returns NoSuchEntityException rather than success,
+        // so a mis-addressed ARN cannot read as a completed delete": the template is held
+        // under its ARN, so an ARN the collection holds no template under names no template at
+        // all, and nothing is forgotten for such a call.
+        let Some(deleted) = store
+            .workload_identity_templates
+            .remove(&input.workload_identity_template_arn)
+        else {
+            return Err(
+                DeleteWorkloadIdentityTemplateErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_template_not_found(
+                            &input.workload_identity_template_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        drop(store);
+
+        // Audit record for the change: the acting principal, the operation and what it
+        // forgot, so a state-changing call leaves a local record.
+        ::tracing::info!(
+            audit = true,
+            operation = "DeleteWorkloadIdentityTemplate",
+            outcome = "deleted",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            workload_identity_template_arn = %input.workload_identity_template_arn,
+            workload_identity_provider_arn = %deleted.workload_identity_provider_arn,
+            "a workload identity template was deleted"
+        );
+
+        Ok(DeleteWorkloadIdentityTemplateOutput {
+            workload_identity_template_arn: input.workload_identity_template_arn,
+            // The deletion is synchronous, so the only status the enum declares is the one it
+            // is in by the time the response is written
+            // (`crate::ops::types::WORKLOAD_IDENTITY_TEMPLATE_DELETION_STATUS_TYPE_VALUES`).
+            status: crate::state::WORKLOAD_IDENTITY_TEMPLATE_DELETION_SUCCEEDED.to_string(),
+        })
     }
 }
