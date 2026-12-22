@@ -436,6 +436,17 @@ pub struct AssociatedCollector {
     pub collector_arn: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#CodeSourceRepository")]
+#[derive(Debug, Clone, Default)]
+pub struct CodeSourceRepository {
+    pub integration_id: String,
+    pub provider: String,
+    pub repository: String,
+    pub workspace_name: String,
+    pub commit_sha: Option<String>,
+    pub branch: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#IssueArtifactProducerSummary")]
 #[derive(Debug, Clone, Default)]
 pub struct IssueArtifactProducerSummary {
@@ -476,6 +487,10 @@ pub struct S3Details {
 
 /// The values `ArtifactHttpMethod` accepts on the wire.
 pub const ARTIFACT_HTTP_METHOD_VALUES: &[&str] = &["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"];
+
+
+/// The values `CodeSourceRepositoryProvider` accepts on the wire.
+pub const CODE_SOURCE_REPOSITORY_PROVIDER_VALUES: &[&str] = &["GITHUB", "GITLAB", "S3"];
 
 
 /// The values `CollectorStatus` accepts on the wire.

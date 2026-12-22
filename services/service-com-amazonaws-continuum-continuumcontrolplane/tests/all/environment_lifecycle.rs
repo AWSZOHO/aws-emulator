@@ -17,6 +17,9 @@
 //!   member it omits, at every level of the configuration;
 //! * every entry of a published operating-policy catalog round-trips, and a value outside
 //!   a published range is refused;
+//! * a source's `integrationId` and `repository` are admitted exactly when they satisfy
+//!   the constraints their modelled targets publish, and an admitted value round-trips
+//!   verbatim;
 //! * `ListEnvironments` partitions the stored environments exactly for any `maxResults`,
 //!   in `environmentId` order, handing back a `nextToken` only while entries remain;
 //! * `DeleteEnvironment` removes the record, so a later read and a later delete answer the
@@ -248,12 +251,13 @@ fn sources(case: &str, body: &Value) -> Value {
 }
 
 /// One S3 source, built from values the model's own patterns admit
-/// (`integrationId` `^[a-z0-9]+$`, prefixes `^.*/$`).
+/// (`integrationId` `^[a-z0-9-]+$`, prefixes `^.*/$`).
 fn s3_source(integration_id: &str, code_prefix: &str) -> Value {
     json!({"integrationId": integration_id, "codePrefix": code_prefix})
 }
 
-/// One repository source (`repository` `^[a-zA-Z0-9_\-\.]+/[a-zA-Z0-9_\-\.]+$`).
+/// One repository source (`repository`
+/// `^[a-zA-Z0-9_\-\.]+(/[a-zA-Z0-9_\-\.]+)+$`).
 fn repository_source(integration_id: &str, repository: &str) -> Value {
     json!({"integrationId": integration_id, "repository": repository})
 }
@@ -1726,4 +1730,207 @@ async fn an_update_can_add_a_pentest_configuration_to_an_environment_that_has_no
         added,
         "expected the added configuration to be stored, got {read}"
     );
+}
+
+/// `IntegrationId`'s modelled ceiling (`smithy_query shape=IntegrationId`: len 1..64,
+/// pattern `^[a-z0-9-]+$`), the identifier both source kinds name an integration by.
+const INTEGRATION_ID_MAX_LEN: usize = 64;
+
+/// `RepositoryName`'s modelled ceiling (`smithy_query
+/// shape=EnvironmentRepositorySource`, member `repository`: len 1..1024, pattern
+/// `^[a-zA-Z0-9_\-\.]+(/[a-zA-Z0-9_\-\.]+)+$` — a first path segment followed by one or
+/// more further segments, so a path of any depth past one segment is admitted).
+const REPOSITORY_NAME_MAX_LEN: usize = 1024;
+
+/// An `integrationId` of exactly `len` characters made only of what `^[a-z0-9-]+$`
+/// admits.
+fn integration_id_of_length(len: usize) -> String {
+    let head = len / 2;
+    format!("{}-{}", "a".repeat(head), "b".repeat(len - 1 - head))
+}
+
+/// A two-segment repository path of exactly `len` characters.
+fn repository_of_length(len: usize) -> String {
+    let head = len / 2;
+    format!("{}/{}", "a".repeat(head), "b".repeat(len - 1 - head))
+}
+
+/// Both source kinds of a stored environment, each naming `integration_id`.
+fn both_sources(integration_id: &str) -> Value {
+    json!({
+        "s3Sources": [s3_source(integration_id, "code/")],
+        "repositorySources": [repository_source(integration_id, "acme/service")],
+    })
+}
+
+/// An environment's sources name an integration by whatever `IntegrationId` spells —
+/// `^[a-z0-9-]+$` of length 1..64, hyphens included — and the store keeps the identifier
+/// verbatim, so every admitted spelling comes back out of a later read unchanged while
+/// anything outside that pattern or length is refused with the modelled
+/// `ValidationException` and stores nothing.
+#[tokio::test]
+async fn an_admitted_integration_identifier_round_trips_through_both_source_kinds() {
+    let emulator = Emulator::new();
+
+    // The class spans: the shortest identifier, digits alone, the hyphen the pattern
+    // admits (inside the identifier and at either end), and the published ceiling.
+    let admitted = [
+        ("one character", "a".to_string()),
+        ("digits only", "0123456789".to_string()),
+        ("hyphenated", "int-1-a".to_string()),
+        ("leading and trailing hyphen", "-int-".to_string()),
+        (
+            "the maximum length",
+            integration_id_of_length(INTEGRATION_ID_MAX_LEN),
+        ),
+    ];
+
+    for (case, integration_id) in &admitted {
+        let sent = both_sources(integration_id);
+        let id = emulator
+            .create_ok(
+                case,
+                json!({
+                    "name": "integration identifiers",
+                    "configuration": {"codeConfiguration": {
+                        "sourceConfiguration": sent.clone(),
+                    }},
+                }),
+            )
+            .await;
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            sources(case, &read),
+            sent,
+            "case {case:?}: expected the stored sources {sent}, got {read}"
+        );
+    }
+
+    let refused = [
+        ("uppercase", "INT1".to_string()),
+        ("an underscore", "int_1".to_string()),
+        ("a slash", "int/1".to_string()),
+        ("empty", String::new()),
+        (
+            "one past the maximum length",
+            integration_id_of_length(INTEGRATION_ID_MAX_LEN + 1),
+        ),
+    ];
+
+    for (case, integration_id) in &refused {
+        for (kind, source_configuration) in [
+            (
+                "s3Sources",
+                json!({"s3Sources": [s3_source(integration_id, "code/")]}),
+            ),
+            (
+                "repositorySources",
+                json!({"repositorySources": [
+                    repository_source(integration_id, "acme/service"),
+                ]}),
+            ),
+        ] {
+            let case = format!("{case} in {kind}");
+            let emulator = Emulator::new();
+            let (status, body) = emulator
+                .create(json!({
+                    "name": "integration identifiers",
+                    "configuration": {"codeConfiguration": {
+                        "sourceConfiguration": source_configuration,
+                    }},
+                }))
+                .await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (400, "ValidationException".to_string()),
+                "case {case:?}: expected the modelled 400 ValidationException, got {status} \
+                 ({body})"
+            );
+            let (status, listing) = emulator.list("").await;
+            assert_eq!(
+                (status, listing["items"].as_array().map(Vec::len)),
+                (200, Some(0)),
+                "case {case:?}: expected the refused create to store nothing, got {listing}"
+            );
+        }
+    }
+}
+
+/// A repository source names its repository by a path of a first segment followed by one
+/// or more further segments, of length 1..1024 — so a path is admitted at any depth past
+/// one segment and round-trips verbatim, while a path with no further segment, an empty
+/// segment or more characters than the ceiling is refused with the modelled
+/// `ValidationException`.
+#[tokio::test]
+async fn a_repository_path_is_admitted_at_any_depth_past_one_segment() {
+    let emulator = Emulator::new();
+
+    let admitted = [
+        ("two segments", "acme/service".to_string()),
+        ("three segments", "acme/group/service".to_string()),
+        ("five segments", "a/b/c/d/e".to_string()),
+        (
+            "dots, underscores and hyphens",
+            "my.org_1/sub-group/.hidden_repo".to_string(),
+        ),
+        (
+            "the maximum length",
+            repository_of_length(REPOSITORY_NAME_MAX_LEN),
+        ),
+    ];
+
+    for (case, repository) in &admitted {
+        let sent = json!({"repositorySources": [repository_source("int-1", repository)]});
+        let id = emulator
+            .create_ok(
+                case,
+                json!({
+                    "name": "repository paths",
+                    "configuration": {"codeConfiguration": {
+                        "sourceConfiguration": sent.clone(),
+                    }},
+                }),
+            )
+            .await;
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            sources(case, &read),
+            sent,
+            "case {case:?}: expected the stored sources {sent}, got {read}"
+        );
+    }
+
+    let refused = [
+        ("a single segment", "service".to_string()),
+        ("a trailing slash", "acme/".to_string()),
+        ("a leading slash", "/acme/service".to_string()),
+        ("an empty segment", "acme//service".to_string()),
+        (
+            "one past the maximum length",
+            repository_of_length(REPOSITORY_NAME_MAX_LEN + 1),
+        ),
+    ];
+
+    for (case, repository) in &refused {
+        let emulator = Emulator::new();
+        let (status, body) = emulator
+            .create(json!({
+                "name": "repository paths",
+                "configuration": {"codeConfiguration": {"sourceConfiguration": {
+                    "repositorySources": [repository_source("int-1", repository)],
+                }}},
+            }))
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (400, "ValidationException".to_string()),
+            "case {case:?}: expected the modelled 400 ValidationException, got {status} ({body})"
+        );
+        let (status, listing) = emulator.list("").await;
+        assert_eq!(
+            (status, listing["items"].as_array().map(Vec::len)),
+            (200, Some(0)),
+            "case {case:?}: expected the refused create to store nothing, got {listing}"
+        );
+    }
 }

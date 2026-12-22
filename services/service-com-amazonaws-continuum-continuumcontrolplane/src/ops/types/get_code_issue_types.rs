@@ -21,6 +21,7 @@ pub struct GetCodeIssueInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#GetCodeIssueOutput")]
 #[derive(Debug, Clone)]
 pub struct GetCodeIssueOutput {
+    pub source_repository: Option<CodeSourceRepository>,
     pub issue_id: String,
     pub issue_arn: String,
     pub name: String,

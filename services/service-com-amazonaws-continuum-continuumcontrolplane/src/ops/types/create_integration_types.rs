@@ -35,6 +35,7 @@ pub enum ProviderConfiguration {
 pub struct GitHubConfiguration {
     pub authorization: Option<GitHubAuthorizationConfiguration>,
     pub organization_name: Option<String>,
+    pub access_token: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#GitHubAuthorizationConfiguration")]
