@@ -95,18 +95,16 @@ const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 enum Addressing {
     /// The api's own `ApiEndpoint` host: the invoke URL path and nothing else.
     ApiHost,
-    /// The api's own host with the stage's name spelled out as the first segment.
-    ApiHostNamingTheStage,
     /// The emulator's own endpoint, with the api's endpoint behind the local marker.
     LocalMarker,
-    /// The same, with the stage's name spelled out too.
-    LocalMarkerNamingTheStage,
     /// The same, with the api's endpoint HOST behind the marker in place of its id — the other
     /// spelling a rewriter of that endpoint produces.
     LocalMarkerCarryingTheHost,
     /// The emulator's own endpoint, with the api id as the first path segment.
     ApiIdFirst,
-    /// The emulator's own endpoint, with the stage segment alone naming the deployment.
+    /// The emulator's own endpoint, with the stage segment alone naming the deployment — which
+    /// only a stage with a name of its own is reachable by
+    /// (`http_api_default_stage_name_is_not_a_path_prefix`).
     StageOnly,
 }
 
@@ -138,14 +136,9 @@ fn addressed(row: &Row, api_id: &str, endpoint_host: &str) -> (String, String) {
     let staged = format!("/{}{}", row.stage, row.route_path);
     match row.addressing {
         Addressing::ApiHost => (endpoint_host.to_string(), aws_path),
-        Addressing::ApiHostNamingTheStage => (endpoint_host.to_string(), staged),
         Addressing::LocalMarker => (
             LOCAL_HOST.to_string(),
             format!("{LOCAL_MARKER}/{api_id}{aws_path}"),
-        ),
-        Addressing::LocalMarkerNamingTheStage => (
-            LOCAL_HOST.to_string(),
-            format!("{LOCAL_MARKER}/{api_id}{staged}"),
         ),
         Addressing::LocalMarkerCarryingTheHost => (
             LOCAL_HOST.to_string(),
@@ -173,13 +166,6 @@ fn rows() -> Vec<Row> {
             addressing: Addressing::LocalMarker,
         },
         Row {
-            case: "the root stage behind the marker, with its own name too",
-            stage: ROOT_STAGE,
-            route_key: "GET /items/{item}",
-            route_path: "/items/one",
-            addressing: Addressing::LocalMarkerNamingTheStage,
-        },
-        Row {
             case: "the root stage behind the marker carrying the endpoint host",
             stage: ROOT_STAGE,
             route_key: "GET /orders/{id}/items",
@@ -194,18 +180,11 @@ fn rows() -> Vec<Row> {
             addressing: Addressing::ApiIdFirst,
         },
         Row {
-            case: "the root stage named by its segment alone",
-            stage: ROOT_STAGE,
-            route_key: "GET /alpha",
-            route_path: "/alpha",
-            addressing: Addressing::StageOnly,
-        },
-        Row {
-            case: "the root stage reached with its own name as a path segment",
+            case: "the root stage and the greedy remainder, behind the marker",
             stage: ROOT_STAGE,
             route_key: "ANY /files/{proxy+}",
             route_path: "/files/a/b/c",
-            addressing: Addressing::ApiHostNamingTheStage,
+            addressing: Addressing::LocalMarker,
         },
         Row {
             case: "the root stage at the api's own root path, matched by the catch-all route",
@@ -409,11 +388,11 @@ fn agreement_rows() -> Vec<(Row, &'static str, &'static str)> {
         ),
         (
             Row {
-                case: "the root stage behind the marker, with its own name too, under 1.0",
+                case: "the root stage behind the marker, a path variable, under 1.0",
                 stage: ROOT_STAGE,
                 route_key: "GET /items/{item}",
                 route_path: "/items/one",
-                addressing: Addressing::LocalMarkerNamingTheStage,
+                addressing: Addressing::LocalMarker,
             },
             "GET",
             "1.0",
@@ -447,7 +426,7 @@ fn agreement_rows() -> Vec<(Row, &'static str, &'static str)> {
                 stage: ROOT_STAGE,
                 route_key: "$default",
                 route_path: "/",
-                addressing: Addressing::ApiHostNamingTheStage,
+                addressing: Addressing::ApiHost,
             },
             "GET",
             "1.0",

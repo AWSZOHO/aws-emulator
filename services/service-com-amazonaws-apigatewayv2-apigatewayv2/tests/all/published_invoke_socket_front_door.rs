@@ -25,12 +25,13 @@
 //! published address, over a real TCP connection, with the function the route fronts actually
 //! running.
 //!
-//! The rows span what each rule generalises over: the form the client builds the invoke URL in
-//! (the published endpoint on its own, for the stage that serves the api's root, and that
-//! endpoint with the stage name appended), which api of two over the same function is
+//! The rows span what each rule generalises over: which api of two over the same function is
 //! addressed (the one whose member is set, and its twin), both directions of the
 //! `DisableExecuteApiEndpoint` transition, a route the stage's `RouteSettings` throttle and its
-//! twin on the stage's `DefaultRouteSettings`, and both sides of `DeleteRouteSettings`.
+//! twin on the stage's `DefaultRouteSettings`, and both sides of `DeleteRouteSettings`. Every
+//! request is made at the published endpoint itself, which is where the stage that serves the
+//! api's root answers: that stage's own name is no path segment of a deployment
+//! (`http_api_default_stage_name_is_not_a_path_prefix`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
@@ -292,20 +293,15 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    /// The two forms a client builds the invoke URL in for `route_path`: the published endpoint
-    /// on its own, which addresses the stage that serves the api's root, and that endpoint with
-    /// the stage name appended.
-    fn forms(&self, route_path: &str) -> [(&'static str, String); 2] {
-        [
-            (
-                "the published endpoint on its own",
-                format!("{}{route_path}", self.base),
-            ),
-            (
-                "the published endpoint with the stage name appended",
-                format!("{}/{DEFAULT_STAGE}{route_path}", self.base),
-            ),
-        ]
+    /// The form a client builds the invoke URL in for `route_path`: the published endpoint on
+    /// its own, which addresses the stage that serves the api's root — that stage's own name is
+    /// no path segment of a deployment, so a client never writes it
+    /// (`http_api_default_stage_name_is_not_a_path_prefix`).
+    fn forms(&self, route_path: &str) -> [(&'static str, String); 1] {
+        [(
+            "the published endpoint on its own",
+            format!("{}{route_path}", self.base),
+        )]
     }
 }
 

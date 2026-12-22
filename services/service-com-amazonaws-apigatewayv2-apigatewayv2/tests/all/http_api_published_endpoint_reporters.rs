@@ -10,9 +10,9 @@
 //! > emulator serves that api at — the endpoint the client that minted it reached, with the
 //! > api behind the reserved data-plane path, and the api's own documented
 //! > `{api-id}.execute-api.{region}.amazonaws.com` host for a client that resolves AWS's own
-//! > hostnames — so every invoke URL a client builds from it — the endpoint with the stage
-//! > name appended, and the endpoint on its own for the stage that serves the api's root
-//! > ("the stage name is typically appended to this URI to form a complete path to a
+//! > hostnames — so every invoke URL a client builds from it — the endpoint with a NAMED
+//! > stage's name appended, and the endpoint on its own for the stage that serves the api's root
+//! > ("the stage name is TYPICALLY appended to this URI to form a complete path to a
 //! > deployed API stage", `Api$ApiEndpoint`) — reaches the route the api deployed.
 //!
 //! The rows span what the rule generalises over: the endpoint the control-plane request was
@@ -21,8 +21,9 @@
 //! published the value (`CreateApi`, `GetApi`, `GetApis`, `UpdateApi`, `ReimportApi`) and the
 //! spelling of the invoke URL the client writes (the endpoint alone, with a trailing slash,
 //! with a route path, with a trailing slash on that path, and each of those with the root
-//! stage's own name appended). The recorded case — one HTTP api read off `CreateApi` and
-//! invoked at the endpoint with a trailing slash — is ONE row of each.
+//! stage's own name written as a path segment — which addresses nothing, since that stage serves
+//! the api's root and its name is no segment of a deployment). The recorded case — one HTTP api
+//! read off `CreateApi` and invoked at the endpoint with a trailing slash — is ONE row of each.
 //!
 //! A trailing slash on a ROUTE PATH is the one spelling that addresses something else: an
 //! HTTP api counts every `/`-separated segment of the target, so `…/items/` carries an empty
@@ -375,12 +376,15 @@ fn spellings(base_path: &str) -> Vec<(String, String, bool)> {
         (
             "the endpoint with the root stage's own name appended".to_string(),
             at(format!("{base_path}/{DEFAULT_STAGE}")),
-            true,
+            // The reserved stage serves the api's ROOT, so its own name is no stage segment at
+            // all: such a path is route-path text, and no route key of this api names it
+            // (`http_api_default_stage_name_is_not_a_path_prefix`).
+            false,
         ),
         (
             format!("the endpoint with the root stage's name and {NESTED_ROUTE_PATH:?}"),
             at(format!("{base_path}/{DEFAULT_STAGE}{NESTED_ROUTE_PATH}")),
-            true,
+            false,
         ),
     ]
 }

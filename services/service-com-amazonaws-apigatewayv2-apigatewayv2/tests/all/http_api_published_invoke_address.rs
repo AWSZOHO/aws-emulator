@@ -6,9 +6,10 @@
 //! JWT authorizer whose published endpoint a client could not reach):
 //!
 //! > An api's `ApiEndpoint` is an address THIS emulator serves the api's data plane at, so
-//! > the invoke URL a client builds from it (that value with the stage name appended: "the
-//! > stage name is typically appended to this URI to form a complete path to a deployed API
-//! > stage", `Api$ApiEndpoint`) reaches the api's route. For a control-plane request from a
+//! > the invoke URL a client builds from it (that value with a NAMED stage's name appended —
+//! > "the stage name is TYPICALLY appended to this URI to form a complete path to a deployed
+//! > API stage", `Api$ApiEndpoint` — and that value on its own for the stage that serves the
+//! > api's root) reaches the api's route. For a control-plane request from a
 //! > client that resolves nothing but the emulator's own endpoint, that address is the
 //! > endpoint the request itself reached, with the api behind the reserved data-plane path;
 //! > for one from a client that resolves AWS's own hostnames it is the api's own
@@ -53,6 +54,18 @@ const ROUTE_PATH: &str = "/items";
 /// The reserved stage "that serves an api's root" (`$default`), reached with no stage
 /// segment in the path at all.
 const DEFAULT_STAGE: &str = "$default";
+
+/// The invoke path a client composes out of the published endpoint for `stage`: the published
+/// base path, then a NAMED stage's own name, then the route path — and no stage segment at all
+/// for the stage that serves the api's root, whose name is no path segment of a deployment
+/// (`http_api_default_stage_name_is_not_a_path_prefix`).
+fn invoke_path(base_path: &str, stage: &str) -> String {
+    if stage == DEFAULT_STAGE {
+        format!("{base_path}{ROUTE_PATH}")
+    } else {
+        format!("{base_path}/{stage}{ROUTE_PATH}")
+    }
+}
 
 /// One row: the endpoint the control-plane calls are addressed at, the Region they are
 /// signed for, and the stage the api is deployed to.
@@ -332,22 +345,17 @@ async fn the_announced_api_endpoint_is_an_address_this_emulator_serves() {
             "case {case:?}: GetApis must list the announced ApiEndpoint, got {listed}"
         );
 
-        // The invoke URL a client builds from that endpoint: the stage name appended, and —
-        // for the stage that serves the api's root — the endpoint on its own, which is the
-        // "typically" of `Api$ApiEndpoint`.
-        let mut forms: Vec<(&str, String)> = vec![(
-            "the endpoint with the stage name appended",
-            format!("{base_path}/{}{ROUTE_PATH}", row.stage_name),
-        )];
-        if row.stage_name == DEFAULT_STAGE {
-            forms.push((
-                "the endpoint on its own, for the stage that serves the api's root",
-                format!("{base_path}{ROUTE_PATH}"),
-            ));
-        }
-        for (form, path) in forms {
-            assert_served(&emulator, case, form, &authority, &path).await;
-        }
+        // The invoke URL a client builds from that endpoint: a NAMED stage's name appended,
+        // and nothing at all appended for the stage that serves the api's root, which is the
+        // "typically" of `Api$ApiEndpoint` (`http_api_default_stage_name_is_not_a_path_prefix`
+        // holds what that stage's own name addresses instead).
+        let form = if row.stage_name == DEFAULT_STAGE {
+            "the endpoint on its own, for the stage that serves the api's root"
+        } else {
+            "the endpoint with the stage name appended"
+        };
+        let path = invoke_path(&base_path, row.stage_name);
+        assert_served(&emulator, case, form, &authority, &path).await;
     }
 }
 
@@ -413,9 +421,9 @@ async fn an_imported_api_is_announced_on_an_address_this_emulator_serves() {
         assert_served(
             &emulator,
             case,
-            "the imported api's endpoint with the stage name appended",
+            "the imported api's endpoint, at the invoke path its stage serves",
             &authority,
-            &format!("{base_path}/{}{ROUTE_PATH}", row.stage_name),
+            &invoke_path(&base_path, row.stage_name),
         )
         .await;
     }

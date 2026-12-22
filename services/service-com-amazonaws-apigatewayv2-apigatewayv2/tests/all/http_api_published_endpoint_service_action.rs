@@ -47,10 +47,6 @@ const PUT_EVENTS_SUBTYPE: &str = "EventBridge-PutEvents";
 const ROUTE_KEY: &str = "POST /orders";
 const ROUTE_PATH: &str = "/orders";
 
-/// The reserved stage the api is deployed to, the one "that serves an api's root": a client
-/// reaches it with no stage segment in the path at all, or with the stage name appended.
-const DEFAULT_STAGE: &str = "$default";
-
 /// The scheme an HTTP api is invoked over, which its published endpoint names.
 const SCHEME: &str = "https://";
 
@@ -69,8 +65,6 @@ struct Row {
     /// Whether that client resolves nothing but the endpoint it reached, which is the address
     /// the api is then announced on.
     reaches_only_the_emulator: bool,
-    /// Whether the invoke URL appends the stage name to the published endpoint.
-    appends_the_stage_name: bool,
     /// Whether the role the integration's `CredentialsArn` names may publish the event.
     granted: bool,
 }
@@ -83,7 +77,6 @@ fn rows() -> Vec<Row> {
             control_endpoint: "127.0.0.1:45923",
             region: "us-west-2",
             reaches_only_the_emulator: true,
-            appends_the_stage_name: false,
             granted: true,
         },
         Row {
@@ -91,7 +84,6 @@ fn rows() -> Vec<Row> {
             control_endpoint: "127.0.0.1:45923",
             region: "us-west-2",
             reaches_only_the_emulator: true,
-            appends_the_stage_name: false,
             granted: false,
         },
         Row {
@@ -100,7 +92,6 @@ fn rows() -> Vec<Row> {
             control_endpoint: "localhost:9297",
             region: "eu-west-1",
             reaches_only_the_emulator: true,
-            appends_the_stage_name: true,
             granted: true,
         },
         Row {
@@ -108,7 +99,6 @@ fn rows() -> Vec<Row> {
             control_endpoint: "[::1]:9297",
             region: "ap-southeast-2",
             reaches_only_the_emulator: true,
-            appends_the_stage_name: true,
             granted: false,
         },
         Row {
@@ -116,16 +106,14 @@ fn rows() -> Vec<Row> {
             control_endpoint: "apigateway.us-east-1.amazonaws.com",
             region: "us-east-1",
             reaches_only_the_emulator: false,
-            appends_the_stage_name: false,
             granted: true,
         },
         Row {
-            case: "a client that resolves AWS's own hosts, in another Region, with the stage \
-                   name appended and a role that may not publish",
+            case: "a client that resolves AWS's own hosts, in another Region, with a role that \
+                   may not publish",
             control_endpoint: "apigateway.eu-central-1.amazonaws.com",
             region: "eu-central-1",
             reaches_only_the_emulator: false,
-            appends_the_stage_name: true,
             granted: false,
         },
     ]
@@ -208,12 +196,11 @@ async fn the_published_api_endpoint_drives_the_subtype_route_end_to_end() {
              {fetched}"
         );
 
-        // The invoke URL a client builds out of that value, and nothing else.
-        let path = if row.appends_the_stage_name {
-            format!("/{DEFAULT_STAGE}{ROUTE_PATH}")
-        } else {
-            ROUTE_PATH.to_string()
-        };
+        // The invoke URL a client builds out of that value, and nothing else: the stage that
+        // serves the api's root is reached with no stage segment in the path at all, so its own
+        // name is never written there
+        // (`http_api_default_stage_name_is_not_a_path_prefix`).
+        let path = ROUTE_PATH.to_string();
         let (status, answered) = emulator.invoke(&announced, &path, &[], BODY).await;
         let expected_status = if row.granted { 200 } else { ACTION_REFUSED };
         assert_eq!(

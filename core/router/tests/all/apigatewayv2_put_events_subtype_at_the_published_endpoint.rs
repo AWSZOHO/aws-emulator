@@ -32,10 +32,11 @@
 //! and Amazon SQS holds the queues the rules target — so the suite lives here rather than in any
 //! one crate.
 //!
-//! What the sibling suite [`crate::apigatewayv2_put_events_subtype_route_delivers`] pins is the
+//! What the sibling suite [`crate::apigatewayv2_put_events_subtype_route_delivers`] held is the
 //! same rule over a router assembled INSIDE the test process, where the invoke is handed to the
-//! router and no socket is opened: the authority is only text the request carries. This suite is
-//! the one that pins the half only a socket can show — on the emulator as a client starts it
+//! router and no socket is opened: it is a husk now (the link budget), so THIS suite is the one
+//! that states and spans it — and the one that pins the half only a socket can show: on the
+//! emulator as a client starts it
 //! (the built binary, on its own port, with request authentication on), the published value is an
 //! address a CONNECTION IS ACCEPTED on, and the route behind it is served there. A client that
 //! was handed an unserved address never gets as far as an answer: its dial is refused, which is

@@ -49,6 +49,11 @@ const SERVED: u16 = 307;
 /// the defect this suite pins, so this is never a legitimate answer here.
 const UNKNOWN_SERVICE: &str = "UnknownService";
 
+/// The status this endpoint answers for a path it has nothing at — which the reserved stage's
+/// own name written as a path segment is, since that stage serves the api's ROOT
+/// (`http_api_default_stage_name_is_not_a_path_prefix` owns that rule).
+const NOT_FOUND: u16 = 404;
+
 /// The upstream every row's `HTTP_PROXY` integration fronts.
 const UPSTREAM: &str = "https://upstream.example.com/items";
 
@@ -278,6 +283,33 @@ async fn assert_invoke_reaches_the_route(
     );
 }
 
+/// Assert the announced address answers the endpoint's own `404` at `path`: the reserved stage
+/// name is no path segment of a deployment, so a path beginning with it matches no route.
+async fn assert_invoke_finds_nothing(
+    emulator: &MultiServiceRouter,
+    row: &Row,
+    authority: &str,
+    path: &str,
+) {
+    let answer: Answer = send(emulator, authority, "GET", path, &[]).await;
+    assert_ne!(
+        answer.error_type.as_deref(),
+        Some(UNKNOWN_SERVICE),
+        "case {:?}: the announced address must be one this emulator claims, but \
+         {authority}{path} is claimed by no service: {}",
+        row.case,
+        answer.summary()
+    );
+    assert_eq!(
+        answer.status,
+        NOT_FOUND,
+        "case {:?}: {authority}{path} names the reserved stage as a path segment, which this \
+         endpoint has nothing at, got {}",
+        row.case,
+        answer.summary()
+    );
+}
+
 /// `CreateApi` announces the address the client that created the api can dial, every later
 /// reporter repeats it, and that address serves the api's route.
 #[tokio::test]
@@ -377,7 +409,8 @@ async fn every_reporter_announces_the_address_the_client_can_dial() {
         );
 
         // And the address that endpoint names is SERVED: the reimported definition's route
-        // answers on it, both at the api's root stage and with that stage spelled out.
+        // answers on it at the api's ROOT, which is where the reserved stage serves — while that
+        // stage's own name written as a path segment is a path the deployment has no route for.
         create_default_stage(&emulator, &row, &api_id).await;
         assert_invoke_reaches_the_route(
             &emulator,
@@ -386,7 +419,7 @@ async fn every_reporter_announces_the_address_the_client_can_dial() {
             &format!("{base_path}{ROUTE_PATH}"),
         )
         .await;
-        assert_invoke_reaches_the_route(
+        assert_invoke_finds_nothing(
             &emulator,
             &row,
             &authority,

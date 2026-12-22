@@ -10,6 +10,23 @@ Issue-Finder-Service: com.amazonaws.apigatewayv2#ApiGatewayV2
 Issue-Trace-Services: com.amazonaws.apigatewayv2#ApiGatewayV2
 Issue-Commit: 5c8463bb73772a0aec29148ce0bf3934685d04d6
 
+## Resolution
+
+Causes 1 and 2 are FIXED and their replay keys pass:
+
+- Cause 1 — a WEBSOCKET route's `RequestModels` are now selected and applied before the
+  route's integration is performed, and a frame whose selected key names no model of the route
+  (and which the route has no `$default` entry for) is answered the gateway's own
+  `{"message": "Invalid request body"}` frame with the integration not invoked.
+- Cause 2 — the reserved name of the stage that serves an api's root is no longer read as a
+  stage segment of an invoke path, so a request whose first segment is that name is matched
+  against the deployment's route keys like any other path and is `404` `{"message":"Not Found"}`
+  when none of them matches.
+
+Cause 3 is NOT resolved by this change and is re-filed on its own, with the diagnosis, as
+`issues/things-that-do-not-work/20261217T015435Z-apigatewayv2-manual-stage-snapshot-check-reaches-no-verdict.md`,
+so it stays tracked rather than being recorded as working.
+
 # apigatewayv2 data plane: 3 net-new causes — WebSocket request-model validation never runs, a path under the $default stage answers 403 instead of 404, and a non-autoDeploy stage's deployment snapshot reaches no verdict
 
 > _Note: this issue was identified against the code base at commit `5c8463bb73772a0aec29148ce0bf3934685d04d6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._

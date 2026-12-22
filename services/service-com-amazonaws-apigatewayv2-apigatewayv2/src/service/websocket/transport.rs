@@ -2292,21 +2292,31 @@ async fn served_frame(
     // in this emulator's log.
     let owed = selected.request_model.clone();
     let rejected = match owed {
-        Some(check) => {
+        request_model::Owed::Nothing => None,
+        // A route that declares models and selected none for this frame has no schema to check
+        // it against and no leave to pass it on, so the frame is refused without anything being
+        // validated ([`request_model::Owed::Unselected`]).
+        request_model::Owed::Unselected(key) => Some((
+            None,
+            format!("the route declares no model for the key '{key}' this frame selected"),
+        )),
+        request_model::Owed::Check(check) => {
             let model = check.model_name.clone();
-            check.rejected(body.to_string()).await.map(|reason| (model, reason))
+            check
+                .rejected(body.to_string())
+                .await
+                .map(|reason| (Some(model), reason))
         }
-        None => None,
     };
     if let Some((model, reason)) = rejected {
         tracing::info!(
             %api_id,
             %connection_id,
             route_key = %selected.route_key,
-            %model,
+            model = ?model,
             reason = %reason,
-            "refusing a WebSocket message: its body does not satisfy the model its route \
-             declares"
+            "refusing a WebSocket message: the request models its route declares do not admit \
+             its body"
         );
         metrics.served(route, CallOutcome::ClientError);
         let frame = gateway_frame(

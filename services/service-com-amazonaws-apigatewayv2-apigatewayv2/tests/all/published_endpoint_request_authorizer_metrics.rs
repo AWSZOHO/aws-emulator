@@ -48,7 +48,7 @@
 //! all, HOW MANY requests each row drives (a different number per row, so no row's totals can
 //! stand in for another's), which stage serves them, and the form the client builds the invoke
 //! URL in (a named stage behind its own segment, and the stage that serves the api's root,
-//! reached with no stage segment at all as well as with its name spelled out).
+//! reached with no stage segment at all).
 
 use std::time::{Duration, Instant};
 
@@ -70,7 +70,8 @@ const ROUTE_KEY: &str = "GET /orders";
 const ROUTE_PATH: &str = "/orders";
 
 /// The reserved stage "that serves an api's root" (`$default`), reached with no stage segment at
-/// all as well as with its name spelled out.
+/// all — its own name is no path segment of a deployment
+/// (`http_api_default_stage_name_is_not_a_path_prefix`).
 const ROOT_STAGE: &str = "$default";
 
 /// The header the api's authorizer declares as its one identity source, the value its function
@@ -126,7 +127,7 @@ struct Call {
     /// backend-latency series counts.
     reaches: bool,
     /// Whether the invoke URL names the stage in its path: a NAMED stage is reached only that
-    /// way, and the stage that serves the api's root both ways.
+    /// way, and the stage that serves the api's root is reached with no stage segment at all.
     names_the_stage: bool,
 }
 
@@ -183,8 +184,7 @@ const ROWS: [Row; 2] = [
         ],
     },
     Row {
-        case: "the stage that serves the api's root, reached with no stage segment at all and \
-               with its name spelled out",
+        case: "the stage that serves the api's root, reached with no stage segment at all",
         stage_name: ROOT_STAGE,
         calls: &[
             Call {
@@ -206,14 +206,14 @@ const ROWS: [Row; 2] = [
                 status: SERVED,
                 message: None,
                 reaches: true,
-                names_the_stage: true,
+                names_the_stage: false,
             },
             Call {
                 presents: None,
                 status: UNAUTHORIZED,
                 message: Some(UNAUTHORIZED_MESSAGE),
                 reaches: false,
-                names_the_stage: true,
+                names_the_stage: false,
             },
         ],
     },
@@ -397,8 +397,7 @@ async fn an_authorizers_refusal_is_answered_and_metered_at_a_named_stages_publis
 }
 
 /// The same rule for the stage that serves the api's root, reached with no stage segment at all
-/// as well as with its name spelled out — a row of its own, so a failure of either stage form is
-/// reported on its own.
+/// — a row of its own, so a failure of either stage form is reported on its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_authorizers_refusal_is_answered_and_metered_at_the_root_stages_published_address() {
     driven(&ROWS[1]).await;

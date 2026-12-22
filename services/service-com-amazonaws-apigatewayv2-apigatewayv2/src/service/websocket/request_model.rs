@@ -17,10 +17,17 @@
 //!    expression for the route. Supported only for WebSocket APIs": where it names a path
 //!    into the message body it is evaluated against that body exactly as the api's
 //!    `RouteSelectionExpression` is (`crate::state::selected_body_value`, this service's one
-//!    reader of such a reference), and where it is written as a plain key it IS the key. The
-//!    key selects the `RequestModels` entry; a route whose map holds exactly one entry and
-//!    nothing that selects another is checked against that one, which is the `$default` entry
-//!    the console writes;
+//!    reader of such a reference), and where it is written as a plain key it IS the key. That
+//!    key selects the `RequestModels` entry, and the `$default` entry answers for a key the map
+//!    does not hold — "the result is compared against one or more selection keys to find a
+//!    matching key" (`SelectionExpression`), with `$default` the key the console writes. A
+//!    route whose expression produced a key and which names a model for NEITHER has no schema
+//!    to check its frame against and no leave to pass it on, so that frame is REFUSED
+//!    ([`Owed::Unselected`]): a route carrying models is one whose messages are validated, and
+//!    the gateway answers the one it cannot validate with its own [`INVALID_BODY_MESSAGE`] frame
+//!    instead of calling the backend. A route that states no expression at all selects nothing
+//!    and so checks nothing, which is a record the control plane refuses to store anyway
+//!    (`crate::state::validate_route_request_models`);
 //! 2. whether that model is one this stage HOLDS: the name is looked up in the models the
 //!    stage's own deployment froze, so a stage pinned to an older deployment checks against
 //!    the schema as it stood then;
@@ -99,26 +106,56 @@ pub struct PendingCheck {
     pub schema: String,
 }
 
-/// The model check this message owes against `route`, or `None` when the route declares none
-/// this stage can apply (see the module docs for the four ways that happens).
-pub fn pending(
-    deployed: &DeployedConfiguration,
-    route: &Route,
-    body: &str,
-) -> Option<PendingCheck> {
+/// What this message owes `route`'s own request models.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Owed {
+    /// NOTHING: the route declares no model, or none this stage can apply (see the module
+    /// docs for the three ways the latter happens). The frame is served as it stands.
+    #[default]
+    Nothing,
+    /// The frame is checked against the model the route SELECTED for it.
+    Check(PendingCheck),
+    /// The route declares models and this frame selected NONE of them: the key its
+    /// `ModelSelectionExpression` produced, carried for this emulator's own log. There is no
+    /// schema to check the frame against and no leave to pass it on, so the gateway refuses
+    /// it with [`INVALID_BODY_MESSAGE`] and the route's integration is not performed. Only a
+    /// route that STATES an expression can reach this: one that states none selects nothing,
+    /// and the control plane refuses to store models beside no expression at all
+    /// (`crate::state::validate_route_request_models`).
+    Unselected(String),
+}
+
+/// The model check this message owes against `route` ([`Owed`]).
+pub fn pending(deployed: &DeployedConfiguration, route: &Route, body: &str) -> Owed {
     if route.request_models.is_empty() {
-        return None;
+        return Owed::Nothing;
     }
-    let name = selected_key(route, body)
-        .and_then(|key| route.request_models.get(&key))
-        .or_else(|| route.request_models.get(DEFAULT_SELECTION_KEY))
-        .or_else(|| lone_entry(route))?;
+    let selected = selected_key(route, body);
+    let named = selected
+        .as_deref()
+        .and_then(|key| route.request_models.get(key))
+        .or_else(|| route.request_models.get(DEFAULT_SELECTION_KEY));
+    let Some(name) = named else {
+        return match selected {
+            // The route's expression produced a key, the map names no model for it, and it
+            // holds no `$default` entry either: there is no schema to check the frame against
+            // and no leave to pass it on.
+            Some(key) => Owed::Unselected(key),
+            // A route that states no expression at all selects nothing, so nothing is checked
+            // — a record the control plane refuses to store in the first place
+            // (`crate::state::validate_route_request_models`).
+            None => Owed::Nothing,
+        };
+    };
     let stored = deployed
         .models
         .values()
         .find(|model| model.name == *name)
         .map(|model| model.schema.trim())
-        .filter(|schema| !schema.is_empty())?;
+        .filter(|schema| !schema.is_empty());
+    let Some(stored) = stored else {
+        return Owed::Nothing;
+    };
     // The LENGTH is read before the document is copied out of the store, so a schema past the
     // ceiling costs this check nothing at all — not the copy, and not the parse and compile
     // one frame would otherwise drive ([`MAX_SCHEMA_BYTES`]).
@@ -130,9 +167,9 @@ pub fn pending(
             "this route's model carries a schema longer than a model may be, so a message it \
              serves is checked against nothing"
         );
-        return None;
+        return Owed::Nothing;
     }
-    Some(PendingCheck {
+    Owed::Check(PendingCheck {
         model_name: name.clone(),
         schema: stored.to_string(),
     })
@@ -163,14 +200,6 @@ fn selected_key(route: &Route, body: &str) -> Option<String> {
         crate::state::selected_body_value(document.as_ref()?, path)
     });
     Some(selected.unwrap_or_else(|| expression.to_string()))
-}
-
-/// The one model name a route's `RequestModels` holds, when it holds exactly one: a map with
-/// a single entry is that route's one model whichever key it sits under.
-fn lone_entry(route: &Route) -> Option<&String> {
-    let mut entries = route.request_models.values();
-    let only = entries.next()?;
-    entries.next().is_none().then_some(only)
 }
 
 impl PendingCheck {
@@ -339,71 +368,110 @@ mod tests {
         "properties": { "text": { "type": "string" } }
     }"#;
 
+    /// What a row expects of the frame it sends: the model it is checked against, no check at
+    /// all, or the gateway's refusal because the route selected no model for it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Expectation {
+        Checked(&'static str),
+        Unchecked,
+        Refused,
+    }
+
     /// One row: what a failing assertion calls it, the route's `ModelSelectionExpression`,
-    /// its `RequestModels`, the name of the one model the stage HOLDS, and the model the
-    /// frame is checked against.
+    /// its `RequestModels`, the name of the one model the stage HOLDS, and what the frame
+    /// owes that route.
     type Row = (
         &'static str,
         Option<&'static str>,
         &'static [(&'static str, &'static str)],
         &'static str,
-        Option<&'static str>,
+        Expectation,
     );
+
+    /// Whether `owed` is what the row expected.
+    fn matches(owed: &Owed, expected: Expectation) -> bool {
+        match (owed, expected) {
+            (Owed::Check(check), Expectation::Checked(model)) => check.model_name == model,
+            (Owed::Nothing, Expectation::Unchecked) => true,
+            (Owed::Unselected(_), Expectation::Refused) => true,
+            _ => false,
+        }
+    }
 
     #[test]
     fn the_model_a_route_selects_is_the_one_the_frame_is_checked_against() {
         // The rows differ along HOW the route states which model keys the message: the
         // `$default` entry alone, an expression naming that key, an expression naming a path
-        // into the body whose value keys the map, a single entry under some other key, a key
-        // nothing in the map holds, and a route naming a model the stage does not hold.
-        let cases: [Row; 6] = [
-            ("the $default entry alone", None, &[("$default", "Message")], "Message", Some("Message")),
+        // into the body whose value keys the map, a key the map does not hold with and without
+        // a `$default` entry behind it, a single entry under a key nothing selects because the
+        // route states no expression, and a route naming a model the stage does not hold.
+        let cases: [Row; 8] = [
+            (
+                "the $default entry alone",
+                None,
+                &[("$default", "Message")],
+                "Message",
+                Expectation::Checked("Message"),
+            ),
             (
                 "an expression naming the $default key",
                 Some("$default"),
                 &[("$default", "Message")],
                 "Message",
-                Some("Message"),
+                Expectation::Checked("Message"),
             ),
             (
                 "an expression naming a path into the body",
                 Some("$request.body.action"),
                 &[("sendmsg", "Message")],
                 "Message",
-                Some("Message"),
+                Expectation::Checked("Message"),
             ),
             (
-                "a single entry under another key",
+                "a selected key the map does not hold, with a $default entry behind it",
+                Some("$request.body.kind"),
+                &[("note", "Second"), ("$default", "Message")],
+                "Message",
+                Expectation::Checked("Message"),
+            ),
+            (
+                "a selected key the map does not hold and no $default entry",
+                Some("$request.body.kind"),
+                &[("note", "Message")],
+                "Message",
+                Expectation::Refused,
+            ),
+            (
+                "a single entry under a key nothing selects, with no expression at all",
                 None,
                 &[("application/json", "Message")],
                 "Message",
-                Some("Message"),
+                Expectation::Unchecked,
             ),
             (
                 "an expression whose value keys no entry of a map holding several",
                 Some("$request.body.action"),
                 &[("other", "Message"), ("another", "Second")],
                 "Message",
-                None,
+                Expectation::Refused,
             ),
             (
                 "a model the stage's deployment does not hold",
                 None,
                 &[("$default", "Elsewhere")],
                 "Message",
-                None,
+                Expectation::Unchecked,
             ),
         ];
         for (case, expression, models, held, expected) in cases {
-            let pending = pending(
+            let owed = pending(
                 &deployed(held, SCHEMA),
                 &route(expression, models),
-                r#"{"action": "sendmsg", "text": "hello"}"#,
+                r#"{"action": "sendmsg", "kind": "memo", "text": "hello"}"#,
             );
-            let actual = pending.as_ref().map(|check| check.model_name.as_str());
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected the model {expected:?}, got {actual:?}"
+            assert!(
+                matches(&owed, expected),
+                "case {case:?}: expected {expected:?}, got {owed:?}"
             );
         }
     }
@@ -482,15 +550,15 @@ mod tests {
                 "case {case:?}: the row's own schema must be {bytes} bytes, got {}",
                 schema.len()
             );
-            let check = pending(
+            let owed = pending(
                 &deployed("Message", &schema),
                 &route(None, &[("$default", "Message")]),
                 r#"{"action": "sendmsg", "text": "hello"}"#,
             );
             assert_eq!(
-                check.is_some(),
+                matches!(owed, Owed::Check(_)),
                 applied,
-                "case {case:?}: expected the model to be applied {applied}, got {check:?}"
+                "case {case:?}: expected the model to be applied {applied}, got {owed:?}"
             );
         }
     }

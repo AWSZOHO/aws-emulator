@@ -20,8 +20,10 @@
 //! polls it — stops at the first answer that does not say where it ends.
 //!
 //! The rows span what the rule generalises over: the request's method, whether it carries a body,
-//! the form the invoke URL is built in (the published endpoint on its own and with the stage name
-//! appended), whether the answer is the integration's or the gateway's own refusal, and the
+//! the path the invoke URL names under the published endpoint (a route path of the serving stage,
+//! a path no route serves, and the reserved stage's own name written as a path segment, which is
+//! no segment of a deployment at all), whether the answer is the integration's or the gateway's
+//! own refusal, and the
 //! position of the request in the sequence the one connection carries. The same table is driven
 //! over both halves of the one published address — a client that sent its requests in the clear
 //! and one that negotiated the `https` the value publishes first — because the encryption is
@@ -47,8 +49,9 @@ const MARKER: &str = "served-by-the-function";
 const NOT_FOUND: u16 = 404;
 const NOT_FOUND_MESSAGE: &str = "Not Found";
 
-/// The reserved stage that serves the api's root, reached with no stage segment at all as well
-/// as with its name spelled out.
+/// The reserved stage that serves the api's root, reached with no stage segment at all — its
+/// own name is no path segment of a deployment
+/// (`http_api_default_stage_name_is_not_a_path_prefix`).
 const DEFAULT_STAGE: &str = "$default";
 
 /// One request of the sequence one connection carries, and what the api owes it.
@@ -87,12 +90,13 @@ fn rows(base: &str) -> Vec<Row> {
             expected_body: Expected::TheFunctions,
         },
         Row {
-            case: "the published endpoint with the stage name appended, on the same connection",
+            case: "the reserved stage's own name written as a path segment, on the same \
+                   connection",
             method: "GET",
             path: format!("{base}/{DEFAULT_STAGE}/hit"),
             body: "",
-            expected: SERVED,
-            expected_body: Expected::TheFunctions,
+            expected: NOT_FOUND,
+            expected_body: Expected::Refusal(NOT_FOUND_MESSAGE),
         },
         Row {
             case: "a request carrying a body, on the same connection",

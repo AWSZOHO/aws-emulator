@@ -4,11 +4,12 @@
 //! that read `Api$ApiEndpoint` builds an invoke URL: with the stage name appended, spelled as
 //! it stands and percent-encoded.
 //!
-//! RULE: **`Api$ApiEndpoint` is "the URI of the API … the stage name is typically appended to
-//! this URI to form a complete path to a deployed API stage", and a request target is
-//! percent-decoded before anything of the api is matched against it — so the reserved stage
-//! that serves the api's root is reached by the published value alone, by the stage name
-//! appended to it, and by that name percent-encoded, and all three reach the SAME records:**
+//! RULE: **`Api$ApiEndpoint` is "the URI of the API … the stage name is TYPICALLY appended to
+//! this URI to form a complete path to a deployed API stage", and the stage API Gateway reserves
+//! that "typically" for is the one that serves the api's root — so that stage is reached by the
+//! published value alone, while its own name written as a path segment, spelled as it stands or
+//! percent-encoded, is route-path text the deployment has no route for and so the endpoint's own
+//! `404` `{"message":"Not Found"}`. At the address the api published:**
 //!
 //! * **an api whose `DisableExecuteApiEndpoint` is set serves nothing on that endpoint — `404`
 //!   `{"message":"Not Found"}`, decided before the route's integration is reached — while a
@@ -23,17 +24,20 @@
 //!   route of the same stage under its `DefaultRouteSettings` sheds nothing.**
 //!
 //! Why the addressing is the axis: a client that was HANDED the published value holds a string,
-//! and the invoke URL it builds from it is the published value with `/{stage}/{route-path}`
-//! appended — where the reserved stage's name carries a `$`, which a URL builder may leave as
-//! it stands or percent-encode. Both spellings name the same stage, so neither may turn a
-//! gateway answer into another one. The suites beside this one drive one spelling each: the
-//! started-emulator suite `apigatewayv2_published_endpoint_enforcements_on_a_started_emulator`
-//! in the router crate drives these two rules over a real socket with the published value
-//! alone, and `published_endpoint_persistent_connection` adds the name spelled as it stands.
+//! and the invoke URL it builds from it is the published value with `/{route-path}` appended for
+//! the stage that serves the api's root — while a URL builder that appends every stage name,
+//! leaving the reserved name's `$` as it stands or percent-encoding it, addresses a path of the
+//! api that holds nothing. None of the three may turn a gateway answer into another one. The
+//! suites beside this one drive one spelling each: the started-emulator suite
+//! `apigatewayv2_published_endpoint_enforcements_on_a_started_emulator` in the router crate
+//! drives these two rules over a real socket with the published value alone, and
+//! `published_endpoint_persistent_connection` adds the reserved name written out.
 //!
-//! The rows span what the rules generalise over: the spelling of the stage segment, which api
-//! of two over one backend is addressed, both directions of the `DisableExecuteApiEndpoint`
-//! transition, and the metered route against its twin on the stage's own defaults.
+//! The rows span what the rules generalise over: which api of two over one backend is addressed,
+//! both directions of the `DisableExecuteApiEndpoint` transition, the metered route against its
+//! twin on the stage's own defaults, and the spelling of the stage segment — whose two written
+//! forms are held to the same `404` whatever either rule's member says
+//! ([`the_reserved_stage_names_own_segment_holds_nothing_at_this_address`]).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -52,13 +56,14 @@ const NOT_FOUND_MESSAGE: &str = "Not Found";
 const TOO_MANY_REQUESTS: u16 = 429;
 const TOO_MANY_REQUESTS_MESSAGE: &str = "Too Many Requests";
 
-/// The reserved stage that serves an api's root, and the two spellings of its name a client's
-/// own URL builder produces.
+/// The reserved stage that serves an api's root, and the segments a client's own URL builder
+/// writes for it: the published value alone — the one that reaches the stage — beside the two
+/// written forms of that stage's name, which address a path of the api instead.
 const ROOT_STAGE: &str = "$default";
-const STAGE_SEGMENTS: [(&str, &str); 3] = [
-    ("the published endpoint on its own", ""),
-    ("the stage name appended as it stands", "/$default"),
-    ("the stage name appended percent-encoded", "/%24default"),
+const PUBLISHED_VALUE_ALONE: &str = "";
+const WRITTEN_STAGE_SEGMENTS: [(&str, &str); 2] = [
+    ("the stage name written as it stands", "/$default"),
+    ("the stage name percent-encoded", "/%24default"),
 ];
 
 /// The rate and burst the stage states for the metered route, and for every other route of it.
@@ -76,20 +81,20 @@ const DEFAULT_BURST: i64 = 200;
 /// well inside the stage's own defaults.
 const BURST_REQUESTS: usize = 24;
 
-/// RULE (the disabled endpoint): at every spelling of the stage segment, an api whose
+/// RULE (the disabled endpoint): at the address the api published, an api whose
 /// `DisableExecuteApiEndpoint` is set answers `404` `{"message":"Not Found"}` without reaching
 /// the route's integration, the twin api over the same backend keeps being served in the same
 /// instant, and clearing the member puts the same address back to serving.
 #[tokio::test]
-async fn a_disabled_default_endpoint_refuses_at_every_spelling_of_the_stage() {
+async fn a_disabled_default_endpoint_refuses_at_the_published_endpoint() {
     let emulator = emulator();
     let case = "the disabled default endpoint";
     let target = deployed(&emulator, case, &["GET /hit"], None).await;
     let twin = deployed(&emulator, case, &["GET /hit"], None).await;
 
-    for (spelling, segment) in STAGE_SEGMENTS {
-        let case = format!("{case}, addressed by {spelling}");
-        let path = format!("{segment}/hit");
+    {
+        let case = format!("{case}, addressed by the published endpoint on its own");
+        let path = format!("{PUBLISHED_VALUE_ALONE}/hit");
         set_disabled(&emulator, &case, &target.api_id, false).await;
         let answered = invoke(&emulator, &target.endpoint, "GET", &path).await;
         assert_eq!(
@@ -124,15 +129,15 @@ async fn a_disabled_default_endpoint_refuses_at_every_spelling_of_the_stage() {
     }
 }
 
-/// RULE (the throttled route): at every spelling of the stage segment, the route the stage's
+/// RULE (the throttled route): at the address the api published, the route the stage's
 /// `RouteSettings` meter sheds what its bucket has no capacity for with `429`
 /// `{"message":"Too Many Requests"}` and without reaching the integration, while the twin route
 /// under the stage's `DefaultRouteSettings` sheds nothing.
 #[tokio::test]
-async fn a_metered_route_sheds_at_every_spelling_of_the_stage_while_its_twin_serves() {
+async fn a_metered_route_sheds_at_the_published_endpoint_while_its_twin_serves() {
     let metered_key = "GET /limited";
-    for (spelling, segment) in STAGE_SEGMENTS {
-        let case = format!("the metered route, addressed by {spelling}");
+    {
+        let case = "the metered route, addressed by the published endpoint on its own".to_string();
         // One api per row, so every row meets a route whose bucket is full rather than one the
         // row before it drew on: what a row shows is the setting, not the order of the table.
         let emulator = emulator();
@@ -155,8 +160,12 @@ async fn a_metered_route_sheds_at_every_spelling_of_the_stage_while_its_twin_ser
         )
         .await;
 
-        let shed: Vec<Answered> =
-            burst(&emulator, &api.endpoint, &format!("{segment}/limited")).await;
+        let shed: Vec<Answered> = burst(
+            &emulator,
+            &api.endpoint,
+            &format!("{PUBLISHED_VALUE_ALONE}/limited"),
+        )
+        .await;
         let shed_count = shed
             .iter()
             .filter(|answered| answered.status == TOO_MANY_REQUESTS)
@@ -184,12 +193,68 @@ async fn a_metered_route_sheds_at_every_spelling_of_the_stage_while_its_twin_ser
 
         // The limit is the one route's: the twin on the same stage, under its own defaults,
         // sheds nothing in the same instant.
-        let twin = burst(&emulator, &api.endpoint, &format!("{segment}/twin")).await;
+        let twin = burst(
+            &emulator,
+            &api.endpoint,
+            &format!("{PUBLISHED_VALUE_ALONE}/twin"),
+        )
+        .await;
         for answered in &twin {
             assert_eq!(
                 answered.status, SERVED,
                 "case {case:?}: the twin route must shed nothing, got {twin:?}"
             );
+        }
+    }
+}
+
+/// RULE (the written stage segment): the reserved stage serves the api's ROOT, so its own name
+/// written into the path — as it stands or percent-encoded — addresses a path of the api that
+/// holds nothing, and is answered `404` `{"message":"Not Found"}` whatever the api's
+/// `DisableExecuteApiEndpoint` and the stage's `RouteSettings` say.
+#[tokio::test]
+async fn the_reserved_stage_names_own_segment_holds_nothing_at_this_address() {
+    let metered_key = "GET /limited";
+    let emulator = emulator();
+    let case = "the reserved stage name written into the path";
+    let api = deployed(
+        &emulator,
+        case,
+        &[metered_key, "GET /hit"],
+        Some(json!({
+            "routeSettings": {
+                metered_key: {
+                    "throttlingRateLimit": METERED_RATE,
+                    "throttlingBurstLimit": METERED_BURST
+                }
+            }
+        })),
+    )
+    .await;
+
+    for (spelling, segment) in WRITTEN_STAGE_SEGMENTS {
+        for route_path in ["/hit", "/limited"] {
+            for disabled in [false, true] {
+                let case = format!(
+                    "{case}: {spelling} ahead of {route_path:?}, with the default endpoint \
+                     disabled {disabled}"
+                );
+                set_disabled(&emulator, &case, &api.api_id, disabled).await;
+                let answered = invoke(
+                    &emulator,
+                    &api.endpoint,
+                    "GET",
+                    &format!("{segment}{route_path}"),
+                )
+                .await;
+                assert_eq!(
+                    (answered.status, answered.message().as_str()),
+                    (NOT_FOUND, NOT_FOUND_MESSAGE),
+                    "case {case:?}: the reserved stage's name is no path segment of a \
+                     deployment, so this path must answer {NOT_FOUND} {NOT_FOUND_MESSAGE:?}, \
+                     got {answered:?}"
+                );
+            }
         }
     }
 }

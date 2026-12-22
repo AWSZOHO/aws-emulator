@@ -56,9 +56,11 @@
 //! 2. the path within that api names a `Stage` of it: its first segment, or the
 //!    [`crate::state::DEFAULT_STAGE_NAME`] stage, which is "the stage that serves an api's
 //!    root" and so is reached with no stage segment in the path at all — that is the
-//!    "typically" of `Api$ApiEndpoint`. A path naming no stage of the api names nothing this
-//!    endpoint has, so it is `404` `{"message":"Not Found"}` — which is what a stage stops
-//!    serving with once it is deleted;
+//!    "typically" of `Api$ApiEndpoint`. That reserved name is never read as a stage segment
+//!    itself ([`stage_of`]): the stage it names serves at the api's root, so a path beginning
+//!    with it is route-path text like any other. A path naming no stage of the api names
+//!    nothing this endpoint has, so it is `404` `{"message":"Not Found"}` — which is what a
+//!    stage stops serving with once it is deleted;
 //! 3. that stage has a deployment released to it — "a Deployment must be associated with a
 //!    Stage for it to be callable over the internet" (`Deployment`). A stage with none holds
 //!    nothing this endpoint can serve, exactly like a path naming no stage at all, so it is
@@ -1865,8 +1867,22 @@ fn decorated(mut response: RtResponse, decoration: &CorsDecoration) -> RtRespons
 /// whole target is the route path. A named stage therefore wins over the root stage for a
 /// target that begins with its name, which is the only reading under which both remain
 /// reachable.
+///
+/// The RESERVED name is the one segment that never names a stage here, whatever case it is
+/// written in ([`crate::state::is_default_stage_name`]): the stage it names serves the api's
+/// ROOT, with no stage segment in the path at all, which is how every writer of a stage path
+/// in this service composes one ([`endpoint_path`], and the api mapping a custom domain name
+/// selects by, [`custom_domain_arrival::invoke_path`]). So a request whose first segment is
+/// that name is one the root stage is asked for at that PATH — an ordinary route path, matched
+/// against the deployment's route keys like any other, and `404` `{"message":"Not Found"}` when
+/// none of them matches it — rather than a second, prefixed address of the same stage. It is
+/// read without regard to case, because that is how the name is reserved
+/// (`crate::state::is_default_stage_name`, this service's one reading of that question).
 fn stage_of<'s>(api: &'s Api, target: &Target) -> Option<(&'s Stage, Target)> {
-    if let Some(first) = target.first() {
+    if let Some(first) = target
+        .first()
+        .filter(|first| !crate::state::is_default_stage_name(first))
+    {
         if let Some(stage) = api.stages.get(first) {
             return Some((stage, target.beyond_first()));
         }

@@ -9,8 +9,8 @@
 //! reserved data-plane path, for a client that resolves nothing but the emulator's own
 //! endpoint, and the api's own
 //! `{api-id}.execute-api.{region}.amazonaws.com` host for a client that resolves AWS's own
-//! hostnames — so the invoke URL a client builds from the published value (that value with
-//! the stage name appended, the reserved stage that serves the api's root being reached with
+//! hostnames — so the invoke URL a client builds from the published value (that value with a
+//! NAMED stage's name appended, the reserved stage that serves the api's root being reached with
 //! no stage segment at all) is resolved all the way to the route's own backend: an
 //! `AWS_PROXY` route's function RUNS and the client is answered the object it returned, and
 //! where the function's resource policy admits the gateway nothing, the SAME published
@@ -552,21 +552,21 @@ fn assert_announced(row: &Row, reporter: &str, api_id: &str, announced: &str) ->
     (authority, base_path)
 }
 
-/// Every invoke URL a client builds from the row's published endpoint: the stage name appended,
-/// and — for the reserved stage that serves the api's root — the endpoint on its own, which is
-/// the "typically" of `Api$ApiEndpoint`.
+/// The invoke URL a client builds from the row's published endpoint: a NAMED stage behind its
+/// own name, and the endpoint on its own for the reserved stage that serves the api's root —
+/// the "typically" of `Api$ApiEndpoint`, since that stage's own name is no path segment of a
+/// deployment (`http_api_default_stage_name_is_not_a_path_prefix` in the service crate).
 fn invoke_forms(row: &Row, base_path: &str) -> Vec<(&'static str, String)> {
-    let mut forms = vec![(
-        "the published endpoint with the stage name appended",
-        format!("{base_path}/{}{ROUTE_PATH}", row.stage),
-    )];
     if row.stage == ROOT_STAGE {
-        forms.push((
+        return vec![(
             "the published endpoint on its own, for the stage that serves the api's root",
             format!("{base_path}{ROUTE_PATH}"),
-        ));
+        )];
     }
-    forms
+    vec![(
+        "the published endpoint with the stage name appended",
+        format!("{base_path}/{}{ROUTE_PATH}", row.stage),
+    )]
 }
 
 /// RULE (the served half): the invoke URL a client builds from the published `ApiEndpoint` is

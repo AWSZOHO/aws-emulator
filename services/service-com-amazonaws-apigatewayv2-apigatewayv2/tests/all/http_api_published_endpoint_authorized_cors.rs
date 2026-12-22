@@ -23,8 +23,9 @@
 //! bracketed IPv6 literal, and one of AWS's own hosts, which is the client that resolves
 //! them), the Region the control-plane request is signed for (including the emulator's own
 //! default, so a row cannot pass on a hardcoded Region), HOW the invoke URL is composed out
-//! of the published value (the endpoint on its own, for the stage that serves the api's root,
-//! and that endpoint with the stage name appended) and WHICH request is sent (a signed GET
+//! of the published value (the endpoint on its own, which is how the stage that serves the
+//! api's root is reached — its own name is no path segment at all,
+//! `http_api_default_stage_name_is_not_a_path_prefix`) and WHICH request is sent (a signed GET
 //! from the allow-listed origin, the same GET carrying no credential at all, the preflight a
 //! browser sends ahead of it, and a signed GET from an origin the configuration does not
 //! admit). The recorded case is ONE row.
@@ -474,16 +475,13 @@ async fn the_published_endpoint_serves_the_api_s_authorized_cors_configured_rout
         assert_authenticating(&emulator, &row).await;
 
         let signed = authorization(row.region);
-        let forms = [
-            (
-                "the endpoint on its own, for the stage that serves the api's root",
-                base_path.clone(),
-            ),
-            (
-                "the endpoint with the stage name appended",
-                format!("{base_path}/{DEFAULT_STAGE}"),
-            ),
-        ];
+        // The ONE form a client of the stage that serves the api's root uses: that stage is
+        // reached with no stage segment in the path at all, so its own name is never written
+        // there (`http_api_default_stage_name_is_not_a_path_prefix`).
+        let forms = [(
+            "the endpoint on its own, for the stage that serves the api's root",
+            base_path.clone(),
+        )];
         for (form, stage_base) in &forms {
             let path = format!("{stage_base}{ROUTE_PATH}");
             for expectation in cases(&signed) {

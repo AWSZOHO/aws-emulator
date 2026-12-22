@@ -20,11 +20,15 @@
 //!
 //! The rows differ along what the rule generalises over: which stage serves the request (the
 //! one that serves the api's root and a named one), HOW the request addresses the api (the
-//! api's own `execute-api` host, that host with the root stage's name spelled out, the local
-//! endpoint marker with and without that name, the api id as the first path segment, and the
-//! stage segment alone), the SHAPE of the route key the path matches (a literal path, a path
-//! variable, the greedy remainder and the `$default` catch-all), the number of path segments,
-//! and the payload format version the event is built in (both values the model admits).
+//! api's own `execute-api` host, the local endpoint marker, the api id as the first path
+//! segment, and — for a stage with a name of its own — the stage segment alone), the SHAPE of
+//! the route key the path matches (a literal path, a path variable, the greedy remainder and the
+//! `$default` catch-all), the number of path segments, and the payload format version the event
+//! is built in (both values the model admits).
+//!
+//! The reserved stage's own name is never written in any of those paths, because it is no path
+//! segment of a deployment at all — a request that writes it names a path the deployment has no
+//! route for (`http_api_default_stage_name_is_not_a_path_prefix` owns that rule).
 //!
 //! The event is read off what the FUNCTION returned — the echo handler
 //! `http_api_backend_dispatch` shares — so nothing asserted here is a value this emulator
@@ -75,16 +79,15 @@ enum Addressing {
     /// The api's own `ApiEndpoint` host, as `Api$ApiEndpoint` documents it: the invoke URL
     /// path and nothing else.
     ApiHost,
-    /// The api's own host with the stage's name spelled out as the first segment, which is
-    /// how a client that appends every stage name reaches the root stage here.
-    ApiHostNamingTheStage,
     /// The emulator's own endpoint, with the api's endpoint behind the local marker.
     LocalMarker,
-    /// The same, with the stage's name spelled out too.
-    LocalMarkerNamingTheStage,
     /// The emulator's own endpoint, with the api id as the first path segment.
     ApiIdFirst,
-    /// The emulator's own endpoint, with the stage segment alone naming the deployment.
+    /// The emulator's own endpoint, with the stage segment alone naming the deployment. Only a
+    /// stage with a name of its own is reachable this way: the reserved name of the stage that
+    /// serves an api's root is no path segment at all
+    /// (`http_api_default_stage_name_is_not_a_path_prefix`), so nothing in such a path would
+    /// name the api.
     StageOnly,
 }
 
@@ -118,14 +121,9 @@ fn addressed(row: &Row, api_id: &str, endpoint_host: &str) -> (String, String) {
     let staged = format!("/{}{}", row.stage, row.route_path);
     match row.addressing {
         Addressing::ApiHost => (endpoint_host.to_string(), aws_path),
-        Addressing::ApiHostNamingTheStage => (endpoint_host.to_string(), staged),
         Addressing::LocalMarker => (
             LOCAL_HOST.to_string(),
             format!("{LOCAL_MARKER}/{api_id}{aws_path}"),
-        ),
-        Addressing::LocalMarkerNamingTheStage => (
-            LOCAL_HOST.to_string(),
-            format!("{LOCAL_MARKER}/{api_id}{staged}"),
         ),
         Addressing::ApiIdFirst => (LOCAL_HOST.to_string(), format!("/{api_id}{aws_path}")),
         Addressing::StageOnly => (LOCAL_HOST.to_string(), staged),
@@ -143,27 +141,11 @@ fn rows() -> Vec<Row> {
             payload_format: "2.0",
         },
         Row {
-            case: "the root stage reached with its own name as a path segment",
-            stage: ROOT_STAGE,
-            route_key: "GET /alpha",
-            route_path: "/alpha",
-            addressing: Addressing::ApiHostNamingTheStage,
-            payload_format: "2.0",
-        },
-        Row {
             case: "the root stage behind the local endpoint marker",
             stage: ROOT_STAGE,
             route_key: "GET /alpha",
             route_path: "/alpha",
             addressing: Addressing::LocalMarker,
-            payload_format: "2.0",
-        },
-        Row {
-            case: "the root stage behind the marker, with its own name too",
-            stage: ROOT_STAGE,
-            route_key: "GET /alpha",
-            route_path: "/alpha",
-            addressing: Addressing::LocalMarkerNamingTheStage,
             payload_format: "2.0",
         },
         Row {
@@ -175,19 +157,11 @@ fn rows() -> Vec<Row> {
             payload_format: "2.0",
         },
         Row {
-            case: "the root stage named by its segment alone",
-            stage: ROOT_STAGE,
-            route_key: "GET /alpha",
-            route_path: "/alpha",
-            addressing: Addressing::StageOnly,
-            payload_format: "2.0",
-        },
-        Row {
             case: "the root stage, a path variable and several segments",
             stage: ROOT_STAGE,
             route_key: "GET /orders/{id}/items",
             route_path: "/orders/7/items",
-            addressing: Addressing::StageOnly,
+            addressing: Addressing::ApiIdFirst,
             payload_format: "2.0",
         },
         Row {
@@ -195,7 +169,7 @@ fn rows() -> Vec<Row> {
             stage: ROOT_STAGE,
             route_key: "ANY /files/{proxy+}",
             route_path: "/files/a/b/c",
-            addressing: Addressing::LocalMarkerNamingTheStage,
+            addressing: Addressing::LocalMarker,
             payload_format: "1.0",
         },
         Row {
@@ -203,7 +177,7 @@ fn rows() -> Vec<Row> {
             stage: ROOT_STAGE,
             route_key: "$default",
             route_path: "/anything/at/all",
-            addressing: Addressing::StageOnly,
+            addressing: Addressing::ApiIdFirst,
             payload_format: "1.0",
         },
         Row {
@@ -211,7 +185,7 @@ fn rows() -> Vec<Row> {
             stage: ROOT_STAGE,
             route_key: "$default",
             route_path: "/",
-            addressing: Addressing::ApiHostNamingTheStage,
+            addressing: Addressing::ApiHost,
             payload_format: "2.0",
         },
         Row {
@@ -646,7 +620,7 @@ fn answering_rows() -> Vec<(Row, Fault)> {
                 // Named behind the marker rather than by its stage segment alone: these rows
                 // share one emulator, so an addressing that carries no api id would name a
                 // stage several of their apis hold.
-                addressing: Addressing::LocalMarkerNamingTheStage,
+                addressing: Addressing::LocalMarker,
                 payload_format: "1.0",
             },
             Fault::NotPermitted,

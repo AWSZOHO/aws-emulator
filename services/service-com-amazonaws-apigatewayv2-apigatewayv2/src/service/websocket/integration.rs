@@ -88,10 +88,10 @@ pub struct Selected {
     /// The integration the route targets, or `None` for a route that targets none — which
     /// has nothing to call at all.
     pub integration: Option<Integration>,
-    /// The model a MESSAGE this route serves has to satisfy, for a route that names one this
-    /// stage can apply ([`super::request_model`]). `None` for every other call: a connection
-    /// request and a close carry no message body to check.
-    pub request_model: Option<request_model::PendingCheck>,
+    /// What a MESSAGE this route serves owes the route's own request models
+    /// ([`super::request_model`]). [`request_model::Owed::Nothing`] for every other call: a
+    /// connection request and a close carry no message body to check.
+    pub request_model: request_model::Owed,
 }
 
 impl Selected {
@@ -101,7 +101,7 @@ impl Selected {
             route_key: route.route_key.clone(),
             two_way: dispatch::is_two_way(route),
             integration: dispatch::targeted_integration(deployed, route).cloned(),
-            request_model: None,
+            request_model: request_model::Owed::Nothing,
         }
     }
 }

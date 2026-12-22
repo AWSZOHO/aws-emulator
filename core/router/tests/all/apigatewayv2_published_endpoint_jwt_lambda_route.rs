@@ -762,20 +762,14 @@ fn assert_announced(
     (authority, base_path)
 }
 
-/// Every invoke URL a client builds from the published endpoint for a path within the stage
-/// that serves the api's root: the endpoint on its own — the "typically" of `Api$ApiEndpoint` —
-/// and the endpoint with the stage name appended.
+/// The invoke URL a client builds from the published endpoint for a path within the stage
+/// that serves the api's root: the endpoint on its own — the "typically" of `Api$ApiEndpoint`,
+/// since that stage's own name is no path segment of a deployment.
 fn invoke_forms(base_path: &str, path: &str) -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "the published endpoint on its own, for the stage that serves the api's root",
-            format!("{base_path}{path}"),
-        ),
-        (
-            "the published endpoint with the stage name appended",
-            format!("{base_path}/{ROOT_STAGE}{path}"),
-        ),
-    ]
+    vec![(
+        "the published endpoint on its own, for the stage that serves the api's root",
+        format!("{base_path}{path}"),
+    )]
 }
 
 /// What the gate owes one row.
