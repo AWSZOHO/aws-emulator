@@ -37,7 +37,7 @@
 //! reader), and what makes the earlier boots' output still there, unchanged, after a reboot.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ::service_common::guest_os_release::OsRelease as GuestOsRelease;
 use ::service_common::posix_shell_session::{
@@ -232,6 +232,15 @@ pub struct GuestMachine {
     /// names no family, and one the account cannot see — which publishes no file at all rather
     /// than release metadata nothing was read for.
     pub os_release: Option<GuestOsRelease>,
+    /// When the image the machine was launched from was BUILT (`Image$CreationDate`), which is
+    /// the instant the packages that image shipped were installed in this guest — so the updates
+    /// its package manager has pending are the ones its distribution published since
+    /// ([`super::guest_security_updates`]).
+    ///
+    /// `None` for a machine whose image this store holds no creation date of, and for one the
+    /// account cannot see: a guest whose packages were installed at no known instant has nothing
+    /// pending rather than a backlog measured from nothing.
+    pub image_built_at: Option<SystemTime>,
     /// The device its root volume is attached at, and that volume's size in GiB.
     pub root_device: Option<(String, i32)>,
     /// The vCPUs and the memory (in MiB) the instance type gives the guest, where the
@@ -411,6 +420,10 @@ impl ComAmazonawsEc2Amazonec2State {
             // publishes and the platform a managed node of the same instance reports cannot
             // disagree.
             os_release: self.image_os_release(instance.image_id.as_deref()),
+            // When that image was BUILT, which is when the packages it shipped were installed:
+            // the backlog of security advisories the guest's package manager reports is measured
+            // from it ([`super::guest_security_updates`]).
+            image_built_at: self.image_built_at(instance.image_id.as_deref()),
             root_device: self
                 .launched_root_device(instance.image_id.as_deref())
                 .and_then(|(device, ebs)| ebs.volume_size.map(|size| (device, size))),
@@ -612,6 +625,20 @@ impl ComAmazonawsEc2Amazonec2State {
             .and_then(|image| image.name.as_deref())
             .and_then(kernel_release_in);
         named.unwrap_or_else(|| DEFAULT_KERNEL_RELEASE.to_string())
+    }
+
+    /// When the image `image_id` names was BUILT: "the date and time the image was created"
+    /// (`Image$CreationDate`), read back through the ONE conversion every report of that stored
+    /// rendering uses ([`super::parse_iso8601_timestamp`]), so the instant a guest measures its
+    /// package backlog from and the date `DescribeImages` reports cannot disagree.
+    ///
+    /// `None` for an image the account cannot see, one that carries no creation date, and one
+    /// whose stored rendering does not read as an instant.
+    pub fn image_built_at(&self, image_id: Option<&str>) -> Option<SystemTime> {
+        let image = self.images.get(image_id?)?;
+        let created = super::parse_iso8601_timestamp(image.creation_date.as_deref())?;
+        let secs = u64::try_from(created.secs()).ok()?;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
     }
 }
 
@@ -1530,6 +1557,10 @@ mod tests {
                 name: "Amazon Linux".to_string(),
                 version_id: Some("2023".to_string()),
             }),
+            // That image was built, for this machine, a hundred days before the launch.
+            image_built_at: Some(
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 - 100 * 24 * 60 * 60),
+            ),
             root_device: Some(("/dev/xvda".to_string(), 8)),
             processor: Some((2, 1024)),
             cpu: Some(super::super::guest_cpu::GuestCpu {

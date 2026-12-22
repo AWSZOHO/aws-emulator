@@ -244,8 +244,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The record itself, built the one way this crate builds a virtual private gateway
         // — the id, the `pending` state and the clock-owed `available` move all come from
-        // the store, never from the request.
-        let vpn_gateway_id = store.insert_vpn_gateway(spec);
+        // the store, never from the request. The store asks both ceilings again before it
+        // writes, so a create it has no room for stores nothing; the count ceiling is the
+        // one it can have reached between the questions above and this write.
+        let Some(vpn_gateway_id) = store.insert_vpn_gateway(spec) else {
+            return Err(state::vpn_gateway_limit_exceeded());
+        };
 
         // The answer is the record as it was stored, so `CreateVpnGateway` and
         // `DescribeVpnGateways` cannot drift apart.

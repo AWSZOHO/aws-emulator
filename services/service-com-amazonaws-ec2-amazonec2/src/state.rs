@@ -3112,6 +3112,13 @@ pub use guest_mounts::*;
 pub mod guest_services;
 pub use guest_services::*;
 
+/// The SECURITY UPDATES one instance's guest has PENDING — the advisories its distribution
+/// published after the image it was launched from was built — and what its package manager
+/// answers about them. A SUBMODULE for the same reason [`image_usage_reports`] is one, and
+/// re-exported the way [`guest_services`] is.
+pub mod guest_security_updates;
+pub use guest_security_updates::*;
+
 /// The UNIT FILES one instance's guest holds — the units its own program deployed, beside the
 /// ones a package shipped — and what the unit each of them declares runs. A SUBMODULE for the
 /// same reason [`image_usage_reports`] is one.
@@ -4398,16 +4405,25 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// Insert a virtual private gateway in `pending`, and answer the `VpnGatewayId` it was
-    /// given.
+    /// given — or `None` when the store has no room for it, which is a create that stored
+    /// nothing at all.
     ///
     /// Everything the service itself owns is derived here rather than taken from the caller
     /// — the id and the state — so two writers cannot report the same gateway differently.
-    /// Like [`Self::insert_transit_gateway`], the caller-chosen bytes of the record are
-    /// charged against the store's byte budget here, so a writer cannot store them
-    /// uncharged, and the clock-owed `available` move is recorded rather than slept for.
-    pub fn insert_vpn_gateway(&mut self, spec: VpnGatewaySpec) -> String {
+    /// Like [`Self::insert_transit_gateway`], BOTH ceilings are asked here before anything is
+    /// minted or charged: the record count ([`Self::has_vpn_gateway_capacity`]) and the
+    /// store's byte budget ([`Self::would_exceed_stored_bytes`]) over the caller-chosen bytes
+    /// of the record ([`vpn_gateway_payload_bytes`]). Charging is not gating, so a writer that
+    /// forgot to ask cannot take this store past either bound; the handler asks the same two
+    /// questions first so it can word the refusal. The clock-owed `available` move is
+    /// recorded rather than slept for.
+    pub fn insert_vpn_gateway(&mut self, spec: VpnGatewaySpec) -> Option<String> {
+        let charge = vpn_gateway_payload_bytes(&spec);
+        if !self.has_vpn_gateway_capacity() || self.would_exceed_stored_bytes(charge) {
+            return None;
+        }
         let vpn_gateway_id = self.next_id(VPN_GATEWAY_ID_PREFIX);
-        self.add_stored_bytes(vpn_gateway_payload_bytes(&spec));
+        self.add_stored_bytes(charge);
         let view = VpnGateway {
             vpn_gateway_id: Some(vpn_gateway_id.clone()),
             state: Some(VPN_GATEWAY_STATE_PENDING.to_string()),
@@ -4431,7 +4447,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 pending: Some(PendingStateMove::starting_now(VPN_GATEWAY_STATE_AVAILABLE)),
             },
         );
-        vpn_gateway_id
+        Some(vpn_gateway_id)
     }
 
     /// The virtual private gateway `vpn_gateway_id` names, refusing an id that is not shaped

@@ -344,6 +344,7 @@ mod tests {
             launch_time: ::std::time::SystemTime::UNIX_EPOCH,
             kernel_release: "6.1.0".to_string(),
             os_release: None,
+            image_built_at: None,
             root_device: None,
             processor: None,
             cpu,

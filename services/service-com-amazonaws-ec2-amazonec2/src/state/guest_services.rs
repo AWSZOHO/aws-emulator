@@ -229,6 +229,16 @@ impl Eq for GuestServer {}
 pub struct GuestRuntime {
     /// The packages the guest's own program installed.
     pub installed: BTreeSet<String>,
+    /// When a program of this guest last APPLIED the updates its distribution had published
+    /// (`yum update`): from that instant the guest holds that distribution's packages as they
+    /// stood then, so the updates it has PENDING are only the ones published since
+    /// ([`super::guest_security_updates`]). `None` for a guest nothing has updated, whose
+    /// packages are the ones its image shipped.
+    ///
+    /// On the machine's STORAGE, so it survives a boot ([`Self::restarted`]): a package an
+    /// update installed is still installed after a restart, exactly as one an install put there
+    /// is.
+    pub updates_applied_at: Option<::std::time::SystemTime>,
     /// The units it ENABLED, which the init system starts on every boot.
     pub enabled: BTreeSet<String>,
     /// What is listening, by the port each server listens on.
@@ -312,6 +322,9 @@ impl GuestRuntime {
     pub fn restarted(&self) -> Self {
         let mut started = Self {
             installed: self.installed.clone(),
+            // ... and the instant an update last brought those packages up to date, which is on
+            // the machine's storage with them.
+            updates_applied_at: self.updates_applied_at,
             enabled: self.enabled.clone(),
             listening: BTreeMap::new(),
             running: BTreeSet::new(),
@@ -494,6 +507,19 @@ impl GuestServices {
     /// map, and nothing of them is left half written by a panic in a program.
     pub(super) fn held(&self) -> ::std::sync::MutexGuard<'_, GuestRuntime> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When a program of this guest last APPLIED the updates its distribution had published
+    /// ([`GuestRuntime::updates_applied_at`]).
+    #[must_use]
+    pub fn updates_applied_at(&self) -> Option<::std::time::SystemTime> {
+        self.held().updates_applied_at
+    }
+
+    /// Record that a program of this guest applied those updates at `at`, which leaves it
+    /// holding the distribution's packages as they stood then.
+    pub fn apply_updates(&self, at: ::std::time::SystemTime) {
+        self.held().updates_applied_at = Some(at);
     }
 
     /// How much space this machine's filesystem holds for `path`, or `None` when it holds none
@@ -1122,6 +1148,13 @@ pub fn installed_programs(
             instance_type: machine.instance_type.clone(),
         },
         network: network.clone(),
+        // Where this machine's package database came from, read off the image it was launched
+        // from ([`super::guest_security_updates`]).
+        packages: super::guest_security_updates::GuestPackages {
+            os_release: machine.os_release.clone(),
+            architecture: machine.architecture.clone(),
+            built_at: machine.image_built_at,
+        },
     });
     // The programs a guest reads its own MEMORY with ([`super::guest_memory`]), for a machine
     // whose memory size this emulator holds: asked AFTER the programs above, so nothing here
@@ -1617,6 +1650,10 @@ struct GuestEnvironment {
     /// HTTP client makes to another machine's address is answered through
     /// ([`super::guest_network_paths::GuestNetworkView`]).
     network: super::guest_network_paths::GuestNetworkView,
+    /// Where this guest's package database came from — the family of the image it was launched
+    /// from and when that image was built — which is what its package manager answers a question
+    /// about PENDING UPDATES out of ([`super::guest_security_updates`]).
+    packages: super::guest_security_updates::GuestPackages,
 }
 
 impl EnvironmentPrograms for GuestEnvironment {
@@ -1908,15 +1945,21 @@ impl GuestEnvironment {
         match subcommand.unwrap_or_default() {
             "install" | "reinstall" | "localinstall" => self.services.install(&packages, files),
             "remove" | "erase" | "autoremove" => written(self.services.remove(&packages)),
+            // Which packages an update is AVAILABLE for, answered on the exit status the
+            // subcommand's own contract states ([`Self::pending_updates`]).
+            "check-update" => self.pending_updates(arguments),
+            // ... and the advisories those updates were published through.
+            "updateinfo" => self.update_information(arguments, &packages),
+            // APPLYING them, which leaves the guest holding the distribution's packages as they
+            // stand now, so nothing is pending until the next release.
+            "update" | "upgrade" => self.apply_updates(),
             // A manager asked to refresh its view of what it could install changes nothing
             // about this guest: every package it has is installed by name above.
-            "update" | "upgrade" | "makecache" | "clean" | "check-update" | "list" => {
-                ProgramStreams {
-                    status: SUCCESS,
-                    output: vec!["Nothing to do.".to_string()],
-                    errors: Vec::new(),
-                }
-            }
+            "makecache" | "clean" | "list" => ProgramStreams {
+                status: SUCCESS,
+                output: vec!["Nothing to do.".to_string()],
+                errors: Vec::new(),
+            },
             // An invocation naming no subcommand at all does nothing and SAYS so, as a
             // manager that was given no command to run does — on standard error, where what a
             // program reports it could not do goes.
@@ -1932,6 +1975,139 @@ impl GuestEnvironment {
             },
         }
     }
+
+    /// The security advisories this guest has pending right now
+    /// ([`super::guest_security_updates::GuestPackages::pending_security_advisories`]): the ones
+    /// its distribution published after the image it was launched from was built, less whatever
+    /// a program of the guest has since applied.
+    fn pending_security_advisories(
+        &self,
+    ) -> Vec<super::guest_security_updates::GuestSecurityAdvisory> {
+        self.packages.pending_security_advisories(
+            self.services.updates_applied_at(),
+            ::std::time::SystemTime::now(),
+        )
+    }
+
+    /// What `check-update` answers: the packages an update matching the invocation's filter is
+    /// available for, and the status that says whether there are any.
+    ///
+    /// The STATUS is the whole contract a patch scan branches on
+    /// ([`super::guest_security_updates::UPDATES_AVAILABLE`]): the subcommand exits 100 when at
+    /// least one update matching the filter is available and 0 when none is.
+    fn pending_updates(&self, arguments: &[String]) -> ProgramStreams {
+        let output = if selects_security_updates(arguments) {
+            super::guest_security_updates::pending_update_lines(
+                &self.pending_security_advisories(),
+            )
+        } else {
+            Vec::new()
+        };
+        let status = if output.is_empty() {
+            super::guest_security_updates::NO_UPDATES_AVAILABLE
+        } else {
+            super::guest_security_updates::UPDATES_AVAILABLE
+        };
+        ProgramStreams {
+            status,
+            output,
+            errors: Vec::new(),
+        }
+    }
+
+    /// What `updateinfo` answers: the advisories the pending updates were published through —
+    /// listed one per line where the invocation asked for a LISTING, and summarised by severity
+    /// otherwise, which is what that subcommand reports when nothing asked it to list.
+    fn update_information(&self, arguments: &[String], operands: &[&str]) -> ProgramStreams {
+        let pending = if selects_security_updates(arguments) {
+            self.pending_security_advisories()
+        } else {
+            Vec::new()
+        };
+        let listing = operands.contains(&UPDATEINFO_LIST_VERB)
+            || arguments.iter().any(|word| word == UPDATEINFO_LIST_OPTION);
+        let output = if listing {
+            pending
+                .iter()
+                .map(super::guest_security_updates::GuestSecurityAdvisory::listed)
+                .collect()
+        } else {
+            super::guest_security_updates::update_information_summary(&pending)
+        };
+        ProgramStreams {
+            status: SUCCESS,
+            output,
+            errors: Vec::new(),
+        }
+    }
+
+    /// What `update` answers: the package builds it installed, and the line the manager closes a
+    /// transaction it carried out with — or the line it writes when there was nothing to install.
+    ///
+    /// The guest holds the distribution's current packages from here on
+    /// ([`GuestServices::apply_updates`]), so a `check-update` after it reports nothing pending
+    /// until the distribution publishes its next release.
+    fn apply_updates(&self) -> ProgramStreams {
+        let pending = self.pending_security_advisories();
+        if pending.is_empty() {
+            return ProgramStreams {
+                status: SUCCESS,
+                output: vec!["Nothing to do.".to_string()],
+                errors: Vec::new(),
+            };
+        }
+        let mut output: Vec<String> =
+            super::guest_security_updates::pending_update_lines(&pending)
+                .into_iter()
+                .map(|line| format!("Updated: {line}"))
+                .collect();
+        output.push(TRANSACTION_COMPLETE.to_string());
+        self.services.apply_updates(::std::time::SystemTime::now());
+        ProgramStreams {
+            status: SUCCESS,
+            output,
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// The operand that makes `updateinfo` LIST the advisories one per line rather than summarise
+/// them.
+const UPDATEINFO_LIST_VERB: &str = "list";
+
+/// The option spelling of the same.
+const UPDATEINFO_LIST_OPTION: &str = "--list";
+
+/// The line a package manager closes a transaction it carried out with.
+const TRANSACTION_COMPLETE: &str = "Complete!";
+
+/// How an invocation names the SECURITY filter: as an option on `check-update`, and as the
+/// operand that selects one kind of advisory on `updateinfo`.
+const SECURITY_UPDATE_FILTERS: &[&str] = &["--security", "--sec", "security", "sec"];
+
+/// How it names the other kinds of advisory an RPM distribution publishes `updateinfo` metadata
+/// for — the kinds this guest's distribution publishes none of here
+/// ([`super::guest_security_updates`]), so an invocation asking only about one of them is asking
+/// about nothing this guest has.
+const OTHER_UPDATE_KIND_FILTERS: &[&str] = &[
+    "--bugfix",
+    "bugfix",
+    "--enhancement",
+    "enhancement",
+    "--newpackage",
+    "newpackage",
+];
+
+/// Whether an invocation written with `words` selects the SECURITY advisories of this guest's
+/// distribution.
+///
+/// An invocation naming NO update-kind filter asks about every available update, which for this
+/// guest are those same security ones; one naming only a kind no advisory metadata is published
+/// for here selects none of them; and one naming the security filter selects them whatever else
+/// it names beside it.
+fn selects_security_updates(words: &[String]) -> bool {
+    let named = |filters: &[&str]| words.iter().any(|word| filters.contains(&word.as_str()));
+    named(SECURITY_UPDATE_FILTERS) || !named(OTHER_UPDATE_KIND_FILTERS)
 }
 
 /// What a program that writes its answer to standard OUTPUT alone came to, as the two streams
@@ -2704,6 +2880,7 @@ mod tests {
                 + ::std::time::Duration::from_secs(1_800_000_000),
             kernel_release: "6.1.0".to_string(),
             os_release: None,
+            image_built_at: None,
             root_device: Some(("/dev/xvda".to_string(), 8)),
             processor: Some((2, 1024)),
             cpu: None,
@@ -2734,6 +2911,11 @@ mod tests {
                 instance_type: machine.instance_type.clone(),
             },
             network: super::super::guest_network_paths::GuestNetworkView::default(),
+            packages: super::super::guest_security_updates::GuestPackages {
+                os_release: machine.os_release.clone(),
+                architecture: machine.architecture.clone(),
+                built_at: machine.image_built_at,
+            },
         }
     }
 
