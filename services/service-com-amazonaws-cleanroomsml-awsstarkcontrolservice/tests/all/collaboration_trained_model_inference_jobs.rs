@@ -3433,6 +3433,12 @@ async fn a_cancelled_job_is_read_back_through_its_own_read() {
 /// holds), the region of the endpoint the call reached, and the shape of the job id the ARN
 /// carries (a UUID, the same UUID under another membership, the dots, slashes and
 /// underscores its pattern admits, a single character).
+///
+/// Each row asks the sibling CANCEL of the identical miss FIRST, so the read's sentence is
+/// pinned in a run where the cancel already answered the Cancel-specific "does not exist."
+/// wording the read must not inherit, and it pins that neither refusal is a write: the
+/// membership-scoped list reports exactly what it reported before them, and a second read
+/// answers the same sentence again.
 #[tokio::test]
 async fn the_reads_not_found_names_the_membership_the_request_addressed_as_its_scope() {
     let (router, engine) = emulator_with_memberships();
@@ -3503,6 +3509,33 @@ async fn the_reads_not_found_names_the_membership_the_request_addressed_as_its_s
             .expect("a job ARN names the membership it belongs to");
         let expected =
             format!("Trained Model Inference Job: {arn} not found in collaboration {scope}.");
+        // What the membership's own list reports before either refusal, so the two refusals
+        // below can be shown to be no writes.
+        let listed_before = membership_listed_arns(
+            &list_under_membership(&router, region, addressed_membership, "").await,
+        );
+
+        // The CANCEL of the SAME ARN comes FIRST, so the read's sentence is pinned after the
+        // sibling call refused the identical miss: the cancel words it as a job that is not
+        // there at all and names no scope, which is the wording the read must not inherit.
+        let cancel_expected = format!("Trained Model Inference Job: {arn} does not exist.");
+        let refused_cancel = cancel(&router, region, addressed_membership, &arn).await;
+        assert_eq!(
+            refused_cancel.status, 404,
+            "case {case:?} through CancelTrainedModelInferenceJob: expected HTTP 404, got {} \
+             with {:?}",
+            refused_cancel.status, refused_cancel.body
+        );
+        let cancel_message = refused_cancel
+            .at("message")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            cancel_message, cancel_expected,
+            "case {case:?} through CancelTrainedModelInferenceJob: expected the refusal to say \
+             {cancel_expected:?}, got {cancel_message:?}"
+        );
 
         let answer = get_job(&router, region, addressed_membership, &arn).await;
         assert_eq!(
@@ -3525,6 +3558,26 @@ async fn the_reads_not_found_names_the_membership_the_request_addressed_as_its_s
             !message.contains(collaboration.as_str()),
             "case {case:?}: the refusal must carry no identifier the request never named, yet \
              it states the collaboration {collaboration:?}: {message:?}"
+        );
+        // Neither refusal was a write: the membership reports exactly the jobs it reported
+        // before them, and a second read answers the same sentence again.
+        let listed_after = membership_listed_arns(
+            &list_under_membership(&router, region, addressed_membership, "").await,
+        );
+        assert_eq!(
+            listed_after, listed_before,
+            "case {case:?}: the refusals must leave the membership holding what it held, it \
+             listed {listed_before:?} before them and {listed_after:?} after"
+        );
+        let read_again = get_job(&router, region, addressed_membership, &arn).await;
+        let read_again_message = read_again
+            .at("message")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            read_again_message, expected,
+            "case {case:?}: a second read must answer {expected:?}, got {read_again_message:?}"
         );
     }
 
