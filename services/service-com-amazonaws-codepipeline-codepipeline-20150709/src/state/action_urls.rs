@@ -35,16 +35,16 @@
 //! own and this service reports it rather than composing it. The console point is the one
 //! substitution point a reported link resolves.
 //!
-//! The CATALOG read is the other caller of the same expander, and the two ends differ in two
-//! places. A published `ActionTypeSettings` member is a TEMPLATE for a client to resolve, so
-//! it still carries the per-action substitution points `{Config:<property>}`, `{RevisionId}`
-//! and `{ExternalExecutionId}` — only the reader of ONE action's state can resolve those —
-//! while a reported link has them filled in; and the console point of a PUBLISHED template is
-//! the management console base of the read's partition ([`console_base`]), because such a
-//! template is text about the external system's own console page rather than a link this
-//! service hands the caller. Both ends go through [`resolve_catalog_placeholders`], so
-//! neither the Region nor the per-action points can drift apart between a published template
-//! and the link resolved from it.
+//! The CATALOG read is NOT a caller of the same expander, and that is the rule's other
+//! half: a published `ActionTypeSettings` member is a TEMPLATE for its reader to resolve, so
+//! a listing reports it as the catalog holds it — the console point, the Region point and
+//! the per-action points `{Config:<property>}`, `{RevisionId}` and `{ExternalExecutionId}`
+//! all still in the text
+//! ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]). A reported
+//! LINK is the other end of that one text: it names ONE action and is a URL this service
+//! resolved for the caller to follow, so it has them filled in. Both ends read the same
+//! stored row, so the text a listing publishes and the link resolved from it cannot drift
+//! apart.
 //!
 //! Nothing here opens a connection or resolves a name: the template is a response string
 //! and the result is one too.
@@ -65,14 +65,16 @@ const MAX_URL: usize = 2_048;
 /// action type with that identity, or that action type publishes none.
 ///
 /// `console` is the base the reader of these settings opens the link on: the announced base
-/// of the environment answering, for a link this service resolves for the caller to follow
-/// ([`action_entity_url`]), and the partition's management console ([`console_base`]) for a
-/// template a listing publishes for a client to resolve itself.
+/// of the environment answering the read, which is the one address a client of this emulator
+/// resolves ([`action_entity_url`] is the only caller, because only a link this service
+/// resolves for the caller to follow has a base at all \u2014 a template a listing publishes keeps
+/// the console substitution point its own reader fills in).
 ///
 /// A registration of the identity wins over the catalog the service provides itself,
 /// exactly as the listing's own view of both does
-/// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]), so one
-/// action type cannot publish two different sets of URLs.
+/// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]) \u2014 which
+/// publishes the stored text where this resolves it, because it reports a template and this
+/// reports ONE action's link \u2014 so one action type cannot publish two different sets of URLs.
 pub fn action_type_settings(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     id: &ActionTypeId,
@@ -120,18 +122,17 @@ pub fn action_entity_url(
 /// ([`super::CATALOG_CONSOLE_PLACEHOLDER`], [`super::CATALOG_REGION_PLACEHOLDER`])
 /// resolved for this read.
 ///
-/// This is the ONE expander both ends of a settings template go through — the catalog a
-/// listing publishes ([`super::built_in_catalog`]) and the link an action's state reports —
-/// so the Region and the per-action points a reader is served are the same text in both. The
-/// console placeholder resolves to `console`, the base that end publishes the link on (the
-/// partition's AWS management console for a published template, [`console_base`]; the
-/// environment's own announced base for a link this service resolves,
-/// [`super::announced_address::announced_base`]), and the
-/// Region placeholder to `region`; the per-action substitution points
-/// (`{Config:<property>}`, `{RevisionId}`, `{ExternalExecutionId}`) are left as they stand,
-/// because only a reader of one action can resolve those. A template naming neither
-/// placeholder — a partner's own page, or one a caller registered — resolves to itself, host
-/// and all.
+/// This is what a reader of ONE action's state does to the template its action type
+/// publishes: the console placeholder resolves to `console`, the base the link is reported on
+/// (the announced base of the environment answering the read,
+/// [`super::announced_address::announced_base`]), and the Region placeholder to `region`. The
+/// per-action substitution points (`{Config:<property>}`, `{RevisionId}`,
+/// `{ExternalExecutionId}`) are left to [`resolve_url_template`], which fills them from the
+/// action being reported. A template naming neither placeholder — a partner's own page, or
+/// one a caller registered — resolves to itself, host and all.
+///
+/// A LISTING of the action types resolves none of this: it publishes the template
+/// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
 ///
 /// `region` is a Region label (`super::request_region` admits nothing else) and `console` is
 /// a console base of the stated hosts, so no text a request chose is written into the result.
@@ -146,6 +147,9 @@ pub fn resolve_catalog_placeholders(template: &str, console: &str, region: &str)
 /// in `region`, onto the base `console` ([`resolve_catalog_placeholders`]), member by member:
 /// the four members are four links into the same read, so one of them cannot be resolved
 /// without the others.
+///
+/// This serves the reader of ONE action ([`action_type_settings`]); a listing of the action
+/// types publishes the stored members instead.
 #[must_use]
 pub fn resolve_settings_placeholders(
     settings: &ActionTypeSettings,
@@ -164,51 +168,6 @@ pub fn resolve_settings_placeholders(
         revision_url_template: resolved(&settings.revision_url_template),
     }
 }
-
-/// The scheme a console base is reached over: the AWS console is served over HTTPS and
-/// nothing else, so a link into it carries that scheme whatever the template's own text is.
-const CONSOLE_SCHEME: &str = "https://";
-
-/// The AWS console base a deep link into `region`'s console opens at: the scheme and host of
-/// the console the Region's PARTITION is administered through, with no trailing slash, so a
-/// template appends its own path, query and fragment to it.
-///
-/// This is the base a PUBLISHED template carries ([`resolve_settings_placeholders`], as the
-/// catalog read serves it): such a template is text about the external system's own console
-/// page, which a client resolves itself. The link an action's state reports is published on
-/// the environment's own announced base instead ([`action_entity_url`]), because that one is
-/// a URL this service resolved for the caller to follow.
-///
-/// A console base is the partition's ([`PARTITION_CONSOLE_HOSTS`]) rather than one host per
-/// Region: a template that opens on the console placeholder names the Region in its own
-/// `{Region}` query or fragment ([`super::CATALOG_REGION_PLACEHOLDER`]), which is where the
-/// console reads which Region's page to show. So a Region decides the console HOST only
-/// where its partition has a console of its own.
-///
-/// `region` is a Region label (`super::request_region` admits nothing else), so the result
-/// is one of the stated console hosts and never a host a request chose.
-#[must_use]
-pub fn console_base(region: &str) -> String {
-    let host = PARTITION_CONSOLE_HOSTS
-        .into_iter()
-        .find_map(|(prefix, host)| region.starts_with(prefix).then_some(host))
-        .unwrap_or(DEFAULT_CONSOLE_HOST);
-    format!("{CONSOLE_SCHEME}{host}")
-}
-
-/// The console host of each partition whose Regions carry a label prefix of their own: the
-/// China Regions (`cn-`) are administered through `console.amazonaws.cn` and the GovCloud
-/// Regions (`us-gov-`) through `console.amazonaws-us-gov.com`. The prefixes are the ones AWS
-/// partitions its Region labels by, read here as the partition of a Region is read
-/// everywhere.
-const PARTITION_CONSOLE_HOSTS: [(&str, &str); 2] = [
-    ("cn-", "console.amazonaws.cn"),
-    ("us-gov-", "console.amazonaws-us-gov.com"),
-];
-
-/// The console host of every Region that belongs to no partition of its own: the commercial
-/// partition's, which is the partition every ARN this emulator mints names.
-const DEFAULT_CONSOLE_HOST: &str = "console.aws.amazon.com";
 
 /// `template` with every `{Config:<property>}` reference replaced by `configuration`'s
 /// value for that property.

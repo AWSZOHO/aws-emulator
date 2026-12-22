@@ -84,8 +84,9 @@
 //!
 //! * the entries whose detail the service's own catalog is observed to publish —
 //!   `Source/AWS/S3`, `Invoke/AWS/Lambda`, `Deploy/AWS/Lambda`,
-//!   `Source/ThirdParty/GitHub` and `Test/ThirdParty/GhostInspector` — carry that text
-//!   verbatim, property descriptions and URL templates alike;
+//!   `Source/ThirdParty/GitHub`, `Test/ThirdParty/GhostInspector` and
+//!   `Deploy/ThirdParty/AlexaSkillsKit` — carry that text verbatim, property descriptions
+//!   and URL templates alike;
 //! * every other entry's descriptions and console templates are this file's own wording of
 //!   what the provider's reference page documents for that parameter and that console page.
 //!   They state the same facts the reference page states, but they are a paraphrase rather
@@ -106,30 +107,29 @@
 //! this file's own arrangement for the positions no page publishes: a stable order a
 //! listing can page through, not a claim about where the service holds each of them.
 //!
-//! # A published template is served with the console and the Region resolved
+//! # A published template is served VERBATIM
 //!
 //! Each `ActionTypeSettings` member this table fills is a TEMPLATE
 //! (`ActionTypeSettings$entityUrlTemplate` is "[t]he URL returned to the CodePipeline
 //! console that provides a deep link to the resources of the external system", and
 //! `CreateCustomActionTypeInput$configurationProperties` documents the `{Config:name}`
-//! reference a template names an action's configuration with), and its substitution points
-//! are of two kinds:
+//! reference a template names an action's configuration with), and a listing of the action
+//! types publishes it as the table holds it — every substitution point included:
 //!
-//! * the ones only a reader of ONE action can fill — the configuration references
+//! * the ones only a reader of ONE action can fill: the configuration references
 //!   `{Config:<property>}`, the external system's run of the action
-//!   (`{ExternalExecutionId}`) and the revision the action consumed (`{RevisionId}`) — which
-//!   a listing of action types publishes as they stand, because no action is being read;
+//!   (`{ExternalExecutionId}`) and the revision the action consumed (`{RevisionId}`);
 //! * the console a deep link opens in ([`CATALOG_CONSOLE_PLACEHOLDER`]) and the Region that
-//!   console is read in ([`CATALOG_REGION_PLACEHOLDER`]), which every reader of the catalog
-//!   needs and no reader can work out: those two are RESOLVED for the Region the catalog is
-//!   read for, so a published member comes back as an absolute console URL for the caller's
-//!   partition with that Region in it ([`super::action_urls::resolve_catalog_placeholders`],
-//!   the one expander this end and the link an action's state reports both go through).
+//!   console is read in ([`CATALOG_REGION_PLACEHOLDER`]), which the reader of the template
+//!   fills in for the console it is rendering the link in.
 //!
-//! So the strings in the table below are the catalog's STORED text, with the console and the
-//! Region written as the two placeholders the read resolves; a client that reads a published
-//! member sees a link it can follow once it has filled in its own action's values, rather
-//! than a relative string whose console host it would have to invent.
+//! So a published member is the stored text and nothing else: what a listing reports for one
+//! entry is the same string for every caller, in every Region, exactly as the rule-type
+//! catalog beside this one publishes its own templates
+//! ([`super::rule_type_catalog::BUILT_IN_RULE_TYPES`]). The ONE reader that resolves a
+//! template is the reader of ONE action's state, whose `ActionState$entityUrl` is a concrete
+//! link rather than a template: that end resolves the console, the Region and the action's
+//! own configuration references ([`super::action_urls::action_entity_url`]).
 //!
 //! A partner's own pages name no console and no Region, and a provider whose reference
 //! page states no console page for the resource its action acts on carries no template at
@@ -142,14 +142,15 @@ use super::*;
 /// What a STORED template in this table writes the console a deep link opens in as.
 ///
 /// A console link is a link into ONE console, which the table writes with this placeholder
-/// rather than with a host, because which console base a READ publishes it on is the read's:
-/// both a listing of the action types and the link an action's state resolves from the same
-/// entry name the AWS management console base of that Region's partition
-/// ([`super::action_urls::console_base`]). So no entry carries a console of its own.
+/// rather than with a host, because which base a link is FOLLOWED on is the reader's: a
+/// listing publishes the placeholder as it stands, and the link an action's state resolves
+/// from the same entry is published on the base the environment answering that read
+/// announces for itself ([`super::announced_address::announced_base`]). So no entry carries
+/// a console of its own.
 pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
 
-/// What a STORED template in this table writes the Region as, resolved by the read to the
-/// Region the catalog is read for.
+/// What a STORED template in this table writes the Region as, published as it stands by a
+/// listing and resolved to the Region read for by the link an action's state reports.
 ///
 /// It is not a `{Config:<property>}` reference ([`super::action_urls`] is what resolves
 /// those, against an action's own configuration), so no action's configuration can be
@@ -232,8 +233,9 @@ pub struct BuiltInActionType {
     pub output_artifacts: (i32, i32),
     /// `ActionTypeSettings$entityUrlTemplate`: the deep link to the resource the action
     /// acts on, with `{Config:<property>}` standing for the value the action's
-    /// configuration gives that property and [`CATALOG_REGION_PLACEHOLDER`] for the
-    /// Region a read of the catalog is served for.
+    /// configuration gives that property, [`CATALOG_CONSOLE_PLACEHOLDER`] for the console
+    /// the link is followed in and [`CATALOG_REGION_PLACEHOLDER`] for the Region that
+    /// console is read in.
     pub entity_url_template: Option<&'static str>,
     /// `ActionTypeSettings$executionUrlTemplate`: the link to the external system's own
     /// view of the work this action ran.
@@ -262,11 +264,10 @@ impl BuiltInActionType {
 
     /// The URLs this entry holds, or `None` when it names none at all.
     ///
-    /// Reported as the table holds them, with the console and the Region still written as
-    /// the two placeholders the READ resolves: the catalog read path is what fills those in
-    /// for the Region it is serving
-    /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]), so one
-    /// stored row serves every Region.
+    /// Reported as the table holds them, substitution points and all: a published
+    /// `ActionTypeSettings` member is a template for its reader to resolve, so one stored
+    /// row is the text every reader of the catalog is served
+    /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
     ///
     /// `None` and an empty `ActionTypeSettings` state the same fact, and the member is
     /// reported either way ([`ActionTypeRecord::to_action_type`] always carries it), so
@@ -291,8 +292,7 @@ impl BuiltInActionType {
     }
 
     /// This entry as a stored record, as every caller reads it: available in every
-    /// Region, holding its provider's templates with the console and the Region still
-    /// written as placeholders for the read to resolve, the configuration
+    /// Region, holding its provider's templates as the table writes them, the configuration
     /// properties its provider documents, and tagged by nobody.
     pub fn record(&self) -> ActionTypeRecord {
         ActionTypeRecord {
@@ -405,36 +405,36 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
         // The Lambda DEPLOY action, which moves a function's alias onto the version the
         // caller published: the resource it acts on and the run it makes are the same
         // page, the function's own, because the deployment IS a change to that function.
+        //
+        // Its parameter text is the provider's own published text, as the service's catalog
+        // is observed to publish it (see this module's note on which rows quote and which
+        // paraphrase).
         entity_url_template: Some(LAMBDA_FUNCTION_PAGE),
         execution_url_template: Some(LAMBDA_FUNCTION_PAGE),
         configuration_properties: &[
-            key_property(
-                "FunctionName",
-                "The AWS Lambda function the deployment updates",
-                true,
-                false,
-            ),
+            key_property("FunctionName", "The AWS Lambda function to update.", true, false),
             key_property(
                 "FunctionAlias",
-                "The function alias the deployment moves to the target version",
+                "The AWS Lambda function alias to update.",
                 false,
                 false,
             ),
             non_key_property(
                 "PublishedTargetVersion",
-                "The published function version the alias is moved to",
+                "The desired Lambda Function version to be deployed to FunctionAlias.",
                 false,
                 false,
             ),
             non_key_property(
                 "DeployStrategy",
-                "How much traffic the alias shifts to the target version, and how fast",
+                "The strategy that determines the rate to shift traffic from the original \
+                 version to the new one.",
                 false,
                 false,
             ),
             non_key_property(
                 "Alarms",
-                "The CloudWatch alarms whose alarm state rolls the deployment back",
+                "The list of alarm names configured for the lambda deployment.",
                 false,
                 false,
             ),
@@ -1033,34 +1033,26 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
         // are secrets the caller hands over which address nothing, so neither is a key.
         //
         // The action deploys the skill definition the input artifact carries, with a
-        // second input artifact for the skill's own function code, and produces none. The
-        // partner's own page for the resource is that skill's page in the Alexa Skills Kit
-        // developer console ([`ALEXA_SKILL_CONSOLE_TEMPLATE`]), which is also where the
-        // deployment's own run is read — deploying IS a change to the skill, the same way
-        // the Lambda deploy action's resource page and run page are one page — so both
-        // templates name it, with the skill taken from the action's own `SkillId`
-        // configuration. They are the partner's own absolute pages, so neither names a
-        // console or a Region.
-        entity_url_template: Some(ALEXA_SKILL_CONSOLE_TEMPLATE),
-        execution_url_template: Some(ALEXA_SKILL_CONSOLE_TEMPLATE),
+        // second input artifact for the skill's own function code, and produces none. Its
+        // two links are the partner's OWN two pages — the developer console a skill is
+        // worked on in ([`ALEXA_SKILLS_CONSOLE`]) and the Alexa Skills Kit landing page the
+        // run of a deployment is read from ([`ALEXA_SKILLS_KIT_PAGE`]) — so they are two
+        // different links, neither naming a console of this partition, a Region or a
+        // configuration reference. The property text is the provider's own published text.
+        entity_url_template: Some(ALEXA_SKILLS_CONSOLE),
+        execution_url_template: Some(ALEXA_SKILLS_KIT_PAGE),
         configuration_properties: &[
-            key_property("SkillId", "The Alexa skill the deployment updates", true, false),
-            non_key_property(
-                "ClientId",
-                "The client ID of the Login with Amazon security profile the deployment \
-                 uses",
+            key_property(
+                "SkillId",
+                "The unique identifier of the skill.",
                 true,
                 false,
             ),
-            non_key_property(
-                "ClientSecret",
-                "The client secret of that security profile",
-                true,
-                true,
-            ),
+            non_key_property("ClientId", ALEXA_CLIENT_ID_TEXT, true, false),
+            non_key_property("ClientSecret", ALEXA_CLIENT_SECRET_TEXT, true, true),
             non_key_property(
                 "RefreshToken",
-                "The refresh token the deployment exchanges for an access token",
+                "The refresh token used to request new access tokens.",
                 true,
                 true,
             ),
@@ -1125,13 +1117,30 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     },
 ];
 
-/// The partner's own page for one Alexa skill: that skill's page in the Alexa Skills Kit
-/// developer console, with the skill taken from the action's own `SkillId` configuration
-/// (`CreateCustomActionTypeInput$configurationProperties` documents the `{Config:name}`
-/// reference). Published as both the resource page and the run page of the
-/// `Deploy/ThirdParty/AlexaSkillsKit` entry; see that entry for why those are one page.
-const ALEXA_SKILL_CONSOLE_TEMPLATE: &str =
-    "https://developer.amazon.com/alexa/console/ask/build/custom/{Config:SkillId}/development";
+/// The partner's own developer console for Alexa skills, published as the
+/// `Deploy/ThirdParty/AlexaSkillsKit` entry's resource page: the partner publishes this one
+/// page for the resource, so it is published as the partner states it — no skill, console
+/// or Region reference is composed into it here.
+const ALEXA_SKILLS_CONSOLE: &str = "https://developer.amazon.com/alexa/console/ask/";
+
+/// The partner's own Alexa Skills Kit page, published as that same entry's RUN page: the
+/// resource page and the run page are two different pages the partner publishes, which is
+/// why an entry carries both rather than one string in both members.
+const ALEXA_SKILLS_KIT_PAGE: &str = "https://developer.amazon.com/alexa-skills-kit/";
+
+/// What the partner publishes for the `ClientId` parameter of that entry — the client of
+/// the Login with Amazon application the action calls the Alexa service as.
+///
+/// Stated once because the client secret beside it is described in the same words, with
+/// "client secret" in place of "client ID" ([`ALEXA_CLIENT_SECRET_TEXT`]).
+const ALEXA_CLIENT_ID_TEXT: &str = "The client ID of the application registered for LWA \
+     (Login With Amazon). This information can be found on the Amazon developer portal's \
+     LWA page.";
+
+/// What the partner publishes for the `ClientSecret` parameter of that same entry.
+const ALEXA_CLIENT_SECRET_TEXT: &str = "The client secret of the application registered for \
+     LWA (Login With Amazon). This information can be found on the Amazon developer \
+     portal's LWA page.";
 
 /// The console page of ONE Lambda function: the function named by the
 /// `{Config:FunctionName}` reference, in the console of the Region the read is served for.

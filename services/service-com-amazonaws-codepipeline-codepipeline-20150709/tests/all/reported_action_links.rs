@@ -12,8 +12,8 @@
 //! template that names its OWN host — a partner's page, or one a caller registered — keeps
 //! that host, because that text is reported rather than composed, and an action type
 //! publishing no template reports no link at all. The TEMPLATE a listing publishes is the
-//! other end and keeps the partition's management console base, because that text is a
-//! template its reader resolves rather than a link this service hands the caller.
+//! other end and carries both points as they stand, because that text is a template its
+//! reader resolves rather than a link this service hands the caller.
 //!
 //! The rows span what the rule generalises over: the action type (a source, an invoke, a
 //! deploy, an approval gate that publishes no template, a partner integration whose template
@@ -38,19 +38,27 @@ use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ROLE_ARN};
 /// HTTPS and nothing else, so both ends of a published template carry this scheme.
 const CONSOLE_SCHEME: &str = "https://";
 
-/// The AWS management console base a PUBLISHED deep-link template opens at for `region`,
-/// written out here rather than read off the implementation.
+/// The two substitution points a published settings template writes for the console a link
+/// opens in and the Region that console is read in, which the link an action's state reports
+/// is the resolution of.
 ///
-/// It is the base of the template a listing publishes; the link an action's state reports
-/// resolves that point onto the environment's own announced base instead
-/// ([`announced_base`]), which is the rule this suite is about.
+/// Source: the templates `ListActionTypes` publishes and `CreateCustomActionType` accepts,
+/// written out here rather than read off the implementation.
+const CONSOLE_POINT: &str = "{Console}";
+const REGION_POINT: &str = "{Region}";
+
+/// The AWS management console base of a Region's partition, written out here rather than
+/// read off the implementation.
+///
+/// NEITHER end of a settings template carries it: a listing publishes the console as the
+/// `{Console}` point its reader resolves, and the link an action's state reports opens on the
+/// environment's own announced base ([`announced_base`]), which is the rule this suite is
+/// about. It is written out so a suite can assert that a console host appears in neither.
 ///
 /// Source: the console host of each partition whose Regions carry a label prefix of their own
 /// — `console.amazonaws.cn` for the China Regions (`cn-`) and `console.amazonaws-us-gov.com`
 /// for the GovCloud Regions (`us-gov-`) — and `console.aws.amazon.com` for every Region of
-/// the commercial partition. It is the base a published TEMPLATE carries and the base the
-/// link an action's state reports carries too: a template of the catalog is a console deep
-/// link a client resolves itself.
+/// the commercial partition.
 pub(crate) fn console_base(region: &str) -> String {
     let host = if region.starts_with("cn-") {
         "console.amazonaws.cn"
@@ -389,12 +397,12 @@ fn declaration_of(row: &Row, name: &str) -> (Value, usize) {
     )
 }
 
-/// `template` as the link a caller FOLLOWS: every `{Config:<property>}` reference replaced by
-/// `configuration`'s value for that property.
+/// `template` with every `{Config:<property>}` reference replaced by `configuration`'s value
+/// for that property, and nothing else filled in.
 ///
-/// The Region a published template carries is already the one the listing was read for, so
-/// what this fills in is the per-action references and nothing else. WHERE the link opens is
-/// [`reported_from`]'s question.
+/// A published template carries the console and the Region as the two points its reader
+/// resolves, so WHERE the link opens and which Region it names is [`reported_from`]'s
+/// question.
 pub(crate) fn resolved(template: &str, configuration: &Value) -> String {
     let mut link = template.to_string();
     for (property, value) in configuration.as_object().into_iter().flatten() {
@@ -405,19 +413,21 @@ pub(crate) fn resolved(template: &str, configuration: &Value) -> String {
 }
 
 /// The link an action's state must report for the template a listing publishes for its action
-/// type: that template resolved for the action ([`resolved`]) and opened on `announced`, the
-/// base the environment answering the read announces for itself, in place of the console base
-/// the PUBLISHED template carries for `region` ([`console_base`]).
+/// type: that template with the action's own references filled in ([`resolved`]), its console
+/// point opened on `announced` — the base the environment answering the read announces for
+/// itself — and its Region point naming `region`, the Region the state is read for.
 ///
-/// A published template that names its own host carries no console base to replace, so it is
-/// reported as published — which is the other half of the rule.
+/// A published template that names its own host carries neither point, so it is reported as
+/// published — which is the other half of the rule.
 pub(crate) fn reported_from(
     template: &str,
     configuration: &Value,
     region: &str,
     announced: &str,
 ) -> String {
-    resolved(template, configuration).replace(&console_base(region), announced)
+    resolved(template, configuration)
+        .replace(CONSOLE_POINT, announced)
+        .replace(REGION_POINT, region)
 }
 
 /// The `entityUrlTemplate` the listing publishes for one action type in `region`, or
@@ -551,7 +561,9 @@ async fn an_action_state_links_the_page_its_action_types_template_names() {
             &announced_base(row.base, row.host),
         );
         assert!(
-            !expected.contains("{Config:") && !expected.contains("{Region}"),
+            !expected.contains("{Config:")
+                && !expected.contains("{Region}")
+                && !expected.contains("{Console}"),
             "case {:?}: every reference of the published template is resolved by the \
              action's configuration and the Region read for, got {expected:?}",
             row.case
@@ -806,9 +818,12 @@ async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
         let link_base = console_base(region);
         let published = resolved(&template, &in_region.configuration);
         assert!(
-            published.starts_with(&link_base) && published.contains(region),
+            published.starts_with(CONSOLE_POINT)
+                && published.contains(REGION_POINT)
+                && !published.contains(&link_base),
             "case {region:?}: the published template names the console and the Region with \
-             the placeholders a read resolves, got {published:?}"
+             the two points its reader resolves and no console host of its own, got \
+             {published:?}"
         );
         // One in-process read of an emulator served on no port: the base such an emulator
         // announces is the one every Region's link opens at.

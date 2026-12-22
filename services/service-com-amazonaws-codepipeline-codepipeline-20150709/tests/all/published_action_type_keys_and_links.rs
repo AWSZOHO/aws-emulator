@@ -295,7 +295,7 @@ const SETTINGS_ROWS: &[SettingsRow] = &[
 ];
 
 /// RULE 2: an action type whose provider publishes both a resource page and a page for the
-/// run reports both members, each resolved for the Region the catalog is read for.
+/// run reports both members, each as the catalog holds it.
 #[tokio::test]
 async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
     let emulator = Emulator::served_at(None);
@@ -323,7 +323,8 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
 
     // The two pages the invoke action publishes are DIFFERENT pages, each naming the
     // function the action is configured with as the reference only a reader of that action
-    // can fill in, and each opening on the console of the Region the catalog was read for.
+    // can fill in, and each naming the console it opens in and the Region that console is
+    // read in as the two points its reader resolves.
     let lambda = entry(&emulator, ("Invoke", "AWS", "Lambda", "1"), region).await;
     let links: Vec<&str> = ["entityUrlTemplate", "executionUrlTemplate"]
         .iter()
@@ -345,9 +346,10 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
              reference only a reader of that action resolves"
         );
         assert!(
-            link.starts_with(&console) && link.contains(region),
-            "the published link {link:?} opens on the console of the Region the catalog was \
-             read for ({console}) and names that Region"
+            link.starts_with("{Console}") && link.contains("{Region}"),
+            "the published link {link:?} names the console it opens in and the Region that \
+             console is read in with the two points its reader resolves, never a console \
+             this listing chose ({console})"
         );
     }
 }

@@ -16,8 +16,9 @@
 //! It is NOT the reading for template TEXT this service merely reports: an action type's
 //! published `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console that
 //! provides a deep link to the resources of the external system", a template the READER
-//! resolves, so the catalog publishes it on the management console base of the read's
-//! partition ([`crate::state::action_urls::console_base`]) — and a template a partner or a
+//! resolves, so the catalog publishes it as the catalog holds it — the console it opens in
+//! written as the substitution point that reader fills in
+//! ([`crate::state::CATALOG_CONSOLE_PLACEHOLDER`]) — and a template a partner or a
 //! caller wrote keeps the host its own text names. What this module addresses is every URL
 //! this service RESOLVES for the caller to follow.
 //!

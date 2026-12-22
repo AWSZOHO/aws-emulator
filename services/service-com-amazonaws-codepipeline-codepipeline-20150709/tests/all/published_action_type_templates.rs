@@ -4,40 +4,40 @@
 //! over the wire the service actually speaks (`awsJson1_1`, `POST /` with
 //! `X-Amz-Target: CodePipeline_20150709.ListActionTypes`).
 //!
-//! The rule under test: a listing of the action types the service publishes serves each
-//! `ActionTypeSettings` member with the two substitution points every reader needs and no
-//! reader can work out already RESOLVED for the Region the listing is read for — the
-//! console a deep link opens in, resolved to the AWS console base of that Region's
-//! partition, and the Region that console is read in — and the per-action substitution
-//! points left as they stand: `{Config:<property>}`, which only the reader of one action's
-//! configuration can fill in (`CreateCustomActionTypeInput$configurationProperties`
-//! documents that reference), `{RevisionId}` and `{ExternalExecutionId}`, which only a run
-//! of the action names. A member whose provider publishes an absolute page of its own keeps
-//! that page, host and all.
+//! The rule under test: a listing of the action types the service publishes reports each
+//! `ActionTypeSettings` member as the catalog HOLDS it — the member is a URL TEMPLATE
+//! (`ActionTypeSettings$entityUrlTemplate` is "[t]he URL returned to the CodePipeline console
+//! that provides a deep link to the resources of the external system"), so every substitution
+//! point it carries is part of the published text and is resolved by its reader: the console
+//! a deep link opens in (`{Console}`), the Region that console is read in (`{Region}`), the
+//! action's own configuration (`{Config:<property>}`, which
+//! `CreateCustomActionTypeInput$configurationProperties` documents), the revision an action
+//! consumed (`{RevisionId}`) and the external system's run of it (`{ExternalExecutionId}`).
+//! A member whose provider publishes an absolute page of its own carries that page, host and
+//! all. One entry therefore publishes ONE text, the same for every caller in every Region.
 //!
-//! So a client reading the catalog can follow a published link once it has filled in its own
-//! action's values, and `ActionState$entityUrl` — the same template read at the other end —
-//! resolves to the same console page.
+//! The other end of that same text is `ActionState$entityUrl`, which reports ONE action's
+//! concrete link: that read, and only that read, resolves the console, the Region and the
+//! action's configuration.
 //!
-//! The rows span what the rule generalises over: the category, the owner, how many
-//! `settings` members the provider publishes and which, whether the member names a console
-//! at all, whether it names the Region in a query or in a fragment, how many per-action
-//! references it carries and which (`{Config:*}`, `{RevisionId}`,
-//! `{ExternalExecutionId}`) — and every row is read in five Regions across the three
-//! partitions that have consoles of their own. Every assertion goes through the router.
+//! The rows span what the rule generalises over: the category, the owner, how many `settings`
+//! members the provider publishes and which, whether the member names a console at all,
+//! whether it names the Region in a query or in a fragment, how many per-action references it
+//! carries and which (`{Config:*}`, `{RevisionId}`, `{ExternalExecutionId}`), and whether the
+//! provider publishes one page for two members or two different pages — and every row is read
+//! in five Regions across the three partitions that have consoles of their own. Every
+//! assertion goes through the router.
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
-    BUILT_IN_ACTION_TYPES, CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER,
-};
+use service_com_amazonaws_codepipeline_codepipeline_20150709::state::BUILT_IN_ACTION_TYPES;
 
 use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ROLE_ARN};
 use crate::reported_action_links::console_base;
 
 /// The Regions the catalog is read for below: two of the commercial partition, one more of
 /// it with a longer label, and one of each partition administered through a console host of
-/// its own.
+/// its own. A published template is the same text in all of them.
 const READ_FOR: [&str; 5] = [
     "us-east-1",
     "us-west-2",
@@ -45,15 +45,6 @@ const READ_FOR: [&str; 5] = [
     "cn-north-1",
     "us-gov-west-1",
 ];
-
-/// The per-action substitution points a published member keeps, whatever Region it is read
-/// for: the reference to the action's own configuration, the revision an action consumed and
-/// the external system's run of it.
-///
-/// Source: `ActionTypeSettings`'s members and
-/// `CreateCustomActionTypeInput$configurationProperties`, which documents `{Config:name}`
-/// (`smithy_query query="shape" shape="ActionTypeSettings"`).
-const PER_ACTION_POINTS: [&str; 3] = ["{Config:", "{RevisionId}", "{ExternalExecutionId}"];
 
 /// An `ActionTypeId` as a row writes it.
 type Id = (&'static str, &'static str, &'static str, &'static str);
@@ -95,8 +86,8 @@ async fn entry(emulator: &Emulator, region: &str, body: &Value, id: Id) -> Value
 }
 
 /// One row of [`published_templates`]: a published action type and the whole `settings`
-/// structure the catalog must report for it, with `{console}` standing for the console base
-/// of the Region the catalog is read for and `{region}` for that Region.
+/// structure the catalog must report for it, written out here rather than read off the
+/// implementation.
 struct Row {
     case: &'static str,
     id: Id,
@@ -114,7 +105,7 @@ fn published_templates() -> Vec<Row> {
             case: "a console page named by no configuration value, with the Region in a \
                    query and an empty fragment",
             id: ("Source", "AWS", "S3", "1"),
-            settings: json!({"entityUrlTemplate": "{console}/s3/home?region={region}#"}),
+            settings: json!({"entityUrlTemplate": "{Console}/s3/home?region={Region}#"}),
         },
         Row {
             case: "two different console pages, each naming one configuration value, one \
@@ -122,9 +113,9 @@ fn published_templates() -> Vec<Row> {
             id: ("Invoke", "AWS", "Lambda", "1"),
             settings: json!({
                 "entityUrlTemplate":
-                    "{console}/lambda/home?region={region}#/functions/{Config:FunctionName}",
+                    "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
                 "executionUrlTemplate":
-                    "{console}/cloudwatch/home?region={region}\
+                    "{Console}/cloudwatch/home?region={Region}\
                      #logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
             }),
         },
@@ -133,9 +124,9 @@ fn published_templates() -> Vec<Row> {
             id: ("Deploy", "AWS", "Lambda", "1"),
             settings: json!({
                 "entityUrlTemplate":
-                    "{console}/lambda/home?region={region}#/functions/{Config:FunctionName}",
+                    "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
                 "executionUrlTemplate":
-                    "{console}/lambda/home?region={region}#/functions/{Config:FunctionName}",
+                    "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
             }),
         },
         Row {
@@ -143,8 +134,8 @@ fn published_templates() -> Vec<Row> {
             id: ("Deploy", "AWS", "CodeDeploy", "1"),
             settings: json!({
                 "entityUrlTemplate":
-                    "{console}/codesuite/codedeploy/applications/{Config:ApplicationName}\
-                     /deployment-groups/{Config:DeploymentGroupName}?region={region}",
+                    "{Console}/codesuite/codedeploy/applications/{Config:ApplicationName}\
+                     /deployment-groups/{Config:DeploymentGroupName}?region={Region}",
             }),
         },
         Row {
@@ -170,6 +161,15 @@ fn published_templates() -> Vec<Row> {
             }),
         },
         Row {
+            case: "a partner deploy integration publishing two different pages of its own, \
+                   neither naming a configuration value",
+            id: ("Deploy", "ThirdParty", "AlexaSkillsKit", "1"),
+            settings: json!({
+                "entityUrlTemplate": "https://developer.amazon.com/alexa/console/ask/",
+                "executionUrlTemplate": "https://developer.amazon.com/alexa-skills-kit/",
+            }),
+        },
+        Row {
             case: "an action type whose provider publishes no page at all",
             id: ("Approval", "AWS", "Manual", "1"),
             settings: json!({}),
@@ -177,41 +177,18 @@ fn published_templates() -> Vec<Row> {
     ]
 }
 
-/// `settings` with the row's `{console}` and `{region}` markers filled in for a read served
-/// for `region`, written out here rather than read off the implementation.
-fn served_for(settings: &Value, region: &str) -> Value {
-    let filled: serde_json::Map<String, Value> = settings
-        .as_object()
-        .unwrap_or_else(|| panic!("a row's settings are a structure, got {settings}"))
-        .iter()
-        .map(|(member, url)| {
-            let url = url
-                .as_str()
-                .unwrap_or_else(|| panic!("a row's {member} is a string, got {settings}"));
-            (
-                member.clone(),
-                json!(url
-                    .replace("{console}", &console_base(region))
-                    .replace("{region}", region)),
-            )
-        })
-        .collect();
-    Value::Object(filled)
-}
-
 /// RULE: each published action type reports exactly the `settings` members its provider
-/// publishes, each with the console and the Region resolved for the Region the catalog is
-/// read for and every per-action reference still in the text.
+/// publishes, each as the text the catalog holds — every substitution point its reader
+/// resolves still in it — whatever Region the catalog is read for.
 #[tokio::test]
-async fn each_published_action_type_reports_its_pages_resolved_for_the_region_read_for() {
+async fn each_published_action_type_reports_its_pages_as_the_catalog_holds_them() {
     let emulator = Emulator::new();
     for region in READ_FOR {
         for Row { case, id, settings } in published_templates() {
-            let expected = served_for(&settings, region);
             let reported = entry(&emulator, region, &json!({}), id).await;
             assert_eq!(
-                reported["settings"], expected,
-                "case {case:?} ({id:?}) read for {region}: expected {expected}, got {}",
+                reported["settings"], settings,
+                "case {case:?} ({id:?}) read for {region}: expected {settings}, got {}",
                 reported["settings"]
             );
         }
@@ -219,12 +196,12 @@ async fn each_published_action_type_reports_its_pages_resolved_for_the_region_re
 }
 
 /// RULE, read as the invariant over the WHOLE published catalog it exists for, so an entry
-/// added later cannot break it: every reported member is an absolute `https` URL — the
-/// Region's own console base for an entry that deep-links into a console, the provider's own
-/// host otherwise — neither substitution point the read resolves is left in the text, and
-/// every per-action reference the catalog holds for that member still is.
+/// added later cannot break it: every reported member is character for character the text the
+/// catalog holds for it — no console base, no Region label and no per-action value is
+/// substituted by the listing — and the console the Region read for would be administered
+/// through appears in no published member.
 #[tokio::test]
-async fn no_published_member_leaves_the_console_or_the_region_unresolved() {
+async fn no_published_member_is_resolved_by_the_listing() {
     let emulator = Emulator::new();
     for region in READ_FOR {
         let page = listed(&emulator, region, &json!({})).await;
@@ -236,15 +213,15 @@ async fn no_published_member_leaves_the_console_or_the_region_unresolved() {
 
         let base = console_base(region);
         let mut consoles = 0_usize;
-        let mut kept = 0_usize;
+        let mut partner_pages = 0_usize;
         for reported in &page {
             let id = &reported["id"];
             let case = format!(
                 "{}/{}/{}/{} read for {region}",
                 id["category"], id["owner"], id["provider"], id["version"]
             );
-            // What the catalog HOLDS for this entry, which is what the reported text must be
-            // the resolution of.
+            // What the catalog HOLDS for this entry, which is what the reported text must
+            // be, to the character.
             let held = BUILT_IN_ACTION_TYPES
                 .iter()
                 .find(|entry| {
@@ -268,53 +245,44 @@ async fn no_published_member_leaves_the_console_or_the_region_unresolved() {
                 let url = url
                     .as_str()
                     .unwrap_or_else(|| panic!("case {case}: {member} is a string, got {reported}"));
-                for placeholder in [CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER] {
-                    assert!(
-                        !url.contains(placeholder),
-                        "case {case}: {member} resolves {placeholder} for the Region it is \
-                         read for, got {url}"
-                    );
-                }
-                assert!(
-                    url.starts_with("https://"),
-                    "case {case}: {member} is an absolute https page, got {url}"
-                );
                 let text = stored(member)
                     .unwrap_or_else(|| panic!("case {case}: the catalog holds {member}"));
-                if text.starts_with(CATALOG_CONSOLE_PLACEHOLDER) {
+                assert_eq!(
+                    url, text,
+                    "case {case}: {member} is published as the catalog holds it ({text}), \
+                     got {url}"
+                );
+                assert!(
+                    !url.contains(&base),
+                    "case {case}: {member} names no console of this listing's choosing \
+                     ({base}), got {url}"
+                );
+                if url.starts_with("{Console}") {
                     consoles += 1;
+                } else {
                     assert!(
-                        url.starts_with(&base) && url.contains(region),
-                        "case {case}: {member} opens on the console of this Region's \
-                         partition ({base}) and names the Region, got {url}"
+                        url.starts_with("https://"),
+                        "case {case}: a member that opens on no console is the provider's \
+                         own absolute page, got {url}"
                     );
-                }
-                for point in PER_ACTION_POINTS {
-                    assert_eq!(
-                        url.contains(point),
-                        text.contains(point),
-                        "case {case}: {member} keeps {point} exactly as the catalog holds \
-                         it ({text}), got {url}"
-                    );
-                }
-                if text.contains("{Config:") || text.contains("{RevisionId}") {
-                    kept += 1;
+                    partner_pages += 1;
                 }
             }
         }
         assert!(
-            consoles > 0 && kept > 0,
-            "the catalog publishes console deep links and per-action references, so both \
+            consoles > 0 && partner_pages > 0,
+            "the catalog publishes console deep links and providers' own pages, so both \
              branches above are exercised, got {page:?}"
         );
     }
 }
 
-/// RULE in the other direction: the two points the read resolves are facts about the READ,
-/// so one entry read for two Regions reports two different console pages — while a partner's
-/// own page, which names neither, is the same text for every reader.
+/// RULE in the other direction: the published text is a fact about the ENTRY, not about the
+/// read, so one entry read in five Regions — and under a `regionFilter` naming another
+/// Region — is one text. `ListActionTypes$regionFilter` narrows WHICH entries a page reports,
+/// never what one of them says.
 #[tokio::test]
-async fn a_console_page_follows_the_region_read_for_and_a_partners_page_does_not() {
+async fn one_entry_publishes_one_text_for_every_reader() {
     let emulator = Emulator::new();
     let console: Id = ("Source", "AWS", "S3", "1");
     let partner: Id = ("Source", "ThirdParty", "GitHub", "1");
@@ -332,9 +300,10 @@ async fn a_console_page_follows_the_region_read_for_and_a_partners_page_does_not
         partner_pages.push(link(&entry(&emulator, region, &json!({}), partner).await["settings"]));
     }
     for (index, region) in READ_FOR.iter().enumerate() {
-        assert!(
-            pages[index].starts_with(&console_base(region)) && pages[index].contains(*region),
-            "case {region}: the console page is this Region's own, got {}",
+        assert_eq!(
+            pages[index], pages[0],
+            "case {region}: a console page is published as the template its reader resolves, \
+             so it is the same text for every reader, got {}",
             pages[index]
         );
         assert_eq!(
@@ -344,41 +313,16 @@ async fn a_console_page_follows_the_region_read_for_and_a_partners_page_does_not
             partner_pages[index]
         );
     }
-    let mut distinct = pages.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert_eq!(
-        distinct.len(),
-        READ_FOR.len(),
-        "each Region's console page is its own, got {pages:?}"
-    );
-}
 
-/// RULE over the reader's OWN view: `regionFilter` narrows which action types a page
-/// reports, not which console a published page names — the Region the catalog is served for
-/// is the one the read was signed for.
-#[tokio::test]
-async fn a_region_filter_does_not_choose_the_console_a_published_page_names() {
-    let emulator = Emulator::new();
+    // A filter naming the caller's own Region, another Region of its partition, and a Region
+    // of a partition with its own console host: none of them changes the text.
     let signed_in = "eu-central-1";
-    // The filters differ in whether they name the caller's own Region, another Region of the
-    // same partition, and a Region of a partition with its own console host.
     for filter in [signed_in, "us-west-2", "cn-north-1"] {
-        let reported = entry(
-            &emulator,
-            signed_in,
-            &json!({"regionFilter": filter}),
-            ("Source", "AWS", "S3", "1"),
-        )
-        .await;
-        let expected = json!({
-            "entityUrlTemplate":
-                format!("{}/s3/home?region={signed_in}#", console_base(signed_in)),
-        });
+        let reported = entry(&emulator, signed_in, &json!({"regionFilter": filter}), console).await;
         assert_eq!(
-            reported["settings"], expected,
-            "case {filter:?}: expected the page of the Region the read was served for \
-             ({expected}), got {}",
+            reported["settings"],
+            json!({"entityUrlTemplate": "{Console}/s3/home?region={Region}#"}),
+            "case {filter:?}: expected the catalog's own text, got {}",
             reported["settings"]
         );
     }
@@ -388,7 +332,7 @@ async fn a_region_filter_does_not_choose_the_console_a_published_page_names() {
 struct LinkRow {
     case: &'static str,
     /// The endpoint the reading request addressed, which the console page the link names is
-    /// reported on.
+    /// NOT reported on.
     host: &'static str,
     /// The Region every call of the row is signed for.
     region: &'static str,
@@ -441,10 +385,11 @@ fn declaration_of(row: &LinkRow, name: &str) -> (Value, usize) {
 }
 
 /// RULE at the other end of the same text: the link an action's state reports is the page the
-/// catalog publishes for its action type with the per-action references resolved — the Region
-/// is already the one the read is served for, and the console base the published template
-/// carries becomes the base this environment announces for itself, the one address a client of
-/// this emulator resolves.
+/// catalog publishes for its action type with every substitution point resolved — the console
+/// point to the base the environment answering the read announces for itself (the one address
+/// a client of this emulator resolves), the Region point to the Region read for, and each
+/// `{Config:<property>}` to the action's own value — so the two ends carry one text and only
+/// this end resolves it.
 ///
 /// The page is read back out of `ListActionTypes` rather than written out here, so what is
 /// asserted is that one text is published and the other resolved from it.
@@ -506,21 +451,20 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
             })
             .to_string();
 
-        // The link the published page resolves to for this action: the Region the listing
-        // publishes it with stays as published, the action's own configuration is filled in,
-        // and the console base the published page carries becomes the base this read's own
-        // endpoint announces.
-        let console = crate::reported_action_links::console_base(row.region);
+        // The link the published page resolves to for this action: the console point becomes
+        // the base this read's own endpoint announces, the Region point the Region read for,
+        // and the action's own configuration is filled in.
+        let console = console_base(row.region);
         let announced = format!("https://{}", row.host);
-        let mut expected = page.clone();
-        for (property, value) in row.configuration.as_object().into_iter().flatten() {
-            let value = value.as_str().unwrap_or_default();
-            expected = expected.replace(&format!("{{Config:{property}}}"), value);
-        }
-        expected = expected.replace(&console, &announced);
+        let expected = crate::reported_action_links::reported_from(
+            &page,
+            &row.configuration,
+            row.region,
+            &announced,
+        );
         assert!(
             !expected.contains('{') && !expected.contains('}'),
-            "case {:?}: the published page's remaining references are the action's own, \
+            "case {:?}: the published page's references are all resolved by this end, \
              got {expected:?}",
             row.case
         );
@@ -546,7 +490,7 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
         // And the authority the REPORTED link opens at is this read's own endpoint wherever
         // the published page names the console, never a console host.
         assert!(
-            !page.starts_with(&console)
+            !page.starts_with("{Console}")
                 || reported.is_some_and(|link| {
                     link.starts_with(&announced) && !link.contains(&console)
                 }),

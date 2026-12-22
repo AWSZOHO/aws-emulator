@@ -727,11 +727,13 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
             panic!("case {case:?}: the CodeCommit source type publishes a deep link")
         });
         // The published template is a template: the console it opens in, the Region that
-        // console is read in and the action's configuration are all placeholders a read
-        // resolves. The link an action's state reports is that same published page — the
-        // Region included — with the action's own references filled in, opened on the base
-        // this emulator announces for itself: these calls reach it at a host of AWS's own on
-        // an emulator served at no port, so that base is the one such an emulator has.
+        // console is read in and the action's configuration are all substitution points a
+        // reader fills in, and the listing publishes all three as they stand. The link an
+        // action's state reports is that same published page with all three resolved for
+        // this read — the Region every call of this suite is signed for is `us-east-1`, and
+        // the base is the one this emulator announces for itself: these calls reach it at a
+        // host of AWS's own on an emulator served at no port, so that base is the one such
+        // an emulator has.
         let resolved = crate::reported_action_links::reported_from(
             &template,
             &json!({"RepositoryName": repository, "BranchName": branch}),
@@ -739,7 +741,9 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
             smithy_server_runtime::UNSERVED_URL_BASE,
         );
         assert!(
-            !resolved.contains("{Config:") && !resolved.contains("{Region}"),
+            !resolved.contains("{Config:")
+                && !resolved.contains("{Region}")
+                && !resolved.contains("{Console}"),
             "case {case:?}: every reference of the template is resolved by the action's \
              configuration and the Region read for, got {resolved}"
         );

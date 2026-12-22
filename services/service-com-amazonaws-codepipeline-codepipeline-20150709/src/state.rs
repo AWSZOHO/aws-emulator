@@ -1611,16 +1611,18 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
     /// opaque cursor that names a position rather than an offset
     /// ([`action_type_page_start`]).
     ///
-    /// `region` is the Region the catalog is being READ for \u2014 the Region whose console a
-    /// published deep link opens in. Each entry's `ActionTypeSettings` is served with the
-    /// console and the Region substitution points resolved for it
-    /// ([`action_urls::resolve_settings_placeholders`], the same expander the link an
-    /// action's state reports goes through, here on the partition's console base
-    /// [`action_urls::console_base`]) and the per-action ones left in the text, so a client
-    /// reading a template learns the console base and the Region from the catalog and
-    /// resolves only what its own action configures. WHICH entries a caller may use is the
-    /// listing's own question, which it settles with [`ActionTypeRecord::available_in`].
-    pub fn action_type_catalog(&self, region: &str) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
+    /// Each entry's `ActionTypeSettings` is reported as the entry HOLDS it: a published
+    /// settings member is a URL TEMPLATE, so every substitution point it carries — the
+    /// console a deep link opens in and the Region that console is read in among them —
+    /// is part of the text the catalog publishes and is resolved by the reader, not by
+    /// this listing (the rule-type catalog beside it publishes its templates the same way,
+    /// [`Self::rule_type_catalog`]). The one reader that resolves them is the one reading
+    /// ONE action's state, which reports a concrete link rather than a template
+    /// ([`action_urls::action_entity_url`]).
+    ///
+    /// WHICH entries a caller may use is the listing's own question, which it settles with
+    /// [`ActionTypeRecord::available_in`].
+    pub fn action_type_catalog(&self) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
         let mut registered = self.action_types.clone();
         let mut catalog: Vec<(ActionTypeKey, ActionTypeRecord)> = BUILT_IN_ACTION_TYPES
             .iter()
@@ -1631,12 +1633,6 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
             })
             .collect();
         catalog.extend(registered);
-        let console = action_urls::console_base(region);
-        for (_, record) in &mut catalog {
-            record.settings = record.settings.as_ref().map(|settings| {
-                action_urls::resolve_settings_placeholders(settings, &console, region)
-            });
-        }
         catalog
     }
 
