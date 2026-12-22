@@ -102,8 +102,8 @@ use smithy_server_runtime::{
 };
 
 use crate::management_events::{
-    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape,
-    recorded_user_agent, RecordedSession, ServedApiCall, WithheldFromRecord,
+    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape_in,
+    recorded_user_agent, RecordedDocumentForm, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
 use crate::query_error_envelope::named_request;
 
@@ -391,15 +391,32 @@ pub fn recorded_detail_of(
     schema: &::aws_smithy_schema::Schema,
     withheld: WithheldFromRecord<'_>,
 ) -> serde_json::Map<String, serde_json::Value> {
+    recorded_detail_in(
+        refusal,
+        schema,
+        withheld,
+        RecordedDocumentForm::ModelledMembers,
+    )
+}
+
+/// [`recorded_detail_of`] in the document `form` the serving API's own records use
+/// ([`AuditedService::recorded_document_form`]), so a refusal's detail names its members the
+/// way that service's parameters and answers name theirs.
+pub fn recorded_detail_in(
+    refusal: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+    form: RecordedDocumentForm,
+) -> serde_json::Map<String, serde_json::Value> {
     /// The member of a rendered fault shape that IS its text.
     const RENDERED_MESSAGE_MEMBER: &str = "message";
 
-    recorded_shape(refusal, schema, withheld)
+    recorded_shape_in(refusal, schema, withheld, form)
         .as_object()
         .map(|members| {
             members
                 .iter()
-                .filter(|(name, _)| name.as_str() != RENDERED_MESSAGE_MEMBER)
+                .filter(|(name, _)| !name.eq_ignore_ascii_case(RENDERED_MESSAGE_MEMBER))
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect()
         })
@@ -669,6 +686,20 @@ pub trait AuditedService: Send + Sync + 'static {
         }
     }
 
+    /// The document FORM this service's records name their members in: CloudTrail's
+    /// lower-first-letter spelling of the model by default
+    /// ([`RecordedDocumentForm::ModelledMembers`]), which is what almost every service's
+    /// records use.
+    ///
+    /// A service overrides it where its own records echo the document the request carried
+    /// instead — a JSON API whose records name each member as its wire does
+    /// ([`RecordedDocumentForm::JsonMembers`]). It answers for the parameters, the answer and
+    /// a refusal's detail together, so one record cannot name a request member one way and a
+    /// response member another.
+    fn recorded_document_form(&self) -> RecordedDocumentForm {
+        RecordedDocumentForm::ModelledMembers
+    }
+
     /// The document this service's records carry as `requestParameters`, from the members
     /// the call carried rendered against the input shape.
     ///
@@ -914,7 +945,8 @@ fn recorded_parameters_of(
     schema: &'static ::aws_smithy_schema::Schema,
     withheld: WithheldFromRecord<'_>,
 ) -> serde_json::Value {
-    service.recorded_parameters(operation, recorded_shape(input, schema, withheld))
+    let rendered = recorded_shape_in(input, schema, withheld, service.recorded_document_form());
+    service.recorded_parameters(operation, rendered)
 }
 
 /// Hold the record of one served call for the reader its event CLASS belongs to.
@@ -1055,12 +1087,15 @@ fn served_api_call_of(
     read: ReadRefusal<'_>,
 ) -> ServedApiCall {
     // Both documents are rendered only where the assembling body asks for them, exactly as
-    // before: the walk happens inside these closures and nowhere else.
+    // before: the walk happens inside these closures and nowhere else. Both are rendered in
+    // the form THIS service's records name their members in, which is the form its parameters
+    // were rendered in above.
+    let form = call.service.recorded_document_form();
     let answered_document =
-        move || answered.map(|(output, schema)| recorded_shape(output, schema, withheld));
+        move || answered.map(|(output, schema)| recorded_shape_in(output, schema, withheld, form));
     let detail = move || {
         read.detail.map_or_else(serde_json::Map::new, |(refusal, schema)| {
-            recorded_detail_of(refusal, schema, withheld)
+            recorded_detail_in(refusal, schema, withheld, form)
         })
     };
     call.record(

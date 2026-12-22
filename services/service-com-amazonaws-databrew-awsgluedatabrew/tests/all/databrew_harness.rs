@@ -35,11 +35,14 @@ pub const ARN_PREFIX: &str = "arn:aws:databrew:us-east-1:000000000000:";
 /// `GetCallerIdentity` with for a key that names no session.
 pub const CALLER_PRINCIPAL: &str = "arn:aws:iam::000000000000:user/emulator";
 
-/// One request's answer: the status, the restJson1 error code (`x-amzn-errortype`)
-/// and the decoded body.
+/// One request's answer: the status, the restJson1 error code (`x-amzn-errortype`),
+/// the id the response named its request by (`x-amzn-requestid`) and the decoded body.
 pub struct Reply {
     pub status: u16,
     pub error_type: Option<String>,
+    /// The request id the CALLER was answered under: the join a client holding a response
+    /// makes into the account's event history.
+    pub request_id: String,
     pub body: Value,
 }
 
@@ -182,6 +185,12 @@ impl Emulator {
             .get("x-amzn-errortype")
             .and_then(|value| value.to_str().ok())
             .map(ToString::to_string);
+        let request_id = response
+            .headers()
+            .get("x-amzn-requestid")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let body = if response.body().is_empty() {
             Value::Null
         } else {
@@ -190,6 +199,7 @@ impl Emulator {
         Reply {
             status,
             error_type,
+            request_id,
             body,
         }
     }

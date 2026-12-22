@@ -301,6 +301,18 @@ pub enum RecordedDocumentForm {
     /// lower-case first letter — and each list as a JSON array.
     #[default]
     ModelledMembers,
+    /// Each member under the name its service's JSON wire gives it (the model's
+    /// `@jsonName`, falling back to the member's OWN modelled name, which is what a JSON
+    /// protocol carries a member the model renames nowhere under), and each list as a JSON
+    /// array.
+    ///
+    /// For an API whose records echo the document the request carried rather than
+    /// CloudTrail's lower-first-letter spelling of the model: which of the two a service's
+    /// records use is the SERVING API's, not this walk's, exactly as
+    /// [`WireMembers`](Self::WireMembers) is for a dialect that renames members on the wire.
+    /// A MAP's keys are the caller's own values either way, so they are untouched by every
+    /// form.
+    JsonMembers,
     /// Each member under the name its service's WIRE protocol gives it (the model's
     /// `@xmlName`, falling back to [`recorded_member_name`] for a member the model gives
     /// none), and each list as an object holding its elements under
@@ -498,6 +510,14 @@ impl RecordedShape<'_> {
                 return wire;
             }
         }
+        if self.form == RecordedDocumentForm::JsonMembers {
+            if let Some(wire) = schema.json_name().map(|name| name.value().to_string()) {
+                return wire;
+            }
+            if let Some(modelled) = schema.member_name() {
+                return modelled.to_string();
+            }
+        }
         schema.member_name().map_or_else(
             || schema.shape_id().shape_name().to_string(),
             recorded_member_name,
@@ -532,7 +552,9 @@ impl RecordedShape<'_> {
         let closed = match self.stack.pop() {
             Some(RecordedFrame::Structure(members)) => serde_json::Value::Object(members),
             Some(RecordedFrame::List(elements)) => match self.form {
-                RecordedDocumentForm::ModelledMembers => serde_json::Value::Array(elements),
+                RecordedDocumentForm::ModelledMembers | RecordedDocumentForm::JsonMembers => {
+                    serde_json::Value::Array(elements)
+                }
                 RecordedDocumentForm::WireMembers => wire_list(elements),
             },
             Some(RecordedFrame::Map { entries, .. }) => serde_json::Value::Object(entries),

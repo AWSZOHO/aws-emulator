@@ -21,9 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — EDITED HERE. Every request still resolves to the operation
-//!   the model's own routing key names; it is served through the wrapper that quotes the
-//!   value a refused request carried in full ([`quoted_values`]), which is a rule about
-//!   the WORDS of a refusal rather than about routing.
+//!   the model's own routing key names; it is served through the AUDITED table
+//!   ([`management_events`]), whose rows record each call as a management event of the
+//!   account and keep the wrapper that quotes the value a refused request carried in full
+//!   ([`quoted_values`]) outside the audited call — neither of which is a change of routing.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: the order an enumerated type's admissible set
 //!   is stated in, and the value half of a clause about a member the model marks
@@ -54,6 +55,10 @@ use std::sync::{Arc, LazyLock};
 /// full, rather than the framework's elision of it.
 pub mod quoted_values;
 
+/// What this service RECORDS of the calls it serves: the management events CloudTrail's
+/// `LookupEvents` reports for it.
+pub mod management_events;
+
 /// The `com-amazonaws-databrew-awsgluedatabrew` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -61,13 +66,15 @@ pub mod quoted_values;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// Every modelled operation, each the operation the generated table names wrapped so
-    /// that a constraint refusal's clause quotes the value the request carried in full
-    /// ([`quoted_values`]), and each built from the SAME shared engine, so a wrapped
-    /// operation serves the one store. Keyed by the routing key the protocol resolves,
-    /// which is the key the generated table uses. Built once here, never per request,
-    /// because [`Service::override_operation`] hands back a borrow of it.
-    quoted_values: OperationRoutingTable,
+    /// Every modelled operation, each the operation the generated table names served
+    /// AUDITED — recorded as a management event of the account
+    /// ([`management_events::audited_table`]) — inside the wrapper that makes a constraint
+    /// refusal's clause quote the value the request carried in full ([`quoted_values`]), and
+    /// each built from the SAME shared engine, so a wrapped operation serves the one store.
+    /// Keyed by the routing key the protocol resolves, which is the key the generated table
+    /// uses. Built once here, never per request, because [`Service::override_operation`]
+    /// hands back a borrow of it.
+    audited: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -76,7 +83,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            quoted_values: quoted_values::table(&engine),
+            audited: management_events::audited_table(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -113,14 +120,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: every request is served through the operation the generated
-        // table's own protocol names for it, wrapped so that a constraint refusal's clause
-        // quotes the value the caller submitted rather than the framework's elision of it
-        // (see [`quoted_values`]). The routing stays the model's — the key is the one the
-        // generated table's protocol resolves — so a request that names no modelled
-        // operation resolves to `None` here exactly as it does for an unedited service, and
-        // every request that does route reaches the same handler through the same walk.
+        // table's own protocol names for it, served AUDITED — recorded as a management event
+        // of the account, which is a property of serving a control-plane call and not of any
+        // one operation ([`management_events`]) — inside the wrapper that makes a constraint
+        // refusal's clause quote the value the caller submitted rather than the framework's
+        // elision of it (see [`quoted_values`]). The routing stays the model's — the key is
+        // the one the generated table's protocol resolves — so a request that names no
+        // modelled operation resolves to `None` here exactly as it does for an unedited
+        // service, and every request that does route reaches the same handler through the
+        // same walk.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.quoted_values.get(key)
+        self.audited.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
