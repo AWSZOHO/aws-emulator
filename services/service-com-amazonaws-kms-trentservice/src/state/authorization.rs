@@ -89,7 +89,8 @@
 //! requests carrying that entry alone. The keys this gate can answer EXACTLY are the ones
 //! whose value the REQUEST itself carries, and they are in the request context of every
 //! call ([`request_conditions`]): the ARN of the principal that made the request and the
-//! account it belongs to, and one key per entry of the request's encryption context, beside
+//! account it belongs to, whether the request arrived over TLS — which every request here
+//! did — and one key per entry of the request's encryption context, beside
 //! the multi-valued key naming those entries. The encryption-context family is answered for
 //! as a WHOLE, so a clause over an entry the request does not carry is decided as absent
 //! rather than left undecided. `kms:ViaService` is answered for the requests that have a
@@ -148,6 +149,19 @@ const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 /// default policy of a key AWS manages ([`super::aws_managed_key_policy`]) — scopes its grant
 /// by this key beside [`VIA_SERVICE_KEY`].
 const CALLER_ACCOUNT_KEY: &str = "kms:CallerAccount";
+
+/// The global condition key naming the TRANSPORT a request arrived over:
+/// "aws:SecureTransport — whether the request was sent using SSL" (IAM's global condition
+/// keys). Every request this gate judges answers [`SECURE_TRANSPORT_VALUE`] for it, which is
+/// the one value it DECIDES rather than guesses: this service's API is reached over TLS, and
+/// so is this emulator's own endpoint. Answering for it is what lets a statement scoped to
+/// the transport — the "deny every call that is not over TLS" statement key policies carry —
+/// be decided for the request at hand instead of staying undecided and read fail-closed.
+const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
+
+/// The value every request answers [`SECURE_TRANSPORT_KEY`] with, in the spelling the policy
+/// language gives a boolean condition value.
+const SECURE_TRANSPORT_VALUE: &str = "true";
 
 /// The condition key naming the service a request was made THROUGH: "kms:ViaService …
 /// limits use of a KMS key to requests from particular Amazon Web Services services" (KMS's
@@ -842,6 +856,11 @@ struct RequestConditions {
 /// service's endpoint name as the value of [`VIA_SERVICE_KEY`], and one made directly
 /// carries no value for it at all, so the key is not declared and a clause over it stays
 /// undecided rather than being decided as absent.
+///
+/// [`SECURE_TRANSPORT_KEY`] is answered for by EVERY request, whatever it carries and
+/// whichever gate asks: this service's API, and this emulator's own endpoint, are reached
+/// over TLS, so the transport is a fact about the request rather than a value the caller
+/// states — which is what lets a statement scoped to it be decided here at all.
 fn request_conditions(
     caller: &Caller,
     context: Option<&HashMap<String, String>>,
@@ -849,6 +868,14 @@ fn request_conditions(
 ) -> RequestConditions {
     let mut carried = Vec::new();
     let mut published = Vec::new();
+    // Every request judged here arrived over TLS, and so would the subsequent request the
+    // policy-lockout safety check asks about, so this one value is answered for whatever else
+    // the request carries (see [`SECURE_TRANSPORT_KEY`]).
+    carried.push((
+        SECURE_TRANSPORT_KEY.to_string(),
+        SECURE_TRANSPORT_VALUE.to_string(),
+    ));
+    published.push(SECURE_TRANSPORT_KEY);
     // A request another service made AS ITS OWN SERVICE PRINCIPAL answers for the resource it
     // was made on behalf of, and for no principal ARN: a service principal is not an IAM
     // entity, so there is no `aws:PrincipalArn` value to compare and a clause over one stays

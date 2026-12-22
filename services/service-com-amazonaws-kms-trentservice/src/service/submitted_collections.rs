@@ -92,14 +92,18 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
 /// the SHAPE and so holds for every member targeting it, in any operation and at any depth.
 ///
-/// Two expressions of this model are published that way:
+/// Three expressions of this model are published that way:
 ///
 /// * `AliasNameType`'s (`smithy_query(query="shape",shape="AliasNameType")`), which is what
 ///   this service's recorded refusal of an alias name outside it carries;
 /// * `PrincipalIdType`'s (`smithy_query(query="shape",shape="PrincipalIdType")`), which is
 ///   what the recorded refusal of a `RetiringPrincipal` outside it carries
 ///   (`kms-list-retirable-grants-marker-and-principal-patterns#task#3` of the
-///   `simparity-wire-aws-v1` corpus).
+///   `simparity-wire-aws-v1` corpus);
+/// * `KeyMaterialDescriptionType`'s
+///   (`smithy_query(query="shape",shape="KeyMaterialDescriptionType")`), which is what the
+///   recorded refusal of an `ImportKeyMaterial` whose `KeyMaterialDescription` sits outside
+///   it carries.
 ///
 /// Every other expression is published without the whole-value pair Smithy wraps an
 /// expression in to turn a find into a whole-value match — the rendering this service's
@@ -107,7 +111,11 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// (`update-custom-key-store-cluster-id-bounds#task#1` of the same corpus) — and an
 /// expression that anchors its own BRANCHES keeps the model's text, since the pair around
 /// such an expression is not that wrapping.
-const PUBLISHED_AS_DECLARED: &[&str] = &["^[a-zA-Z0-9:/_-]+$", r"^[\w+=,.@:/-]+$"];
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    "^[a-zA-Z0-9:/_-]+$",
+    r"^[\w+=,.@:/-]+$",
+    r"^[a-zA-Z0-9:/_\s.-]+$",
+];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service
 /// publishes for the member's SHAPE ([`PUBLISHED_AS_DECLARED`]), through the tree's one
