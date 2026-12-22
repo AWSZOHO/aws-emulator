@@ -255,19 +255,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // together with the message: a chosen `Refused` replaces both.
         //
         // It is handed the violations ALONE — no request — so the clauses whose value half
-        // is the request's own cannot be stated in full here: the list a failed ELEMENT
-        // belongs to, and the collection a clause about a collection member quotes. Both are
-        // answered by `refusals_stated_from_request` before this walk is reached, through the
-        // SAME renderer, so the wording cannot differ between the two paths. The one
-        // collection clause that needs no request is the EMPTY collection, which its own
-        // size summary determines completely, so it is stated here — for every operation of
-        // this service, including the ones that wrapper does not collect.
+        // is the request's own cannot be stated in full here: the VALUE a clause quotes,
+        // which the framework's own walk stored elided past its ceiling, the list a failed
+        // ELEMENT belongs to, and the collection a clause about a collection member quotes.
+        // All three are answered by `refusals_stated_from_request` before this walk is
+        // reached, through the SAME renderer, so the wording cannot differ between the two
+        // paths. The one collection clause that needs no request is the EMPTY collection,
+        // which its own size summary determines completely, so it is stated here — for every
+        // request that reaches this seam at all.
         //
         // Every other refusal class keeps the framework's wording: an unauthenticated
         // caller is answered by the framework's own 403.
         match refusal {
             Refusal::Invalid(violations) => {
-                let stated = validation::quoting_collections(violations.clone(), &[]);
+                let stated = validation::quoting_submitted_values(violations.clone(), &[]);
                 validation::refusal(
                     &stated,
                     &[],

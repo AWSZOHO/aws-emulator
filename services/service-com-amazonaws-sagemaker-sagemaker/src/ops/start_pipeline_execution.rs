@@ -251,7 +251,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `PipelineNameOrArn` denotes the same pipeline in either form and the store is
         // keyed by name, so the ARN form is reduced the way every other `ArnOrName`
-        // reader in this service reduces it.
+        // reader in this service reduces it — after the ARN form itself is read, because a
+        // value naming no ARN resolves to nothing to look up
+        // (`crate::state::unconstructable_arn_refusal`).
+        if let Some(refusal) = crate::state::unconstructable_arn_refusal(&input.pipeline_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let name = crate::state::name_from_arn_or_name(&input.pipeline_name).to_string();
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();

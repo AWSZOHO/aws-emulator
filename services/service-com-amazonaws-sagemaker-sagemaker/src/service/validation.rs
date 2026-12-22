@@ -57,7 +57,7 @@
 //!    — where the framework's walk, which checks a `@length` ON the member before it
 //!    descends into the entries, has only a summary of that collection's SIZE to state
 //!    (`<n> items` / `<n> entries`), which is no value any caller sent
-//!    ([`quoting_collections`]). The collection is the request's own value for that member,
+//!    ([`quoting_submitted_values`]). The collection is the request's own value for that member,
 //!    so the half that needs the request is collected per operation from it
 //!    ([`super::refusals_stated_from_request`]); an EMPTY collection is determined by the
 //!    summary alone, so it is stated wherever a refusal is worded, the centralized seam
@@ -78,6 +78,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::ViolationKind;
+use service_common::quoted_refusals::restored_keeping_withheld;
 use service_common::submitted_collections::map_entry_bucket;
 use service_common::validation::{list_of_element, whole_value_expression, SubmittedEcho};
 use service_common::validation_message::{
@@ -383,32 +384,45 @@ fn map_value_clause(
     Some(map_value_clause_text(rendered, member, &declared))
 }
 
-/// `violations` with every clause about a COLLECTION member quoting the collection the
-/// request carried, where the framework's walk stored its own summary of that collection's
-/// SIZE in place of a value.
+/// `violations` with the VALUE half of every clause as the request carried it: the whole
+/// value where the framework's walk stored an elision of it, and the COLLECTION itself where
+/// that walk stored its own summary of a collection's SIZE.
 ///
-/// A `@length` on a map or a list is checked ON the member, before the walk descends into
-/// the entries, so the only rendering the framework has for the rejected value is `<n>
-/// items` / `<n> entries` (`vendor/smithy-schema-server/src/constraints.rs`) — a
-/// cardinality, not a value any caller sent. AWS states the collection itself there, and
-/// that is one rule about every collection member of every operation rather than one about
-/// a named member, so it is applied here, over the violations, rather than in any handler:
+/// Two renderings the framework writes that no caller ever sent, each restored by the shared
+/// rule for it rather than by a spelling of this service's own:
+///
+/// * a value longer than the walk's own echo ceiling reaches a clause as a byte-bounded
+///   prefix closed with `... [<n> bytes]`
+///   (`vendor/smithy-schema-server/src/constraints.rs`), where an AWS clause quotes the value
+///   the request carried however long it was
+///   ([`restored_keeping_withheld`], which restores exactly that elision);
+/// * a `@length` on a map or a list is checked ON the member, before the walk descends into
+///   the entries, so the only rendering it has for the rejected value is `<n> items` /
+///   `<n> entries` — a cardinality, not a value any caller sent. AWS states the collection
+///   itself there ([`quoting_the_submitted_collection`]).
+///
+/// Both are one rule about every member of every operation rather than one about a named
+/// member, so both are applied here, over the violations, rather than in any handler:
 ///
 /// * `echoes` are the renderings the collecting walk recovered for each violation, in the
 ///   same order as `violations` ([`SubmittedEcho`], whose walk owns every bound on what one
-///   clause may quote) — a map as its entries, a list as its elements, each element rendered
-///   as its own value. A clause whose collection that walk could not render in full keeps
-///   the framework's summary, which is the fail-safe direction.
+///   clause may quote) — a scalar as its own bytes, a map as its entries, a list as its
+///   elements. A value or a collection that walk could not render in full keeps the
+///   framework's own text, which is the fail-safe direction.
 /// * EMPTY is the one collection the summary alone determines — `0 items` is `[]` and `0
 ///   entries` is `{}` — so it is stated with no request at all
 ///   ([`quoting_an_empty_submitted_collection`]), which is what lets the centralized refusal
 ///   seam, handed the violations alone, state it for every operation.
 ///
-/// Both restorings are the shared ones, called rather than restated, so the two layers that
-/// word this service's refusals cannot quote one collection two ways. Nothing else about a
-/// clause is touched: a violation whose stored value is already the caller's own bytes is
-/// returned exactly as the walk recorded it.
-pub(super) fn quoting_collections(
+/// A value the validating walk WITHHELD — a `@sensitive` member's, dropped as the violation
+/// was recorded — stays withheld: this service's clause about such a member states the member
+/// and the requirement and no value, so nothing here puts one back.
+///
+/// Every restoring is the shared one, called rather than restated, so the two layers that
+/// word this service's refusals cannot quote one value two ways. Nothing else about a clause
+/// is touched: a violation whose stored value is already the caller's own bytes is returned
+/// exactly as the walk recorded it.
+pub(super) fn quoting_submitted_values(
     violations: Vec<Violation>,
     echoes: &[SubmittedEcho],
 ) -> Vec<Violation> {
@@ -417,7 +431,10 @@ pub(super) fn quoting_collections(
         .enumerate()
         .map(|(position, violation)| {
             let quoted = match echoes.get(position) {
-                Some(echo) => quoting_the_submitted_collection(violation, echo.clone()),
+                Some(echo) => quoting_the_submitted_collection(
+                    restored_keeping_withheld(violation, echo),
+                    echo.clone(),
+                ),
                 None => violation,
             };
             quoting_an_empty_submitted_collection(quoted)
@@ -1031,35 +1048,57 @@ mod tests {
         }
     }
 
-    /// A clause about a COLLECTION member quotes the collection the request carried, and
-    /// nothing else about a clause changes.
+    /// The VALUE half of a clause is the value the request carried: the whole value where the
+    /// walk elided one and the collection itself where it summarised one, and nothing else
+    /// about a clause changes.
     #[test]
-    fn a_collection_clause_quotes_the_collection_the_request_carried() {
+    fn a_clause_quotes_the_value_the_request_carried() {
         let violation = |path: &str, kind: ViolationKind, value: &str| Violation {
             path: path.to_string(),
             kind,
             value: Some(value.to_string()),
             sensitive: false,
         };
+        // A value past the framework's own echo ceiling, as that walk stores it on the
+        // violation: a byte-bounded prefix closed with the marker naming the whole length.
+        let long = "a".repeat(300);
+        let elided = format!("{}... [{} bytes]", &long[..256], long.len());
 
         // (case, the violation the walk found, the echo the collecting walk recovered, the
-        // value the clause states). Rows differ along the collection kind (map, list), its
-        // size (empty, one entry, several), the bound it broke (a minimum, a maximum),
-        // whether the request reached the renderer at all, and whether the value the walk
-        // stored is a collection summary in the first place.
-        type Row = (&'static str, Violation, Option<SubmittedEcho>, &'static str);
-        let rows: [Row; 7] = [
+        // value the clause states). Rows differ along what the walk stored (an elision of a
+        // value, a collection summary, the caller's own bytes, a withheld value), the
+        // collection kind (map, list), its size (empty, one entry, several), the bound it
+        // broke (a minimum, a maximum), and whether the request reached the renderer at all.
+        type Row = (&'static str, Violation, Option<SubmittedEcho>, String);
+        let rows: Vec<Row> = vec![
+            (
+                "a value the walk elided",
+                violation("contextName", ViolationKind::MaxLength(256), &elided),
+                Some(SubmittedEcho::Rendered(long.clone())),
+                long.clone(),
+            ),
+            (
+                "a value the walk WITHHELD, which stays withheld",
+                Violation {
+                    path: "content".to_string(),
+                    kind: ViolationKind::MaxLength(100_000),
+                    value: None,
+                    sensitive: true,
+                },
+                Some(SubmittedEcho::Rendered(long.clone())),
+                String::new(),
+            ),
             (
                 "an empty map, with no request to read",
                 violation("modelVariantActions", ViolationKind::MinLength(1), "0 entries"),
                 None,
-                "{}",
+                "{}".to_string(),
             ),
             (
                 "an empty list, with no request to read",
                 violation("desiredModelVariants", ViolationKind::MinLength(1), "0 items"),
                 None,
-                "[]",
+                "[]".to_string(),
             ),
             (
                 "a map the request carried",
@@ -1067,7 +1106,7 @@ mod tests {
                 Some(SubmittedEcho::Rendered(
                     "{one=Retain, three=Promote, two=Remove}".to_string(),
                 )),
-                "{one=Retain, three=Promote, two=Remove}",
+                "{one=Retain, three=Promote, two=Remove}".to_string(),
             ),
             (
                 "a list of structures the request carried",
@@ -1079,7 +1118,7 @@ mod tests {
                 Some(SubmittedEcho::Rendered(
                     "[Filter(name=ExperimentName, operator=Equals, value=one)]".to_string(),
                 )),
-                "[Filter(name=ExperimentName, operator=Equals, value=one)]",
+                "[Filter(name=ExperimentName, operator=Equals, value=one)]".to_string(),
             ),
             (
                 "a collection the collecting walk could not render",
@@ -1089,34 +1128,34 @@ mod tests {
                     "21 items",
                 ),
                 Some(SubmittedEcho::Unrendered),
-                "21 items",
+                "21 items".to_string(),
             ),
             (
                 "an empty map whose echo is a rendering of it",
                 violation("modelVariantActions", ViolationKind::MinLength(1), "0 entries"),
                 Some(SubmittedEcho::Rendered("{}".to_string())),
-                "{}",
+                "{}".to_string(),
             ),
             (
                 "a value that is the caller's own bytes",
                 violation("name", ViolationKind::MinLength(1), ""),
                 None,
-                "",
+                String::new(),
             ),
         ];
 
         for (case, found, echo, expected) in rows {
             let echoes: Vec<SubmittedEcho> = echo.into_iter().collect();
-            let stated = quoting_collections(vec![found.clone()], &echoes);
+            let stated = quoting_submitted_values(vec![found.clone()], &echoes);
             assert_eq!(
-                stated[0].value.as_deref(),
-                Some(expected),
+                stated[0].value.clone().unwrap_or_default(),
+                expected,
                 "case {case:?}: expected the clause to quote {expected:?}, got {:?}",
                 stated[0].value
             );
             assert_eq!(
-                (stated[0].path.as_str(), &stated[0].kind),
-                (found.path.as_str(), &found.kind),
+                (stated[0].path.as_str(), &stated[0].kind, stated[0].sensitive),
+                (found.path.as_str(), &found.kind, found.sensitive),
                 "case {case:?}: the member and the requirement stay the framework's"
             );
         }

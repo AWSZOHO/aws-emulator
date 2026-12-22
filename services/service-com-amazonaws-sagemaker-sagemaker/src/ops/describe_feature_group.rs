@@ -5,9 +5,10 @@
 //! ARN the request names, materialising the `Creating` -> `Created` transition the clock
 //! already owes, and refuses an unknown group — or one whose `DeleteFeatureGroup` the
 //! clock has already completed — with the modelled `ResourceNotFound`. The
-//! input `NextToken` resumes the list of features, and one response here carries every
-//! `FeatureDefinition` a group can hold, so the only token this operation issues — and
-//! the only one it accepts — is the empty one. A group that keeps an online store also
+//! input `NextToken` resumes the list of features OF THAT GROUP, and one response here
+//! carries every `FeatureDefinition` a group can hold, so the only token this operation
+//! issues — and the only one it accepts, once the group it names is resolved — is the empty
+//! one. A group that keeps an online store also
 //! reports the three online-store members the recorded service carries beside the modelled
 //! ones (`crate::state::types_local::recorded_read_members`). This is the ONLY file to touch for this
 //! operation.
@@ -211,19 +212,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
-        // `NextToken` resumes the list of features. This operation issues exactly one
-        // token — the empty one (see the output member below) — so a non-empty token is
-        // one it never minted and cannot resume from: refused, rather than answered with
-        // a 200 that silently restarts the list and would let a client's broken token
-        // handling pass here and fail against the real service.
-        if input.next_token.as_ref().is_some_and(|token| !token.is_empty()) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "NextToken: the token is not one DescribeFeatureGroup issued. One response \
-                 carries every FeatureDefinition of a FeatureGroup, so the only token this \
-                 operation resumes from is the empty one.",
-            ));
-        }
-
         // `FeatureGroupNameOrArn`: the ARN prefix is optional, so a group's ARN and its
         // bare name describe the one group — resolved by the crate's own `ArnOrName`
         // helper, which every reader that takes either form uses.
@@ -243,6 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // `NextToken` resumes the list of features OF THIS GROUP, so it is read after the
+        // group is resolved: a token handed with a name no group answers to names no result
+        // set to resume, and the request is the not-found it is. This operation issues
+        // exactly one token — the empty one (see the output member below) — so a non-empty
+        // token is one it never minted and cannot resume from: refused, rather than answered
+        // with a 200 that silently restarts the list and would let a client's broken token
+        // handling pass here and fail against the real service. The refusal is the one this
+        // service words for every unusable pagination token (`crate::state::STALE_PAGE_TOKEN`),
+        // because that is the class this one belongs to.
+        if input.next_token.as_ref().is_some_and(|token| !token.is_empty()) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::STALE_PAGE_TOKEN,
+            ));
+        }
 
         // The only write a reporting call makes: the provisioning the clock already
         // owed. It was due at the stored instant whether or not anybody described the

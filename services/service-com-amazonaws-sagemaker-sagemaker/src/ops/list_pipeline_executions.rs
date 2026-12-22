@@ -186,7 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The listing is OF one pipeline, and `PipelineName` takes either form of
         // `PipelineNameOrArn`; the store is keyed by name, so the ARN form is resolved the
-        // way every other `ArnOrName` reader in this service resolves it.
+        // way every other `ArnOrName` reader in this service resolves it — after the ARN form
+        // itself is read, because a value naming no ARN resolves to nothing to look up
+        // (`crate::state::unconstructable_arn_refusal`).
+        if let Some(refusal) = crate::state::unconstructable_arn_refusal(&input.pipeline_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let name = crate::state::name_from_arn_or_name(&input.pipeline_name).to_string();
 
         let now = ::std::time::SystemTime::now();

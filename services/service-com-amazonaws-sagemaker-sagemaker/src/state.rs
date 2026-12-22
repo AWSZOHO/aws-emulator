@@ -4141,6 +4141,45 @@ pub fn name_from_arn_or_name(value: &str) -> &str {
     }
 }
 
+/// The fixed text SageMaker refuses a value it cannot build an ARN from with; the value the
+/// request carried follows it ([`unconstructable_arn_refusal`]).
+pub const UNCONSTRUCTABLE_ARN: &str = "Unable to construct ARN given ";
+
+/// The refusal a value naming a resource in ARN FORM earns when NO ARN can be built from it,
+/// or `None` for a bare name and for every ARN that can be built.
+///
+/// A value a `…NameOrArn` member carries is read as a name OR as an ARN
+/// ([`name_from_arn_or_name`]), and the ARN form is parsed before anything is looked up —
+/// through the tree's one reading of that form
+/// ([`::service_common::arn::parse`]), so this service cannot disagree with another about
+/// what an ARN is. What it adds is what SageMaker itself requires of one beyond that reading:
+/// the Region, the account and a resource's own id are fields its ARNs are built from, and a
+/// value that leaves one of them EMPTY names no ARN at all — there is nothing to resolve and
+/// nothing to report missing, so it is refused as the malformed input it is rather than as an
+/// absent resource. (The shared parse admits an empty Region or account because AWS writes a
+/// partition-global or account-less resource that way; a SageMaker resource is neither.)
+///
+/// Such a value reaches a handler because a member's own `@pattern` does not stop it: the
+/// Region segment of the pipeline grammar is `[a-z0-9\-]*`
+/// (`smithy_query(query="shape",shape="PipelineNameOrArn")`), which admits the empty string,
+/// while that same expression pins the partition, the service and the account and requires a
+/// non-empty resource name — so a value leaving one of THOSE empty is refused by the
+/// constraint walk before any handler runs.
+pub fn unconstructable_arn_refusal(value: &str) -> Option<String> {
+    if !value.starts_with(ARN_PREFIX) {
+        return None;
+    }
+    let constructable = ::service_common::arn::parse(value).is_some_and(|arn| {
+        !arn.region.is_empty()
+            && !arn.account.is_empty()
+            && arn
+                .resource
+                .split_once('/')
+                .is_none_or(|(_, id)| !id.is_empty())
+    });
+    (!constructable).then(|| format!("{UNCONSTRUCTABLE_ARN}{value}"))
+}
+
 /// The `UserContext` SageMaker records as the creator or last modifier of a resource —
 /// "information about the user who created or modified a SageMaker resource".
 ///

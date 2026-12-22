@@ -1,11 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusals this service states from the REQUEST rather than from the violations
-//! alone: a constraint a LIST's ELEMENTS break, stated at the list member, a constraint a
-//! MAP's VALUES break, stated at the map member, and a clause about a COLLECTION member,
-//! which quotes the collection the request carried.
+//! alone: the VALUE every clause quotes, a constraint a LIST's ELEMENTS break, stated at the
+//! list member, a constraint a MAP's VALUES break, stated at the map member, and a clause
+//! about a COLLECTION member, which quotes the collection the request carried.
 //!
 //! ## The rules
+//!
+//! **The VALUE a clause quotes.** A constraint clause reports the offending input back —
+//! `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>` — and the
+//! value between the quotes is the caller's own bytes, however long they are: it is the only
+//! place the server states what it rejected, so a caller comparing the echo against what it
+//! sent has to find its own value there. The framework's constraint walk stores an ELIDED
+//! rendering instead past a ceiling of its own — a byte-bounded prefix closed with
+//! `... [<n> bytes]` (`vendor/smithy-schema-server/src/constraints.rs`) — which is wire text
+//! AWS never emits, and every refusal of a value past that ceiling quoted something no caller
+//! submitted. A value one character past a modelled `@length` maximum of 256 or more is
+//! exactly such a value, so the elision showed on every over-length refusal of this service.
+//! The restoring is the shared collecting walk's
+//! ([`::service_common::validation::refusing_violations_with_mapped_echoes`], which owns every
+//! bound on what one clause may quote), and it needs the REQUEST, which is why it happens
+//! here; this service states no ceiling of its own, so it quotes a value up to that module's
+//! own per-value and per-message ceilings and past them the framework's text stands, which is
+//! the fail-safe direction. A value that walk WITHHELD — a `@sensitive` member's — stays
+//! withheld: this service's clause about such a member states no value at all.
 //!
 //! **A constraint a list's ELEMENTS or a map's VALUES break.** The framework's constraint
 //! walk reports such a violation at the ELEMENT or ENTRY it found it on —
@@ -25,11 +43,11 @@
 //! is no value any caller sent. AWS states the collection itself: a map as
 //! `{<key>=<value>, …}`, a list as `[<element>, …]` with each element rendered as its own
 //! value. The rendering and every bound on it are the shared collecting walk's, and the
-//! restoring is [`super::validation::quoting_collections`], the one place this service
+//! restoring is [`super::validation::quoting_submitted_values`], the one place this service
 //! words it.
 //!
-//! Both are one rule about every collection member of every operation rather than one about
-//! a named member, so each is applied over the violations the framework's own walk found
+//! Each is one rule about every member of every operation rather than one about a named
+//! member, so each is applied over the violations the framework's own walk found
 //! ([`super::validation::refusal`]) rather than in any handler: nothing here re-checks
 //! anything, and a request the framework would accept is never refused by it.
 //!
@@ -54,20 +72,20 @@
 //!
 //! In an operation wrapper every routable request of this service passes through
 //! ([`StatedFromRequest`]), because the collecting half needs the REQUEST:
-//! `Service::override_refusal` is handed violations alone, while the value half of a clause
-//! stated at a list member is that member's own value and the value half of a clause about a
-//! collection member is that collection — neither of which a violation carries. The cost is
-//! that a request whose operation declares such a member is read twice — once here and once
-//! in the operation's own sequence — which `services/common/src/validation.rs` records as the
-//! core seam this re-read exists only until.
+//! `Service::override_refusal` is handed violations alone — by then the value the framework
+//! elided is gone, the list a failed ELEMENT belongs to was never on a violation, and neither
+//! was the collection a clause about a collection member quotes. The cost is DELIBERATE: a
+//! request is read twice — once here and once in the operation's own sequence — which
+//! `services/common/src/validation.rs` records as the core seam this re-read exists only
+//! until.
 //!
 //! The pass covers EVERY operation this crate serves: the collector table ([`collector`]) is
 //! generated from the crate's own `src/ops/` surface by `build.rs`, so nothing about the
 //! rules' reach is kept by hand and an operation added to that directory is collected the
-//! moment it is added. WHICH of those operations reads its request a second time is decided
-//! from the MODEL, per request, by [`declares_a_collection`]: an input declaring only
-//! scalars has no collection member for either clause to be about, and is handed straight
-//! on.
+//! moment it is added. Every one of them reads its request a second time, because the VALUE
+//! rule is about every member of every operation — an input of scalars alone has a value to
+//! quote just as one declaring a collection does — so there is no model-read that can decide
+//! an operation out of the pass.
 //!
 //! One LIMIT of the ELEMENT rule, which is the SET rather than the collecting: the element
 //! shape's constraints are read off the operation's own input shape, which is the schema
@@ -94,19 +112,17 @@
 //! The one collection clause that needs NO request is the EMPTY collection, which its own
 //! summary determines completely (`0 items` is `[]`, `0 entries` is `{}`): that one is also
 //! stated at the centralized refusal seam, through the same renderer
-//! ([`super::validation::quoting_collections`]), so it is worded identically whichever layer
+//! ([`super::validation::quoting_submitted_values`]), so it is worded identically whichever layer
 //! answers the request.
 
 use std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::aws_smithy_schema::{Schema, ShapeType};
+use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::ViolationKind;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::service_common::submitted_collections::submitted_scalar_map_entries_at;
-use ::service_common::validation::{
-    list_of_element, refusing_violations_with_mapped_echoes, SubmittedEcho,
-};
+use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
 use ::service_common::validation_message::element_constraint_set;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refused, ServerHttpProtocol, Service,
@@ -167,34 +183,9 @@ macro_rules! collected_per_operation {
 }
 
 // EVERY operation this crate serves, generated from its own `src/ops/` surface by
-// `build.rs` — the rules above are about every collection member of every operation, so the
-// pass is applied over the whole surface and nothing about its reach is kept by hand. Which
-// of those operations actually reads its request a second time is decided from the MODEL,
-// per request, by [`declares_a_collection`].
+// `build.rs` — the rules above are about every member of every operation, so the pass is
+// applied over the whole surface and nothing about its reach is kept by hand.
 include!(concat!(env!("OUT_DIR"), "/collected_operations.rs"));
-
-/// Whether `input` declares a member a clause of either class can be about: a LIST or a MAP
-/// member, or a STRUCTURE (or union) member, which may carry one.
-///
-/// This is what decides the REACH of the two rules, and it reads the MODEL: an operation
-/// whose input declares only scalars has no collection member for either clause to be
-/// about, so its request is never read a second time, and an operation that does declare
-/// one is collected whether or not any recording covers it.
-///
-/// A member schema carries its own shape type but not the members of the shape it targets
-/// (the frozen schema crate's limit, which `services/common/src/validation.rs` records), so
-/// a collection nested inside a structure the input carries cannot be seen from here: a
-/// structure member therefore counts as possibly carrying one. That is the fail-safe
-/// direction — a second read of a request that turns out to carry no collection, never a
-/// clause this service fails to state.
-fn declares_a_collection(input: &Schema) -> bool {
-    input.members().iter().any(|member| {
-        matches!(
-            member.shape_type(),
-            ShapeType::List | ShapeType::Map | ShapeType::Structure | ShapeType::Union
-        )
-    })
-}
 
 /// The refusal this service states for `req` under the operation `collected` was resolved
 /// for, or `None` when the request breaks no constraint this module words from the request —
@@ -210,15 +201,12 @@ fn stated_from_request(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    // An operation whose input declares no collection member at all has nothing either
-    // clause can be about, so its request is not read a second time.
-    if !declares_a_collection(collected.input) {
-        return None;
-    }
-    // The violations, the RENDERINGS of the values they are about and the lists the request
-    // carried, out of ONE walk: the value half of a clause stated at a list member is that
-    // member's own value, and the value half of a clause about a collection member is that
-    // collection, neither of which a violation carries.
+    // The violations with the value each one is about restored to the bytes the caller sent,
+    // the RENDERINGS of those values and the lists the request carried, out of ONE walk: the
+    // value a clause quotes is elided on the violation past the framework's own ceiling, the
+    // value half of a clause stated at a list member is that member's own value, and the value
+    // half of a clause about a collection member is that collection — none of which a
+    // violation carries.
     let (refusing, submitted) = (collected.collect)(protocol, req);
     stated_from_collected(collected.input, refusing, submitted, req)
 }
@@ -233,25 +221,20 @@ fn stated_from_collected(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (found, echoes): (Vec<Violation>, Vec<SubmittedEcho>) = refusing.into_iter().unzip();
-    let stated_at_the_list = found
-        .iter()
-        .any(|violation| list_of_element(&violation.path).is_some());
+    // A request that breaks no constraint at all is served untouched: nothing here re-checks
+    // anything, so the only thing this layer can answer is a refusal the framework's own walk
+    // already found.
+    if found.is_empty() {
+        return None;
+    }
     // The maps a clause stated at a MAP member quotes, read back out of the request the
     // same way the lists above are: a map reaches the validating walk as the built input's
     // own unordered map, so the member's own value is in the REQUEST and nowhere else.
     let maps = submitted_maps(input, &found, req);
-    let violations = super::validation::quoting_collections(found.clone(), &echoes);
+    let violations = super::validation::quoting_submitted_values(found.clone(), &echoes);
     // And the VALUE SET a refusal of a performance constraint's metric lists, narrowed to
     // the metrics that constraint could have named — which is a fact of the request too.
-    let (violations, narrowed) = admissible_metric_sets(violations, req);
-    // Only these classes are reworded here. A refusal this layer restored nothing for
-    // is handed back to the centralized seam untouched — an absent required member, a bound
-    // on a plain member, a value outside an enum a plain member targets — which words it
-    // through the SAME renderers, so the wording cannot differ between the two paths.
-    if !stated_at_the_list && maps.is_empty() && !narrowed && quotes_the_same_values(&found, &violations)
-    {
-        return None;
-    }
+    let violations = admissible_metric_sets(violations, req);
     let quoted = super::list_element_refusals::quotable_lists(&violations, submitted);
     let stated = super::validation::refusal(&violations, &[input], &quoted, &maps)?;
     Some((violations, stated))
@@ -265,7 +248,7 @@ const PERFORMANCE_CONSTRAINTS_PATH: &str = "performanceTarget.constraints.";
 const METRIC_ELEMENT_PATH: &str = ".member.metric";
 
 /// `violations` with the value set of a refusal of a performance constraint's `Metric`
-/// narrowed to the metrics THAT constraint could have named, and whether any was narrowed.
+/// narrowed to the metrics THAT constraint could have named.
 ///
 /// `AIRecommendationConstraint$Metric`'s admissible values are gated by the constraint's own
 /// context ([`crate::state::ai_recommendation_admissible_metrics`], which states the gating
@@ -278,18 +261,17 @@ const METRIC_ELEMENT_PATH: &str = ".member.metric";
 /// the value, not the sibling members of the structure the value sat in — which is why this
 /// is stated from here. Only a violation whose set IS the whole modelled enum is narrowed, so
 /// a set this layer did not recognise is handed on exactly as the walk found it.
-fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> (Vec<Violation>, bool) {
+fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> Vec<Violation> {
     let declared = crate::ops::types::A_I_RECOMMENDATION_METRIC_VALUES;
     if !violations.iter().any(|violation| {
         constraint_position(&violation.path).is_some() && states_the_whole_set(violation, declared)
     }) {
-        return (violations, false);
+        return violations;
     }
     let body: serde_json::Value =
         serde_json::from_slice(req.body().bytes().unwrap_or_default()).unwrap_or_default();
     let has_adapter_source = !body["AdapterSource"].is_null();
-    let mut narrowed = false;
-    let violations = violations
+    violations
         .into_iter()
         .map(|violation| {
             let Some(position) = constraint_position(&violation.path) else {
@@ -301,7 +283,6 @@ fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> (Vec<V
             // The position the path carries is 1-based, as the framework's walk writes it.
             let constraint = &body["PerformanceTarget"]["Constraints"][position.saturating_sub(1)];
             let carries_target = !constraint["Target"].is_null();
-            narrowed = true;
             Violation {
                 path: violation.path,
                 kind: ViolationKind::EnumValue(
@@ -317,8 +298,7 @@ fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> (Vec<V
                 sensitive: violation.sensitive,
             }
         })
-        .collect();
-    (violations, narrowed)
+        .collect()
 }
 
 /// The 1-based position of the performance constraint `path` is the `Metric` of, or `None`
@@ -394,15 +374,6 @@ fn submitted_maps(
             ))
         })
         .collect()
-}
-
-/// Whether every clause of `stated` quotes the value the framework's own walk stored, i.e.
-/// whether this layer restored nothing the centralized seam would not restore itself.
-fn quotes_the_same_values(found: &[Violation], stated: &[Violation]) -> bool {
-    found
-        .iter()
-        .zip(stated)
-        .all(|(found, stated)| found.value == stated.value)
 }
 
 /// The refusal this service states for one request from the request itself, by the operation
@@ -511,56 +482,6 @@ mod tests {
             assert!(
                 collector(key).is_none(),
                 "case {key:?}: expected a key naming no operation not to be collected"
-            );
-        }
-    }
-
-    /// RULE: the REACH of the two rules is the model's — an input that declares a
-    /// collection member, or a structure that may carry one, is read a second time, and an
-    /// input of scalars alone is not.
-    #[test]
-    fn the_inputs_read_a_second_time_are_the_ones_declaring_a_collection() {
-        // Rows differ along the collection kind the input declares and where it sits: a
-        // list of scalars, a bounded map, a list of structures nested in a structure
-        // member, and an input that declares neither.
-        let rows: [(&str, &'static Schema, bool); 6] = [
-            (
-                "a list of scalars of its own",
-                crate::ops::types::BATCH_DELETE_CLUSTER_NODES_INPUT_SCHEMA,
-                true,
-            ),
-            (
-                "a bounded map of its own",
-                crate::ops::types::STOP_INFERENCE_EXPERIMENT_INPUT_SCHEMA,
-                true,
-            ),
-            (
-                "a bounded list nested in a structure member",
-                crate::ops::types::SEARCH_INPUT_SCHEMA,
-                true,
-            ),
-            (
-                "a bounded list of structures of its own",
-                crate::ops::types::CREATE_INFERENCE_EXPERIMENT_INPUT_SCHEMA,
-                true,
-            ),
-            (
-                "one name and nothing else",
-                crate::ops::types::DESCRIBE_CLUSTER_INPUT_SCHEMA,
-                false,
-            ),
-            (
-                "a pipeline name and a client token",
-                crate::ops::types::DELETE_PIPELINE_INPUT_SCHEMA,
-                false,
-            ),
-        ];
-
-        for (case, input, expected) in rows {
-            assert_eq!(
-                declares_a_collection(input),
-                expected,
-                "case {case:?}: expected declares_a_collection to be {expected}"
             );
         }
     }
