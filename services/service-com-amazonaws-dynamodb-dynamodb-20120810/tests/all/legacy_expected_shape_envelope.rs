@@ -12,10 +12,9 @@
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
 //! same on every write that carries the map, and so is the FORM it is stated in: `Expected` is
 //! the member a conditional write states its condition through, so the clause is counted in the
-//! `<N> validation error(s) detected: ` envelope. The one clause whose form follows the write
-//! is the expectation of EXISTENCE with no value, which the single-item DELETE states as the
-//! sentence it is. The same clauses, raised by the same checks about the legacy filter of a
-//! READ, are stated bare: a read narrows a result rather than stating an intent.
+//! `<N> validation error(s) detected: ` envelope — every clause of the family, on every write
+//! that carries the map. The same clauses, raised by the same checks about the legacy filter of
+//! a READ, are stated bare: a read narrows a result rather than stating an intent.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -28,6 +27,9 @@
 //!   clause set is read on every write that can carry the map;
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
 //!   per clause keys the entry by a different name, so a clause that hard-codes one fails;
+//! * the COUNT the envelope states, which is the number of defects folded into the one message:
+//!   one entry stating one defect is counted once, on every write that carries the map, under
+//!   attribute names of every shape the member admits;
 //! * and the control: an entry this service CAN read states a condition that is evaluated, so
 //!   the refusals above are about the entry's shape rather than about the legacy map itself.
 //!
@@ -99,12 +101,9 @@ impl Write {
     }
 
     /// The whole message this write states `clause` in: counted in the envelope by every write
-    /// that carries the map, save the one clause the delete states as the sentence it is.
-    fn states(self, clause: &str, bare_on_the_delete: bool) -> String {
-        match self {
-            Self::Delete if bare_on_the_delete => clause.to_string(),
-            _ => format!("{ENVELOPE}{clause}"),
-        }
+    /// that carries the map.
+    fn states(self, clause: &str) -> String {
+        format!("{ENVELOPE}{clause}")
     }
 
     /// The whole request this write sends with `expected` as its condition: the item it
@@ -146,17 +145,15 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     let before = stored(&router).await;
 
     // (case, the attribute the entry is keyed by, the entry, the clause it earns, the family it
-    // belongs to, whether the single-item delete states that clause bare). Every row keys its
-    // entry by its own attribute name, so a clause that states some other name — or none —
-    // fails here.
-    let rows: Vec<(&str, &str, Value, String, Family, bool)> = vec![
+    // belongs to). Every row keys its entry by its own attribute name, so a clause that states
+    // some other name — or none — fails here.
+    let rows: Vec<(&str, &str, Value, String, Family)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
             Family::Expectation,
-            true,
         ),
         (
             "a value beside an expectation of absence",
@@ -164,7 +161,6 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
             Family::Expectation,
-            false,
         ),
         (
             "an entry stating neither member",
@@ -172,7 +168,6 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
             Family::Expectation,
-            false,
         ),
         (
             "an existence test beside a comparison",
@@ -183,7 +178,6 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: delta"
             ),
             Family::Comparison,
-            false,
         ),
         (
             "a value beside the operands of a comparison",
@@ -195,7 +189,6 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: echo"
             ),
             Family::Comparison,
-            false,
         ),
         (
             "a comparison with nothing to compare",
@@ -206,7 +199,6 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  EQ for Attribute: foxtrot"
             ),
             Family::Comparison,
-            false,
         ),
         (
             "operands naming no comparison",
@@ -217,14 +209,13 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: golf"
             ),
             Family::Comparison,
-            false,
         ),
     ];
 
-    for (case, attribute, entry, clause, family, bare_on_the_delete) in rows {
+    for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = write.states(&clause, bare_on_the_delete);
+            let expected = write.states(&clause);
             let stated = crate::probe::refusal(
                 &router,
                 &case,
@@ -292,5 +283,62 @@ async fn an_expected_entry_the_service_can_read_states_a_condition_that_is_evalu
     assert!(
         item.is_object(),
         "case the seeded item: the refused delete must remove nothing, got {item:?}"
+    );
+}
+
+/// RULE: the envelope states the COUNT of defects folded into the one message, so an `Expected`
+/// map whose single entry states one defect is counted ONCE — the same count on every write that
+/// carries the map, whatever the entry is keyed by.
+///
+/// The rows vary the one variable part of the clause, the attribute name, over the shapes
+/// `AttributeName` admits (`AttributeName` is a plain string, so a name of any length and any
+/// character is a name this map can be keyed by), and each is read on all three writes.
+#[tokio::test]
+async fn one_defective_expected_entry_is_counted_once_on_every_write() {
+    let router = seeded().await;
+
+    // (case, the attribute the entry is keyed by). The names span what the member admits: a
+    // plain one, one carrying the separators a path is written with, one of a single character,
+    // and a long one.
+    let names: Vec<(&str, String)> = vec![
+        ("a plain name", "guard".to_string()),
+        ("a name written like a path", "a.b[0]#c".to_string()),
+        ("a single-character name", "x".to_string()),
+        ("a long name", "n".repeat(255)),
+    ];
+
+    for (case, attribute) in &names {
+        let attribute = attribute.as_str();
+        for write in WRITES {
+            let case = format!("{case} on {}", write.operation());
+            let stated = crate::probe::refusal(
+                &router,
+                &case,
+                write.operation(),
+                write.request(json!({attribute: {"Exists": true}})),
+            )
+            .await;
+            let expected = format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                 {attribute}"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the message {expected:?}, got {stated:?}"
+            );
+            // The count is stated once and is the one defect this entry states: a message
+            // carrying the envelope twice, or a count of anything but one, is a different
+            // sentence from AWS's.
+            assert_eq!(
+                stated.matches(ENVELOPE).count(),
+                1,
+                "case {case:?}: expected the count stated exactly once, got {stated:?}"
+            );
+        }
+    }
+
+    assert!(
+        stored(&router).await.is_object(),
+        "case the seeded item: every refused write above must leave the item in place"
     );
 }

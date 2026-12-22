@@ -8,9 +8,7 @@
 //! that carries the map — both families of clause, the COMPARISON an entry names (that it has
 //! operands at all, how many it takes and of which types) and the EXPECTATION it states
 //! (`Value` beside `Exists`) alike: `Expected` is the member a conditional write states its
-//! condition through, and the envelope follows that member. The ONE clause this write states
-//! as the sentence it is, with nothing in front of it, is the expectation of EXISTENCE with no
-//! value to match.
+//! condition through, and the envelope follows that member.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
@@ -39,8 +37,7 @@ const TABLE: &str = "DeleteExpectedEnvelope";
 const INVALID: &str = "One or more parameter values were invalid";
 
 /// The envelope a write that states its condition through `Expected` counts such a clause in.
-/// This delete counts every one of them but the expectation of existence with no value, and a
-/// read's legacy filter counts none.
+/// This delete counts every one of them, and a read's legacy filter counts none.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -80,10 +77,9 @@ fn delete(expected: Value) -> Value {
 }
 
 /// RULE: every clause a `DeleteItem` request's `Expected` map earns is counted in the
-/// envelope, the expectation family and the comparison family alike — all but the expectation
-/// of existence with no value, which this write states as the sentence it is.
+/// envelope, the expectation family and the comparison family alike.
 #[tokio::test]
-async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
+async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() {
     let router = seeded().await;
     let before = stored(&router).await;
 
@@ -93,7 +89,10 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
-            format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for \
+                 Attribute: alpha"
+            ),
         ),
         (
             "a value beside an expectation of absence",

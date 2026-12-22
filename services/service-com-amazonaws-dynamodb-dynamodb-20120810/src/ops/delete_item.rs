@@ -382,7 +382,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
             substitutions,
-            EXPECTED_ENTRY_FORM,
         )
         .map_err(lift)?;
 
@@ -452,7 +451,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.conditional_operator.as_deref(),
             substitutions,
             stored.as_ref(),
-            EXPECTED_ENTRY_FORM,
         )
         .map_err(lift)?;
         if !satisfied {
@@ -555,15 +553,6 @@ fn store_unavailable() -> DeleteItemError {
 /// `ConditionExpression` states, which the legacy `Expected` map — and the
 /// `ConditionalOperator` that combines its entries — stated.
 const CONDITION_ASK: usize = 0;
-
-/// How this write states a refusal about the SHAPE of one entry of its legacy `Expected`
-/// map: counted in the `<N> validation error(s) detected: ` envelope, as every write that
-/// carries the map states such a clause, EXCEPT the clause for an entry that asked for an
-/// attribute to exist without the value it must hold — the one clause this write is observed
-/// to state as the sentence it is ([`crate::state::ExpectedEntryForm`] records the difference
-/// and why it is the write that decides it).
-const EXPECTED_ENTRY_FORM: crate::state::ExpectedEntryForm =
-    crate::state::ExpectedEntryForm::CountsAllButTheExistenceExpectation;
 
 /// Lift a store refusal into this operation's error channel.
 fn lift(error: crate::state::RequestError) -> DeleteItemError {
