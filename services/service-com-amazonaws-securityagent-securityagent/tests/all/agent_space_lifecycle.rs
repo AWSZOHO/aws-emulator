@@ -346,6 +346,9 @@ async fn create_then_batch_get_reads_back_the_stored_agent_space() {
         );
         // The create answers the resources the record now holds, so the read reports the
         // same projection of them, member for member.
+        // The create answers the resources the record now holds, so the read reports the
+        // same projection of them, member for member — and a space associated with no
+        // resource at all carries no `awsResources` member on either answer.
         assert_eq!(
             value(read, "awsResources"),
             value(&created, "awsResources"),

@@ -823,7 +823,8 @@ impl AgentSpaceRecord {
     ///
     /// `awsResources` is the stored resources projected through
     /// [`AgentSpaceResources::modelled`]: every resource category present, each resource
-    /// reported by name AND by ARN.
+    /// reported by name AND by ARN — and the member ABSENT altogether for an agent space
+    /// associated with no resource at all, the same reading the association members take.
     ///
     /// `id`, `ownerId` and `arn` are recorded-but-unmodelled members (see
     /// `crate::ops::types::wire_shape`): the id again under the name the service's own
@@ -844,7 +845,8 @@ impl AgentSpaceRecord {
             agent_space_id: self.agent_space_id.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
-            aws_resources: self.aws_resources.modelled(),
+            aws_resources: (!self.aws_resources.is_empty())
+                .then(|| self.aws_resources.modelled()),
             target_domain_ids: associated.map(<[String]>::to_vec),
             code_review_settings: self.code_review_settings.clone(),
             kms_key_id: self.kms_key_id.clone(),
@@ -896,16 +898,20 @@ impl AgentSpaceRecord {
     }
 
     /// This agent space as a READ of the store reports it: [`Self::modelled`]'s
-    /// projection with both of its collection members PRESENT rather than absent — a
+    /// projection with its ASSOCIATION members PRESENT rather than absent — a
     /// record that holds no association carries them as EMPTY lists.
     ///
-    /// RECORDED, not modelled: a read of the store reports the record's collections, so
+    /// RECORDED, not modelled: a read of the store reports the record's association, so
     /// `targetDomainIds` and the resolved `targetDomains` beside it are arrays on every
     /// agent space a read answers and a caller iterating either one loops zero times
     /// instead of dereferencing a missing member. The create and update echo paths are
     /// NOT this: there an association the record does not hold — no list, or a list of no
     /// ids — stays ABSENT, which is why the normalisation lives here and not in
     /// [`Self::modelled`].
+    ///
+    /// `awsResources` is NOT normalised here: a space associated with no AWS resource at all
+    /// reports no such member on any answer, a read included, because the member is the
+    /// resources themselves rather than a list of ids the record is keyed by.
     pub fn read_view(&self, target_domains: &BTreeMap<String, TargetDomainRecord>) -> AgentSpace {
         let mut view = self.modelled(target_domains);
         view.target_domain_ids = Some(view.target_domain_ids.unwrap_or_default());

@@ -257,7 +257,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret Manager ARN",
+        display_name: "AWS Secret",
     },
     TextRow {
         case: "the secret a shipped connector's credentials may be held in",
@@ -265,7 +265,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret Manager ARN",
+        display_name: "AWS Secret",
     },
 ];
 
@@ -497,6 +497,10 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
     }
 }
 
+/// What the catalog states a value whose form is an ARN must be: one requirement for every
+/// ARN-valued property of the document.
+const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {
     /// What the row is about.
@@ -531,9 +535,9 @@ const SECRET_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "an isolated partition, which the published form of a secret ARN does not name",
+        case: "an isolated partition",
         value: "arn:aws-iso-e:secretsmanager:eu-isoe-west-1:000000000000:secret:warehouse",
-        admitted: false,
+        admitted: true,
     },
     FormRow {
         case: "an ARN naming no account",
@@ -562,10 +566,6 @@ const SECRET_FORMS: &[FormRow] = &[
     },
 ];
 
-/// What the catalog states a value whose form is an ARN must be: one requirement for every
-/// ARN-valued property of the document.
-const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format.";
-
 /// One row per partition the catalog names and per shape of the account field of a role's
 /// ARN, and values no role ARN is written as.
 const ROLE_FORMS: &[FormRow] = &[
@@ -577,6 +577,11 @@ const ROLE_FORMS: &[FormRow] = &[
     FormRow {
         case: "a role of the China partition",
         value: "arn:aws-cn:iam::000000000000:role/GlueConnectorRole",
+        admitted: true,
+    },
+    FormRow {
+        case: "a role of an isolated partition",
+        value: "arn:aws-iso-e:iam::000000000000:role/GlueConnectorRole",
         admitted: true,
     },
     FormRow {

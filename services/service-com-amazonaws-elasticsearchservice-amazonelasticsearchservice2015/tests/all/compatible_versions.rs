@@ -155,7 +155,7 @@ struct UpgradePath {
     targets: &'static [&'static str],
 }
 
-const UPGRADE_PATHS: [UpgradePath; 16] = [
+const UPGRADE_PATHS: [UpgradePath; 15] = [
     // Older than every line the inventory carries, which a domain created in
     // the service's first years can still be running: the boundary to cross is
     // into the first line offered after it, whose only destination is its last
@@ -277,7 +277,6 @@ const UPGRADE_PATHS: [UpgradePath; 16] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
-            "OpenSearch_3.9",
         ],
     },
     // A release the inventory does not carry, inside a line it does: placed in
@@ -290,24 +289,18 @@ const UPGRADE_PATHS: [UpgradePath; 16] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
-            "OpenSearch_3.9",
         ],
-    },
-    UpgradePath {
-        version: "OpenSearch_3.5",
-        in_inventory: true,
-        targets: &["OpenSearch_3.7", "OpenSearch_3.9"],
     },
     // The release before the newest one: the upgrade path out of it ends on the
     // release the service currently runs.
     UpgradePath {
-        version: "OpenSearch_3.7",
+        version: "OpenSearch_3.5",
         in_inventory: true,
-        targets: &["OpenSearch_3.9"],
+        targets: &["OpenSearch_3.7"],
     },
     // The newest release of all: nothing to upgrade to.
     UpgradePath {
-        version: "OpenSearch_3.9",
+        version: "OpenSearch_3.7",
         in_inventory: true,
         targets: &[],
     },

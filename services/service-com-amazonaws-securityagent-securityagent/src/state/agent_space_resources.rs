@@ -92,6 +92,19 @@ impl AgentSpaceResources {
         stored
     }
 
+    /// Whether this agent space is associated with NO AWS resource at all: the state a
+    /// create or update that named none leaves, and the one an echo of the record reports
+    /// by the ABSENCE of the member rather than by a structure of empty lists
+    /// ([`super::AgentSpaceRecord::modelled`]).
+    pub fn is_empty(&self) -> bool {
+        self.vpcs.is_empty()
+            && self.log_groups.is_empty()
+            && self.s3_buckets.is_empty()
+            && self.secret_ids.is_empty()
+            && self.lambda_function_names.is_empty()
+            && self.iam_roles.is_empty()
+    }
+
     /// These resources as every agent space response reports them: each category in both
     /// the name form and the ARN form, every list present, and `iamRoles` only when the
     /// space lists a role (see the module note).

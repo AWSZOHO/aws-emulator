@@ -2,21 +2,23 @@
 
 //! Where the SOURCE a PartiQL `FROM` clause names belongs, driven end to end over the wire.
 //!
-//! RULE under test: the source a `FROM` clause names is one TERM of the language — that the
-//! term NAME a table is this dialect's own requirement and not the grammar's, which is why a
-//! term that IS there and is no name is refused for the source it states rather than as a
-//! parse defect — so a statement whose text RUNS OUT where that term belongs spells no term at
-//! all and is refused `400 ValidationException` with the fixed sentence
-//! `Statement wasn't well formed, can't be processed: ` over the phrase a position with
-//! nothing standing at it reports, `Unexpected term`.
+//! RULE under test: the source a `FROM` clause names is a SIMPLE PATH of the store — the
+//! table a clause reads from and, for a read, one index of it — so a statement whose text
+//! RUNS OUT where that path belongs spells no name at all and is refused
+//! `400 ValidationException` with the fixed sentence
+//! `Statement wasn't well formed, can't be processed: ` over the phrase a position needing a
+//! name reports, `Expected identifier for simple path`. That the term NAME a table is this
+//! dialect's own requirement and not the grammar's is why a term that IS there and is no name
+//! is refused for the source it states rather than as a parse defect.
 //!
 //! The rows differ along what the rule generalises over: the VERB whose `FROM` clause states
 //! the source (a read and a keyed delete), what the statement spells before the clause (a `*`,
 //! one name, a name the item does not carry, several names), the case the clause word is
 //! spelled in, and the whitespace the text ends with. The controls are the other side of the
 //! same position: a source that IS there and is no name, and the same clauses with the source
-//! they state nothing at, which are served. Every OTHER position's phrase is read back by
-//! `partiql_statement_stops_mid_clause`, which owns that half.
+//! they state nothing at, which are served. Which phrase every OTHER position reports is read
+//! back by `partiql_statement_stops_mid_clause` and `partiql_unclosed_constructs`, which own
+//! that half.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -28,9 +30,8 @@ use crate::probe::{probe_table, refusal, statement_parse_failure};
 /// it unquoted as well as quoted.
 const TABLE: &str = "fromsourceterm";
 
-/// The phrase a position with NOTHING standing at it reports: there is nothing there to be
-/// the wrong kind of thing.
-const UNEXPECTED_TERM: &str = "Unexpected term";
+/// The phrase a position needing a NAME reports, the text having spelled none there.
+const EXPECTED_IDENTIFIER: &str = "Expected identifier for simple path";
 
 /// The sentence a source that IS there and names no table of this store earns.
 const UNEXPECTED_FROM_SOURCE: &str = "Unexpected from source";
@@ -64,7 +65,7 @@ async fn refused(router: &MultiServiceRouter, case: &str, statement: &str) -> St
 }
 
 #[tokio::test]
-async fn a_from_clause_that_states_no_source_reports_the_term_it_has_none_of() {
+async fn a_from_clause_that_states_no_source_reports_the_name_it_awaited() {
     let router = seeded().await;
 
     for (case, statement) in [
@@ -89,7 +90,7 @@ async fn a_from_clause_that_states_no_source_reports_the_term_it_has_none_of() {
         ),
     ] {
         let answered = refused(&router, case, &statement).await;
-        let expected = statement_parse_failure(UNEXPECTED_TERM);
+        let expected = statement_parse_failure(EXPECTED_IDENTIFIER);
         assert_eq!(
             answered, expected,
             "case {case:?} ({statement:?}): expected {expected:?}, got {answered:?}"

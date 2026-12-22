@@ -607,7 +607,9 @@ pub const MANDATORY_KEY_EQUALITY_MESSAGE: &str =
 
 /// How a token the grammar has no place for is refused: a token that is one of the
 /// dialect's OPERATORS is reported as the operator it is, a bare word that spells one of
-/// its other keywords as the KEYWORD it is, and anything else as the term it is.
+/// its other keywords as the KEYWORD it is, and anything else as the term it is — and so is
+/// the position the text RUNS OUT at, there being nothing standing there to be the wrong
+/// kind of thing.
 ///
 /// The three phrases are the parser's own for those positions, and which one a statement
 /// earns is a fact of its text: `WHERE pk = LIKE` writes an operator where an operand
@@ -2138,9 +2140,25 @@ impl StatementParser<'_> {
         false
     }
 
+    /// One token the grammar requires at that position.
+    ///
+    /// A token that IS there and is not the one required is refused for what it is
+    /// ([`unexpected_token`]). Text that RUNS OUT before it states no token at all, and leaves
+    /// the statement stopped INSIDE a construct it never closed — a parenthesised predicate, a
+    /// step into a document, the `'name':` of a tuple entry — so what the parser is left
+    /// looking for is the rest of that path, which is the defect the position reports
+    /// ([`ParseDefect::Identifier`]), exactly as the name positions do
+    /// ([`Self::identifier`], [`Self::states_a_from_source`]).
+    ///
+    /// A position that admitted any TERM of the language and ran out keeps the term's own
+    /// phrase instead ([`unexpected_token`]): the two are told apart by whether the grammar
+    /// required one PARTICULAR token there or any term at all.
     fn expect(&mut self, token: &Token) -> Result<(), RequestError> {
         if self.accept(token) {
             return Ok(());
+        }
+        if self.at_end() {
+            return Err(statement_parse_error(ParseDefect::Identifier));
         }
         Err(unexpected_token(self.peek()))
     }
@@ -2909,15 +2927,15 @@ impl StatementParser<'_> {
     }
 
     /// Where the source a `FROM` clause names BELONGS, which is a position the statement
-    /// states a TERM at: text that RUNS OUT there spells no term at all — there is nothing
-    /// standing at the position to be the wrong kind of thing — so the clause reports the
-    /// term the grammar has none of ([`ParseDefect::UnexpectedTerm`]), exactly as the
-    /// predicate position a `WHERE` introduces does. A token that IS there and is no NAME is
-    /// the other case: the source is read whole and refused for the name it is not
+    /// states a SIMPLE PATH at — the table a clause reads, and for a read one index of it:
+    /// text that RUNS OUT there spells no name at all, so the clause reports the path the
+    /// parser was left looking for ([`ParseDefect::Identifier`]), the same defect every other
+    /// position needing a name reports ([`Self::identifier`]). A token that IS there and is
+    /// no NAME is the other case: the source is read whole and refused for the name it is not
     /// ([`Self::source_defect`], [`Self::path_component`]).
     fn states_a_from_source(&mut self) -> Result<(), RequestError> {
         if self.at_end() {
-            return Err(statement_parse_error(ParseDefect::UnexpectedTerm));
+            return Err(statement_parse_error(ParseDefect::Identifier));
         }
         Ok(())
     }

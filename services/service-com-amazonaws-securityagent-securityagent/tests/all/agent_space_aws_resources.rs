@@ -6,7 +6,10 @@
 //! RULE, in one sentence: an agent space keeps ONE reference per associated resource and
 //! reports every resource category in BOTH forms — the bare resource name the owning AWS
 //! service's own API takes, and the ARN an IAM policy takes — with every one of those
-//! lists present on every answer, empty where the space holds no resource of that kind.
+//! lists present on every answer that reports resources at all, empty where the space
+//! holds no resource of that kind; a space associated with NO resource whatever carries no
+//! `awsResources` member at all, on the echo of the call that wrote it and on a later read
+//! alike.
 //!
 //! Each case asserts that rule over a TABLE of inputs: which categories the request
 //! names, whether it names each resource by name or by ARN, how many it names, the region
@@ -62,12 +65,33 @@ fn arn_for(supplied: &str, region: &str, name: &str) -> String {
     }
 }
 
-/// The `awsResources` of one agent space response, which every answer carries.
+/// The `awsResources` of one agent space response, which every answer about a space that
+/// holds a resource carries.
 fn resources(payload: &Value, case: &str) -> Value {
     payload
         .get("awsResources")
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: expected an awsResources member, got {payload}"))
+}
+
+/// The `awsResources` of one agent space response, or `None` where the answer carries no
+/// such member — the state an agent space associated with nothing is echoed in.
+fn reported_resources(payload: &Value) -> Option<Value> {
+    payload.get("awsResources").cloned()
+}
+
+/// Whether an `awsResources` structure a request carries names NO resource at all, a
+/// request carrying the member not at all included: the state whose create and update echo
+/// omits the member.
+fn names_no_resource(supplied: Option<&Value>) -> bool {
+    let Some(supplied) = supplied else {
+        return true;
+    };
+    supplied.as_object().is_none_or(|members| {
+        members
+            .values()
+            .all(|list| list.as_array().is_none_or(Vec::is_empty))
+    })
 }
 
 /// `CreateAgentSpace` in `region`, as the whole 200 payload.
@@ -257,7 +281,8 @@ fn rows() -> Vec<Row> {
 
 /// RULE: `CreateAgentSpace` stores one reference per associated resource and answers
 /// every category in both forms — the bare name and the ARN derived from it — with every
-/// list present, and a read of the store reports exactly that projection.
+/// list present, and a read of the store reports exactly that projection. A space
+/// associated with no resource at all carries no `awsResources` member on either answer.
 #[tokio::test]
 async fn create_reports_every_resource_by_name_and_by_arn() {
     let router = emulator();
@@ -275,32 +300,46 @@ async fn create_reports_every_resource_by_name_and_by_arn() {
         }
 
         let created = create_in(&router, "us-east-1", &request, case).await;
-        assert_paired(&created, "us-east-1", &expected, case);
+        let nothing = names_no_resource(supplied.as_ref());
+        if nothing {
+            assert!(
+                reported_resources(&created).is_none(),
+                "case {case:?}: expected no awsResources member for a space associated with \
+                 nothing, got {created}"
+            );
+        } else {
+            assert_paired(&created, "us-east-1", &expected, case);
+        }
 
         let id = member(&created, "agentSpaceId")
             .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId: {created}"));
         let read = read_back(&router, &id, case).await;
         assert_eq!(
-            resources(&read, case),
-            resources(&created, case),
+            reported_resources(&read),
+            reported_resources(&created),
             "case {case:?}: expected the stored resources to be the ones the create \
              answered {:?}, got {:?}",
-            resources(&created, case),
-            resources(&read, case)
+            reported_resources(&created),
+            reported_resources(&read)
         );
 
+        if nothing {
+            continue;
+        }
+        assert_paired(&read, "us-east-1", &expected, case);
         // The VPC configurations are the one list whose entries are structures the model
         // documents as either an ARN or an id, so neither form is derived from the other
-        // and they are reported exactly as supplied — as an empty list when none were.
+        // and they are reported exactly as supplied — as an empty list where the space holds
+        // other resources but no VPC.
         let vpcs = supplied
             .as_ref()
             .and_then(|supplied| supplied.get("vpcs").cloned())
             .unwrap_or_else(|| json!([]));
         assert_eq!(
-            resources(&created, case).get("vpcs"),
+            resources(&read, case).get("vpcs"),
             Some(&vpcs),
             "case {case:?}: expected the vpcs {vpcs:?}, got {}",
-            resources(&created, case)
+            resources(&read, case)
         );
     }
 }
@@ -344,20 +383,26 @@ async fn iam_roles_are_echoed_and_absent_when_none_are_listed() {
             .and_then(|supplied| supplied.get("iamRoles").cloned())
             .filter(|roles| roles.as_array().is_some_and(|roles| !roles.is_empty()));
         assert_eq!(
-            resources(&created, case).get("iamRoles"),
+            reported_resources(&created)
+                .as_ref()
+                .and_then(|resources| resources.get("iamRoles"))
+                .cloned()
+                .as_ref(),
             listed.as_ref(),
-            "case {case:?}: expected iamRoles {listed:?}, got {}",
-            resources(&created, case)
+            "case {case:?}: expected iamRoles {listed:?}, got {created}"
         );
 
         let id = member(&created, "agentSpaceId")
             .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId: {created}"));
         let read = read_back(&router, &id, case).await;
         assert_eq!(
-            resources(&read, case).get("iamRoles"),
+            reported_resources(&read)
+                .as_ref()
+                .and_then(|resources| resources.get("iamRoles"))
+                .cloned()
+                .as_ref(),
             listed.as_ref(),
-            "case {case:?}: expected the stored iamRoles {listed:?}, got {}",
-            resources(&read, case)
+            "case {case:?}: expected the stored iamRoles {listed:?}, got {read}"
         );
     }
 }
@@ -475,16 +520,28 @@ async fn update_renormalises_the_resources_it_writes() {
             request["awsResources"] = patch;
         }
         let patched = ok(&router, "UpdateAgentSpace", &request, case).await;
-        assert_paired(&patched, "us-east-1", &expected, case);
+        let nothing = expected.is_empty();
+        if nothing {
+            assert!(
+                reported_resources(&patched).is_none(),
+                "case {case:?}: expected no awsResources member for a space associated with \
+                 nothing, got {patched}"
+            );
+        } else {
+            assert_paired(&patched, "us-east-1", &expected, case);
+        }
 
         let read = read_back(&router, &id, case).await;
         assert_eq!(
-            resources(&read, case),
-            resources(&patched, case),
+            reported_resources(&read),
+            reported_resources(&patched),
             "case {case:?}: expected the stored resources to be the ones the update \
              answered {:?}, got {:?}",
-            resources(&patched, case),
-            resources(&read, case)
+            reported_resources(&patched),
+            reported_resources(&read)
         );
+        if !nothing {
+            assert_paired(&read, "us-east-1", &expected, case);
+        }
     }
 }

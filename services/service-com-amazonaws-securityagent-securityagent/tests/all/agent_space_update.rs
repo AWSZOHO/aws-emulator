@@ -285,20 +285,35 @@ async fn update_writes_the_supplied_members_and_leaves_the_rest() {
         // leaves the record holding only the resources that patch named — none of the
         // rows names the baseline's bucket — and a patch that omits it leaves the
         // baseline's resources in place. The bucket is read under its bare name because
-        // that is the form a response reports a stored reference by.
+        // that is the form a response reports a stored reference by, and a patch that
+        // leaves the space associated with NOTHING is echoed with no `awsResources` member
+        // at all (`crate::agent_space_aws_resources` owns that rule).
         let kept = value(&patch, "awsResources").is_none();
-        let expected_buckets = if kept {
-            json!(["sec-agent-baseline"])
+        let echoed_resources = value(&patched, "awsResources");
+        if kept {
+            assert_eq!(
+                echoed_resources
+                    .as_ref()
+                    .and_then(|resources| value(resources, "s3Buckets")),
+                Some(json!(["sec-agent-baseline"])),
+                "case {case:?}: expected UpdateAgentSpace to keep the baseline's buckets, \
+                 got {echoed_resources:?}"
+            );
         } else {
-            json!([])
-        };
-        assert_eq!(
-            value(&patched, "awsResources").and_then(|resources| value(&resources, "s3Buckets")),
-            Some(expected_buckets.clone()),
-            "case {case:?}: expected UpdateAgentSpace to answer the buckets \
-             {expected_buckets:?}, got {:?}",
-            value(&patched, "awsResources")
-        );
+            // The baseline's bucket is gone: either the patch left the space associated
+            // with nothing at all, so the echo carries no `awsResources` member, or the
+            // echo's bucket list is empty beside whatever the patch did name.
+            let buckets = echoed_resources
+                .as_ref()
+                .and_then(|resources| value(resources, "s3Buckets"));
+            assert!(
+                buckets
+                    .as_ref()
+                    .is_none_or(|held| held.as_array().is_some_and(|held| held.is_empty())),
+                "case {case:?}: expected the patch to clear the baseline's bucket, got \
+                 {buckets:?} in {echoed_resources:?}"
+            );
+        }
         // `tags` is a member of no agent space response shape, so a response that
         // carries one is inventing a member.
         assert!(
@@ -326,6 +341,9 @@ async fn update_writes_the_supplied_members_and_leaves_the_rest() {
             value(&stored, "kmsKeyId"),
             value(&read_back, "kmsKeyId")
         );
+        // A read reports the resources the record holds, so the stored resources are the
+        // ones the update echoed — and a space associated with nothing carries no
+        // `awsResources` member on either answer.
         assert_eq!(
             value(&read_back, "awsResources"),
             value(&patched, "awsResources"),

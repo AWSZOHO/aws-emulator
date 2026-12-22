@@ -678,18 +678,19 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret Manager ARN"),
-        "case the stored secret: the label names the ARN the value is, got {secret}"
+        Some("AWS Secret"),
+        "case the stored secret: the label names what the value is, got {secret}"
     );
     let validation = &secret["Validations"][0];
     assert_eq!(
         validation.get("Description").and_then(Value::as_str),
-        Some("Entry must be in IAM ARN format."),
+        Some("Entry must be in IAM ARN format"),
         "case the stored secret: the validation states what the value must be, got {validation}"
     );
     let pattern = validation["Patterns"][0].as_str().unwrap_or_default();
-    // The partitions the published form of a secret ARN names, and one it does not.
-    for partition in ["aws", "aws-cn", "aws-us-gov", "aws-eusc"] {
+    // The partitions the published form of a secret ARN names, and the service whose
+    // resource it is.
+    for partition in ["aws", "aws-cn", "aws-us-gov", "aws-eusc", "aws-iso-e"] {
         assert!(
             pattern.contains(&format!("{partition}|")) || pattern.contains(&format!("{partition})")),
             "case the stored secret: the published form must name the {partition} partition, got \
@@ -697,8 +698,9 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
         );
     }
     assert!(
-        !pattern.contains("aws-iso-e"),
-        "case the stored secret: the published form names no isolated partition, got {pattern:?}"
+        pattern.contains("secretsmanager"),
+        "case the stored secret: the published form is the form of a Secrets Manager ARN, got \
+         {pattern:?}"
     );
 }
 

@@ -108,6 +108,10 @@ pub use role_trust::*;
 mod license_endpoints;
 pub use license_endpoints::*;
 
+/// WHERE a license endpoint is announced: the `dnsName` a read of one reports.
+mod license_endpoint_dns;
+pub use license_endpoint_dns::*;
+
 /// Matching, ordering and paging the records one SEARCH of this service's resources reports.
 mod search;
 pub use search::*;

@@ -1227,19 +1227,28 @@ const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. 
                                       eliminate hardcoding sensitive information.";
 
 /// The label of the `SecretArn` property: what the value IS rather than the words of its
-/// own name — the ARN of the Secrets Manager secret the connection's credentials are held in.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+/// own name — a secret of this cloud, which is what the caller picks.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
-/// What the `SecretArn` validation requires of the value: an ARN, which is the form every
-/// ARN-valued property of this surface is written in — one requirement for every such
-/// property, the role a connection is reached as included ([`role_arn_property`]).
-const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format.";
+/// What an ARN-valued property's validation requires of the value: an ARN, which is the form
+/// every ARN-valued property of this surface is written in — one requirement for every such
+/// property, the secret a connection's credentials are held in ([`secret_arn_property`]) and
+/// the role a connection is reached as ([`role_arn_property`]) alike.
+const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
 /// The pattern the catalog publishes for a `SecretArn`: the ARN of a Secrets Manager secret
-/// in any partition the catalog admits, whose account field may be empty or an account id,
-/// and whose resource field is the secret's name followed by the suffix Secrets Manager
-/// appends to it and by whatever stage or version the caller addressed.
-const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
+/// in any partition the catalog admits — the commercial one, China, GovCloud, the sovereign
+/// and the isolated partition — whose region and account fields may be empty or stated, and
+/// whose resource field is the secret's name followed by whatever stage or version the caller
+/// addressed.
+const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
+
+/// The pattern the catalog publishes for a role: the ARN of an IAM resource of the account,
+/// in the same partitions, whose region and account fields may be empty or stated, followed by
+/// the resource type and the path and name the resource was created under — so a role carrying
+/// a path or a stated region field is admitted rather than refused.
+const ROLE_ARN_PATTERN: &str =
+    r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam:[\w\d-]*:\d{0,12}:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
 /// What the `AuthenticationType` property of a connection type IS, as the service publishes
 /// the descriptor: one sentence, the same for every connection type, because the property is
@@ -1721,15 +1730,6 @@ pub fn role_arn_property() -> Property {
     )]);
     role
 }
-
-/// The pattern the catalog publishes for a role: the ARN of an IAM resource of the account,
-/// in any partition the catalog admits, whose region and account fields may be empty or
-/// stated, followed by the resource type and the path and name the resource was created under
-/// — the same form the catalog states every ARN-valued property of this document in
-/// ([`SECRET_ARN_PATTERN`]), so a role carrying a path or a stated region field is admitted
-/// rather than refused.
-const ROLE_ARN_PATTERN: &str =
-    r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam:[\w\d-]*:\d{0,12}:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
 /// What the role property IS, as the catalog publishes the descriptor: the role of the
 /// caller's own account the service reaches the source, the secret holding its credentials

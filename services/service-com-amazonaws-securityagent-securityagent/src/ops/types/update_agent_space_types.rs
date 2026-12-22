@@ -41,15 +41,16 @@ pub struct UpdateAgentSpaceInput {
 /// member.
 ///
 /// `awsResources` is answered as [`AWSResourcesView`], the response form of that shape:
-/// every resource category present and each resource reported by name AND by ARN. It is
-/// not an `Option` — the service materialises the resources of every agent space, so no
-/// state of this response omits the member.
+/// every resource category present and each resource reported by name AND by ARN. An
+/// agent space associated with NO resource at all reports the member's absence rather
+/// than a structure of empty lists, exactly as the association members beside it do
+/// (`crate::state::AgentSpaceRecord::modelled`).
 #[derive(Debug, Clone, Default)]
 pub struct UpdateAgentSpaceOutput {
     pub agent_space_id: String,
     pub name: String,
     pub description: Option<String>,
-    pub aws_resources: AWSResourcesView,
+    pub aws_resources: Option<AWSResourcesView>,
     pub target_domain_ids: Option<Vec<String>>,
     pub code_review_settings: Option<CodeReviewSettings>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
@@ -73,7 +74,7 @@ sa_schema_and_codec!(
         (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 0, req, string),
         (M_NAME, name, "name", 1, req, string),
         (M_DESCRIPTION, description, "description", 2, opt, string),
-        (M_AWS_RESOURCES, aws_resources, "awsResources", 3, req, struct_of(AWSResourcesView)),
+        (M_AWS_RESOURCES, aws_resources, "awsResources", 3, opt, struct_of(AWSResourcesView)),
         (M_TARGET_DOMAIN_IDS, target_domain_ids, "targetDomainIds", 4, opt, list_of_string),
         (
             M_CODE_REVIEW_SETTINGS,

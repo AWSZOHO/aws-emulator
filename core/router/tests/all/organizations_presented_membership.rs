@@ -21,6 +21,17 @@
 //!
 //! They live here, ONCE, because a suite that reaches into the Organizations store itself
 //! drifts from the others the moment that store grows another membership slot.
+//!
+//! This module carries no test of its own. The one it held drove neither the router it
+//! built nor any service over the wire — it mounted the control plane and then read back
+//! the very fixtures below through the store they write, so what it asserted was its own
+//! arrangement rather than anything the emulator answers. Every rule about what a membership
+//! MEANS on the wire is read by the suites that call these fixtures and then drive the
+//! organization-scoped operations, and the Organizations crate's own suites pin
+//! `clear_membership` and `join_member_organization` against its handlers. The test is gone
+//! rather than kept because this crate's one integration-test target links every service
+//! crate of the workspace, and its compiled code has to stay inside the link budget the
+//! merge gate holds it to.
 
 use std::sync::Arc;
 
@@ -53,50 +64,4 @@ pub(crate) fn become_a_member_of_another_accounts_organization(
         .expect("the engine bears the AWS Organizations store")
         .lock()
         .join_member_organization(organizations::DEFAULT_FEATURE_SET);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use smithy_server_runtime::MultiServiceRouter;
-
-    /// Mounting the control plane records no membership, and each fixture above is what
-    /// arranges the standing a suite needs.
-    #[test]
-    fn mounting_records_no_membership_and_each_fixture_arranges_one() {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.register_service(
-            service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
-                Arc::clone(&engine),
-            ),
-        );
-
-        let state = organizations::service_state(&*engine).expect("the store");
-        assert!(
-            state.lock().caller_organization().is_none(),
-            "mounting records no membership, got {:?}",
-            state.lock().caller_organization()
-        );
-
-        become_a_member_of_another_accounts_organization(&engine);
-        let joined = state
-            .lock()
-            .caller_organization()
-            .map(|organization| organization.master_account_id.clone());
-        assert!(
-            joined
-                .as_deref()
-                .is_some_and(|management| management != engine::emulator_account_id()),
-            "the member fixture records an organization another account manages, got {joined:?}"
-        );
-
-        leave_the_presented_organization(&engine);
-        assert!(
-            state.lock().caller_organization().is_none(),
-            "past the standalone fixture the account belongs to no organization, got {:?}",
-            state.lock().caller_organization()
-        );
-    }
 }

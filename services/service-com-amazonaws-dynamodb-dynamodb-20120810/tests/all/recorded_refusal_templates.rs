@@ -332,7 +332,7 @@ async fn a_table_declaration_states_its_members_in_one_order() {
 }
 
 #[tokio::test]
-async fn a_keyed_delete_states_its_capacity_member_first() {
+async fn a_keyed_delete_states_its_returned_values_member_first() {
     let router = seeded().await;
 
     // The returned-values member of a keyed delete is one this service checks itself, so its
@@ -360,17 +360,17 @@ async fn a_keyed_delete_states_its_capacity_member_first() {
             "all three report members",
             json!({"ReturnValues": "BOGUS_RV", "ReturnConsumedCapacity": "BOGUS_RCC",
                    "ReturnItemCollectionMetrics": "BOGUS_RICM"}),
-            vec![capacity.clone(), returned.clone(), metrics.clone()],
+            vec![returned.clone(), capacity.clone(), metrics.clone()],
         ),
         (
             "the returned-values and capacity members",
             json!({"ReturnConsumedCapacity": "BOGUS_RCC", "ReturnValues": "BOGUS_RV"}),
-            vec![capacity.clone(), returned.clone()],
+            vec![returned.clone(), capacity.clone()],
         ),
         (
             "the same two spelled the other way round",
             json!({"ReturnValues": "BOGUS_RV", "ReturnConsumedCapacity": "BOGUS_RCC"}),
-            vec![capacity.clone(), returned.clone()],
+            vec![returned.clone(), capacity.clone()],
         ),
         (
             "the capacity and item-collection members",
