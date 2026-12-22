@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TestWirelessDevice
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TestWirelessDevice`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TestWirelessDevice::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: simulates a provisioned device by sending one uplink data payload of `Hello`
+//! to the destination the device's own record names, and answers the result of that test.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +137,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TestWirelessDevice` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TestWirelessDeviceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            TestWirelessDeviceError::from(TestWirelessDeviceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the iotwireless store is unavailable".to_string()),
+                },
+            ))
+        })?;
+
+        // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device the simulated
+        // uplink comes from: an id the account holds no device under is the modelled 404,
+        // worded as every operation that addresses a device by its own identifier words it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TestWirelessDevice"))
+        // The uplink it sends goes to the destination that device is registered against —
+        // "the rule or MQTT topic a device's uplinks are routed to" — so that record is
+        // resolved too, and a device whose destination the account no longer holds has
+        // nowhere to be tested towards: the destination's own 404.
+        //
+        // Both are read under the guard and the guard is then dropped, because the delivery
+        // below is AWAITED: nothing of this store is held while it is in flight.
+        let (device, route) = {
+            let store = state.lock();
+            let device = store
+                .wireless_devices
+                .get(&input.id)
+                .cloned()
+                .ok_or_else(|| device_not_found(&input.id))?;
+            let destination = store
+                .destinations
+                .get(&device.destination_name)
+                .cloned()
+                .ok_or_else(destination_not_found)?;
+            (device, crate::state::uplink_route(&destination))
+        };
+
+        // The uplink was sent by the device, so the device's record carries the instant it
+        // was received — which is what `LastUplinkReceivedAt` reports for it. The instant is
+        // the whole-second clock reading this service stamps every record with
+        // (`crate::state::creation_instant`), so the instant the uplink message reports and
+        // the one the device's readers report are one value in one shape. The device is
+        // resolved again, because the store was not held across the clone above: one deleted
+        // meanwhile is the same 404 and nothing is stamped onto a record that is gone.
+        let received_at = crate::state::creation_instant();
+        let message = crate::state::uplink_document(
+            &device,
+            crate::state::SIMULATED_UPLINK_PAYLOAD,
+            received_at,
+        );
+        if !state
+            .lock()
+            .record_device_uplink(&input.id, received_at)
+        {
+            return Err(device_not_found(&input.id));
+        }
+
+        // ...and then it is handed to whatever the destination's expression type routes it
+        // to: the named topic rule, the named MQTT topic or the named SNS topic. A
+        // destination whose expression type names no route at all reaches nothing, exactly
+        // as a publication to a topic nobody subscribes to does, and neither is reported
+        // here — AWS answers the test with the result of SENDING the uplink, and what each
+        // target then does with it is observable on that target.
+        if let Some(route) = route {
+            crate::state::deliver_uplink(&*self.engine, ctx, &route, &message).await;
+        }
+
+        Ok(TestWirelessDeviceOutput {
+            result: Some(crate::state::UPLINK_TEST_RESULT.to_string()),
+        })
     }
+}
+
+/// The modelled 404 for an `Id` this account holds no wireless device under, worded by the
+/// one function every operation addressing a device by its own identifier refuses through.
+fn device_not_found(id: &str) -> TestWirelessDeviceError {
+    TestWirelessDeviceErrorModeled::ResourceNotFoundException(
+        crate::state::wireless_device_not_found(id),
+    )
+    .into()
+}
+
+/// The modelled 404 for a device whose `DestinationName` names a destination the account no
+/// longer holds, worded by the one function every operation that addresses a destination
+/// refuses a missing one through.
+fn destination_not_found() -> TestWirelessDeviceError {
+    TestWirelessDeviceErrorModeled::ResourceNotFoundException(crate::state::destination_not_found())
+        .into()
 }

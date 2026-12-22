@@ -60,6 +60,11 @@ pub use firmware_image::*;
 /// queue keeps, and the two ways a message leaves it. One concern, so the records below
 /// hold the device and that module holds what queueing a downlink for one is.
 mod downlink_queue;
+/// The UPLINK a device sends: the message one is carried as, and where the destination the
+/// device names routes it. One concern, so the records below hold the device and the
+/// destination and that module holds what an uplink from one does.
+mod device_uplink;
+pub use device_uplink::*;
 /// The multicast downlink a group's open session carries: the message a served send
 /// records, the bounded log that keeps them, and the sentence a send the group's state does
 /// not admit is refused with. One concern, so the records below hold the group and that

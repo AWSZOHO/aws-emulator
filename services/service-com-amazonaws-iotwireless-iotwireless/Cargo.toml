@@ -36,17 +36,20 @@ service-common = { path = "../common" }
 # offset) rather than re-deriving calendar arithmetic; already in the lockfile, declared the
 # way every other service crate that needs a calendar declares it.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The AWS IoT control plane's TOPIC RULES, in the SAME shared engine: the uplink a tested
+# device sends is routed to the rule or the topic its destination names, so this service
+# drives THAT service's rules engine (`state::device_uplink`) rather than holding a second
+# copy of the rules, exactly as the IoT data plane's `Publish` does.
+service-com-amazonaws-iot-awsiotservice = { workspace = true }
+# Encodes the uplink payload as the base64 `PayloadData` an uplink message carries, from the
+# maintained crate rather than hand-written.
+base64 = "0.22"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
-# The AWS IoT control plane, mounted beside this service on one engine by the two suites
-# that drive the thing bindings end to end: a `ThingArn` names a record of THAT plane, so
-# the resolution this service performs over the in-process transport is only observable
-# with both mounted (`tests/all/iot_registry_device_thing_association.rs`).
-service-com-amazonaws-iot-awsiotservice = { workspace = true }
 # The object store a FUOTA task's firmware image lives in and the IAM records whose documents
 # decide the read of it: the suite that drives a start fetches the image as the task's own
 # role, so both are mounted beside this service on one engine
