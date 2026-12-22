@@ -35,8 +35,9 @@ pub use announced_endpoint::{
 /// `ListPermissions` reports.
 pub mod permissions;
 pub use permissions::{
-    apply_instruction, identity_outside_pattern, is_sso_id, one_identity_only,
-    page as permission_page, permission_quota_reached, PermissionFilter, PermissionHolder,
+    apply_instruction, identity_outside_pattern, is_sso_id, list_identity_outside_pattern,
+    one_identity_only, page as permission_page, permission_quota_reached, PermissionFilter,
+    PermissionHolder,
     ADD_ACTION, ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT, PERMISSION_QUOTA, REVOKE_ACTION,
     SSO_GROUP, SSO_ID_PATTERN, SSO_USER,
 };

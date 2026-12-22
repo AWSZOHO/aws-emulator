@@ -717,21 +717,33 @@ async fn a_listing_reports_only_the_identities_the_request_asks_for() {
 ///
 /// The rows cover each of the two members, at both published bounds and one character past
 /// the maximum. Source for the bounds: `smithy_query(query="shape", shape="SsoId")` —
-/// `length: {min: 1, max: 47}`.
+/// `length: {min: 1, max: 47}`. The value at the maximum is the longest id the documented
+/// form admits, because a value inside the length and outside that form is refused by the
+/// form the handler enforces (`permission_identity_pattern.rs` is its suite) rather than by
+/// this bound — which is why the value at the MINIMUM, a length no id of the form can have,
+/// is refused as well.
 #[tokio::test]
 async fn an_identity_filter_outside_the_published_length_is_refused() {
     let emulator = emulator();
     let workspace_id = workspace(&emulator).await;
 
     for member in ["userId", "groupId"] {
-        // (case, how long the value is, expected status)
-        let rows: [(&str, usize, u16); 3] = [
-            ("the minimum length", ID_MIN_LEN, 200),
-            ("the maximum length", ID_MAX_LEN, 200),
-            ("one character past the maximum", ID_MAX_LEN + 1, 400),
+        // (case, the value sent, expected status)
+        let rows: [(&str, String, u16); 3] = [
+            ("the minimum length", "a".repeat(ID_MIN_LEN), 400),
+            (
+                "the maximum length, of the documented form",
+                "9f8e7d6c5b-abcdef01-2345-6789-abcd-ef0123456789".to_string(),
+                200,
+            ),
+            (
+                "one character past the maximum",
+                "a".repeat(ID_MAX_LEN + 1),
+                400,
+            ),
         ];
-        for (case, length, status) in rows {
-            let value = "a".repeat(length);
+        for (case, value, status) in rows {
+            let length = value.chars().count();
             let answer = list(&emulator, &workspace_id, &format!("?{member}={value}")).await;
             assert_eq!(
                 answer.status, status,
@@ -748,6 +760,11 @@ async fn an_identity_filter_outside_the_published_length_is_refused() {
                     answer.body
                 );
             } else {
+                assert_eq!(
+                    length, ID_MAX_LEN,
+                    "case {case:?} ({member}): the served row must sit on the published \
+                     maximum, got {length}"
+                );
                 assert!(
                     answer.entries().is_empty(),
                     "case {case:?} ({member}): no identity holds that id, got {:?}",

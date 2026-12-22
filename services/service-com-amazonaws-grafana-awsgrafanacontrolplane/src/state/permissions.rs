@@ -307,6 +307,31 @@ pub fn identity_outside_pattern(batch: &[UpdateInstruction]) -> Option<Validatio
     })
 }
 
+/// The refusal for the FIRST identity member of a `ListPermissions` request whose value is
+/// outside the documented form, or `None` when every id the request names is one IAM
+/// Identity Center could have issued.
+///
+/// `userId` and `groupId` target the same `SsoId` an `UpdateInstruction`'s identity does, so
+/// the form [`SSO_ID_PATTERN`] states holds for them too: a value outside it names no
+/// identity that directory could hold, and no identity of that id is ever stored, so it is a
+/// member value this operation cannot honour rather than an identity that happens to hold no
+/// role. The members are walked in the order the input declares them
+/// ([`ONE_IDENTITY_MEMBERS`]), so a request naming an ill-formed value in both is refused for
+/// the first of them.
+pub fn list_identity_outside_pattern(
+    user_id: Option<&str>,
+    group_id: Option<&str>,
+) -> Option<ValidationException> {
+    ONE_IDENTITY_MEMBERS
+        .into_iter()
+        .zip([user_id, group_id])
+        .find_map(|(member, value)| {
+            value
+                .filter(|id| !is_sso_id(id))
+                .map(|_| crate::state::value_outside_pattern(member, SSO_ID_PATTERN))
+        })
+}
+
 /// The members a `ListPermissions` request may not carry both of, in the order the
 /// operation's input declares them.
 ///

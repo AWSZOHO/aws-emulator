@@ -198,6 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `userId` and `groupId` target `SsoId`, the shape an identity's id has, and the
+        // model states the FORM of that id in the member's documentation rather than as a
+        // `@pattern` trait — so the request walk admits any value inside the member's length
+        // and the form is enforced here, as every other reading of an `SsoId` in this
+        // service is. A value outside it names no identity IAM Identity Center could have
+        // issued, and no identity of that id is ever stored, so it is a parameter value this
+        // operation cannot honour rather than an identity that holds no role.
+        if let Some(refusal) = crate::state::list_identity_outside_pattern(
+            input.user_id.as_deref(),
+            input.group_id.as_deref(),
+        ) {
+            return Err(ListPermissionsErrorModeled::ValidationException(refusal).into());
+        }
+
         // The page size this call serves, by the rule every listing of this service
         // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
         let page_size =

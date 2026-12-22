@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH identities `UpdatePermissions` will hold a Grafana role for, end to end over HTTP.
+//! WHICH identities this service will name a Grafana role holder by, end to end over HTTP.
 //!
 //! RULE: a constraint this model states only in a member's DOCUMENTATION is enforced by the
-//! service that reads it, because the request boundary has no trait to check — so the
-//! `SsoId` an `UpdateInstruction` names an identity by must satisfy the form `User$id`
-//! documents (an optional ten-hex-character identity-store prefix before a UUID), and a
-//! batch carrying one outside it is refused with the modelled `ValidationException` (HTTP
-//! 400, `reason` `FIELD_VALIDATION_FAILED`, a `fieldList` naming the member the value
-//! arrived in) with NOTHING stored, while every id inside that form is stored and reported
-//! back by `ListPermissions`.
+//! service that reads it, because the request boundary has no trait to check — so EVERY
+//! member targeting `SsoId` must carry a value satisfying the form `User$id` documents (an
+//! optional ten-hex-character identity-store prefix before a UUID), and a request carrying
+//! one outside it is refused with the modelled `ValidationException` (HTTP 400, `reason`
+//! `FIELD_VALIDATION_FAILED`, a `fieldList` naming the member the value arrived in) with
+//! NOTHING stored, while every id inside that form is served: stored by `UpdatePermissions`
+//! and reported or filtered on by `ListPermissions`.
 //!
 //! The rows differ along what the rule generalises over: the hex case of the id and whether
 //! it carries the identity-store prefix; which part of the form a refused value breaks (a
 //! label, a missing group, a group of the wrong width, a non-hex digit, missing or extra
 //! separators, a prefix of the wrong width or outside hex, surrounding text); the size of
 //! the value (both published `SsoId` length bounds, which the form is independent of); the
-//! action the instruction carries; the identity kind; and WHERE in the batch the refused
-//! identity sits.
+//! action the instruction carries; the identity kind; WHERE in the batch the refused
+//! identity sits; and WHICH member carried the value — an instruction's `User$id`, a
+//! listing's `userId` or `groupId`, or the id half of a listing's `nextToken`.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -221,6 +222,31 @@ async fn list(emulator: &Emulator, workspace_id: &str) -> Answer {
         emulator,
         "GET",
         &format!("/workspaces/{workspace_id}/permissions"),
+        None,
+    )
+    .await
+}
+
+/// `value` as one query-string value, the way a client sends a value carrying characters a
+/// URI reserves.
+fn query_value(value: &str) -> String {
+    percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// `ListPermissions` restricted by one query member, which this suite sends raw ids through.
+async fn list_filtered(
+    emulator: &Emulator,
+    workspace_id: &str,
+    member: &str,
+    value: &str,
+) -> Answer {
+    call(
+        emulator,
+        "GET",
+        &format!(
+            "/workspaces/{workspace_id}/permissions?{member}={}",
+            query_value(value)
+        ),
         None,
     )
     .await
@@ -695,4 +721,193 @@ async fn a_resume_token_naming_no_possible_identity_is_refused() {
         "the resumed page reports the entry after the one the first page served, got {:?}",
         resumed.body
     );
+}
+
+/// The `ListPermissions` members that restrict a listing to ONE identity, each beside the
+/// `UserType` whose entries it keeps. Source: `smithy_query(query="operation",
+/// operation="ListPermissions")` — `"userId": {"target": "SsoId", "httpQuery": "userId"}`
+/// and `"groupId": {"target": "SsoId", "httpQuery": "groupId"}`, both length-constrained
+/// only.
+const IDENTITY_FILTER_MEMBERS: [(&str, &str); 2] = [("userId", SSO_USER), ("groupId", SSO_GROUP)];
+
+/// RULE, applied to the other members that target `SsoId`: a `ListPermissions` `userId` or
+/// `groupId` outside the documented form names no identity IAM Identity Center could have
+/// issued, so it is refused with the same modelled `ValidationException` the other readings
+/// of an `SsoId` raise — naming the member it arrived in and quoting the form — and the
+/// reported records are left exactly as they were.
+#[tokio::test]
+async fn an_identity_filter_outside_the_documented_form_is_refused() {
+    let emulator = emulator();
+    let workspace_id = workspace(&emulator).await;
+
+    // One record of each identity kind, so a refusal is told apart from an empty workspace.
+    let held_user = "11111111-2222-3333-4444-555555555555";
+    let held_group = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let seeded = update(
+        &emulator,
+        &workspace_id,
+        vec![instruction(
+            "ADD",
+            "ADMIN",
+            &[(SSO_USER, held_user), (SSO_GROUP, held_group)],
+        )],
+    )
+    .await;
+    assert_eq!(
+        seeded.status, 200,
+        "the records this case lists over must be stored, got {} with {:?}",
+        seeded.status, seeded.body
+    );
+    let kept = stored(&emulator, &workspace_id);
+
+    for (case, id) in ids_outside_the_documented_form() {
+        for (member, _) in IDENTITY_FILTER_MEMBERS {
+            let case = format!("{case} ({member})");
+            let refused = list_filtered(&emulator, &workspace_id, member, &id).await;
+            assert_eq!(
+                (refused.status, refused.error_code()),
+                (400, VALIDATION),
+                "case {case:?}: expected HTTP 400 {VALIDATION} for {member} {id:?}, got {} with \
+                 {:?}",
+                refused.status,
+                refused.body
+            );
+            assert_eq!(
+                refused.reason(),
+                FIELD_VALIDATION_FAILED,
+                "case {case:?}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
+                refused.body
+            );
+            assert_eq!(
+                refused.message(),
+                format!("The {member} should satisfy the pattern {DOCUMENTED_FORM}."),
+                "case {case:?}: expected the service's pattern sentence, got {:?}",
+                refused.body
+            );
+            assert_eq!(
+                refused.field_list(),
+                vec![(
+                    member.to_string(),
+                    format!("must satisfy the pattern {DOCUMENTED_FORM}"),
+                )],
+                "case {case:?}: the field list must name {member}, got {:?}",
+                refused.body
+            );
+            assert_eq!(
+                stored(&emulator, &workspace_id),
+                kept,
+                "case {case:?}: a refused listing must leave the records the workspace held"
+            );
+        }
+
+        // The SAME ill-formed id arriving in the id half of a `nextToken` is answered the
+        // same way: one shape, one judgement, whichever member of this operation carries it.
+        let in_token = call(
+            &emulator,
+            "GET",
+            &format!(
+                "/workspaces/{workspace_id}/permissions?nextToken={}",
+                query_value(&format!("{SSO_USER}-{id}"))
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (in_token.status, in_token.error_code()),
+            (400, VALIDATION),
+            "case {case:?}: the id half of a nextToken is judged by the same form, got {} with \
+             {:?}",
+            in_token.status,
+            in_token.body
+        );
+    }
+
+    // The refusal is a judgement about the VALUE, not about the member: the same listing
+    // restricted to an identity of the documented form is served.
+    for (member, user_type) in IDENTITY_FILTER_MEMBERS {
+        let held = if user_type == SSO_USER {
+            held_user
+        } else {
+            held_group
+        };
+        let served = list_filtered(&emulator, &workspace_id, member, held).await;
+        assert_eq!(
+            served.status, 200,
+            "an id of the documented form is still served for {member}, got {} with {:?}",
+            served.status, served.body
+        );
+        assert_eq!(
+            served.entries(),
+            vec![(
+                user_type.to_string(),
+                held.to_string(),
+                "ADMIN".to_string()
+            )],
+            "the listing restricted by {member} reports that identity's entry, got {:?}",
+            served.body
+        );
+    }
+}
+
+/// RULE, from the accepting side: every id OF the documented form is a value `userId` and
+/// `groupId` carry, restricting the listing to the identity of that kind holding it — and a
+/// well-formed id NO identity in the workspace holds is an empty page rather than a refusal,
+/// because the judgement is about the form of the value and not about the directory.
+#[tokio::test]
+async fn an_identity_filter_of_the_documented_form_is_served() {
+    let emulator = emulator();
+    let workspace_id = workspace(&emulator).await;
+
+    // Each id of the form held by a user AND by a group, so a filter that ignored the
+    // identity kind would report two entries.
+    let rows = ids_of_the_documented_form();
+    let users: Vec<(&str, &str)> = rows
+        .iter()
+        .flat_map(|(_, id)| [(SSO_USER, *id), (SSO_GROUP, *id)])
+        .collect();
+    let seeded = update(
+        &emulator,
+        &workspace_id,
+        vec![instruction("ADD", "EDITOR", &users)],
+    )
+    .await;
+    assert_eq!(
+        seeded.status, 200,
+        "the records this case filters over must be stored, got {} with {:?}",
+        seeded.status, seeded.body
+    );
+
+    for (case, id) in &rows {
+        for (member, user_type) in IDENTITY_FILTER_MEMBERS {
+            let served = list_filtered(&emulator, &workspace_id, member, id).await;
+            assert_eq!(
+                served.status, 200,
+                "case {case:?} ({member}): expected HTTP 200, got {} with {:?}",
+                served.status, served.body
+            );
+            assert_eq!(
+                served.entries(),
+                vec![(
+                    user_type.to_string(),
+                    (*id).to_string(),
+                    "EDITOR".to_string()
+                )],
+                "case {case:?} ({member}): the listing reports only that identity, got {:?}",
+                served.body
+            );
+        }
+    }
+
+    let unheld = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    for (member, _) in IDENTITY_FILTER_MEMBERS {
+        let served = list_filtered(&emulator, &workspace_id, member, unheld).await;
+        assert_eq!(
+            (served.status, served.entries()),
+            (200, Vec::new()),
+            "an id of the form that holds no role is an empty page for {member}, got {} with \
+             {:?}",
+            served.status,
+            served.body
+        );
+    }
 }
