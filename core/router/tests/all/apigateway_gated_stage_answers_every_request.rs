@@ -46,12 +46,13 @@
 //! publishes what the stage answered, and the store every datapoint lands in is CloudWatch's
 //! own — so the suite lives here, on the emulator as it is ASSEMBLED.
 //!
-//! What the neighbouring assembled-router suites pin and this one does not repeat:
-//! [`crate::apigateway_authorizer_deny_counts_as_a_client_error`] pins the CLASSIFICATION of
-//! one refusal per request class driven one request at a time,
+//! What the neighbouring suites pin and this one does not repeat: the API Gateway crate's own
+//! `tests/all/stage_authorizer_refusal_counts_as_a_client_error.rs` pins the CLASSIFICATION of
+//! one refusal per request class driven one request at a time (what
+//! [`crate::apigateway_authorizer_deny_counts_as_a_client_error`], now a husk, drove here),
 //! [`crate::apigateway_repeated_stage_requests`] pins that repeated requests to an UNGATED
-//! stage each run the integration, and
-//! [`crate::apigateway_token_authorizer_deny_and_access_log`] pins the authorizer's decision
+//! stage each run the integration, and that same API Gateway crate's
+//! `tests/all/stage_authorizer_deny_blocks_the_backend.rs` pins the authorizer's decision
 //! and the access-log record of it. What only this suite reaches is the gated plane under
 //! requests IN FLIGHT TOGETHER: that each of them is answered its own answer, that none of them
 //! is left open, and that the stage's counters and both functions' invocation counts come out

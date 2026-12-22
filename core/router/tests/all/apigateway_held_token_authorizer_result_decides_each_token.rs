@@ -32,11 +32,13 @@
 //! `Authorizer$identitySource` is "the identity source for which authorization is requested", so
 //! the value a request carries there is what one entry is held under.
 //!
-//! What the neighbouring assembled-router suites already pin, and this one does not repeat:
-//! [`crate::apigateway_token_authorizer_deny_leaves_the_backends_table_untouched`] and
-//! [`crate::apigateway_token_authorizer_deny_and_access_log`] pin the three answers a `CUSTOM`
-//! gate can give when NOTHING is held (every row's own token reaches the function, the
-//! authorizer's TTL being zero), and [`crate::apigateway_gated_stage_answers_every_request`]
+//! What the neighbouring suites already pin, and this one does not repeat: the API Gateway
+//! crate's own `tests/all/stage_authorizer_deny_blocks_the_backend.rs` pins the three answers a
+//! `CUSTOM` gate can give when NOTHING is held (every request's own token reaches the function,
+//! the authorizer's TTL being zero), beside the backend's un-run state and the access-log record
+//! of each answer — what [`crate::apigateway_token_authorizer_deny_leaves_the_backends_table_untouched`]
+//! and [`crate::apigateway_token_authorizer_deny_and_access_log`], now husks, drove over this
+//! router — and [`crate::apigateway_gated_stage_answers_every_request`]
 //! pins that such a stage answers requests that arrive together and counts each answer once.
 //! What only this suite reaches is the HELD half of the same rule end to end: that a result
 //! obtained from a real Lambda authorizer is reused for its own identity and for no other, that

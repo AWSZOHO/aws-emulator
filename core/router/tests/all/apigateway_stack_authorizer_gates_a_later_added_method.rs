@@ -15,6 +15,14 @@
 //! than through a stage, BYPASSES that authorizer and answers `200` with the integration body
 //! whether or not the identity source is presented.**
 //!
+//! AND how each of those answers is FRAMED: **what a deployed stage serves is exactly the
+//! document the answer rendered — the endpoint appends no byte of its own to it, and in
+//! particular no line terminator — and the `content-length` it announces is that document's
+//! own byte count, whatever provisioned the api's records.** Each answer of the deployed stage
+//! is therefore compared as BYTES beside the length announced for them, rather than by its JSON
+//! content, which a byte of trailing whitespace passes; what `TestInvokeMethod` REPORTS is a
+//! simulated body rather than a framed answer, so that leg is compared by its content.
+//!
 //! `Method$authorizationType` gives `CUSTOM` "for using a custom authorizer";
 //! `Authorizer$authorizerUri` is "the authorizer's Uniform Resource Identifier (URI) … For
 //! `TOKEN` or `REQUEST` authorizers, this must be a well-formed Lambda function URI", so the
@@ -397,16 +405,19 @@ async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Invoke the deployed stage at the invoke URL the stack published, presenting `token` at the
-/// authorizer's identity source when the leg presents one.
+/// authorizer's identity source when the leg presents one, and read the WHOLE answer back: its
+/// status, the `content-length` it announced and its body bytes.
 ///
 /// The URL is taken apart rather than rebuilt, so what is driven is the value the stack told
-/// the caller to use.
-async fn invoke(
+/// the caller to use. The announced length travels beside the bytes because a body and the
+/// length declared for it are one answer: a client that trusts the length reads what the length
+/// says is there.
+async fn answered(
     router: &MultiServiceRouter,
     verb: &str,
     invoke_url: &str,
     token: Option<&str>,
-) -> (u16, String) {
+) -> (u16, Option<String>, Bytes) {
     let without_scheme = invoke_url
         .strip_prefix("https://")
         .or_else(|| invoke_url.strip_prefix("http://"))
@@ -425,11 +436,18 @@ async fn invoke(
     let request = builder.body(Bytes::new()).expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
+    let length = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    (status, length, response.body().clone())
 }
 
-/// The compact JSON of a data-plane answer, so a body is compared by its CONTENT rather than by
-/// the whitespace one renderer happened to use. A body that is not JSON is its own text.
+/// The compact JSON of a SIMULATED answer, so the body `TestInvokeMethod` reports is compared by
+/// its CONTENT rather than by the whitespace one renderer happened to use. A body that is not
+/// JSON is its own text. What a deployed STAGE serves is compared byte for byte instead, because
+/// there the framing of the answer is itself under test.
 fn compact(body: &str) -> String {
     serde_json::from_str::<Value>(body).map_or_else(|_| body.to_string(), |value| value.to_string())
 }
@@ -651,30 +669,37 @@ async fn a_stack_created_token_authorizer_answers_every_call_on_a_later_attached
             );
         }
 
-        // The deployed stage enforces the gate end to end, and answers each class terminally.
-        let legs: [(&str, Option<&str>, u16, String); 3] = [
+        // The deployed stage enforces the gate end to end, and answers each class terminally —
+        // with the DOCUMENT the answer rendered and no byte of the endpoint's own after it, and
+        // with a `content-length` that is that document's own byte count. The bytes are compared
+        // as bytes rather than by their JSON content, because the framing of a refusal is part of
+        // the answer: a client that compares a refusal body byte for byte, hashes it, or trusts
+        // the length the answer announced cannot take back a byte the endpoint never sent.
+        //
+        // (what the call presents, the token, the status owed, the document owed whole)
+        let legs: [(&str, Option<&str>, u16, &str); 3] = [
             (
                 "nothing at the identity source",
                 None,
                 UNAUTHORIZED.0,
-                compact(UNAUTHORIZED.1),
+                UNAUTHORIZED.1,
             ),
             (
                 "a token the returned policy explicitly denies",
                 Some(row.refused),
                 EXPLICIT_DENY.0,
-                compact(EXPLICIT_DENY.1),
+                EXPLICIT_DENY.1,
             ),
             (
                 "the token the returned policy allows",
                 Some(row.accepted),
                 200,
-                compact(row.body),
+                row.body,
             ),
         ];
-        for (which, token, expected_status, expected_body) in legs {
-            let (status, answered) =
-                tokio::time::timeout(ANSWERED_WITHIN, invoke(&router, verb, invoke_url, token))
+        for (which, token, expected_status, document) in legs {
+            let (status, length, body) =
+                tokio::time::timeout(ANSWERED_WITHIN, answered(&router, verb, invoke_url, token))
                     .await
                     .unwrap_or_else(|_elapsed| {
                         panic!(
@@ -682,16 +707,24 @@ async fn a_stack_created_token_authorizer_answers_every_call_on_a_later_attached
                              at {invoke_url}, got none at all"
                         )
                     });
+            let served = String::from_utf8_lossy(&body);
             assert_eq!(
                 status, expected_status,
                 "case {case:?} / the stage with {which}: expected HTTP {expected_status} at \
-                 {invoke_url}, got {status} with body {answered:?}"
+                 {invoke_url}, got {status} with body {served:?}"
             );
             assert_eq!(
-                compact(&answered),
-                expected_body,
-                "case {case:?} / the stage with {which}: expected {expected_body:?}, got \
-                 {answered:?}"
+                &body[..],
+                document.as_bytes(),
+                "case {case:?} / the stage with {which}: expected the body {document:?} byte for \
+                 byte, got {served:?}"
+            );
+            assert_eq!(
+                length.as_deref(),
+                Some(document.len().to_string().as_str()),
+                "case {case:?} / the stage with {which}: expected the announced length {}, got \
+                 {length:?} for the body {served:?}",
+                document.len()
             );
         }
     }

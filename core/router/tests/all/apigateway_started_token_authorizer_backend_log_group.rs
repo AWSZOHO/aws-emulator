@@ -6,9 +6,11 @@
 //! What it held — a deployed REST stage gated by a `TOKEN` Lambda authorizer answering each
 //! request by the policy that authorizer's function returned, with the backing function's own
 //! CloudWatch Logs group holding no run of a refused request and exactly one run of the
-//! admitted one, and one access-log record per answer — is read row for row by
-//! [`crate::apigateway_token_authorizer_deny_and_access_log`] over the router this test process
-//! assembles: the same explicit-deny and allow policies, the same evidence read from the
+//! admitted one, and one access-log record per answer — is read row for row by the API Gateway
+//! crate's own `tests/all/stage_authorizer_deny_blocks_the_backend.rs` (which
+//! [`crate::apigateway_token_authorizer_deny_and_access_log`], itself now a husk, drove over the
+//! router this test process assembles): the same explicit-deny and allow policies, the same
+//! evidence read from the
 //! backend's group and the same access-log record. What only the started process adds is the
 //! front door's own request authentication and the TLS listener, which
 //! [`crate::apigateway_iam_authenticated_invoke`] and the other started-binary suites of this
