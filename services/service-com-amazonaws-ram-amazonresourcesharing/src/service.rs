@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. Return `Some(op)` to route one yourself. THIS service
+//!   routes the two operations that declare a permission version's template parameters
+//!   through a front that stands before the framework's constraint walk, so the handler
+//!   words a declaration typed outside the modelled value set ([`declared_parameter_type`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -40,10 +43,15 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod declared_parameter_type;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+use crate::ops::create_permission::CreatePermission;
+use crate::ops::create_permission_version::CreatePermissionVersion;
 
 /// The error shape this service answers a request whose parameters it will not take.
 ///
@@ -88,6 +96,14 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The two operations that DECLARE the template parameters of a permission version,
+    /// held here as well as in the entry's table because each is served in front of the
+    /// framework's constraint walk: a declaration typed outside the modelled value set is
+    /// refused by the handler, which is the only layer that can name the declaration it
+    /// refused. Keyed by the routing key the protocol resolves — the key the generated
+    /// table uses — and built from the SAME shared engine, so a wrapped operation reads and
+    /// writes the one store. See [`declared_parameter_type`].
+    declaring_the_parameters: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -95,8 +111,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let mut declaring_the_parameters = OperationRoutingTable::new();
+        declaring_the_parameters.add_operation(
+            <CreatePermission<Eng> as Operation>::NAME,
+            Box::new(declared_parameter_type::StatedByTheHandler::new(
+                CreatePermission::new(Arc::clone(&engine)),
+            )) as Box<dyn ErasedOperation>,
+        );
+        declaring_the_parameters.add_operation(
+            <CreatePermissionVersion<Eng> as Operation>::NAME,
+            Box::new(declared_parameter_type::StatedByTheHandler::new(
+                CreatePermissionVersion::new(Arc::clone(&engine)),
+            )) as Box<dyn ErasedOperation>,
+        );
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            declaring_the_parameters,
         }
     }
 }
@@ -123,12 +153,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // The two operations that take template parameter declarations are served through
+        // the wrapper that stands in front of the framework's constraint walk, so a
+        // declaration typed outside the modelled value set reaches the handler that can name
+        // it ([`declared_parameter_type`]). The wrapper delegates every other request to the
+        // very operation the generated table would have named, so nothing else about the
+        // routing changes; a request whose key names any other operation is declined here and
+        // resolves through that table.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.declaring_the_parameters.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

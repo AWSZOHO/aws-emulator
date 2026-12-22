@@ -40,7 +40,7 @@ use ::serde_json::Value;
 use super::FIELD_SEPARATOR;
 use crate::ops::types::{
     PermissionTemplateParameter, PermissionTemplateParameterDeclaration,
-    PermissionTemplateParameterInput,
+    PermissionTemplateParameterInput, PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES,
 };
 
 /// The `PermissionTemplateParameterType` of a parameter that takes "a single string
@@ -241,6 +241,57 @@ pub fn string_template_parameter_arity_message(name: &str, values: usize) -> Str
     format!(
         "Parameter '{name}' is declared as {TEMPLATE_PARAMETER_TYPE_STRING} and must contain \
          exactly one value, but {values} values were provided."
+    )
+}
+
+/// Why a list of template parameter DECLARATIONS cannot be declared, or `None` when every
+/// declaration in it can.
+///
+/// Rendered as `InvalidParameterException` by every operation that writes a version of a
+/// managed permission. A declaration's type "can be one of the following values: STRING …
+/// STRING_LIST" (`PermissionTemplateParameterDeclaration$type`, whose target
+/// `PermissionTemplateParameterType` admits exactly those two values —
+/// [`PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES`], the service's one reading of that value
+/// set), so a declaration typed outside that set declares nothing this service can
+/// substitute. The refusal names the offending DECLARATION, so a request declaring several
+/// parameters says which one is at fault
+/// ([`invalid_template_parameter_type_message`]); the FIRST such declaration is the one
+/// stated, the way every other rule over a list of this service's refuses at the first
+/// entry that breaks it ([`template_parameter_values_rejection`]).
+///
+/// A declaration that names no type declares no type to judge: the member is optional, so
+/// its absence is not a value outside the set.
+pub fn declared_template_parameter_types_rejection(
+    declared: &[PermissionTemplateParameterDeclaration],
+) -> Option<String> {
+    declared.iter().find_map(|declaration| {
+        let parameter_type = declaration.r#type.as_deref()?;
+        (!PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES.contains(&parameter_type)).then(|| {
+            invalid_template_parameter_type_message(
+                declaration.name.as_deref().unwrap_or_default(),
+                parameter_type,
+            )
+        })
+    })
+}
+
+/// The message of the `InvalidParameterException` an operation renders for a declaration
+/// typed outside the value set `PermissionTemplateParameterType` admits.
+///
+/// Fixed text around three values: the declaration's own name and the type it named, both
+/// taken from the request as it wrote them, and the types that ARE admitted, taken from the
+/// model's own value set ([`PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES`]) rather than
+/// written out here, so the sentence cannot list a set the service does not enforce.
+///
+/// Both request values are quoted through the shortening every refusal of this service
+/// quotes caller text through ([`super::truncate`]): the model bounds neither member, so a
+/// sentence that carried them whole would be sized by the request.
+pub fn invalid_template_parameter_type_message(name: &str, parameter_type: &str) -> String {
+    format!(
+        "Parameter '{}' has invalid type '{}'. Allowed types: [{}]",
+        super::truncate(name),
+        super::truncate(parameter_type),
+        PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES.join(", ")
     )
 }
 
@@ -635,5 +686,89 @@ mod tests {
                 row.expected
             );
         }
+    }
+
+    /// The declared-type rule, over the forms a type can take: every value the model admits
+    /// and a declaration naming none are accepted, anything else is refused naming that
+    /// declaration, and a request-sized name or type is quoted only up to what every refusal
+    /// of this service quotes.
+    #[test]
+    fn judges_the_type_each_declaration_names() {
+        let declaration = |name: &str, parameter_type: Option<&str>| {
+            PermissionTemplateParameterDeclaration {
+                name: Some(name.to_string()),
+                r#type: parameter_type.map(str::to_string),
+                description: None,
+            }
+        };
+        let admitted: Vec<PermissionTemplateParameterDeclaration> =
+            PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES
+                .iter()
+                .enumerate()
+                .map(|(position, value)| declaration(&format!("p{position}"), Some(value)))
+                .collect();
+        let long_name = "n".repeat(200);
+        let long_type = "T".repeat(200);
+        let cases: Vec<(&str, Vec<PermissionTemplateParameterDeclaration>, Option<String>)> = vec![
+            (
+                "every value the model admits",
+                admitted.clone(),
+                None,
+            ),
+            (
+                "a declaration that names no type at all",
+                vec![declaration("untyped", None)],
+                None,
+            ),
+            (
+                "no declarations at all",
+                Vec::new(),
+                None,
+            ),
+            (
+                "a type of another kind",
+                vec![declaration("team", Some("NUMBER"))],
+                Some(invalid_template_parameter_type_message("team", "NUMBER")),
+            ),
+            (
+                "a case variant of an admitted value",
+                vec![declaration("team", Some("string"))],
+                Some(invalid_template_parameter_type_message("team", "string")),
+            ),
+            (
+                "the first bad declaration of several, after well-typed ones",
+                admitted
+                    .iter()
+                    .cloned()
+                    .chain([
+                        declaration("bad", Some("BOOLEAN")),
+                        declaration("worse", Some("INTEGER")),
+                    ])
+                    .collect(),
+                Some(invalid_template_parameter_type_message("bad", "BOOLEAN")),
+            ),
+            (
+                "a name and a type the request sized itself",
+                vec![declaration(&long_name, Some(&long_type))],
+                Some(invalid_template_parameter_type_message(&long_name, &long_type)),
+            ),
+        ];
+
+        for (case, declared, expected) in &cases {
+            let actual = declared_template_parameter_types_rejection(declared);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // What that sentence quotes is bounded whatever the request carried: the shortened
+        // forms stand in it and the whole values do not.
+        let sized = invalid_template_parameter_type_message(&long_name, &long_type);
+        assert!(
+            !sized.contains(&long_name) && !sized.contains(&long_type),
+            "case a request-sized declaration: expected the quoted values to be shortened, got \
+             {sized:?}"
+        );
     }
 }

@@ -224,6 +224,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // A declaration whose type is outside the value set the model admits is refused
+        // HERE, naming the declaration, rather than left to the boundary walk, which names
+        // only a member path: see [`crate::service::declared_parameter_type`] for how such a
+        // request reaches this handler at all.
+        if let Some(why) = crate::state::declared_template_parameter_types_rejection(
+            input
+                .permission_template_parameters
+                .as_deref()
+                .unwrap_or_default(),
+        ) {
+            return Err(
+                CreatePermissionVersionErrorModeled::InvalidParameterException(
+                    InvalidParameterException { message: why },
+                )
+                .into(),
+            );
+        }
 
         // Every parameter other than the token itself, so a retry of this request is
         // told apart from a different request that reuses the token.

@@ -621,13 +621,13 @@ async fn an_update_the_service_cannot_apply_is_refused_as_ram_words_it() {
             "a permission nothing was created under",
             json!({"permissionArn": unknown, "status": DEPRECATED}),
             "UnknownResourceException",
-            format!("Permission {unknown} could not be found."),
+            format!("The permission {unknown} does not exist."),
         ),
         (
             "a permission on the delete path",
             json!({"permissionArn": deleted, "status": DEPRECATED}),
             "UnknownResourceException",
-            format!("Permission {deleted} could not be found."),
+            format!("The permission {deleted} does not exist."),
         ),
         (
             "a permission Amazon Web Services manages",
@@ -744,7 +744,7 @@ async fn repeating_a_call_under_the_same_token_writes_nothing_further() {
     );
     assert_eq!(
         error_message(&refused),
-        format!("Permission {arn} could not be found."),
+        format!("The permission {arn} does not exist."),
         "case {case:?}: wrong message in {refused:?}"
     );
 }

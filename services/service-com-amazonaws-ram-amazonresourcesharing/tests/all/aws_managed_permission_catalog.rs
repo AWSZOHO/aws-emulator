@@ -455,7 +455,7 @@ async fn a_permission_the_catalog_does_not_hold_is_an_unknown_resource() {
         );
         assert_eq!(
             error_message(&refused),
-            format!("Permission {arn} could not be found."),
+            format!("The permission {arn} does not exist."),
             "case {name:?}: the refusal names the permission it was asked for, got {refused:?}"
         );
     }

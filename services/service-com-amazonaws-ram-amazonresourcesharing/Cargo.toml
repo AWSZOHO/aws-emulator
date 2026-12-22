@@ -26,6 +26,10 @@ hex = { workspace = true }
 # Digests the parameters of an idempotent call, so a repeated `clientToken` with
 # different parameters is told apart from a retry of the same request.
 sha2 = { workspace = true }
+# `service-common` carries the workspace's ONE way of serving a request past the
+# framework's model-driven constraint walk, which is how a refusal this service words per
+# template parameter declaration reaches the handler that can word it.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

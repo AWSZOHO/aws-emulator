@@ -2334,10 +2334,13 @@ pub fn permission_resource_owner(arn: &str) -> String {
 /// The message of the `UnknownResourceException` an operation on a managed permission
 /// renders when this account holds none under that ARN.
 ///
-/// Worded like [`unknown_share_message`]: the error code says what is wrong with the
-/// ARN and the message says which permission it was.
+/// Fixed text around one value: the ARN exactly as the request supplied it, which is the
+/// one thing that names the permission the caller asked about. The sentence is the one
+/// Resource Access Manager answers a permission that does not exist with, so every
+/// operation of this service states that absence alike rather than each wording it
+/// separately.
 pub fn unknown_permission_message(arn: &str) -> String {
-    format!("Permission {arn} could not be found.")
+    format!("The permission {arn} does not exist.")
 }
 
 /// The message of the `UnknownResourceException` an operation renders when the

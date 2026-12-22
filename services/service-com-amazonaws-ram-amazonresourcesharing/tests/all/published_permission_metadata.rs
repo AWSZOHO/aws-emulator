@@ -437,7 +437,7 @@ async fn a_name_the_library_publishes_no_permission_under_resolves_nowhere() {
         );
         assert_eq!(
             error_message(&refused),
-            format!("Permission {arn} could not be found."),
+            format!("The permission {arn} does not exist."),
             "case {name:?}: the refusal names the permission it was asked for, got {refused:?}"
         );
     }

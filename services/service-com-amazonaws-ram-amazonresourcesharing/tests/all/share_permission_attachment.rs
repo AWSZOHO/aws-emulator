@@ -699,7 +699,7 @@ async fn an_attach_that_cannot_be_made_is_refused_and_attaches_nothing() {
             json!({"resourceShareArn": share_arn, "permissionArn": unknown_permission}),
             "UnknownResourceException",
             Some(format!(
-                "Permission {unknown_permission} could not be found."
+                "The permission {unknown_permission} does not exist."
             )),
         ),
         (
@@ -1198,7 +1198,7 @@ async fn a_permission_version_that_cannot_be_written_is_refused() {
             "a permission nothing was created under",
             json!({"permissionArn": unknown, "policyTemplate": template}),
             "UnknownResourceException",
-            Some(format!("Permission {unknown} could not be found.")),
+            Some(format!("The permission {unknown} does not exist.")),
         ),
         (
             "a permission Amazon Web Services manages",
@@ -2055,7 +2055,10 @@ async fn a_removal_answers_for_a_share_and_a_permission_that_exist() {
             share_arn.clone(),
             customer("NeverCreatedAtAll"),
             "UnknownResourceException",
-            format!("Permission {} could not be found.", customer("NeverCreatedAtAll")),
+            format!(
+                "The permission {} does not exist.",
+                customer("NeverCreatedAtAll")
+            ),
         ),
     ];
 
