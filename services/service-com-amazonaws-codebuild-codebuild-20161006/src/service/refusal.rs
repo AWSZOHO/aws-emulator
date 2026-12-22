@@ -941,14 +941,20 @@ const ENVELOPED_IDENTIFIER_LISTS: [(&str, &str); 1] = [("BatchGetBuildBatchesInp
 /// ([`IDENTIFIER_LIST_PATHS`]), and that list is not one of the few refused with the shared
 /// envelope instead ([`ENVELOPED_IDENTIFIER_LISTS`]). Which of the sentences is stated —
 /// the resource-generic one or a list's own — is [`over_long_list_message`]'s question.
+///
+/// `false` outside a served request, where which input the path names is unknown and the
+/// shared envelope stands ([`message_quoting`]) — the same answer [`states_page_size`] gives
+/// there, so one refusal cannot be worded two ways by which seam found it.
 fn states_resource_list_length(path: &str, input: Option<&'static Schema>) -> bool {
     if !IDENTIFIER_LIST_PATHS.contains(&path) {
         return false;
     }
-    let shape = input.map(|input| input.shape_id().shape_name());
+    let Some(shape) = input.map(|input| input.shape_id().shape_name()) else {
+        return false;
+    };
     !ENVELOPED_IDENTIFIER_LISTS
         .iter()
-        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == path)
+        .any(|(input_shape, member)| *input_shape == shape && *member == path)
 }
 
 /// What CodeBuild states as the reason a request carried a longer list of resource identifiers
@@ -1400,21 +1406,35 @@ const NESTED_COLLECTION_SHAPES: [&Schema; 5] = [
 /// envelope rather than with CodeBuild's own sentence, keyed as
 /// [`ENVELOPED_IDENTIFIER_LISTS`] is: the input shape and the member that carries it.
 ///
-/// One entry. Recorded behaviour refuses a report-group listing's criterion by naming the
+/// Two entries. Recorded behaviour refuses a report-group listing's criterion by naming the
 /// member, quoting the value the request sent and stating the model's value set — the
 /// envelope — while the sibling listings get the sentence, `ListProjects` among them with a
-/// criterion type whose values are the very same three. Nothing of the model tells those two
-/// members apart, so this is keyed to the input.
-const ENVELOPED_SORT_KEYS: [(&str, &str); 1] = [("ListReportGroupsInput", SORT_KEY_PATH)];
+/// criterion type whose values are the very same three. The other entry is the read that
+/// reports the code coverage of ONE report, the one request of this service carrying a sort
+/// member that is no listing at all: its sort members are judged at the FRONT DOOR, the
+/// direction ([`ENVELOPED_SORT_ORDERS`]) as much as the criterion, so both are refused with
+/// the envelope — the member named, the value quoted as the request wrote it and the value set
+/// that member's type admits. Nothing of the model tells such a member from a listing's, so
+/// this is keyed to the input.
+const ENVELOPED_SORT_KEYS: [(&str, &str); 2] = [
+    ("DescribeCodeCoveragesInput", SORT_KEY_PATH),
+    ("ListReportGroupsInput", SORT_KEY_PATH),
+];
 
 /// Whether a refused sort criterion of the input being served is one CodeBuild states its own
 /// sentence for, which is every listing but the ones refused with the envelope instead
 /// ([`ENVELOPED_SORT_KEYS`]).
+///
+/// `false` outside a served request: the sentence is keyed to the MEMBER OF AN OPERATION'S
+/// input, so with no input in hand there is no operation to key it to and the shared envelope
+/// stands ([`message_quoting`]), as it does for a page size ([`states_page_size`]).
 fn states_sort_key(input: Option<&'static Schema>) -> bool {
-    let shape = input.map(|input| input.shape_id().shape_name());
+    let Some(shape) = input.map(|input| input.shape_id().shape_name()) else {
+        return false;
+    };
     !ENVELOPED_SORT_KEYS
         .iter()
-        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == SORT_KEY_PATH)
+        .any(|(input_shape, member)| *input_shape == shape && *member == SORT_KEY_PATH)
 }
 
 /// The validation path of the input member that names the DIRECTION a request is sorted in.
@@ -1435,18 +1455,24 @@ const SORT_ORDER_PATH: &str = "sortOrder";
 /// read that reports the code coverage of ONE report is judged at the front door, which
 /// refuses it with the envelope — naming the member, quoting the value as the request wrote it
 /// and listing the directions the type admits. Nothing of the model tells the two members
-/// apart, both being the same type under the same name, so this is keyed to the input.
+/// apart, both being the same type under the same name, so this is keyed to the input. The
+/// CRITERION that read carries beside the direction is judged at the same door and refused
+/// the same way ([`ENVELOPED_SORT_KEYS`]).
 const ENVELOPED_SORT_ORDERS: [(&str, &str); 1] =
     [("DescribeCodeCoveragesInput", SORT_ORDER_PATH)];
 
 /// Whether a refused sort direction at `path` of the input being served is one CodeBuild
 /// states its own sentence for, which is every request but the ones refused with the envelope
 /// instead ([`ENVELOPED_SORT_ORDERS`]).
+///
+/// `false` outside a served request, for the reason [`states_sort_key`] gives.
 fn states_sort_order(path: &str, input: Option<&'static Schema>) -> bool {
-    let shape = input.map(|input| input.shape_id().shape_name());
+    let Some(shape) = input.map(|input| input.shape_id().shape_name()) else {
+        return false;
+    };
     !ENVELOPED_SORT_ORDERS
         .iter()
-        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == path)
+        .any(|(input_shape, member)| *input_shape == shape && *member == path)
 }
 
 /// `violation` with an enumerated type's value set stated in the order CodeBuild lists it:
@@ -2872,8 +2898,8 @@ mod tests {
         }
     }
 
-    /// RULE: a listing whose refused criterion keeps the shared envelope is a listing the
-    /// MODEL gives a `sortBy` member — so an entry cannot silence the sentence for an input
+    /// RULE: a request whose refused criterion keeps the shared envelope is one the MODEL
+    /// gives a `sortBy` member — so an entry cannot silence the sentence for an input
     /// that carries no criterion at all.
     #[test]
     fn every_enveloped_sort_key_is_a_criterion_the_model_declares() {
@@ -2904,7 +2930,147 @@ mod tests {
             );
             assert!(
                 !states_sort_key(Some(input)),
-                "case {shape}${member_name}: expected the shared envelope for this listing"
+                "case {shape}${member_name}: expected the shared envelope for this request"
+            );
+        }
+    }
+
+    /// The member of `input` that carries the CRITERION a request is sorted by, when the model
+    /// gives that input one typed as an enumerated set of criteria, with the values that set
+    /// holds — the seam every input modelling a criterion is found through, so nothing below
+    /// lists operations by hand.
+    fn sort_key_member(input: &'static Schema) -> Option<Vec<&'static str>> {
+        let member = input
+            .members()
+            .iter()
+            .copied()
+            .find(|member| member.member_name() == Some(SORT_KEY_PATH))?;
+        let declared = member
+            .traits()
+            .and_then(|traits| traits.get(&EnumTrait::TRAIT_ID))
+            .and_then(|carried| carried.as_any().downcast_ref::<EnumTrait>())?;
+        Some(declared.values.iter().map(|value| &**value).collect())
+    }
+
+    /// RULE: a sort CRITERION outside the enumerated type its member targets is refused with
+    /// CodeBuild's own sentence, which names the member and quotes the value exactly as the
+    /// request wrote it, on every request but the ones judged at the front door
+    /// ([`ENVELOPED_SORT_KEYS`]) — and those are refused with the whole shared envelope: the
+    /// position the value arrived at, the value as the request wrote it, and the criteria that
+    /// member's own type admits.
+    ///
+    /// The carriers are read off the input schemas rather than listed here, so an operation the
+    /// model gains is covered; the rejected values span a token of the right shape, a value a
+    /// SIBLING carrier's type declares, a modelled value in the wrong case, the empty string
+    /// and one carrying a trailing space. WHICH sentence a carrier gets is decided by the
+    /// recorded table below rather than by the predicate under test, so an entry dropped from
+    /// [`ENVELOPED_SORT_KEYS`] fails here instead of moving the expectation with it; the last
+    /// row is a violation found outside any served request, where no operation is in hand to
+    /// key a sentence to and the envelope stands.
+    #[test]
+    fn a_sort_criterion_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
+        // RECORDED: the requests whose criterion is answered with the envelope, each with the
+        // value set it is told the criterion may hold — the values of the type the member
+        // targets (`smithy_query(query="shape",
+        // shape="ReportCodeCoverageSortByType,ReportGroupSortByType")`) in the order this
+        // service states a set in (`stated_value_set`). Every other carrier gets CodeBuild's
+        // own sentence.
+        let enveloped_sets: [(&str, &str); 2] = [
+            (
+                "DescribeCodeCoveragesInput",
+                "[LINE_COVERAGE_PERCENTAGE, FILE_PATH]",
+            ),
+            (
+                "ListReportGroupsInput",
+                "[CREATED_TIME, NAME, LAST_MODIFIED_TIME]",
+            ),
+        ];
+
+        let carriers: Vec<&'static Schema> = super::super::INPUT_SCHEMAS
+            .iter()
+            .copied()
+            .filter(|input| sort_key_member(input).is_some())
+            .collect();
+        assert!(
+            carriers.len() > 1,
+            "expected several inputs modelling a sort criterion, got {}",
+            carriers.len()
+        );
+        // Each row of `ENVELOPED_SORT_KEYS` is one of those carriers and one of the recorded
+        // enveloped requests, and every recorded one is in the table: an entry for an input
+        // that models no criterion would silence nothing, and the two lists disagreeing would
+        // leave a request worded by neither.
+        for (shape, member_name) in ENVELOPED_SORT_KEYS {
+            assert!(
+                carriers
+                    .iter()
+                    .any(|input| input.shape_id().shape_name() == shape),
+                "case {shape}${member_name}: expected an input modelling a sort criterion"
+            );
+            assert!(
+                enveloped_sets.iter().any(|(named, _)| *named == shape),
+                "case {shape}${member_name}: expected the value set this request states"
+            );
+        }
+        for (shape, _) in enveloped_sets {
+            assert!(
+                ENVELOPED_SORT_KEYS
+                    .iter()
+                    .any(|(input_shape, _)| *input_shape == shape),
+                "case {shape}: expected this request's criterion to keep the shared envelope"
+            );
+        }
+
+        for input in carriers {
+            let shape = input.shape_id().shape_name();
+            let declared = sort_key_member(input).unwrap_or_default();
+            let stated_set = enveloped_sets
+                .iter()
+                .find(|(named, _)| *named == shape)
+                .map(|(_, set)| *set);
+            for submitted in ["BOGUS", "FILE_NAME", "created_time", "", "NAME "] {
+                let violation = enum_violation(SORT_KEY_PATH, submitted, &declared);
+                let stated = message_quoting(&[(violation, None)], Some(input));
+                let expected = match stated_set {
+                    Some(set) => format!(
+                        "1 validation error detected: Value '{submitted}' at 'sortBy' failed to \
+                         satisfy constraint: Member must satisfy enum value set: {set}"
+                    ),
+                    None => format!("Invalid sortBy type specified: {submitted}"),
+                };
+                assert_eq!(
+                    stated, expected,
+                    "case {shape} with sortBy {submitted:?}: expected {expected:?}, got \
+                     {stated:?}"
+                );
+            }
+        }
+
+        // A criterion refused OUTSIDE any served request — the refusal the router raises
+        // before an operation is reached — names no operation to key a sentence to, so the
+        // shared envelope stands over the set the violation carried, whichever criterion type
+        // that is.
+        for (case, declared, set) in [
+            (
+                "the criteria a coverage read is ordered by",
+                crate::ops::types::REPORT_CODE_COVERAGE_SORT_BY_TYPE_VALUES,
+                "[LINE_COVERAGE_PERCENTAGE, FILE_PATH]",
+            ),
+            (
+                "the criteria a project listing is ordered by",
+                crate::ops::types::PROJECT_SORT_BY_TYPE_VALUES,
+                "[CREATED_TIME, NAME, LAST_MODIFIED_TIME]",
+            ),
+        ] {
+            let violation = enum_violation(SORT_KEY_PATH, "BOGUS", declared);
+            let stated = message_quoting(&[(violation, None)], None);
+            let expected = format!(
+                "1 validation error detected: Value 'BOGUS' at 'sortBy' failed to satisfy \
+                 constraint: Member must satisfy enum value set: {set}"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?} outside a served request: expected {expected:?}, got {stated:?}"
             );
         }
     }

@@ -74,10 +74,14 @@
 //! an operation whose model declares neither can never produce such a clause, and a request to
 //! it is not read twice for nothing.
 
+use ::std::collections::HashMap;
 use ::std::marker::PhantomData;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::service_common::validation::{list_of_element, refusing_violations_with_mapped_echoes};
+use ::aws_smithy_schema::Schema;
+use ::service_common::validation::{
+    list_of_element, refusing_violations_with_mapped_echoes, SubmittedEcho,
+};
 use ::service_common::validation_message::quoting_the_submitted_collection;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
@@ -143,9 +147,33 @@ impl<Op: Operation> ErasedOperation for QuotingSubmittedCollection<Op> {
 /// state a collection the request submitted — or `None`, which is every other request,
 /// including one these constraints refuse only by clauses this changes nothing about, so the
 /// framework's own channel answers it exactly as before.
+///
+/// Only the READ of the request is per-operation — the operation's own deserializer and the
+/// `Schema` its violations were found against. Everything the read yields is then stated by
+/// one body shared by every operation of the pass ([`quoting_refusal_of`]), so wiring another
+/// operation into the table adds no second copy of it: this is one function compiled once per
+/// served operation, and the service crate is linked into a binary that carries every service
+/// of the workspace.
 fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     let (refusing, lists) =
         refusing_violations_with_mapped_echoes::<Op>(svc.definition().protocol(), req);
+    quoting_refusal_of(svc, req, Op::INPUT_SCHEMA, refusing, lists)
+}
+
+/// [`quoting_refusal`] once the request has been READ: the violations as the walk found them,
+/// each paired with how a clause may state the value it is about, and the collections a clause
+/// may quote keyed by the member path they are stated at — against `input`, the schema of the
+/// operation's input they were found for.
+///
+/// Takes the read's results rather than the operation TYPE, so the whole statement of such a
+/// refusal is compiled once for the service instead of once per operation.
+fn quoting_refusal_of(
+    svc: &dyn Service,
+    req: &RtRequest,
+    input: &'static Schema,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+    lists: HashMap<String, String>,
+) -> Option<RtResponse> {
     let mut quoted_a_collection = false;
     // Each violation as the walk found it, paired with the collection a clause stated at its
     // member quotes: the sentence this service states is chosen from the former and the
@@ -180,7 +208,7 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     // is the input the violations were found against — so the only difference from the
     // refusal the framework's own channel would have rendered is the collection a clause
     // about a collection quotes.
-    let message = super::refusal::message_quoting(&stated, Some(Op::INPUT_SCHEMA));
+    let message = super::refusal::message_quoting(&stated, Some(input));
     let violations: Vec<Violation> = stated
         .into_iter()
         .map(|(violation, _)| violation)
