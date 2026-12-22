@@ -697,6 +697,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
             .await
             .map_err(CreateDBClusterError::invalid_parameter_value)?;
+        // The DOMAIN role is held to the trust ITS integration needs, the same question asked
+        // about the principal the Directory Service integration acts under
+        // ([`crate::state::check_domain_iam_role_trust`]): "the name of the IAM role to use
+        // when making API calls to the Directory Service" has to name a role that integration
+        // can assume, or the cluster would be created reporting a domain membership that can
+        // never be served.
+        crate::state::check_domain_iam_role_trust(
+            ctx,
+            &region,
+            input.domain_iam_role_name.as_deref(),
+        )
+        .await
+        .map_err(CreateDBClusterError::invalid_parameter_combination)?;
         // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the engine
         // version the cluster will RUN, exactly as `AddRoleToDBCluster` holds the one
         // association it makes: the entry is the same association, so a feature name that

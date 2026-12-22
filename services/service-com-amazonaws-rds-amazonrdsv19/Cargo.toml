@@ -274,6 +274,11 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # the assembled router mounts it, so the topic a subscription delivers to is a real topic of
 # this emulator, created through Amazon SNS's own `CreateTopic`.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# The domain-join suite mounts AWS Directory Service beside this service on one engine, exactly
+# as the assembled router mounts it: a directory a `Domain` names is that service's resource,
+# so every directory the suite joins a database to is created and deleted through ITS own API
+# (`ds:CreateDirectory`, `ds:DeleteDirectory`), at the id it minted.
+service-com-amazonaws-directoryservice-directoryservice-20150416 = { workspace = true }
 # The activity-stream suite mounts Amazon Kinesis beside this service on one engine, exactly
 # as the assembled router mounts it, so the data stream a started activity stream is delivered
 # to is a real stream of this emulator, read back through Kinesis's own operations.

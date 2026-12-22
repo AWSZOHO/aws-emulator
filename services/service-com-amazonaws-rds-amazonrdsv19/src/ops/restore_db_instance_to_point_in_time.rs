@@ -537,6 +537,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `DomainIAMRoleName` is "the name of the IAM role to be used when making API calls to
+        // the Directory Service", so the domain join this restore asks for is only performable
+        // under a role that integration can assume
+        // ([`crate::state::check_domain_iam_role_trust`]), asked with nothing stored yet.
+        crate::state::check_domain_iam_role_trust(
+            ctx,
+            &region,
+            input.domain_iam_role_name.as_deref(),
+        )
+        .await
+        .map_err(RestoreDBInstanceToPointInTimeError::invalid_parameter_combination)?;
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated instance.

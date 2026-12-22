@@ -926,6 +926,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
             .await
             .map_err(RestoreDBClusterFromSnapshotError::invalid_parameter_value)?;
+        // And the DOMAIN role to the trust ITS integration needs: "the name of the IAM role
+        // to use when making API calls to the Directory Service" has to name a role that
+        // integration can assume ([`crate::state::check_domain_iam_role_trust`]).
+        crate::state::check_domain_iam_role_trust(
+            ctx,
+            &region,
+            input.domain_iam_role_name.as_deref(),
+        )
+        .await
+        .map_err(RestoreDBClusterFromSnapshotError::invalid_parameter_combination)?;
         if let Some(message) = unpublished_feature_name {
             return Err(RestoreDBClusterFromSnapshotError::invalid_parameter_value(
                 message,

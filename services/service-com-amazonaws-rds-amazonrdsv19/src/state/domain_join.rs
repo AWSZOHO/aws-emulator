@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Joining a database to an Active Directory DOMAIN: the one reading of `DomainIAMRoleName`
+//! every operation that takes one shares, and the one resolution of the `Domain` a request
+//! MOVES a database to.
+//!
+//! A join names two things, and each is resolved against the plane that OWNS it: the DOMAIN,
+//! which is AWS Directory Service's directory ([`check_domain_is_held`]), and the ROLE Amazon
+//! RDS makes its calls to that service under ([`check_domain_iam_role_trust`]). Neither is
+//! taken on trust, because a join that names something no plane holds is a domain membership
+//! this emulator could never serve.
+//!
+//! `DomainIAMRoleName` is "the name of the IAM role to use when making API calls to the
+//! Directory Service", so the role named there is one Amazon RDS has to be able to TAKE ON
+//! for the Directory Service integration: the trust policy it carries has to let that
+//! integration's service principal assume it ([`DOMAIN_JOIN_SERVICE_PRINCIPAL`], the principal
+//! the trust relationship published for a Kerberos domain join grants `sts:AssumeRole` to).
+//! A role that trusts some other principal — the Amazon RDS principal an ASSOCIATED role
+//! trusts included ([`super::RDS_SERVICE_PRINCIPAL`]) — leaves the join with nothing to act
+//! under, so the request that named it is refused and the database's domain membership is
+//! left exactly as it was.
+//!
+//! The question is the same one `AddRoleToDBCluster`'s role is held to
+//! ([`super::check_cluster_role_trust`]), asked about the principal THIS integration acts
+//! under and about a role named by NAME rather than by ARN; both go to the one reading of a
+//! role's trust in [`::service_common::iam_role`], so a role two operations resolve cannot be
+//! judged differently.
+//!
+//! The grounds are [`::service_common::iam_role::held_role_is_unassumable`]'s: only the trust
+//! document IAM returned for a role it HOLDS refuses. A domain role is routinely provisioned
+//! out of band, so a name this account's IAM holds nothing under is evidence about this store
+//! rather than about the role, and an emulator with no IAM beside this one, and an answer this
+//! could not read, establish nothing either.
+
+/// The service principal a `DomainIAMRoleName` role has to let assume it: the Directory
+/// Service integration of Amazon RDS, `directoryservice.rds.amazonaws.com`.
+///
+/// Source: the trust relationship published for the role a Kerberos domain join uses
+/// ("Create and configure an IAM role", Kerberos authentication, Amazon Aurora User Guide /
+/// Amazon RDS User Guide), which grants `sts:AssumeRole` to that principal — the identity the
+/// API calls this role is named for ("the name of the IAM role to use when making API calls
+/// to the Directory Service") are made under.
+pub const DOMAIN_JOIN_SERVICE_PRINCIPAL: &str = "directoryservice.rds.amazonaws.com";
+
+/// What a request whose `DomainIAMRoleName` names a role the Directory Service integration
+/// cannot act under is refused with, the Query API's `InvalidParameterCombination`.
+///
+/// ONE fixed sentence, with NO variable part: it names neither the role the request carried
+/// nor the principal the trust policy is missing. Amazon RDS reports the role half of a join
+/// as the value not being a usable one — "please check that the role exists and has the
+/// correct policies" — so a role the integration cannot assume and a role that is not there
+/// at all are reported the same way, and the cardinality of the text stays at one for a client
+/// matching on it.
+pub const DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE: &str =
+    "IAM role provided is not valid, please check that the role exists and has the correct \
+     policies";
+
+/// The ARN of the role a `DomainIAMRoleName` names.
+///
+/// The member carries the NAME of a role of the account whose request it is — there is no
+/// account field in it to read — so the ARN is that account's
+/// ([`::emulator_server::emulator_account_id`]) with the name as its `role/` resource. A value
+/// that is already the ARN of a role of this account stands as it is, so a client that sends
+/// the role's ARN resolves the same role as one that sends its name.
+#[must_use]
+pub fn domain_iam_role_arn(domain_iam_role_name: &str) -> String {
+    if ::service_common::iam_role::role_name(domain_iam_role_name).is_some() {
+        return domain_iam_role_name.to_string();
+    }
+    format!(
+        "arn:aws:iam::{}:role/{}",
+        ::emulator_server::emulator_account_id(),
+        domain_iam_role_name.trim_start_matches('/')
+    )
+}
+
+/// Hold the `DomainIAMRoleName` a request carries to the trust the domain join needs: `Ok`
+/// for a request that names none, and for a role the Directory Service integration can
+/// assume, and otherwise the sentence the request is refused with
+/// ([`DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE`]).
+///
+/// Asked BEFORE anything is written, so a join named with a role Amazon RDS could never act
+/// under leaves the database's domain membership exactly as it was — and BEFORE the domain
+/// itself is resolved ([`check_domain_is_held`]), the order Amazon RDS takes the two halves of
+/// a join in.
+pub async fn check_domain_iam_role_trust(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    domain_iam_role_name: Option<&str>,
+) -> Result<(), &'static str> {
+    // An empty value names no role to ask IAM about, exactly as an absent member does.
+    let Some(named) = domain_iam_role_name.filter(|name| !name.is_empty()) else {
+        return Ok(());
+    };
+    if ::service_common::iam_role::held_role_is_unassumable(
+        ctx,
+        region,
+        &domain_iam_role_arn(named),
+        DOMAIN_JOIN_SERVICE_PRINCIPAL,
+    )
+    .await
+    {
+        return Err(DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE);
+    }
+    Ok(())
+}
+
+/// The value a `Domain` carries to take the database OUT of its current domain rather than to
+/// name one: "Specify `none` to remove the cluster from its current domain"
+/// (`ModifyDBClusterMessage$Domain`, `ModifyDBInstanceMessage$Domain`).
+///
+/// It names no directory, so it is not resolved against the account's directories.
+pub const DOMAIN_REMOVAL_VALUE: &str = "none";
+
+/// What a request naming a `Domain` the account holds no directory for is refused with: the
+/// modelled `DomainNotFoundFault`, which is "Domain doesn't refer to an existing Active
+/// Directory domain".
+///
+/// The fixed text is "Requested domain " and " does not exist"; the VARIABLE part is the
+/// directory id the request carried, copied verbatim, so a caller matching the sentence
+/// against what it sent finds it there.
+#[must_use]
+pub fn requested_domain_not_found_message(domain: &str) -> String {
+    format!("Requested domain {domain} does not exist")
+}
+
+/// The SHARED AD directory inventory in the engine this service is mounted on: call it with a
+/// handler's `&*self.engine`.
+///
+/// A directory is AWS Directory Service's resource — that plane creates one
+/// (`ds:CreateDirectory`, `ds:CreateMicrosoftAD`, `ds:ConnectDirectory`) and deletes it
+/// (`ds:DeleteDirectory`) — and the record it publishes for every other service of this
+/// emulator to read is this inventory, so a directory a client created a moment ago is one a
+/// join can name and one it deleted stops being one at once. Nothing is cached here and this
+/// service keeps no copy of another plane's resources.
+///
+/// `None` for an engine that carries none, which is an engine no directory can have been
+/// created on either.
+#[must_use]
+pub fn ad_directory_inventory<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<::service_common::ad_directories::AdDirectoryInventory>> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::ad_directories::AdDirectoryInventory,
+            >,
+        )
+}
+
+/// Whether the account holds the directory `domain` names, as the plane that creates
+/// directories recorded it ([`ad_directory_inventory`]).
+///
+/// HELD, not yet in service: the fault this answers is "Domain doesn't refer to an existing
+/// Active Directory domain", so a directory whose build is still running exists, while one
+/// `ds:DeleteDirectory` has taken away does not.
+#[must_use]
+pub fn account_holds_directory<Eng: Send + Sync + 'static>(engine: &Eng, domain: &str) -> bool {
+    ad_directory_inventory(engine).is_some_and(|inventory| inventory.lock().holds(domain))
+}
+
+/// Hold the `Domain` a request MOVES the database to against the directories the account has:
+/// `Ok` for a request that names none, for the value that takes it out of its domain
+/// ([`DOMAIN_REMOVAL_VALUE`]) and for a directory the account holds, and otherwise the
+/// sentence the request is refused with ([`requested_domain_not_found_message`]).
+///
+/// "The domain must be created prior to this operation" (`ModifyDBClusterMessage$Domain`) /
+/// "You must create the domain before this operation" (`ModifyDBInstanceMessage$Domain`): the
+/// member that MOVES a database to a domain states the precondition, so the directory is
+/// resolved against the plane that owns directories before the membership is written —
+/// otherwise the database would report a domain nothing can ever serve.
+///
+/// LOCK ORDER: the inventory is taken and released here, with no store of this service held.
+pub fn check_domain_is_held<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    domain: Option<&str>,
+) -> Result<(), String> {
+    let Some(named) = domain
+        .filter(|value| !value.is_empty() && *value != DOMAIN_REMOVAL_VALUE)
+    else {
+        return Ok(());
+    };
+    if account_holds_directory(engine, named) {
+        return Ok(());
+    }
+    Err(requested_domain_not_found_message(named))
+}

@@ -419,6 +419,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `DomainIAMRoleName` is "the name of the IAM role to use when making API calls to
+        // the Directory Service", so the domain join this modification asks for is only
+        // performable under a role that integration can assume
+        // ([`crate::state::check_domain_iam_role_trust`]). Answered before the store is
+        // reached, so a role Amazon RDS could never act under leaves the instance's domain
+        // membership exactly as it was.
+        crate::state::check_domain_iam_role_trust(
+            ctx,
+            &region,
+            input.domain_iam_role_name.as_deref(),
+        )
+        .await
+        .map_err(ModifyDBInstanceError::invalid_parameter_combination)?;
+        // And the DOMAIN this modification moves the instance to: "The Active Directory
+        // directory ID to move the DB instance to … You must create the domain before this
+        // operation", so the id is resolved against the plane that OWNS directories
+        // ([`crate::state::check_domain_is_held`]) and one the account holds no directory for
+        // is the modelled `DomainNotFoundFault` — answered after the role and before the store
+        // is reached, so the instance's membership is left exactly as it was.
+        if let Err(message) =
+            crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref())
+        {
+            return Err(ModifyDBInstanceErrorModeled::DomainNotFoundFault(
+                DomainNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // No store means this service was mounted on an engine it has no state in,
         // so it cannot serve the operation at all. Unreachable with the engine the
         // router builds; 501 is the honest answer, never a fabricated success.

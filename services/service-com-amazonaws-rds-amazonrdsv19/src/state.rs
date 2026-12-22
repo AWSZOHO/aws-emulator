@@ -152,6 +152,9 @@ pub mod option_catalog;
 // The IAM-role associations a DB instance and a DB cluster both carry, and the rules the
 // four association operations share.
 pub mod associated_roles;
+// The role a database is JOINED TO AN ACTIVE DIRECTORY DOMAIN under: the trust
+// `DomainIAMRoleName` names a role for, which every operation that takes one holds it to.
+pub mod domain_join;
 // The EventBridge envelope each recorded lifecycle change is also PUBLISHED as: the
 // account's default-bus view of the same records `DescribeEvents` reports.
 pub mod bus_events;
@@ -229,6 +232,7 @@ mod tenant_database_modification;
 mod sns_topics;
 
 pub use associated_roles::*;
+pub use domain_join::*;
 pub use certificates::*;
 pub use cluster_endpoints::*;
 pub use proxy_endpoints::*;
