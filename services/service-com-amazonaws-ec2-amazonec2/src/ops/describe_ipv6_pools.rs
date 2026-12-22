@@ -110,6 +110,11 @@ impl From<DescribeIpv6PoolsErrorModeled> for DescribeIpv6PoolsError {
     }
 }
 
+/// The input shape this operation reads, as the model names it: the key the per-operation
+/// page-size bounds and wordings are kept under ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
+const INPUT_SHAPE_NAME: &str = "DescribeIpv6PoolsRequest";
+
 /// The `DescribeIpv6Pools` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -151,11 +156,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through the engine held on `self`.
         let _ = ctx;
 
+        // "The maximum number of results to return with a single call" (`$MaxResults`): the
+        // member's own `@range` is the ENVELOPE the boundary walk already held the request to,
+        // and this read pages with no page larger than the ceiling it enforces itself
+        // ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`]) — so a bigger page is refused off the
+        // request alone, before any state is read, in this operation's own recorded code and
+        // sentence.
+        crate::state::require_enforced_page_size(INPUT_SHAPE_NAME, input.max_results)?;
+
         // "Checks whether you have the required permissions for the action, without actually
         // making the request, and provides an error response. If you have the required
         // permissions, the error response is DryRunOperation"
         // (`DescribeIpv6PoolsRequest$DryRun`). Every caller of this emulator is permitted, so
-        // a dry run reports that outcome and reads nothing.
+        // a dry run reports that outcome and reads nothing — and it is answered AFTER the
+        // members above have been read, so a request that would have been refused is refused
+        // with that reason instead.
         if input.dry_run.unwrap_or(false) {
             return Err(crate::state::dry_run_operation());
         }

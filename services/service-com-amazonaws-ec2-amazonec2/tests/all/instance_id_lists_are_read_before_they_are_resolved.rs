@@ -50,16 +50,24 @@ const OTHER_ABSENT_SHORT_ID: &str = "i-0abc1235";
 const NO_ID_AT_ALL: &str = "not-an-id";
 
 /// The describes whose `InstanceIds` reader DECODES a long-form id before it looks anything up.
-const DECODING_DESCRIBES: [&str; 4] = [
+const DECODING_DESCRIBES: [&str; 3] = [
     "DescribeInstances",
     "DescribeInstanceStatus",
-    "DescribeInstanceCreditSpecifications",
     "DescribeInstanceImageMetadata",
 ];
 
 /// The describes whose `InstanceIds` reader LOOKS an id UP instead, so only a value outside the
 /// published forms is unreadable to it.
-const LOOKUP_DESCRIBES: [&str; 2] = ["DescribeClassicLinkInstances", "DescribeApplicationStatus"];
+///
+/// The CREDIT-OPTION describe is one of them: its own recorded refusal of an id that names no
+/// instance is this surface's `InvalidInstanceID.NotFound` sentence — "does not exist or has
+/// been terminated" — for a long-form id as much as for the retired short one, which is the
+/// reading the modify beside it takes of the same ids.
+const LOOKUP_DESCRIBES: [&str; 3] = [
+    "DescribeClassicLinkInstances",
+    "DescribeApplicationStatus",
+    "DescribeInstanceCreditSpecifications",
+];
 
 /// A `(key, value)` request parameter.
 fn p(key: &str, value: impl Into<String>) -> (String, String) {

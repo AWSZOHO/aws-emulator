@@ -532,8 +532,8 @@ async fn the_report_is_of_the_region_it_was_asked_in() {
 // RULE 4: the filter, the page, and the refusals
 // ---------------------------------------------------------------------------
 
-/// The one documented filter selects on the instance id, a value no instance has selects
-/// nothing, and a name the operation does not document is refused rather than ignored.
+/// The one documented filter selects on the instance id, a value naming no instance is refused,
+/// and a name the operation does not document is refused rather than ignored.
 #[tokio::test]
 async fn the_instance_id_filter_selects_on_the_id() {
     let case = "the instance-id filter";
@@ -574,18 +574,43 @@ async fn the_instance_id_filter_selects_on_the_id() {
         "case {case:?}: expected the filter's two values to select both, got {two:?}"
     );
 
-    let none = describe(
+    // A value the service CAN read as an instance id names an instance the report is asked
+    // about, so one that names no instance of the Region is refused rather than answered as an
+    // empty page — the same answer the request earns for naming that id in `InstanceIds`.
+    let (status, body) = api(
         &router,
-        case,
+        "DescribeInstanceCreditSpecifications",
         &[
             p("Filter.1.Name", "instance-id"),
             p("Filter.1.Value.1", "i-0abc1234"),
         ],
     )
     .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected a filter value naming no instance to be refused, got {status} \
+         with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidInstanceID.NotFound",
+        "case {case:?}: expected InvalidInstanceID.NotFound, got {body}"
+    );
+
+    // A value the service cannot read as an id at all is a PATTERN, which is what a filter
+    // value may also be, and selects whatever it matches — here, nothing.
+    let none = describe(
+        &router,
+        case,
+        &[
+            p("Filter.1.Name", "instance-id"),
+            p("Filter.1.Value.1", "i-*nothing*"),
+        ],
+    )
+    .await;
     assert!(
         none.is_empty(),
-        "case {case:?}: expected a value no instance has to select nothing, got {none:?}"
+        "case {case:?}: expected a pattern no instance matches to select nothing, got {none:?}"
     );
 
     for name in ["not-a-filter", "cpu-credits", "tag:Name"] {
@@ -729,7 +754,7 @@ async fn a_request_asked_wrongly_is_refused() {
         (
             "a long-form id this service never issued",
             vec![p("InstanceId.1", "i-0123456789abcdef0")],
-            "InvalidInstanceID.Malformed",
+            "InvalidInstanceID.NotFound",
         ),
         (
             "the short form, nothing launched for it",

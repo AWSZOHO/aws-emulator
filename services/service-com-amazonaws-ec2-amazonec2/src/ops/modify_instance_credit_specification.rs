@@ -281,9 +281,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|(instance_id, _)| instance_id.as_str())
                 .collect();
             return Err(Scaffolded::service_error(
-                INVALID_INSTANCE_ID_NOT_FOUND,
+                crate::state::INVALID_INSTANCE_ID_NOT_FOUND,
                 400,
-                unresolvable_instance_ids_message(&named_by_the_request),
+                crate::state::unresolvable_credit_instance_id_batch_message(&named_by_the_request),
             ));
         }
 
@@ -402,33 +402,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// generated catalog of that type spells it (`crate::ops::types::TENANCY_VALUES`).
 const TENANCY_HOST: &str = "host";
 
-/// The code EC2 answers for an instance id that names no instance this call can act on:
-/// `InvalidInstanceID.NotFound`, the code the model's own
-/// `UnsuccessfulInstanceCreditSpecificationErrorCode` names for an absent instance and the
-/// code this service answers one with everywhere else.
-const INVALID_INSTANCE_ID_NOT_FOUND: &str = "InvalidInstanceID.NotFound";
-
-/// How EC2 states that a batch named an instance it could not act on: every instance id the
-/// request CARRIED in one sentence, then that they are gone and what to do about it.
-///
-/// A BATCH wording, unlike the per-resource sentences the operations that resolve ONE named
-/// instance answer: this operation resolves the whole list before it serves any entry of it,
-/// so one id it cannot resolve refuses the whole request — and its recorded contract words
-/// that refusal over the ids the REQUEST named, the ones it did resolve included, in the order
-/// they arrived. The fixed text is AWS's; the only variable part is that list of ids, taken
-/// from the request.
-fn unresolvable_instance_ids_message(instance_ids: &[&str]) -> String {
-    format!(
-        "The instance IDs {} do not exist or have been terminated. Change the IDs and try \
-         again.",
-        instance_ids.join(", ")
-    )
-}
-
 /// How EC2 states that the credit option asked for is not one the instance can run under:
 /// `InstanceCreditSpecification.NotSupported`, one of the four codes the model's own
 /// `UnsuccessfulInstanceCreditSpecificationErrorCode` declares for an item of the
 /// unsuccessful set.
+///
+/// The code and the sentence for an instance id this call could not RESOLVE are the SURFACE's
+/// rather than this one operation's — the read of an instance's credit option answers both
+/// identically — so they live beside that surface's other primitives
+/// ([`crate::state::INVALID_INSTANCE_ID_NOT_FOUND`],
+/// [`crate::state::unresolvable_credit_instance_ids_message`]).
 const INSTANCE_CREDIT_SPECIFICATION_NOT_SUPPORTED: &str = "InstanceCreditSpecification.NotSupported";
 
 /// The sentence an instance on a Dedicated Host is refused `unlimited` with: "T3 instances

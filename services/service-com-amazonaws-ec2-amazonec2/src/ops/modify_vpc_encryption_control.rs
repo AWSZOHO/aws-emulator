@@ -152,7 +152,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::ops::create_vpc_encryption_control::vpc_encryption_controls::{
-            ConfigurationPatch, exclusion_request_member, require_vpc_encryption_controls,
+            ConfigurationPatch, EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE, MODE_MONITOR,
+            exclusion_request_member, require_vpc_encryption_controls,
             require_well_formed_configuration_id, vpc_encryption_control_mode,
             vpc_encryption_control_mode_refusal_message,
         };
@@ -220,12 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             };
             let Some(excluded) = exclusion_state_input(requested) else {
-                return Err(invalid_parameter_value(format!(
-                    "Value ({requested}) for parameter {member} is invalid. \
-                     Valid values are {valid}",
-                    member = exclusion_request_member(resource),
-                    valid = VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES.join(", "),
-                )));
+                return Err(invalid_parameter_value(
+                    crate::state::exclusion_state_refusal_message(
+                        exclusion_request_member(resource),
+                        requested,
+                    ),
+                ));
             };
             patch.exclusions[resource.index()] = Some(excluded);
         }
@@ -236,6 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The configuration to write: unresolvable ids are refused here, before anything is
         // written.
         let configuration = configurations.require_mut(&input.vpc_encryption_control_id)?;
+
+        // An exclusion takes a resource type OUT of what encryption in transit is ENFORCED for,
+        // so there is nothing to take out of a configuration that only reports: a request that
+        // asks for any exclusion to be enabled while the configuration will be in monitor mode
+        // — the mode this request names, or the one it leaves in force — is refused, and
+        // nothing is written. Asked against the mode the configuration will be IN rather than
+        // the one it is in now, so one request may move it to enforce and exclude in the same
+        // call, and a request that only asks to STOP excluding something is never refused.
+        let mode_in_force = patch.mode.unwrap_or_else(|| configuration.mode());
+        if mode_in_force == MODE_MONITOR && patch.exclusions.contains(&Some(true)) {
+            return Err(invalid_parameter_value(
+                EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE,
+            ));
+        }
 
         // "If you have the required permissions, the error response is DryRunOperation"
         // (`ModifyVpcEncryptionControlRequest$DryRun`): answered after the request has been

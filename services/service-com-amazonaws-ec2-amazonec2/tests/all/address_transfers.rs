@@ -32,8 +32,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use service_com_amazonaws_ec2_amazonec2::state::{
-    ADDRESS_TRANSFER_OFFER_WINDOW, ADDRESS_TRANSFER_STATUS_DISABLED,
-    ADDRESS_TRANSFER_STATUS_PENDING,
+    ADDRESS_TRANSFER_OFFER_WINDOW, ADDRESS_TRANSFER_PAGE_SIZE_CEILING,
+    ADDRESS_TRANSFER_STATUS_DISABLED, ADDRESS_TRANSFER_STATUS_PENDING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -356,10 +356,17 @@ async fn max_results_pages_the_set_and_the_token_resumes_it() {
     }
     offered.sort();
 
-    // `DescribeAddressTransfersMaxResults` is modelled `range 5..1000`, so the rows are its
-    // lower bound, sizes that do and do not divide the set, the set's own size and the
-    // published upper bound.
-    for page_size in [5, 6, 7, 12, 1000] {
+    // `DescribeAddressTransfersMaxResults` is modelled `range 5..1000`, and this read serves no
+    // page larger than the ceiling it enforces itself
+    // (`ADDRESS_TRANSFER_PAGE_SIZE_CEILING`), so the rows are the model's lower
+    // bound, sizes that do and do not divide the set, and that ceiling.
+    for page_size in [
+        5,
+        6,
+        7,
+        9,
+        usize::try_from(ADDRESS_TRANSFER_PAGE_SIZE_CEILING).unwrap_or(10),
+    ] {
         let case = format!("MaxResults={page_size}");
         let mut params = vec![p("MaxResults", page_size.to_string())];
         let mut walked: Vec<String> = Vec::new();
@@ -396,15 +403,22 @@ async fn max_results_pages_the_set_and_the_token_resumes_it() {
     );
 }
 
-/// `MaxResults` outside the range the model publishes is refused at the boundary; each
-/// published bound itself is accepted.
+/// `MaxResults` outside the window this read serves is refused; each bound itself is accepted.
 #[tokio::test]
 async fn max_results_is_accepted_at_its_bounds_and_refused_past_them() {
     let router = emulator();
     offer_one(&router, "bounds", TRANSFER_ACCOUNTS[0]).await;
 
-    // The published bounds (`range 5..1000`) and one past each.
-    let rows = [(4, 400), (5, 200), (1000, 200), (1001, 400)];
+    // The model's published floor (`range 5..1000`) and one below it, then the ceiling this read
+    // enforces itself and one past it.
+    let ceiling = i64::from(ADDRESS_TRANSFER_PAGE_SIZE_CEILING);
+    let rows = [
+        (4, 400),
+        (5, 200),
+        (ceiling, 200),
+        (ceiling + 1, 400),
+        (1001, 400),
+    ];
     for (max_results, expected_status) in rows {
         let params = vec![p("MaxResults", max_results.to_string())];
         let (status, body) = describe(&router, &params).await;

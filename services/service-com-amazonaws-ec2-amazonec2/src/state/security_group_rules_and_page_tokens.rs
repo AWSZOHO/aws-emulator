@@ -2693,6 +2693,14 @@ pub fn protocol_is_icmp(protocol: &str) -> bool {
         || protocol.eq_ignore_ascii_case(IP_PROTOCOL_ICMPV6)
 }
 
+/// Whether `protocol` names TCP or UDP, whose `FromPort`/`ToPort` are PORT NUMBERS — the two
+/// protocols whose port members carry a port and nothing else, so the only values they admit
+/// are the ports themselves ([`MAX_PORT`]) and never the `-1` that stands for a whole ICMP
+/// space.
+pub fn protocol_is_tcp_or_udp(protocol: &str) -> bool {
+    protocol.eq_ignore_ascii_case(IP_PROTOCOL_TCP) || protocol.eq_ignore_ascii_case(IP_PROTOCOL_UDP)
+}
+
 /// The IANA protocol number of ICMPv6 — the same number a network ACL entry names the
 /// protocol by ([`NETWORK_ACL_PROTOCOL_ICMPV6`], "if you specify protocol 58 (ICMPv6)"), and
 /// the form EC2 names it in the refusal [`validate_icmpv6_ip_range_port_range`] builds.
@@ -3055,7 +3063,12 @@ pub fn validate_ip_permission_port_range<E>(
         MAX_PORT
     };
     for (bound, value) in [(PORT_BOUND_FROM, from_port), (PORT_BOUND_TO, to_port)] {
-        if value != ALL_PORTS && !(0..=highest).contains(&value) {
+        // `-1` stands for "all ICMP types" in `FromPort` and "all ICMP codes" in `ToPort`
+        // (`IpPermission$FromPort` and `$ToPort`), so ICMP admits it as a value of its own;
+        // a TCP or UDP member is a PORT NUMBER, and no port is below zero, so for those two
+        // protocols the whole admitted space is the port space itself and `-1` is outside it.
+        let names_all_of_its_space = value == ALL_PORTS && !protocol_is_tcp_or_udp(protocol);
+        if !names_all_of_its_space && !(0..=highest).contains(&value) {
             return Err(port_out_of_range(bound, value));
         }
     }

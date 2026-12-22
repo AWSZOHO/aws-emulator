@@ -67,6 +67,76 @@ pub fn invalid_cpu_credits<E>() -> Scaffolded<E> {
     invalid_parameter_value(INVALID_CPU_CREDITS_MESSAGE)
 }
 
+/// The code EC2 answers for an instance id that names no instance a credit-option call can act
+/// on: `InvalidInstanceID.NotFound`, the code the model's own
+/// `UnsuccessfulInstanceCreditSpecificationErrorCode` names for an absent instance
+/// (`crate::ops::types::UNSUCCESSFUL_INSTANCE_CREDIT_SPECIFICATION_ERROR_CODE_VALUES`) and the
+/// code this service answers one with everywhere else.
+pub const INVALID_INSTANCE_ID_NOT_FOUND: &str = "InvalidInstanceID.NotFound";
+
+/// How the CREDIT-OPTION surface states that a request named instances it could not resolve:
+/// the instance ids in one sentence, then that they are gone and what to do about it.
+///
+/// The sentence AGREES IN NUMBER with the list — "The instance ID `<id>` does not exist or has
+/// been terminated. Change the ID and try again." for one id, and the plural of every noun for
+/// several, the ids comma-separated — which is what the recorded refusal of the READ of an
+/// instance's credit option carries. The MODIFY beside it is recorded answering the PLURAL of
+/// the same sentence whatever the number of ids its batch carried
+/// ([`unresolvable_credit_instance_id_batch_message`]): EC2's per-operation validators do not
+/// agree about it, and which sentence an operation answers is a fact of that operation, recorded
+/// by its caller — so both are built from the one template below and neither is generalised to
+/// the other's operation.
+///
+/// This is the surface's own wording, not the one the rest of this service answers an
+/// unresolvable instance id with
+/// ([`crate::scaffolded::Scaffolded::invalid_instance_ids_not_found`]). The fixed text is AWS's;
+/// the only variable part is the list of ids, taken from the request and bounded per id by
+/// [`echoed_resource_id`], the way every refusal of this crate quotes a caller-chosen value.
+pub fn unresolvable_credit_instance_ids_message(instance_ids: &[&str]) -> String {
+    credit_instance_ids_message(instance_ids, instance_ids.len() != 1)
+}
+
+/// The PLURAL of that sentence whatever the number of ids, for the operation recorded answering
+/// it that way: the MODIFY resolves the whole batch before it serves any entry of it, and its
+/// recorded refusal names the ids the request carried in the plural even when it carried one.
+pub fn unresolvable_credit_instance_id_batch_message(instance_ids: &[&str]) -> String {
+    credit_instance_ids_message(instance_ids, true)
+}
+
+/// The ONE template both sentences above are built from, so they cannot drift apart: only
+/// whether the nouns and the verb are in the plural varies.
+fn credit_instance_ids_message(instance_ids: &[&str], plural: bool) -> String {
+    let named = instance_ids
+        .iter()
+        .map(|instance_id| echoed_resource_id(instance_id))
+        .collect::<Vec<String>>()
+        .join(", ");
+    if plural {
+        format!(
+            "The instance IDs {named} do not exist or have been terminated. Change the IDs and \
+             try again."
+        )
+    } else {
+        format!(
+            "The instance ID {named} does not exist or has been terminated. Change the ID and \
+             try again."
+        )
+    }
+}
+
+/// Refuse the instance ids a request of the credit-option surface could not resolve: HTTP 400
+/// `InvalidInstanceID.NotFound` — the code this service answers an absent instance with
+/// everywhere, and the one the model's own
+/// `UnsuccessfulInstanceCreditSpecificationErrorCode` names for it — with the sentence that
+/// surface words above.
+pub fn unresolvable_credit_instance_ids<E>(instance_ids: &[&str]) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_INSTANCE_ID_NOT_FOUND,
+        400,
+        unresolvable_credit_instance_ids_message(instance_ids),
+    )
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// The credit option an instance of `instance_type`, launched in `region`, runs under:
     /// `requested` where its launch named one of the documented options, the account's default

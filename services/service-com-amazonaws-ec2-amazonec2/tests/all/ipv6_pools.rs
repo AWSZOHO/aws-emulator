@@ -570,6 +570,60 @@ async fn the_describe_pages_the_store_in_pool_id_order() {
 /// One refusal row: `(case, the parameters sent, the expected status, the expected code)`.
 type RefusalRow = (&'static str, &'static [(&'static str, &'static str)], u16, &'static str);
 
+/// RULE 4, continued: this read serves no page larger than the ceiling it enforces itself, so a
+/// `MaxResults` above it is refused — `InvalidMaxResults`, in the sentence that states the whole
+/// window of page sizes the read serves — even though the member's own `@range` admits up to
+/// 1000: the range is the ENVELOPE a request has to stay inside, and the service behind the read
+/// pages with no bigger page.
+///
+/// The rows walk the window the refusal states
+/// (`ec2::state::IPV6_POOLS_STATED_PAGE_SIZE_WINDOW`): its own ceiling, one past it, a size in
+/// the middle, the smallest page there is, and the top of the published `@range`.
+#[tokio::test]
+async fn a_page_size_above_the_window_is_refused() {
+    let (router, engine) = emulator();
+    seed_pool(&engine, &["2001:db8:9::/48"], Vec::new(), None);
+    let (floor, ceiling) = ec2::state::IPV6_POOLS_STATED_PAGE_SIZE_WINDOW;
+    // (the page size, whether this read serves it)
+    let rows: [(i64, bool); 5] = [
+        (i64::from(floor) + 1, true),
+        (i64::from(ceiling) / 2, true),
+        (i64::from(ceiling), true),
+        (i64::from(ceiling) + 1, false),
+        (1000, false),
+    ];
+    for (max_results, served) in rows {
+        let case = format!("MaxResults={max_results}");
+        let (status, body) = describe(&router, &[p("MaxResults", max_results.to_string())]).await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the page to be served, got {status} with body {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            ec2::state::INVALID_MAX_RESULTS,
+            "case {case:?}: expected {}, got body {body}",
+            ec2::state::INVALID_MAX_RESULTS
+        );
+        let expected = format!(
+            "The specified maximum results ({max_results}) must be greater than {floor} and \
+             less than or equal to {ceiling}."
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+    }
+}
+
 /// RULE 4: what the describe refuses. A well-formed id nothing was provisioned for, a value
 /// that is no pool id at all, a filter name the operation does not document (including the
 /// `pool-id` a sibling pool describe does), an empty `tag:` key, and a token this service

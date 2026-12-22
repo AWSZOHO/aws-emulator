@@ -330,7 +330,63 @@ fn requested_paths(
             max = crate::state::MAX_ACCESS_SCOPE_PATHS,
         )));
     }
+    // Every packet-header statement of every path is held to the forms its members take before
+    // any of them is stored, so a scope is never created around a port or an address nothing
+    // could match.
+    for path in requested {
+        for statement in [path.source.as_ref(), path.destination.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(header) = statement.packet_header_statement.as_ref() {
+                validate_packet_header_statement(header)?;
+            }
+        }
+    }
     Ok(requested.iter().map(access_scope_path).collect())
+}
+
+/// Hold one packet-header statement's ports and addresses to the forms those members take.
+///
+/// A statement matches the HEADER of a packet, so each of its members names something a header
+/// carries: a port or a range of ports, an address or a range of addresses. A value outside
+/// those forms matches no packet at all, so it is refused in the sentence the Network Access
+/// Analyzer states that member's forms in
+/// ([`crate::state::access_scope_statement_member_refusal_message`]) rather than stored. The
+/// members are named as the API spells them, and the SOURCE and DESTINATION sides of one
+/// statement are held to the same rule — the side a value arrived on is not what makes it a
+/// port or an address.
+fn validate_packet_header_statement(
+    statement: &PacketHeaderStatementRequest,
+) -> Result<(), CreateNetworkInsightsAccessScopeError> {
+    for (member, values) in [
+        ("SourceAddresses", statement.source_addresses.as_deref()),
+        (
+            "DestinationAddresses",
+            statement.destination_addresses.as_deref(),
+        ),
+    ] {
+        crate::state::require_access_scope_statement_values(
+            member,
+            values,
+            "IP address",
+            "CIDR block",
+            crate::state::is_access_scope_address_specification,
+        )?;
+    }
+    for (member, values) in [
+        ("SourcePorts", statement.source_ports.as_deref()),
+        ("DestinationPorts", statement.destination_ports.as_deref()),
+    ] {
+        crate::state::require_access_scope_statement_values(
+            member,
+            values,
+            "port number",
+            "port range",
+            crate::state::is_access_scope_port_specification,
+        )?;
+    }
+    Ok(())
 }
 
 /// One requested path as the `AccessScopePath` every reader of this scope's content answers

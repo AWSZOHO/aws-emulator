@@ -205,6 +205,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "The IP address of the source" / "of the destination" (`SourceIp` / `DestinationIp`)
+        // and the addresses a filter scopes an end by: each is the modelled `IpAddress`, whose
+        // length and pattern are the two readings of one rule — the value is a dotted-quad IPv4
+        // address — so a value outside that form is refused rather than stored as an address
+        // nothing could be analyzed from. Every address member of the request is held to the
+        // SAME rule, named by the path the request carried it under.
+        let mut addresses: Vec<(String, Option<&str>)> = vec![
+            ("SourceIp".to_string(), input.source_ip.as_deref()),
+            ("DestinationIp".to_string(), input.destination_ip.as_deref()),
+        ];
+        for (member, filter) in [
+            ("FilterAtSource", input.filter_at_source.as_ref()),
+            ("FilterAtDestination", input.filter_at_destination.as_ref()),
+        ] {
+            if let Some(filter) = filter {
+                addresses.push((
+                    format!("{member}.SourceAddress"),
+                    filter.source_address.as_deref(),
+                ));
+                addresses.push((
+                    format!("{member}.DestinationAddress"),
+                    filter.destination_address.as_deref(),
+                ));
+            }
+        }
+        for (member, value) in &addresses {
+            state::require_network_insights_address(member, *value)?;
+        }
+
         // "The ID or ARN of the source" and "the ID or ARN of the destination" (`Source` /
         // `Destination`): a path is analyzed BETWEEN resources, and only the kinds of resource
         // an end of a path can BE may be named — so a value naming any other kind, or naming

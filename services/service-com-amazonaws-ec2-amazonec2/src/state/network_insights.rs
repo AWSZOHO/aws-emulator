@@ -483,6 +483,85 @@ pub const MAX_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSES: usize = MAX_STORED_RECORDS
 /// [`network_insights_access_scope_payload_bytes`].
 pub const MAX_ACCESS_SCOPE_PATHS: usize = 100;
 
+/// The separator a PORT RANGE of a packet-header statement is written with: the first port, a
+/// hyphen and the last — the form `PacketHeaderStatementRequest$SourcePorts` and
+/// `$DestinationPorts` take beside a bare port number.
+pub const ACCESS_SCOPE_PORT_RANGE_SEPARATOR: char = '-';
+
+/// Whether `value` is one entry a packet-header statement's PORT list may carry: a port number,
+/// or a port range written as two port numbers in order.
+///
+/// A statement matches the ports of a packet, so an entry has to name ports — one, or a range of
+/// them. Both ends are held to the port space itself
+/// ([`crate::state::MAX_PORT`]), the same space every other port member of this
+/// service is held to, so no value this service accepts names a port no packet could carry.
+pub fn is_access_scope_port_specification(value: &str) -> bool {
+    let port_number = |text: &str| {
+        text.parse::<i32>()
+            .is_ok_and(|port| (0..=MAX_PORT).contains(&port))
+    };
+    match value.split_once(ACCESS_SCOPE_PORT_RANGE_SEPARATOR) {
+        None => port_number(value),
+        Some((first, last)) => {
+            port_number(first)
+                && port_number(last)
+                && first.parse::<i32>().ok() <= last.parse::<i32>().ok()
+        }
+    }
+}
+
+/// Whether `value` is one entry a packet-header statement's ADDRESS list may carry: an IP
+/// address of either family, or a range of them in CIDR notation.
+///
+/// A statement matches the addresses of a packet, so an entry has to name addresses — one, or a
+/// prefix holding them — read through the one reader of each form this crate already keeps
+/// ([`is_ipv4_address`], [`cidr_block_is_well_formed`]).
+pub fn is_access_scope_address_specification(value: &str) -> bool {
+    value.parse::<::std::net::IpAddr>().is_ok() || cidr_block_is_well_formed(value)
+}
+
+/// How the Network Access Analyzer refuses an entry of a packet-header statement whose value is
+/// neither of the two forms that member takes: the member as the API spells it, then the fixed
+/// `can either be a valid `, the two forms, and nothing of the request.
+///
+/// FIXED text apart from the member and the two forms it names, and quoting NO value: what is
+/// wrong is that the member was given something that is not one of its forms, which the sentence
+/// states in full — so a caller reads the rule off any one refusal. The ONE definition of that
+/// sentence for every member of a packet-header statement, so no two of them can word the same
+/// violation differently.
+pub fn access_scope_statement_member_refusal_message(
+    member: &str,
+    form: &str,
+    alternative: &str,
+) -> String {
+    format!("{member} can either be a valid {form} or a {alternative}")
+}
+
+/// Hold every entry of one packet-header statement member to the forms that member takes,
+/// refusing a list carrying anything else with the sentence above.
+///
+/// `member` is the member as the API spells it, `form` and `alternative` the two forms it names,
+/// and `admits` the reader that decides whether one entry is one of them — so the ports and the
+/// addresses of a statement are held to their own forms through one rule.
+pub fn require_access_scope_statement_values<E>(
+    member: &str,
+    values: Option<&[String]>,
+    form: &str,
+    alternative: &str,
+    admits: impl Fn(&str) -> bool,
+) -> Result<(), Scaffolded<E>> {
+    match values
+        .unwrap_or_default()
+        .iter()
+        .find(|value| !admits(value))
+    {
+        None => Ok(()),
+        Some(_) => Err(invalid_parameter_value(
+            access_scope_statement_member_refusal_message(member, form, alternative),
+        )),
+    }
+}
+
 /// The two path lists one Network Access Scope's content is made of, as
 /// [`ComAmazonawsEc2Amazonec2State::insert_network_insights_access_scope`] takes them.
 ///
@@ -1332,10 +1411,87 @@ pub fn invalid_network_insights_path_id_not_found<E>(path_id: &str) -> Scaffolde
 /// apart. The id is the one the REQUEST sent, bounded by [`echoed_resource_id`] the way every
 /// refusal of this crate that echoes a caller-chosen id is.
 pub fn invalid_network_insights_path_id_value<E>(path_id: &str) -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "NetworkInsightsPathId ({}) is not valid",
-        echoed_resource_id(path_id)
-    ))
+    network_insights_member_is_not_valid("NetworkInsightsPathId", path_id)
+}
+
+/// Refuse a MEMBER of the Reachability Analyzer surface whose value is outside the form that
+/// member takes: HTTP 400 `InvalidParameterValue`, naming the member as the request paths it
+/// and the value it carried — `FilterAtSource.SourceAddress (198.51.100) is not valid`.
+///
+/// The ONE sentence this surface words a member's value being wrong with
+/// ([`network_insights_invalid_member_message`]), so an id the service could never have issued
+/// and an address that is no address are refused in one wording, with the member taken from the
+/// request rather than from a name written down per call site.
+pub fn network_insights_member_is_not_valid<E>(member: &str, value: &str) -> Scaffolded<E> {
+    invalid_parameter_value(network_insights_invalid_member_message(member, value))
+}
+
+/// The sentence [`network_insights_member_is_not_valid`] carries, on its own.
+///
+/// Fixed text apart from the member the request carried the value under and the value itself,
+/// which is echoed through [`echoed_resource_id`] the way every refusal of this crate quotes a
+/// caller-chosen value — so naming it cannot amplify a request into an arbitrarily long
+/// response.
+pub fn network_insights_invalid_member_message(member: &str, value: &str) -> String {
+    format!("{member} ({}) is not valid", echoed_resource_id(value))
+}
+
+/// Whether the member at `path` of `input_shape` is one of the ADDRESS members of a
+/// Reachability Analyzer path — the ones whose value has to be an address
+/// ([`is_network_insights_address`]).
+///
+/// Every member the create carries an address under, named by the path the boundary's
+/// constraint walk reports it at (lowerCamel, a nested member pathed through the structure it
+/// sits in): the path's own two ends (`CreateNetworkInsightsPathRequest$SourceIp` and
+/// `$DestinationIp`) and the two addresses either filter scopes an end by. The model publishes a
+/// `@length` and a `@pattern` on each, and both are readings of the one rule the handler holds
+/// the member to — the value is an address — so the refusal the boundary gives for a value
+/// outside either and the refusal the handler gives for a value that is no address are ONE
+/// answer ([`crate::service::parameter_refusals`]), rather than two wordings of one class.
+pub fn is_network_insights_address_member(input_shape: Option<&str>, path: &str) -> bool {
+    input_shape == Some("CreateNetworkInsightsPathRequest")
+        && matches!(
+            path,
+            "sourceIp"
+                | "destinationIp"
+                | "filterAtSource.sourceAddress"
+                | "filterAtSource.destinationAddress"
+                | "filterAtDestination.sourceAddress"
+                | "filterAtDestination.destinationAddress"
+        )
+}
+
+/// Whether `value` is an IPv4 address a path's address members may carry.
+///
+/// `CreateNetworkInsightsPathRequest$SourceIp`, `$DestinationIp` and both address members of a
+/// `PathRequestFilter` target the modelled `IpAddress`, whose `@length` (0..15) and `pattern`
+/// (`^([0-9]{1,3}.){3}[0-9]{1,3}$`) are the two readings of ONE rule: the value is a dotted-quad
+/// IPv4 address. Asked through the standard library's own parser, which decides exactly that —
+/// so no value this service accepts is one the analyzer could not read as an address, and the
+/// 15-character ceiling follows from the form rather than being counted separately.
+pub fn is_network_insights_address(value: &str) -> bool {
+    is_ipv4_address(value)
+}
+
+/// Hold one address member of a path to the form an address takes
+/// ([`is_network_insights_address`]), refusing a value outside it in this surface's own sentence
+/// ([`network_insights_member_is_not_valid`]).
+///
+/// `member` is the member as the REQUEST paths it, so the refusal names the member the caller
+/// has to fix — a filter's address is pathed by the filter it sits in. A member the request did
+/// not carry has no value to hold to anything. The members the MODEL publishes an address
+/// `@pattern` and `@length` on are refused in these same words when the boundary's walk finds
+/// them first ([`is_network_insights_address_member`]), so one class has one answer.
+pub fn require_network_insights_address<E>(
+    member: &str,
+    value: Option<&str>,
+) -> Result<(), Scaffolded<E>> {
+    match value {
+        Some(value) if !is_network_insights_address(value) => {
+            Err(network_insights_member_is_not_valid(member, value))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Refuse a `NetworkInsightsPathId` that resolved to no path of the account, with whichever

@@ -115,6 +115,17 @@ pub const MODE_MONITOR: &str = "monitor";
 /// only reported on.
 pub const MODE_ENFORCE: &str = "enforce";
 
+/// The sentence EC2 refuses a request that asks for a resource type to be EXCLUDED while the
+/// configuration is in [`MODE_MONITOR`] with.
+///
+/// FIXED text end to end: an exclusion takes a resource type OUT of what encryption in transit
+/// is enforced for, and a configuration in monitor mode enforces nothing to be taken out of — so
+/// what is wrong is the pairing of the mode with the exclusion rather than any value the caller
+/// chose, and the sentence names neither the resource type nor the configuration. Named here so
+/// the refusal and the suites that assert it cannot drift apart.
+pub const EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE: &str =
+    "Exclusions cannot be enabled in monitor mode.";
+
 /// EC2's code for a VPC Encryption Control configuration id that names no configuration of
 /// the account, in the `Invalid<Kind>.NotFound` form EC2's error-code list gives every
 /// unresolvable resource id.
@@ -319,6 +330,14 @@ impl VpcEncryptionControlRecord {
     /// The `VpcEncryptionControlId` this configuration was minted under.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The `VpcEncryptionControlMode` this configuration is in, out of the modelled catalog.
+    ///
+    /// Read by the modify, which decides against the mode the configuration will be IN whether
+    /// an exclusion may be enabled at all ([`crate::ops::modify_vpc_encryption_control`]).
+    pub fn mode(&self) -> &'static str {
+        self.mode
     }
 
     /// The VPC this configuration belongs to.

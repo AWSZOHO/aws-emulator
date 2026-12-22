@@ -32,7 +32,8 @@ use std::time::Duration;
 
 use service_com_amazonaws_ec2_amazonec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, HA_STATUS_INVALID, HA_STATUS_PROCESSING,
-    SQL_HA_STATUS_UNDETERMINED_DETAIL, SQL_SERVER_LICENSE_USAGE_FULL, TRANSITION_DELAY,
+    SQL_HA_STATUS_UNDETERMINED_DETAIL, SQL_SERVER_CREDENTIALS_PARAMETER,
+    SQL_SERVER_CREDENTIALS_PATTERN, SQL_SERVER_LICENSE_USAGE_FULL, TRANSITION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -569,6 +570,111 @@ async fn a_dry_run_is_answered_before_the_instances_are_resolved() {
                 );
             }
         }
+    }
+}
+
+/// RULE 3, continued: the credentials member names a SECRETS MANAGER SECRET, and the pattern the
+/// model publishes on it is what says so — a value outside that pattern names no secret this
+/// monitoring could read credentials out of, so the enablement is refused with the clause AWS's
+/// request validator words for a member checked against a published pattern, and nothing is
+/// registered.
+///
+/// The rows span the pattern's own clauses rather than one recorded request: a secret ARN of the
+/// published form, one in another partition, one whose name carries each of the characters the
+/// pattern admits, and — outside it — another service's ARN, another resource type of the same
+/// service, an account id of the wrong width, an uppercase Region, a value shorter than the
+/// pattern's own floor and a value that is no ARN at all.
+#[tokio::test]
+async fn a_credentials_arn_outside_the_published_pattern_is_refused() {
+    // (case, the value, whether the pattern admits it)
+    let rows: [(&str, &str, bool); 10] = [
+        ("the published form", SECRET, true),
+        (
+            "another partition",
+            "arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:sqlha-AbCdEf",
+            true,
+        ),
+        (
+            "every character the name admits",
+            "arn:aws:secretsmanager:eu-west-1:123456789012:secret:a/b_c+d=e.f@g-h",
+            true,
+        ),
+        (
+            "a Systems Manager parameter",
+            "arn:aws:ssm:us-west-2:123456789012:parameter/sqlha/cluster-a",
+            false,
+        ),
+        (
+            "another resource type of the same service",
+            "arn:aws:secretsmanager:us-west-2:123456789012:parameter:sqlha-AbCdEf",
+            false,
+        ),
+        (
+            "an account id of the wrong width",
+            "arn:aws:secretsmanager:us-west-2:12345678901:secret:sqlha-AbCdEf",
+            false,
+        ),
+        (
+            "an upper-case Region",
+            "arn:aws:secretsmanager:US-WEST-2:123456789012:secret:sqlha-AbCdEf",
+            false,
+        ),
+        ("shorter than the pattern's floor", "arn:aws:secr", false),
+        ("a secret name, not an ARN", "sqlha/cluster-a", false),
+        ("nothing at all", "", false),
+    ];
+
+    for (case, credentials, admitted) in rows {
+        let (router, engine) = emulator();
+        let instances = launch(&router, case, 1).await;
+        let named: Vec<&str> = instances.iter().map(String::as_str).collect();
+        let (status, body) = enable(
+            &router,
+            &named,
+            &[p("SqlServerCredentials", credentials)],
+        )
+        .await;
+        if admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the enablement to be served, got {status} with body \
+                 {body}"
+            );
+            assert_eq!(
+                stored_registrations(&engine),
+                1,
+                "case {case:?}: expected the registration to be stored"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got {body}"
+        );
+        // The clause names the parameter that validator names, quotes the value the request
+        // sent and states the pattern it has to satisfy, so a caller reads the rule off the
+        // refusal.
+        let expected = format!(
+            "1 validation error detected: Value '{credentials}' at '{parameter}' failed to \
+             satisfy constraint: Member must satisfy regular expression pattern: {pattern}",
+            parameter = SQL_SERVER_CREDENTIALS_PARAMETER,
+            pattern = SQL_SERVER_CREDENTIALS_PATTERN,
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            stored_registrations(&engine),
+            0,
+            "case {case:?}: a refused enablement must store nothing"
+        );
     }
 }
 

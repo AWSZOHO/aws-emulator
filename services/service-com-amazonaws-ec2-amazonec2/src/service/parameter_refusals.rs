@@ -818,6 +818,28 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 ),
             })
         }
+        ViolationKind::Pattern(_) | ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            if crate::state::is_network_insights_address_member(
+                input_being_read().as_deref(),
+                &violation.path,
+            ) =>
+        {
+            // BOTH halves of the rule an ADDRESS member of a Reachability Analyzer path is held
+            // to. The modelled `IpAddress` publishes a `@length` and a `@pattern`, which are two
+            // readings of one rule — the value is an address — so a value outside either is
+            // refused exactly as the handler refuses a value that is shaped like an address but
+            // is none (`crate::state::require_network_insights_address`): EC2's own
+            // `InvalidParameterValue` over the sentence this surface states a member's value
+            // being wrong in, naming the member as the API spells it and the value the request
+            // sent. One code and one wording whichever side of dispatch found it.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::network_insights_invalid_member_message(
+                    &crate::state::declared_member_name(&violation.path),
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
             if crate::state::range_refused_as_invalid_request(input_being_read().as_deref()) =>
         {

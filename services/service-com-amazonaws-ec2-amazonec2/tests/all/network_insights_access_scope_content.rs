@@ -1039,3 +1039,182 @@ async fn the_get_refuses_an_id_naming_no_scope() {
         "the stored scope must still report its own content, got {reported:?}"
     );
 }
+
+/// A packet-header statement matches the HEADER of a packet, so each of its members names
+/// something a header carries: the port members a port number or a port range, the address
+/// members an address or a range of addresses in CIDR notation. A value outside those forms
+/// matches no packet at all, so the create is REFUSED — `InvalidParameterValue`, naming the
+/// member and the two forms it takes — and no scope is stored for it.
+///
+/// The rows span the class rather than one recorded request: both sides of the statement for
+/// each kind of member, values that are accepted at each published bound of the port space
+/// (`0` and `65535`, from `IpPermission$FromPort`'s own range) and one past it, ranges in and
+/// out of order, and addresses of both families beside values that are neither an address nor
+/// a block.
+#[tokio::test]
+async fn a_packet_header_member_outside_its_forms_is_refused() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    // (case, the statement member as the API spells it, the parameter the wire carries it
+    // under, its value, the forms the refusal names when the value is outside them — `None`
+    // where the value is one of them)
+    let rows: [(&str, &str, &str, &str, Option<&str>); 18] = [
+        ("the lowest port there is", "SourcePorts", "SourcePort", "0", None),
+        (
+            "the highest port there is",
+            "DestinationPorts",
+            "DestinationPort",
+            "65535",
+            None,
+        ),
+        (
+            "a port range",
+            "DestinationPorts",
+            "DestinationPort",
+            "22-80",
+            None,
+        ),
+        (
+            "a range of one port",
+            "SourcePorts",
+            "SourcePort",
+            "443-443",
+            None,
+        ),
+        (
+            "one port past the highest there is",
+            "DestinationPorts",
+            "DestinationPort",
+            "65536",
+            Some("port number or a port range"),
+        ),
+        (
+            "a negative port",
+            "SourcePorts",
+            "SourcePort",
+            "-1",
+            Some("port number or a port range"),
+        ),
+        (
+            "a range that ends before it starts",
+            "DestinationPorts",
+            "DestinationPort",
+            "80-22",
+            Some("port number or a port range"),
+        ),
+        (
+            "a range with no end",
+            "SourcePorts",
+            "SourcePort",
+            "22-",
+            Some("port number or a port range"),
+        ),
+        (
+            "a port that is no number at all",
+            "DestinationPorts",
+            "DestinationPort",
+            "http",
+            Some("port number or a port range"),
+        ),
+        (
+            "a port range past the highest port",
+            "SourcePorts",
+            "SourcePort",
+            "22-70000",
+            Some("port number or a port range"),
+        ),
+        (
+            "one IPv4 address",
+            "SourceAddresses",
+            "SourceAddress",
+            "10.0.0.4",
+            None,
+        ),
+        (
+            "an IPv4 range",
+            "DestinationAddresses",
+            "DestinationAddress",
+            "10.0.0.0/16",
+            None,
+        ),
+        (
+            "one IPv6 address",
+            "SourceAddresses",
+            "SourceAddress",
+            "2001:db8::1",
+            None,
+        ),
+        (
+            "an IPv6 range",
+            "DestinationAddresses",
+            "DestinationAddress",
+            "2001:db8::/32",
+            None,
+        ),
+        (
+            "an address with an octet past 255",
+            "SourceAddresses",
+            "SourceAddress",
+            "10.0.0.300",
+            Some("IP address or a CIDR block"),
+        ),
+        (
+            "an address missing an octet",
+            "DestinationAddresses",
+            "DestinationAddress",
+            "198.51.100",
+            Some("IP address or a CIDR block"),
+        ),
+        (
+            "a prefix length past the address",
+            "SourceAddresses",
+            "SourceAddress",
+            "10.0.0.0/33",
+            Some("IP address or a CIDR block"),
+        ),
+        (
+            "a host name, which is no address",
+            "DestinationAddresses",
+            "DestinationAddress",
+            "example.internal",
+            Some("IP address or a CIDR block"),
+        ),
+    ];
+
+    for (case, member, parameter, value, forms) in rows {
+        let params = vec![
+            param("ClientToken", &format!("token-{case}")),
+            param(
+                &format!("MatchPath.1.Source.PacketHeaderStatement.{parameter}.1"),
+                value,
+            ),
+        ];
+        let (status, body) = create(&router, &params).await;
+        match forms {
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: expected the scope to be created, got {status} with body {body}"
+            ),
+            Some(forms) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with body {body}"
+                );
+                let code = error_code(&body);
+                assert_eq!(
+                    code, INVALID_PARAMETER_VALUE,
+                    "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {code:?} in {body}"
+                );
+                // The refusal names the member as the API spells it — the LIST member, which
+                // is the plural of the name the wire indexes its entries under — and the two
+                // forms that member takes.
+                let expected = format!("{member} can either be a valid {forms}");
+                let message = error_message(&body);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the message {expected:?}, got {message:?}"
+                );
+            }
+        }
+    }
+}

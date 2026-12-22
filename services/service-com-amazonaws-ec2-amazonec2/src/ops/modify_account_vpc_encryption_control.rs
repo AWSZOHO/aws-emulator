@@ -211,12 +211,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             };
             let Some(excluded) = exclusion_state_input(requested) else {
-                return Err(invalid_parameter_value(format!(
-                    "Value ({requested}) for parameter {member} is invalid. \
-                     Valid values are {valid}",
-                    member = resource.request_member(),
-                    valid = VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES.join(", "),
-                )));
+                return Err(invalid_parameter_value(
+                    crate::state::exclusion_state_refusal_message(
+                        resource.request_member(),
+                        requested,
+                    ),
+                ));
             };
             patch.exclusions[resource.index()] = Some(excluded);
         }

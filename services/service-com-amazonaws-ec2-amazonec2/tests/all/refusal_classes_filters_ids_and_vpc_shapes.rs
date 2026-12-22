@@ -265,8 +265,14 @@ async fn an_id_list_refusal_names_every_instance_id_that_resolves_to_nothing() {
             "case {case:?}: expected the code {INSTANCE_ID_NOT_FOUND:?}, got {body}"
         );
         // The sentence agrees in number with the list it names: "ID … does not exist" for one
-        // id, "IDs … do not exist" for several.
-        let expected = if reported.len() == 1 {
+        // id, "IDs … do not exist" for several. The CREDIT-OPTION surface words that same
+        // agreement its own way, which is the sentence its own recorded refusal carries
+        // (`ec2::state::unresolvable_credit_instance_ids_message`).
+        let expected = if operation == "DescribeInstanceCreditSpecifications" {
+            service_com_amazonaws_ec2_amazonec2::state::unresolvable_credit_instance_ids_message(
+                &reported,
+            )
+        } else if reported.len() == 1 {
             format!("The instance ID '{}' does not exist", reported[0])
         } else {
             format!("The instance IDs '{}' do not exist", reported.join(", "))

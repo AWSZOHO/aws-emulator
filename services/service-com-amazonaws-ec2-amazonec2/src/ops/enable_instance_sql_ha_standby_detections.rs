@@ -165,7 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             SqlHaRegistrationRecord, deduplicate_ids, dry_run_operation,
             instance_id_is_well_formed, instance_record_in_region, request_region,
-            require_service_state, sql_ha_registration_payload_bytes, undetermined_sql_ha_status,
+            require_service_state, require_sql_server_credentials,
+            sql_ha_registration_payload_bytes, undetermined_sql_ha_status,
         };
 
         // The Region this request was signed for: a registration is a fact of the instance,
@@ -192,6 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(Scaffolded::instance_id_is_malformed(instance_id));
             }
         }
+
+        // "The ARN of the Secrets Manager secret containing the SQL Server access credentials"
+        // (`SqlServerCredentials`): the member publishes a PATTERN, and a value outside it names
+        // no secret this monitoring could read credentials out of — a Systems Manager parameter
+        // is not a secret however well-formed an ARN it is — so it is refused with the clause
+        // AWS's request validator words for a member checked against a published pattern,
+        // naming the parameter that validator names and the pattern it publishes.
+        require_sql_server_credentials(input.sql_server_credentials.as_deref())?;
 
         // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
         // MAKING THE REQUEST … If you have the required permissions, the error response is

@@ -611,6 +611,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     return Err(state::invalid_attachment_id_not_found(attachment_id));
                 }
+                // And the count asked for has to be one the CARD this interface sits on can
+                // serve: a card hands ONE interface at most the queues it publishes for one
+                // ("the maximum number of the ENA queues for each interface",
+                // `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), read off the instance
+                // the attachment holds this interface on — the same ceiling the attach itself
+                // holds a request to ([`crate::ops::attach_network_interface`]), so one rule
+                // answers wherever an attachment's queue count is written.
+                if let Some(count) = changes.ena_queue_count {
+                    if let Some((instance_id, network_card_index)) = store
+                        .network_interface_attachment(network_interface_id)
+                        .map(|attachment| {
+                            (
+                                attachment.instance_id.clone().unwrap_or_default(),
+                                attachment.network_card_index.unwrap_or_default(),
+                            )
+                        })
+                    {
+                        let instance_type = store
+                            .instances
+                            .get(&instance_id)
+                            .map(|instance| instance.instance_type.clone())
+                            .unwrap_or_default();
+                        if let Some(maximum) = state::ena_queue_limit_per_interface(
+                            &instance_type,
+                            network_card_index,
+                        ) {
+                            if count > maximum {
+                                return Err(state::ena_queue_count_exceeds_maximum(
+                                    network_card_index,
+                                    maximum,
+                                ));
+                            }
+                        }
+                    }
+                }
                 Change::Attachment {
                     attachment_id: attachment_id.to_string(),
                     delete_on_termination: changes.delete_on_termination,

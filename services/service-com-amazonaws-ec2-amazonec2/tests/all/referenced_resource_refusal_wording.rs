@@ -669,7 +669,8 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
     let group_id = member(case, &group, "groupId");
 
     // (case, protocol, fromPort, toPort, the refusal or `None` when the rule is stored). The
-    // rows walk each published bound, one value past it, and the value that stands for all.
+    // rows walk each published bound, one value past it, and the value that stands for all —
+    // which a TCP or UDP port member, being a port number and nothing else, does not admit.
     let rows: Vec<(&str, &str, i32, i32, Option<String>)> = vec![
         (
             "the highest TCP port there is",
@@ -684,7 +685,7 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             "tcp",
             ALL_PORTS,
             ALL_PORTS,
-            None,
+            Some(port_out_of_range_message(ALL_PORTS, PORT_BOUND_FROM)),
         ),
         (
             "one TCP port past the highest there is, as fromPort",
@@ -719,14 +720,14 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             "tcp",
             ALL_PORTS,
             22,
-            Some(invalid_port_range_message(ALL_PORTS, 22)),
+            Some(port_out_of_range_message(ALL_PORTS, PORT_BOUND_FROM)),
         ),
         (
             "a TCP range whose other end alone stands for every port",
             "tcp",
             22,
             ALL_PORTS,
-            Some(invalid_port_range_message(22, ALL_PORTS)),
+            Some(port_out_of_range_message(ALL_PORTS, PORT_BOUND_TO)),
         ),
         (
             "the highest ICMP type there is",

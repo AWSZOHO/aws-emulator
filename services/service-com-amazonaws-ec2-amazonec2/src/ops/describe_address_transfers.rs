@@ -118,6 +118,11 @@ impl From<DescribeAddressTransfersErrorModeled> for DescribeAddressTransfersErro
     }
 }
 
+/// The input shape this operation reads, as the model names it: the key the per-operation
+/// page-size bounds and wordings are kept under ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
+const INPUT_SHAPE_NAME: &str = "DescribeAddressTransfersRequest";
+
 /// The `DescribeAddressTransfers` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -197,6 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?)
             }
         };
+
+        // "The maximum number of address transfers to return in one page of results"
+        // (`$MaxResults`): the member's own `@range` is the ENVELOPE the boundary walk already
+        // held the request to, and this read pages with no page larger than the ceiling it
+        // enforces itself ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`]) — so a bigger page is
+        // refused off the request alone, before any state is read, in this operation's own
+        // recorded code and sentence.
+        crate::state::require_enforced_page_size(INPUT_SHAPE_NAME, input.max_results)?;
 
         // DryRun sits AFTER every parameter has been validated: the flag asks whether the
         // request WOULD have succeeded, so one that would have been refused is refused with

@@ -215,6 +215,48 @@ pub fn unknown_volume_type_message(value: &str) -> String {
     )
 }
 
+/// The suffix the members that say whether a resource type's traffic is EXCLUDED from
+/// encryption enforcement carry on the per-VPC modify
+/// (`smithy_query(query="shape",shape="ModifyVpcEncryptionControlRequest")` — every one of them
+/// is `<Resource>Exclusion`), which is what names that parameter class beside the catalog they
+/// publish: other members of this model publish the same two words.
+pub const EXCLUSION_MEMBER_SUFFIX: &str = "Exclusion";
+
+/// The words EC2's sentence OFFERS for an exclusion state, as that sentence lists them: the
+/// ENABLING word first.
+///
+/// Fixed text, like the other offered word lists here ([`METADATA_OPTION_MEMBERS`] records the
+/// rule): AWS offers a state's words with the enabling one first, which is the order the model
+/// declares them in (`smithy_query(query="shape",
+/// shape="VpcEncryptionControlExclusionStateInput")` reports `enable` then `disable`) and not
+/// the order codegen sorts the generated catalog into — so they are written out here and held to
+/// the member's own catalog by this module's own test rather than rendered from it.
+pub const EXCLUSION_STATE_OFFERED_WORDS: &str = "enable, disable";
+
+/// How EC2 states an exclusion outside the catalog its member publishes: `Value (<value>) for
+/// parameter <member> is invalid. Valid values are <catalog>`.
+///
+/// The members that say whether a resource type's traffic is excluded from encryption
+/// enforcement — the per-VPC configuration's and the account-wide one's — publish the one
+/// catalog `VpcEncryptionControlExclusionStateInput` holds
+/// ([`crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES`]), and EC2 refuses
+/// a value outside it by naming the parameter, the value the request sent and the words the
+/// catalog offers. `member` is the member as the REQUEST spells it, so each operation's own
+/// spelling is named rather than one taken for the other, and the words come from the generated
+/// catalog rather than being written out here.
+///
+/// Keyed on the member's own SUFFIX and its catalog where the boundary reads it
+/// ([`member_catalog_refusal`], [`EXCLUSION_MEMBER_SUFFIX`]) — and the ONE definition of the
+/// sentence, so the refusal the boundary's walk gives and the refusal a handler gives for the
+/// same class cannot be worded two ways.
+pub fn exclusion_state_refusal_message(member: &str, value: &str) -> String {
+    format!(
+        "Value ({value}) for parameter {member} is invalid. Valid values are \
+         {EXCLUSION_STATE_OFFERED_WORDS}",
+        value = echoed_resource_id(value),
+    )
+}
+
 /// EC2's code and sentence for `value` outside the catalog `member` publishes, or `None` for
 /// a parameter whose EC2 wording this service has not recorded.
 ///
@@ -283,6 +325,24 @@ pub fn member_catalog_refusal(
             UNKNOWN_VOLUME_TYPE,
             unknown_volume_type_message(value),
         )),
+        // The exclusions of the VPC Encryption Control surface, whose members are the ones
+        // SUFFIXED `Exclusion`: each says whether one resource type's traffic is excluded from
+        // encryption enforcement, and they publish the one catalog
+        // `VpcEncryptionControlExclusionStateInput` holds — a value set other members of this
+        // model publish too, so the member's own name is what names the parameter beside it, the
+        // way every other refusal here is keyed. The sentence names the parameter as the REQUEST
+        // spells it — lowerCamel, the spelling this operation's own handler names it by.
+        _ if member.ends_with(EXCLUSION_MEMBER_SUFFIX)
+            && is_modelled_catalog(
+                catalog,
+                crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
+            ) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                exclusion_state_refusal_message(&crate::state::parameter_path(member), value),
+            ))
+        }
         _ => None,
     }
 }
@@ -314,7 +374,7 @@ mod tests {
     #[test]
     fn each_recorded_member_is_refused_in_ec2s_own_words() {
         // (the member, its catalog, a value outside it, the code, the sentence)
-        let rows: [(&str, &[&str], &str, &str, &str); 10] = [
+        let rows: [(&str, &[&str], &str, &str, &str); 11] = [
             (
                 HTTP_TOKENS_MEMBER,
                 HTTP_TOKENS_STATE_VALUES,
@@ -389,6 +449,14 @@ mod tests {
                 "gp4",
                 UNKNOWN_VOLUME_TYPE,
                 "Unsupported volume type 'gp4' for volume creation.",
+            ),
+            (
+                "EgressOnlyInternetGatewayExclusion",
+                crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
+                "maybe",
+                INVALID_PARAMETER_VALUE,
+                "Value (maybe) for parameter egressOnlyInternetGatewayExclusion is invalid. \
+                 Valid values are enable, disable",
             ),
         ];
 
@@ -467,5 +535,24 @@ mod tests {
                  {catalog:?}"
             );
         }
+    }
+
+    /// The same rule for the EXCLUSION states, whose sentence offers its words UNQUOTED and
+    /// comma-separated ([`EXCLUSION_STATE_OFFERED_WORDS`]): every word it states is one the
+    /// member's catalog publishes, and every word of that catalog is stated.
+    #[test]
+    fn every_exclusion_state_offered_is_one_the_catalog_publishes() {
+        let published: ::std::collections::BTreeSet<&str> =
+            crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES
+                .iter()
+                .copied()
+                .collect();
+        let stated: ::std::collections::BTreeSet<&str> =
+            EXCLUSION_STATE_OFFERED_WORDS.split(", ").collect();
+        assert_eq!(
+            stated, published,
+            "the sentence offers {EXCLUSION_STATE_OFFERED_WORDS:?}, which is not the catalog \
+             {published:?}"
+        );
     }
 }

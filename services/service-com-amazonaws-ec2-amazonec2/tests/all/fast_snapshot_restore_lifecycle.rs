@@ -1024,8 +1024,9 @@ async fn an_undocumented_filter_is_refused() {
 /// exactly once in that same order.
 ///
 /// The rows are page sizes across the class: one, a size that does not divide the set, the
-/// whole set, the `0` the modelled range admits (which asks for no page size at all) and no
-/// `MaxResults` at all.
+/// whole set, the published ceiling and no `MaxResults` at all. The `0` the modelled range
+/// admits asks for no page at all, which this read refuses rather than serves (covered by
+/// `page_size_refusals::a_page_size_of_none_is_refused`).
 #[tokio::test]
 async fn the_describe_pages_by_max_results() {
     let case = "six pairs";
@@ -1051,7 +1052,7 @@ async fn the_describe_pages_by_max_results() {
         "case {case:?}: every pair is reported once, got {whole:?}"
     );
 
-    for page_size in ["1", "4", "6", "0", "200"] {
+    for page_size in ["1", "4", "6", "200"] {
         let case = format!("MaxResults={page_size}");
         let mut walked: Vec<String> = Vec::new();
         let mut token: Option<String> = None;
@@ -1085,6 +1086,51 @@ async fn the_describe_pages_by_max_results() {
             walked, whole,
             "case {case:?}: a paged walk sees every pair once, in the order the unpaged \
              report gives"
+        );
+    }
+}
+
+/// RULE: a page of NONE is no page at all, so a `MaxResults` below the smallest page this read
+/// serves is refused — `InvalidMaxResults`, in the sentence that states the rule such a value
+/// broke — even though the member's own `@range` admits it: the range is the ENVELOPE a request
+/// has to stay inside, and the service behind the read pages with no smaller page.
+///
+/// The rows walk the floor itself and the values below it the model admits.
+#[tokio::test]
+async fn a_page_size_of_none_is_refused() {
+    let (router, _engine) = emulator();
+    // (the page size, whether this read serves it) — the published floor of the `@range`
+    // (`smithy_query(query="operation",operation="DescribeFastSnapshotRestores")` reports 0),
+    // the smallest page the read serves, and one above it.
+    let rows: [(&str, bool); 3] = [("0", false), ("1", true), ("2", true)];
+    for (max_results, served) in rows {
+        let case = format!("MaxResults={max_results}");
+        let (status, body) = describe(&router, &[param("MaxResults", max_results)]).await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the page to be served, got {status} with body {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            ec2::state::INVALID_MAX_RESULTS,
+            "case {case:?}: expected {}, got body {body}",
+            ec2::state::INVALID_MAX_RESULTS
+        );
+        let expected = format!(
+            "Value ({max_results}) for parameter MaxResults is invalid. Parameter must be a \
+             positive integer."
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
     }
 }

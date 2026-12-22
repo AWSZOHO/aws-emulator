@@ -135,6 +135,96 @@ pub struct SqlHaRegistrationRecord {
     pub determination: Option<SqlHaDetermination>,
 }
 
+/// The parameter AWS's own request validator NAMES the SQL Server credentials by in the
+/// refusal it words for a value outside their form: `secretArn`, the name of the thing the
+/// member carries rather than the member's own
+/// (`EnableInstanceSqlHaStandbyDetectionsRequest$SqlServerCredentials`).
+pub const SQL_SERVER_CREDENTIALS_PARAMETER: &str = "secretArn";
+
+/// The regular expression that validator PUBLISHES for the credentials ARN, which its refusal
+/// states in full so a caller can read the rule off the message
+/// ([`crate::state::parameter_pattern_violation_message`]).
+///
+/// The model's own `pattern` on the member
+/// (`smithy_query(query="shape",shape="EnableInstanceSqlHaStandbyDetectionsRequest",
+/// member="SqlServerCredentials")`) as the validator quotes it: without the anchors the model
+/// writes it with, and open at the end, which is the form AWS states a published pattern in.
+/// Named here beside the reader that ENFORCES it ([`is_secrets_manager_secret_arn`]), so the
+/// rule stated and the rule applied cannot drift apart.
+pub const SQL_SERVER_CREDENTIALS_PATTERN: &str = "(?=.{20,2048}$)arn:aws[a-z-]*:secretsmanager:\
+     [a-z0-9-]+:\\d{12}:secret:[a-zA-Z0-9/_+=.@-]+.*";
+
+/// The fewest and the most characters that pattern admits — its leading `(?=.{20,2048}$)`,
+/// which is a length rule written as a look-ahead.
+pub const SECRET_ARN_CHARS: ::std::ops::RangeInclusive<usize> = 20..=2048;
+
+/// Whether `value` is the ARN of a Secrets Manager SECRET, as the pattern above spells one.
+///
+/// The ARN's own structure, read segment by segment rather than matched as text: the `arn`
+/// token, a partition that begins `aws`, the `secretsmanager` service, a Region, this
+/// account-id width and the `secret` resource type, followed by the secret's own name. A value
+/// naming another service's resource — a Systems Manager parameter, say — is no secret ARN
+/// however well-formed an ARN it is, which is exactly what the pattern says.
+pub fn is_secrets_manager_secret_arn(value: &str) -> bool {
+    if !SECRET_ARN_CHARS.contains(&value.chars().count()) {
+        return false;
+    }
+    let mut segments = value.splitn(7, ':');
+    let (
+        Some("arn"),
+        Some(partition),
+        Some("secretsmanager"),
+        Some(region),
+        Some(account),
+        Some("secret"),
+        Some(name),
+    ) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    )
+    else {
+        return false;
+    };
+    partition
+        .strip_prefix("aws")
+        .is_some_and(|rest| rest.chars().all(|held| held.is_ascii_lowercase() || held == '-'))
+        && !region.is_empty()
+        && region
+            .chars()
+            .all(|held| held.is_ascii_lowercase() || held.is_ascii_digit() || held == '-')
+        && account.len() == AWS_ACCOUNT_ID_DIGITS
+        && account.chars().all(|held| held.is_ascii_digit())
+        && name.starts_with(|held: char| {
+            held.is_ascii_alphanumeric() || "/_+=.@-".contains(held)
+        })
+}
+
+/// Hold a request's `SqlServerCredentials` to the form that pattern publishes, refusing a value
+/// outside it with the clause AWS's request validator words for a member checked against a
+/// published pattern ([`crate::state::parameter_pattern_violation_message`]).
+///
+/// A request that named NO credentials has nothing to hold to the pattern: "if not specified,
+/// deafult local user credentials will be used by the Amazon Web Services Systems Manager
+/// agent" (`SqlServerCredentials`), so the member is optional and only a value it carries is
+/// read.
+pub fn require_sql_server_credentials<E>(credentials: Option<&str>) -> Result<(), Scaffolded<E>> {
+    match credentials {
+        Some(value) if !is_secrets_manager_secret_arn(value) => {
+            Err(invalid_parameter_value(parameter_pattern_violation_message(
+                SQL_SERVER_CREDENTIALS_PARAMETER,
+                value,
+                SQL_SERVER_CREDENTIALS_PATTERN,
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The caller-chosen bytes one stored registration holds: the secret ARN the enablement
 /// named and the status words a determination carries. The key is an instance id this
 /// service minted, so it is fixed-size.

@@ -590,6 +590,31 @@ pub enum PageSizeWording {
         /// How this surface spells the member.
         parameter: &'static str,
     },
+    /// `Value ( <value> ) for parameter <parameter> is invalid. Expecting a value less than or
+    /// equal to <bound>.` — the core validator's sentence with the comparison worded `less`
+    /// where [`PageSizeWording::ValueForParameter`] words it `smaller`. The two differ in that
+    /// ONE word, which is a fact of the surface recorded answering it and not of the bound.
+    ValueForParameterLess {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `Value (<value>) for parameter <parameter> is invalid. Parameter must be a positive
+    /// integer.` — the sentence that states the RULE a page size of none or fewer broke, with
+    /// the value in UNSPACED parentheses, rather than the bound it missed. Recorded for the
+    /// FLOOR alone ([`PageSizeWording::recorded_below_smallest_only`]).
+    ParameterMustBePositive {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `The specified maximum results (<value>) must be greater than <floor> and less than or
+    /// equal to <ceiling>.` — the sentence that states the whole WINDOW of page sizes the read
+    /// serves, with the floor stated EXCLUSIVELY and the ceiling inclusively, whichever end the
+    /// value fell outside.
+    SpecifiedMaximumResultsWithinWindow {
+        /// The `(exclusive floor, inclusive ceiling)` this sentence states, as AWS states them
+        /// for that surface.
+        stated: (i32, i32),
+    },
 }
 
 impl PageSizeWording {
@@ -609,6 +634,7 @@ impl PageSizeWording {
                 | Self::PositiveParameter { .. }
                 | Self::SpecifiedValueAgainstBound { .. }
                 | Self::ValueForParameterPastBound { .. }
+                | Self::ParameterMustBePositive { .. }
         )
     }
 
@@ -672,6 +698,26 @@ impl PageSizeWording {
                 "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value \
                  greater than {refused}",
                 refused = largest_refused_page_size(bound),
+            ),
+            Self::ValueForParameterLess { parameter } => page_size_message_compared(
+                parameter,
+                match outside {
+                    PageSizeBound::Smallest => "greater",
+                    PageSizeBound::Largest => "less",
+                },
+                DEFAULT_PAGE_SIZE_WORDING.1,
+                value,
+                bound,
+            ),
+            Self::ParameterMustBePositive { parameter } => format!(
+                "Value ({value}) for parameter {parameter} is invalid. Parameter must be a \
+                 positive integer."
+            ),
+            Self::SpecifiedMaximumResultsWithinWindow {
+                stated: (floor, ceiling),
+            } => format!(
+                "The specified maximum results ({value}) must be greater than {floor} and less \
+                 than or equal to {ceiling}."
             ),
         }
     }
@@ -987,7 +1033,101 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             clause: "than",
         },
     },
+    // The Elastic IP address TRANSFER read serves no page larger than the ceiling it enforces
+    // ([`ENFORCED_PAGE_SIZE_MAXIMUMS`]), and states it in the core validator's own sentence with
+    // the comparison worded `less`, naming the member in the lowerCamel the wire spells it,
+    // under EC2's own page-size code.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeAddressTransfersRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ValueForParameterLess {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The fast-snapshot-restore read publishes a `@range` whose minimum is ZERO
+    // (`smithy_query(query="operation",operation="DescribeFastSnapshotRestores")`), so a page
+    // of NONE passes the model's own envelope and the floor the read pages with is enforced by
+    // the operation ([`ENFORCED_PAGE_SIZE_MINIMUMS`]); it states the RULE such a value broke
+    // rather than the bound, naming the member as the model declares it. Recorded for the floor
+    // alone, so a page size above the ceiling keeps the sentence every paged operation whose
+    // own wording is not recorded answers.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeFastSnapshotRestoresRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ParameterMustBePositive {
+            parameter: "MaxResults",
+        },
+    },
+    // The IPv6 address POOL read states the whole window of page sizes it serves, with the floor
+    // stated exclusively ([`IPV6_POOLS_STATED_PAGE_SIZE_WINDOW`]), under EC2's own page-size
+    // code.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeIpv6PoolsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedMaximumResultsWithinWindow {
+            stated: IPV6_POOLS_STATED_PAGE_SIZE_WINDOW,
+        },
+    },
 ];
+
+/// The `(exclusive floor, inclusive ceiling)` the read of an account's IPv6 address pools
+/// STATES in its page-size sentence, and whose ceiling is the largest page it serves
+/// ([`ENFORCED_PAGE_SIZE_MAXIMUMS`]).
+///
+/// AWS words that sentence with these bounds, which are not the ones the member's own `@range`
+/// publishes (`Ipv6PoolMaxResults`, 1..1000): the service behind the read pages with no page
+/// larger than the ceiling here, and the sentence states the floor as the value a page size has
+/// to be GREATER than. Kept beside the wording it belongs to so the two cannot drift apart.
+pub const IPV6_POOLS_STATED_PAGE_SIZE_WINDOW: (i32, i32) = (0, 10);
+
+/// The largest page the Elastic IP address TRANSFER read serves.
+///
+/// Its `MaxResults` publishes a `@range` maximum of 1000
+/// (`smithy_query(query="operation",operation="DescribeAddressTransfers")`), which is the
+/// ENVELOPE a request has to stay inside; the service behind it pages with no page larger than
+/// this, and a request asking for a bigger one is REFUSED rather than served a page the read
+/// does not serve — the ceiling counterpart of [`VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR`].
+pub const ADDRESS_TRANSFER_PAGE_SIZE_CEILING: i32 = 10;
+
+/// The smallest page the fast-snapshot-restore read serves: a page of NONE is not a page, and
+/// this read's `MaxResults` is the one of this service whose published `@range` admits zero, so
+/// the floor every paged read of this service keeps is enforced for it here
+/// ([`SMALLEST_PAGE_SIZE`]).
+pub const FAST_SNAPSHOT_RESTORE_PAGE_SIZE_FLOOR: i32 = SMALLEST_PAGE_SIZE;
+
+/// The page-size CEILING the service behind an operation enforces BELOW the maximum its
+/// `MaxResults` member's own `@range` publishes, keyed to the INPUT SHAPE — the one key that
+/// names a member of ONE operation, exactly as the enforced floors are
+/// ([`ENFORCED_PAGE_SIZE_MINIMUMS`], whose rule this is the other end of).
+///
+/// A member's `@range` is the ENVELOPE a request has to stay inside, which the boundary walk
+/// already enforces; the operation behind it may page with no page LARGER than its own ceiling,
+/// and a request asking for a bigger one is REFUSED rather than served a page the operation does
+/// not serve. Keyed per operation because EC2 is not uniform here: an operation not named
+/// carries only its member's published maximum.
+pub const ENFORCED_PAGE_SIZE_MAXIMUMS: &[(&str, i32)] = &[
+    (
+        "DescribeAddressTransfersRequest",
+        ADDRESS_TRANSFER_PAGE_SIZE_CEILING,
+    ),
+    (
+        "DescribeIpv6PoolsRequest",
+        IPV6_POOLS_STATED_PAGE_SIZE_WINDOW.1,
+    ),
+];
+
+/// The ceiling the operation reading `input_shape` enforces on its page size
+/// ([`ENFORCED_PAGE_SIZE_MAXIMUMS`]), or `None` when it publishes none below its member's own
+/// `@range`.
+pub fn enforced_page_size_maximum(input_shape: &str) -> Option<i32> {
+    ENFORCED_PAGE_SIZE_MAXIMUMS
+        .iter()
+        .find(|(shape, _)| *shape == input_shape)
+        .map(|(_, maximum)| *maximum)
+}
 
 /// The `(minimum, maximum)` page size the read of WHERE INSTANCE TYPES ARE OFFERED publishes:
 /// the `@range` of `DITOMaxResults`, the shape its `MaxResults` targets
@@ -1057,6 +1197,10 @@ pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[
         "DescribeVolumesModificationsRequest",
         VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR,
     ),
+    (
+        "DescribeFastSnapshotRestoresRequest",
+        FAST_SNAPSHOT_RESTORE_PAGE_SIZE_FLOOR,
+    ),
 ];
 
 /// The smallest page the volume-modification report pages with.
@@ -1100,17 +1244,76 @@ pub fn require_page_size_at_enforced_minimum<E>(
     if max_results >= minimum {
         return Ok(());
     }
-    Err(crate::scaffolded::Scaffolded::service_error(
-        recorded_page_size_code(Some(input_shape), PageSizeBound::Smallest)
-            .unwrap_or(INVALID_MAX_RESULTS),
+    Err(page_size_outside_enforced_bound(
+        input_shape,
+        max_results,
+        minimum,
+        PageSizeBound::Smallest,
+    ))
+}
+
+/// Hold a request's `MaxResults` to the ceiling the operation reading `input_shape` enforces,
+/// refusing a larger page with that operation's own recorded page-size code and sentence
+/// ([`recorded_page_size_code`], [`page_size_outside_range_message`]).
+///
+/// The CEILING counterpart of [`require_page_size_at_enforced_minimum`], on exactly its terms:
+/// `Ok(())` for a request naming no page size and for every operation that publishes no ceiling
+/// below its member's `@range`, and judged from the REQUEST alone, so a handler answers it
+/// before it reads any state.
+pub fn require_page_size_at_enforced_maximum<E>(
+    input_shape: &str,
+    max_results: Option<i32>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let (Some(max_results), Some(maximum)) = (max_results, enforced_page_size_maximum(input_shape))
+    else {
+        return Ok(());
+    };
+    if max_results <= maximum {
+        return Ok(());
+    }
+    Err(page_size_outside_enforced_bound(
+        input_shape,
+        max_results,
+        maximum,
+        PageSizeBound::Largest,
+    ))
+}
+
+/// Hold a request's `MaxResults` to BOTH bounds the operation reading `input_shape` enforces
+/// beyond its member's published `@range`, the floor first.
+///
+/// The one call a paged read makes to apply its own window, so no handler can apply one end of
+/// it and forget the other.
+pub fn require_enforced_page_size<E>(
+    input_shape: &str,
+    max_results: Option<i32>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_page_size_at_enforced_minimum(input_shape, max_results)?;
+    require_page_size_at_enforced_maximum(input_shape, max_results)
+}
+
+/// The refusal a page size outside one of the bounds an operation enforces itself earns: that
+/// operation's own recorded code for the end of the window the value fell outside, and the
+/// sentence that operation words it in, with the bound it had to stay inside.
+///
+/// The ONE place both enforced-bound refusals are built, so the floor and the ceiling of one
+/// operation cannot be answered with different codes or different sentences.
+fn page_size_outside_enforced_bound<E>(
+    input_shape: &str,
+    value: i32,
+    bound: i32,
+    outside: PageSizeBound,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        recorded_page_size_code(Some(input_shape), outside).unwrap_or(INVALID_MAX_RESULTS),
         400,
         page_size_outside_range_message(
             Some(input_shape),
-            &max_results.to_string(),
-            &minimum.to_string(),
-            PageSizeBound::Smallest,
+            &value.to_string(),
+            &bound.to_string(),
+            outside,
         ),
-    ))
+    )
 }
 
 /// The `(parameter spelling, comparison clause)` a paged operation whose own wording is not
@@ -1221,10 +1424,24 @@ pub fn page_size_message(
     bound: &str,
     outside: PageSizeBound,
 ) -> String {
+    page_size_message_compared(parameter, outside.comparison(), clause, value, bound)
+}
+
+/// [`page_size_message`] with the COMPARISON word stated rather than read off the bound that
+/// was missed, for the surfaces recorded wording it another way
+/// ([`PageSizeWording::ValueForParameterLess`]): EC2's validators say `smaller` and `less` for
+/// one comparison, and which word a surface uses is a fact of that surface recorded by its
+/// caller. Both sentences are built here, so neither can drift from the other.
+fn page_size_message_compared(
+    parameter: &str,
+    comparison: &str,
+    clause: &str,
+    value: &str,
+    bound: &str,
+) -> String {
     format!(
         "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value {comparison} \
-         {clause} {bound}.",
-        comparison = outside.comparison(),
+         {clause} {bound}."
     )
 }
 

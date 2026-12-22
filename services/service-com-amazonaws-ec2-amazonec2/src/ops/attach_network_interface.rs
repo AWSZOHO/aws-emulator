@@ -364,6 +364,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The number of ENA queues to be created with the instance"
+        // (`AttachNetworkInterfaceRequest$EnaQueueCount`): a card hands ONE interface at most
+        // the queues it publishes for one ("the maximum number of the ENA queues for each
+        // interface", `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), so an attachment
+        // asking for more than that is refused rather than made with a count the card cannot
+        // serve. Read off the card the request names on the instance's own TYPE, so the ceiling
+        // this refusal states is the one `DescribeInstanceTypes` publishes; a card that
+        // publishes none has no ceiling to hold the request to.
+        if let Some(requested_queues) = input.ena_queue_count {
+            if let Some(maximum) =
+                state::ena_queue_limit_per_interface(&instance_type, network_card_index)
+            {
+                if requested_queues > maximum {
+                    return Err(state::ena_queue_count_exceeds_maximum(
+                        network_card_index,
+                        maximum,
+                    ));
+                }
+            }
+        }
+
         // The request is one that would have succeeded, so a dry run stops HERE: "If you have
         // the required permissions, the error response is DryRunOperation" (`DryRun`). Nothing
         // has been written yet, and nothing is.

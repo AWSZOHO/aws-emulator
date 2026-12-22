@@ -1247,3 +1247,96 @@ async fn a_client_token_past_the_bound_is_refused() {
         );
     }
 }
+
+/// Every member of the create that carries an ADDRESS is held to the one rule the modelled
+/// `IpAddress` states two ways — its `@length` and its `@pattern` are readings of "the value is
+/// a dotted-quad IPv4 address" — so a value that is no address is REFUSED, in one code and one
+/// sentence naming the member the request carried it under, and no path is stored for it.
+///
+/// The rows span the class rather than one recorded request: each of the four members an
+/// address arrives under (the path's own two, and an address at either end of either filter),
+/// each driven with an address AWS accepts and with values outside the form in several ways —
+/// an octet past 255, a missing octet, one octet too many, a value that is no number at all and
+/// one longer than any address.
+#[tokio::test]
+async fn an_address_member_that_is_no_address_is_refused() {
+    // (case, the member the value arrives under, the parameter that carries it)
+    let members: [(&str, &str, &str); 4] = [
+        ("the path's own source", "SourceIp", "SourceIp"),
+        (
+            "the path's own destination",
+            "DestinationIp",
+            "DestinationIp",
+        ),
+        (
+            "the source filter's source address",
+            "FilterAtSource.SourceAddress",
+            "FilterAtSource.SourceAddress",
+        ),
+        (
+            "the destination filter's destination address",
+            "FilterAtDestination.DestinationAddress",
+            "FilterAtDestination.DestinationAddress",
+        ),
+    ];
+    // (case, the value, whether it is an address)
+    let values: [(&str, &str, bool); 7] = [
+        ("an address", "10.0.0.4", true),
+        ("the broadcast address", "255.255.255.255", true),
+        ("an octet past 255", "198.51.100.999", false),
+        ("a missing octet", "198.51.100", false),
+        ("one octet too many", "198.51.100.1.7", false),
+        ("no number at all", "not-an-ip", false),
+        ("longer than any address", "1111.111.111.111", false),
+    ];
+
+    for (member_case, member, parameter) in members {
+        for (value_case, value, is_address) in values {
+            let case = format!("{value_case} as {member_case}");
+            let (router, engine) = super::ec2_query::emulator();
+            super::path_endpoint_estate::hold_path_endpoints(&router, &engine, REGION).await;
+            let call_params = vec![
+                param("ClientToken", &format!("token-{member}-{value}")),
+                param("Source", "eni-0123456789abcdef0"),
+                param("Destination", "eni-0fedcba9876543210"),
+                param("Protocol", "tcp"),
+                param(parameter, value),
+            ];
+            let (status, body) = create_with(&router, &call_params).await;
+            if is_address {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the path to be created, got {status} with body \
+                     {body}"
+                );
+                assert_eq!(
+                    stored(&engine),
+                    1,
+                    "case {case:?}: expected the created path to be stored"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, INVALID_PARAMETER_VALUE,
+                "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {code:?} in {body}"
+            );
+            let expected = format!("{member} ({value}) is not valid");
+            let message = error_message(&body);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the message {expected:?}, got {message:?}"
+            );
+            assert_eq!(
+                stored(&engine),
+                0,
+                "case {case:?}: a refused create must store nothing, got {}",
+                stored(&engine)
+            );
+        }
+    }
+}

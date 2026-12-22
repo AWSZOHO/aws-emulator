@@ -34,8 +34,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ec2::ops::create_vpc_encryption_control::vpc_encryption_controls::{
-    MODE_MONITOR, STATE_AVAILABLE, STATE_CREATING, STATE_DELETING, STATE_ENFORCE_IN_PROGRESS,
-    STATE_MONITOR_IN_PROGRESS, VPC_ENCRYPTION_CONTROL_TAGGABLE_RESOURCE,
+    EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE, MODE_MONITOR, STATE_AVAILABLE, STATE_CREATING,
+    STATE_DELETING, STATE_ENFORCE_IN_PROGRESS, STATE_MONITOR_IN_PROGRESS,
+    VPC_ENCRYPTION_CONTROL_TAGGABLE_RESOURCE,
 };
 use ec2::ops::types::{VPC_ENCRYPTION_CONTROL_MODE_VALUES, VPC_ENCRYPTION_CONTROL_STATE_VALUES};
 use ec2::state::TRANSITION_DELAY;
@@ -483,6 +484,11 @@ impl Request {
 /// Every modify the table below drives: rows differ along which mode is asked for (every
 /// member of the modelled catalog, and none at all) and which and how many resource types
 /// are excluded.
+///
+/// A row that asks for an exclusion names `enforce` with it: an exclusion takes a resource type
+/// OUT of what encryption in transit is enforced for, so a configuration that only MONITORS has
+/// nothing to take out of it and such a request is refused rather than recorded (covered by
+/// `refused_request_forms::an_exclusion_cannot_be_enabled_while_the_mode_only_monitors`).
 const REQUESTS: [Request; 6] = [
     Request {
         case: "the mode already in force, and nothing else",
@@ -495,8 +501,8 @@ const REQUESTS: [Request; 6] = [
         enabled: &[],
     },
     Request {
-        case: "one exclusion, and no mode",
-        mode: None,
+        case: "one exclusion, with enforce",
+        mode: Some("enforce"),
         enabled: &["NatGatewayExclusion"],
     },
     Request {
@@ -509,8 +515,8 @@ const REQUESTS: [Request; 6] = [
         ],
     },
     Request {
-        case: "every exclusion, and no mode",
-        mode: None,
+        case: "every exclusion, with enforce",
+        mode: Some("enforce"),
         enabled: &[
             "InternetGatewayExclusion",
             "EgressOnlyInternetGatewayExclusion",
@@ -642,6 +648,10 @@ async fn an_exclusion_taken_back_goes_through_disabling() {
             "ModifyVpcEncryptionControl",
             &[
                 param("VpcEncryptionControlId", &created.id),
+                // An exclusion takes a resource type out of what encryption in transit is
+                // ENFORCED for, so the configuration has to be enforcing for there to be
+                // anything to take out: the modify that enables one names `enforce` beside it.
+                param("Mode", "enforce"),
                 param(asked_as, "enable"),
             ],
         )
@@ -692,6 +702,161 @@ async fn an_exclusion_taken_back_goes_through_disabling() {
             Some("disabled"),
             "case {case:?}: expected the exclusion back inside enforcement"
         );
+    }
+}
+
+/// RULE 3, continued: an exclusion takes a resource type OUT of what encryption in transit is
+/// ENFORCED for, so a configuration that only MONITORS has nothing to take out of it: a modify
+/// that asks for any exclusion to be ENABLED while the mode in force will be `monitor` is
+/// refused with `InvalidParameterValue`, and the configuration is left exactly as it was.
+///
+/// The mode in force is the one the request NAMES or, where it names none, the one the
+/// configuration already holds — so the rows span both, every excludable member of the modelled
+/// catalog, and the requests the rule does NOT refuse: enabling beside a move to `enforce`,
+/// taking an exclusion back, and asking for no exclusion at all.
+#[tokio::test]
+async fn an_exclusion_cannot_be_enabled_while_the_mode_only_monitors() {
+    for (asked_as, member) in EXCLUDABLE {
+        let case = format!("{asked_as} while monitoring");
+        let case = case.as_str();
+        let router = emulator();
+        let vpc_id = create_vpc(case, &router, "10.9.0.0/16").await;
+        let created = create_control(case, &router, &vpc_id, &[]).await;
+        assert_eq!(
+            created.mode, MODE_MONITOR,
+            "case {case:?}: a created configuration only monitors, got {created:?}"
+        );
+
+        // (case, the mode the request names, whether the request is refused)
+        let rows: [(&str, Option<&str>, bool); 3] = [
+            ("naming no mode", None, true),
+            ("naming the mode already in force", Some(MODE_MONITOR), true),
+            ("moving to enforce in the same call", Some("enforce"), false),
+        ];
+        for (row, mode, refused) in rows {
+            let mut params = vec![
+                param("VpcEncryptionControlId", &created.id),
+                param(asked_as, "enable"),
+            ];
+            if let Some(mode) = mode {
+                params.push(param("Mode", mode));
+            }
+            let (status, body) = api(&router, REGION, "ModifyVpcEncryptionControl", &params).await;
+            if !refused {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} ({row}): expected the modify to be served, got {status} \
+                     with body {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?} ({row}): expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "InvalidParameterValue",
+                "case {case:?} ({row}): expected InvalidParameterValue, got {code:?} in {body}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE,
+                "case {case:?} ({row}): expected the sentence \
+                 {EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE:?}, got {message:?}"
+            );
+            // Nothing was written: the exclusion is still inside enforcement and the mode is
+            // still the one the configuration held.
+            let unchanged = describe_one(case, &router, &created.id).await;
+            assert_eq!(
+                (unchanged.exclusion(member), unchanged.mode.as_str()),
+                (Some("disabled"), MODE_MONITOR),
+                "case {case:?} ({row}): a refused modify must change nothing, got {unchanged:?}"
+            );
+        }
+    }
+
+    // Taking an exclusion BACK is not enabling one, so it is served while the configuration
+    // only monitors — the rule refuses what a monitor-mode configuration cannot hold, not every
+    // mention of an exclusion.
+    let case = "disabling while monitoring";
+    let router = emulator();
+    let vpc_id = create_vpc(case, &router, "10.10.0.0/16").await;
+    let created = create_control(case, &router, &vpc_id, &[]).await;
+    let body = ok(
+        case,
+        &router,
+        "ModifyVpcEncryptionControl",
+        &[
+            param("VpcEncryptionControlId", &created.id),
+            param(EXCLUDABLE[0].0, "disable"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        only(case, &body).exclusion(EXCLUDABLE[0].1),
+        Some("disabled"),
+        "case {case:?}: expected the exclusion to stay inside enforcement, got {body}"
+    );
+}
+
+/// RULE 3, continued: an exclusion state outside the catalog its member publishes is EC2's own
+/// parameter-value refusal, naming the parameter, the value the request sent and the words the
+/// catalog offers — the ONE answer for that class whichever side of dispatch finds it, so the
+/// boundary's walk and the handler's own reading cannot word it two ways.
+///
+/// The rows span every excludable member of the modelled catalog, crossed with values that are
+/// wrong in different ways: another case of a published word, the state an exclusion is
+/// REPORTED in (which is no state a request may ask for), a word from no vocabulary at all and
+/// the empty string.
+#[tokio::test]
+async fn an_exclusion_state_outside_the_catalog_is_refused_in_ec2s_own_words() {
+    let router = emulator();
+    let vpc_id = create_vpc("the exclusion catalog", &router, "10.11.0.0/16").await;
+    let created = create_control("the exclusion catalog", &router, &vpc_id, &[]).await;
+
+    for (asked_as, member) in EXCLUDABLE {
+        for value in ["Enable", "enabled", "maybe", ""] {
+            let case = format!("{asked_as}={value:?}");
+            let case = case.as_str();
+            let (status, body) = api(
+                &router,
+                REGION,
+                "ModifyVpcEncryptionControl",
+                &[
+                    param("VpcEncryptionControlId", &created.id),
+                    param("Mode", "enforce"),
+                    param(asked_as, value),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "InvalidParameterValue",
+                "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
+            );
+            let expected = ec2::state::exclusion_state_refusal_message(
+                &ec2::state::parameter_path(asked_as),
+                value,
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the message {expected:?}, got {message:?}"
+            );
+            // Nothing was written: the exclusion the refused request named is still inside
+            // enforcement.
+            let unchanged = describe_one(case, &router, &created.id).await;
+            assert_eq!(
+                unchanged.exclusion(member),
+                Some("disabled"),
+                "case {case:?}: a refused modify must change nothing, got {unchanged:?}"
+            );
+        }
     }
 }
 

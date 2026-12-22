@@ -578,3 +578,91 @@ async fn an_interface_one_instance_holds_is_not_given_to_another() {
         "the instance that was given the interface must report it, got {second_body}"
     );
 }
+
+/// RULE: a network card hands ONE interface at most the ENA queues it publishes for one ("the
+/// maximum number of the ENA queues for each interface",
+/// `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), so an attach asking for more than that is
+/// REFUSED — `InvalidParameterValue`, naming the card and the ceiling it publishes — and the
+/// interface stays attached to nothing.
+///
+/// The rows span the class rather than one recorded request: three instance types of DIFFERENT
+/// widths, so each is driven against its own published ceiling rather than one number written
+/// here, each asked for the ceiling itself (served), one past it (refused) and a count the type
+/// hands an interface by default (served).
+#[tokio::test]
+async fn an_ena_queue_count_above_what_one_interface_may_hold_is_refused() {
+    // Three widths of one family whose cards publish the ceiling at all — the types whose queue
+    // count can be reconfigured (`NetworkInfo$FlexibleEnaQueuesSupport`).
+    for instance_type in ["m6i.large", "m6i.xlarge", "m6i.4xlarge"] {
+        let ceiling = ec2::state::ena_queue_limit_per_interface(instance_type, 0)
+            .unwrap_or_else(|| panic!("{instance_type}: this type's card publishes a ceiling"));
+
+        // (the queue count asked for, whether the card can serve it)
+        let rows: [(i32, bool); 3] = [(1, true), (ceiling, true), (ceiling + 1, false)];
+        for (queues, served) in rows {
+            let case = format!("{instance_type} with EnaQueueCount={queues}");
+            let case = case.as_str();
+            // One instance per row: how many interfaces a type may hold is a limit of its own,
+            // so each row attaches to an instance that holds only its primary interface.
+            let (router, _engine) = super::ec2_query::emulator();
+            let subnet_id = default_subnet(&router).await;
+            let body = ok(
+                case,
+                &router,
+                "RunInstances",
+                &[
+                    param("ImageId", AMI),
+                    param("InstanceType", instance_type),
+                    param("MinCount", "1"),
+                    param("MaxCount", "1"),
+                    param("SubnetId", &subnet_id),
+                ],
+            )
+            .await;
+            let instance_id = element(&body, "instanceId").expect("a launch reports its instance");
+            let network_interface_id = create_interface(case, &router, &subnet_id).await;
+            let (status, body) = attach(
+                &router,
+                &network_interface_id,
+                &instance_id,
+                1,
+                &[param("EnaQueueCount", &queues.to_string())],
+            )
+            .await;
+            if served {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the attach to be served, got {status} with body \
+                     {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                INVALID_PARAMETER_VALUE,
+                "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
+            );
+            let expected = format!(
+                "The ENA queue count for an interface on network card 0 exceeds the maximum \
+                 allowed value of {ceiling}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the message {expected:?}, got {message:?}"
+            );
+            // Nothing was attached: the interface the refused request named holds no
+            // attachment at all.
+            let described = describe_interface(case, &router, &network_interface_id).await;
+            assert_eq!(
+                attachment(case, &described, &network_interface_id),
+                None,
+                "case {case:?}: a refused attach must leave the interface alone, got {described}"
+            );
+        }
+    }
+}

@@ -595,24 +595,27 @@ async fn repeated_reports_in_any_region_answer_the_same_configuration() {
     }
 }
 
-/// RULE 4: a value outside a modelled catalog is refused — the modelled enums are refused
-/// by the framework's boundary validator, before the handler runs, so the code is the
-/// boundary's `ValidationError` — and the refused request records nothing, whichever member
-/// carried the value.
+/// RULE 4: a value outside a modelled catalog is refused — the modelled enums of THIS
+/// operation's members are refused by the framework's boundary validator, before the handler
+/// runs, so the code is the boundary's `ValidationError` — and the refused request records
+/// nothing, whichever member carried the value.
 #[tokio::test]
 async fn a_value_outside_a_modelled_catalog_is_refused_and_records_nothing() {
-    let mut cases: Vec<(String, Vec<Param>)> = vec![(
+    // (case, the parameters, the code the refusal carries)
+    let mut cases: Vec<(String, Vec<Param>, &str)> = vec![(
         "a mode outside the modelled catalog".to_string(),
         vec![param("Mode", "attempt-everything")],
+        "ValidationError",
     )];
     for (member, _) in EXCLUDABLE {
         cases.push((
             format!("an exclusion state {member} does not take"),
             vec![param("Mode", "attempt-monitor"), param(member, "maybe")],
+            "ValidationError",
         ));
     }
 
-    for (case, params) in cases {
+    for (case, params, expected_code) in cases {
         let region = REGIONS[3];
         let router = emulator();
         let before = describe(&router, &case, region).await;
@@ -631,7 +634,7 @@ async fn a_value_outside_a_modelled_catalog_is_refused_and_records_nothing() {
         );
         let code = error_code(&body);
         assert_eq!(
-            code, "ValidationError",
+            code, expected_code,
             "case {case:?}: expected the refusal of a value outside the catalog, got {body}"
         );
 

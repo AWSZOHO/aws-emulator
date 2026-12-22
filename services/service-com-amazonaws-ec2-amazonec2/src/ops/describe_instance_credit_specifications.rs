@@ -165,8 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             decode_page_token, instance_cpu_credits, instance_region, page_from_cursor,
-            request_region, require_decoded_instance_records,
-            require_service_state, CompiledFilter,
+            request_region, require_service_state, CompiledFilter,
             PageTokenRule, CPU_CREDITS_UNLIMITED, MAX_FILTERS, MAX_FILTER_MATCH_STEPS,
             MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS,
         };
@@ -248,15 +247,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report writes nothing at all.
         let store = state.lock();
 
-        // Every id the request names is checked against the FORM this service issues before
-        // any of them is resolved, so an id it cannot read is refused as malformed wherever it
-        // sits among ids that merely name no instance — and the ids that DO name no instance
-        // are refused TOGETHER, in one refusal naming every one of them, because the ids of one
-        // request are resolved as a set. A long-form id this service never issued is one it
-        // cannot decode, which is the malformed half; a short-form id it holds no instance for
-        // is the not-found half — and an instance of ANOTHER Region is not one this request can
-        // name at all, EC2 being reached through a regional endpoint, so it is that half too.
-        require_decoded_instance_records(&store, &region, &requested_ids)?;
+        // Every instance id the request NAMES — in `InstanceIds` or in the one documented
+        // `instance-id` filter, which carries that same id — is resolved against the account's
+        // instances in this Region: an id outside the FORM this service issues is refused as
+        // malformed before any of them is resolved, and the ids that name no instance are
+        // refused TOGETHER, in one refusal naming every one of them, because the ids of one
+        // request are resolved as a set. An instance of ANOTHER Region is not one this request
+        // can name at all, EC2 being reached through a regional endpoint, so it is that half
+        // too, and so is one a terminate has already taken out — which is what this surface's
+        // own sentence states in so many words
+        // ([`crate::state::unresolvable_credit_instance_ids`], the sentence the modify beside it
+        // answers). A filter value outside the id form is no id at all: it stays a PATTERN,
+        // which is what a filter value may also be, and selects whatever it matches.
+        let filtered_ids: Vec<&String> = input
+            .filters
+            .iter()
+            .flatten()
+            .filter_map(|filter| filter.values.as_deref())
+            .flatten()
+            .filter(|value| crate::state::instance_id_is_well_formed(value))
+            .collect();
+        crate::state::require_well_formed_instance_ids(&requested_ids)?;
+        let mut unresolved: Vec<&str> = Vec::new();
+        for instance_id in requested_ids.iter().chain(filtered_ids) {
+            if crate::state::instance_record_in_region(&store, &region, instance_id).is_none()
+                && !unresolved.contains(&instance_id.as_str())
+            {
+                unresolved.push(instance_id.as_str());
+            }
+        }
+        if !unresolved.is_empty() {
+            return Err(crate::state::unresolvable_credit_instance_ids(&unresolved));
+        }
 
         // DryRun sits AFTER every parameter has been validated and every named instance
         // resolved: the flag asks whether the request WOULD have succeeded, so one that
