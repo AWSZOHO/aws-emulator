@@ -13,7 +13,13 @@
 //! * a MAP carrying more entries than its modelled maximum is a refusal of the request's
 //!   SHAPE against the schema, stated as that layer's property-count finding and asked
 //!   FIRST, because the members of a request whose shape that layer already refuses are
-//!   never reported;
+//!   never reported. The entries that layer counts are the ones the REQUEST carried, which
+//!   is the whole of what it can see: a bound a HANDLER of this service counts over the set
+//!   the service already holds is the same modelled maximum and is worded by the same
+//!   renderer (`crate::state::refuse_map_over_its_entry_maximum`), but it is no finding
+//!   about the request's shape, so it is counted after that shape has been admitted rather
+//!   than in front of it — the carve-out `crate::ops::tag_resource` states for the one
+//!   merge this service counts;
 //! * every clause of the per-member envelope states the member path and the requirement
 //!   broken and NO submitted value — whichever member and whichever constraint class — so
 //!   the decision is made about the violation rather than about a set of member paths. A

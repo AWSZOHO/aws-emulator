@@ -15,8 +15,20 @@
 //! a member carrying that same bound: a merge that would take it past that bound is
 //! refused in the words this service states the same modelled maximum in when the
 //! centralized walk counts the request's own map
-//! (`crate::state::refuse_map_over_its_entry_maximum`), so which layer counted the bound
-//! cannot be read off the answer.
+//! (`crate::state::refuse_map_over_its_entry_maximum`) — the same sentence over the count
+//! at fault, the same `reason`, and a refusal blaming no member.
+//!
+//! What that count does NOT take from the walk is its PLACE in the order one request is
+//! judged in. The schema layer's property-count finding outranks every per-member clause
+//! (`crate::service::validation`), but it outranks them as a finding about the request's
+//! own SHAPE, read off the map the request CARRIED. The merged set is no part of that
+//! shape — it is counted over what this service already holds — so it is counted only
+//! once the request's own shape has been admitted: after every constraint of the input,
+//! the `@pattern` this service applies itself included, and after the `arn` has resolved
+//! to a stored contact. A request that also breaks one of those is therefore answered for
+//! the violation it CARRIES rather than for the merge it would have left — the per-member
+//! envelope naming the member at fault, exactly as the same request against a contact
+//! with nothing to merge into is answered.
 //!
 //! Tags are resource metadata held beside the contact: the modelled `EmailContact`
 //! shape reports none of them, so tagging leaves every member of the contact itself —
@@ -198,7 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::service::validation::ModelledValidation`), so a request breaking one of
         // each is answered once. The check stays here as the second line of defence for a
         // request that reaches the handler without passing that front — an input the shape
-        // refuses is a 400 whatever resource the request names.
+        // refuses is a 400 whatever resource the request names, and it is asked in the
+        // SAME order that front asks it in, ahead of everything below that is counted over
+        // stored state.
         // This call changes stored state, so it is ATTRIBUTED to the identity the request
         // presented, the way every state-changing call of this service is
         // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
@@ -236,7 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same maximum but cannot hold this count to it — the stored set is no part of the
         // request — so the handler counts it and states it through the one path that words
         // a map's entry maximum (`crate::state::refuse_map_over_its_entry_maximum`), which
-        // is why a merge past the maximum and a request map past it read alike.
+        // is why a merge past the maximum and a request map past it read alike. It is
+        // counted HERE, past the refusals above, because it is no fact about the request's
+        // shape: a request whose own shape this service refuses is answered for that, and
+        // never for the merge it would have left (see this module's header).
         crate::state::refuse_map_over_its_entry_maximum(
             "tags",
             contact.tags.len() + fresh_keys,

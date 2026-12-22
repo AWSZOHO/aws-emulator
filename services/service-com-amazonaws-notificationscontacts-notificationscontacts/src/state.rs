@@ -378,6 +378,12 @@ fn rendered_map_size(entries: usize) -> String {
 ///
 /// It carries the COUNT at fault and the maximum, and no entry of the set, because the
 /// layer that states this bound states it about the object's property count alone.
+///
+/// What a count over STORED state does not take from the walk is the walk's place in the
+/// order a request is judged in: the property-count finding outranks a per-member clause
+/// as a finding about the request's own shape, and a set this service holds is no part of
+/// that shape. A caller of this function therefore counts after the request's own
+/// constraints are admitted — see `crate::ops::tag_resource`.
 pub fn refuse_map_over_its_entry_maximum(
     member: &str,
     entries: usize,
