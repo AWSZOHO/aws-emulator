@@ -312,8 +312,16 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
     .collect();
 
     // One vendor OAuth2 source the issue cited, one it did not, and one that takes an
-    // account's own credentials as well.
-    for connection_type in ["ADOBEANALYTICS", "SALESFORCE", "SERVICENOW"] {
+    // account's own credentials as well. Each row states who supplies each of the two
+    // addresses of the provider's authorization server, which follows what that CONNECTOR's
+    // own catalog publishes: an address it publishes is the service's to supply and the
+    // caller reads it, and one it publishes none for is written by the caller when the
+    // connection is created, so that create has to state it.
+    for (connection_type, token_url, authorization_code_url) in [
+        ("ADOBEANALYTICS", "USER_INPUT", "READ_ONLY"),
+        ("SALESFORCE", "READ_ONLY", "READ_ONLY"),
+        ("SERVICENOW", "READ_ONLY", "READ_ONLY"),
+    ] {
         let case = connection_type;
         let body = describe(&router, connection_type).await;
         let properties = &body["AuthenticationConfiguration"]["OAuth2Properties"];
@@ -329,17 +337,10 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
             "case {case}: a create must state the grant the token is obtained by, got \
              {properties}"
         );
-        // The address of the provider's TOKEN endpoint is the service's to publish wherever
-        // the connector's catalog records the addresses: a create picks one of the published
-        // addresses rather than writing one of its own. A connector the catalog records none
-        // for is reached at the address only the caller knows, so that create states one.
-        let publishes_endpoints = !properties["TokenUrl"]["AllowedValues"].is_null();
-        let (supplied_by, required) = if publishes_endpoints {
-            ("READ_ONLY", false)
-        } else {
-            ("USER_INPUT", true)
-        };
-        for key in ["TokenUrl", "AuthorizationCodeUrl"] {
+        for (key, supplied_by) in [
+            ("TokenUrl", token_url),
+            ("AuthorizationCodeUrl", authorization_code_url),
+        ] {
             assert_eq!(
                 string_list(&properties[key], "PropertyTypes"),
                 vec![supplied_by.to_string()],
@@ -348,9 +349,9 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
         }
         assert_eq!(
             properties["TokenUrl"]["Required"].as_bool(),
-            Some(required),
-            "case {case}: the token URL has to be stated only where the connector publishes \
-             no address of its own, got {properties}"
+            Some(token_url == "USER_INPUT"),
+            "case {case}: the token URL has to be stated where the caller is the one who \
+             writes it, got {properties}"
         );
         // The authorization code belongs to one grant, so it is conditional rather than
         // required of every create.

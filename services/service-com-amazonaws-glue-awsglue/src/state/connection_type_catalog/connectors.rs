@@ -21,6 +21,13 @@
 //! position it is presented at, the phase its value is due at, the form the value takes and
 //! the page it is documented on. A connection type no profile is recorded for publishes its
 //! family's shared descriptors alone, because the catalog holds nothing else about it.
+//!
+//! The AUTHENTICATION a connector takes follows the same rule: the grant its own authorization
+//! flow obtains a token by — which every conditional requirement of its credentials names — and
+//! its own descriptors for the members of its OAuth2 configuration, the address of each endpoint
+//! of the provider, who writes that address and the form it is written in. So two connectors
+//! authorized the same way still answer the grant, the endpoints and the forms their own
+//! catalogs record.
 
 use super::*;
 
@@ -211,6 +218,15 @@ impl PropertySpec {
         self
     }
 
+    /// The same descriptor, of a value stated when the CONNECTION IS CREATED, whoever
+    /// supplies it: a value the SERVICE supplies is read in the authorization exchange
+    /// unless the catalog records that the connection carries it from its creation, which
+    /// is the phase such a descriptor then publishes.
+    pub const fn supplied_at_connection_creation(mut self) -> Self {
+        self.phase = Some(PHASE_CONNECTION_CREATION);
+        self
+    }
+
     /// The same descriptor, whose value takes this form: the pattern the catalog publishes
     /// for it and what that pattern requires.
     pub const fn matching(mut self, pattern: &'static str, description: &'static str) -> Self {
@@ -299,6 +315,17 @@ pub struct ConnectorProfile {
     /// (`AuthenticationConfigurationInput$CustomAuthenticationCredentials`, whose keys "the
     /// connector itself defines"), each with what that credential is.
     pub credentials: &'static [PropertySpec],
+    /// This connector's own descriptors for members of its OAuth2 configuration, under the
+    /// same rule its create properties follow: a member the catalog records the connector's
+    /// own descriptor of is published from that descriptor, over the one every connector
+    /// authorized the same way publishes — the address of the provider's own token endpoint
+    /// and who writes it, the form that address is written in, the values it admits.
+    pub oauth2_properties: &'static [PropertySpec],
+    /// The OAuth2 grant this connector's authorization flow obtains its token by, where the
+    /// catalog records one other than the authorization-code grant: the grant every
+    /// conditional requirement of its credentials names, because a credential only one grant
+    /// calls for is due of a create that states THAT grant.
+    pub grant: Option<&'static str>,
     /// The addresses of the provider's token endpoints, as the connector publishes them —
     /// one per environment of the product a connection may be created against.
     pub token_urls: &'static [PublishedValue],
@@ -322,6 +349,8 @@ const fn profile(connection_type: &'static str) -> ConnectorProfile {
         connection_properties: &[],
         connection_options: &[],
         credentials: &[],
+        oauth2_properties: &[],
+        grant: None,
         token_urls: &[],
         authorization_code_urls: &[],
         scope: None,
@@ -346,6 +375,18 @@ impl ConnectorProfile {
     /// The same profile, whose connector defines these credential keys.
     const fn credentials(mut self, credentials: &'static [PropertySpec]) -> Self {
         self.credentials = credentials;
+        self
+    }
+
+    /// The same profile, publishing these descriptors of its OAuth2 configuration.
+    const fn oauth2(mut self, properties: &'static [PropertySpec]) -> Self {
+        self.oauth2_properties = properties;
+        self
+    }
+
+    /// The same profile, whose connector obtains its access token by this grant.
+    const fn granting(mut self, grant: &'static str) -> Self {
+        self.grant = Some(grant);
         self
     }
 
@@ -433,6 +474,44 @@ impl ConnectorProfile {
         if let (Some(port), Some(descriptor)) = (self.default_port, published.get_mut(PORT_PROPERTY))
         {
             descriptor.default_value = Some(port.to_string());
+        }
+        published
+    }
+
+    /// The descriptors of this connector's OAuth2 configuration, over the ones every
+    /// connector authorized through an OAuth2 authorization server publishes.
+    ///
+    /// The CASES a value has to be supplied in are published per member of the configuration
+    /// — the grant a credential belongs to, the client application it is presented for — so a
+    /// connector's own descriptor of such a member is published under the condition the shared
+    /// descriptor of that member states, which already names this connector's own grant. What
+    /// the connector's descriptor states nothing of stays as the shared descriptor publishes it
+    /// — the addresses the member admits, the one it takes when a create states none, and the
+    /// form its value is written in — since those are this connector's own recorded endpoints to
+    /// begin with and the form every address of this document takes is published for one whose
+    /// own catalog records no form of its own.
+    #[must_use]
+    pub fn published_oauth2_properties(
+        &self,
+        shared: HashMap<String, Property>,
+    ) -> HashMap<String, Property> {
+        let documentation_url = connection_properties_section_url(self.connection_type);
+        let mut published = shared;
+        for spec in self.oauth2_properties {
+            let mut descriptor = spec.property(&documentation_url);
+            if let Some(shared) = published.get(spec.name) {
+                descriptor.conditionally_required = shared.conditionally_required.clone();
+                if descriptor.allowed_values.is_none() {
+                    descriptor.allowed_values = shared.allowed_values.clone();
+                }
+                if descriptor.default_value.is_none() {
+                    descriptor.default_value = shared.default_value.clone();
+                }
+                if spec.validation.is_none() {
+                    descriptor.validations = shared.validations.clone();
+                }
+            }
+            published.insert(spec.name.to_string(), descriptor);
         }
         published
     }
@@ -919,7 +998,13 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // Munchkin-identified endpoint: the account id is what both the provider's token endpoint
     // and the API itself are addressed by, so the catalog publishes it as a create property
     // beside the address of the account's instance.
+    // The provider authorizes the client APPLICATION rather than a user, so the grant its
+    // token is obtained by is the client-credentials one, and it runs one token endpoint per
+    // subscription, addressed by the subscription's own Munchkin id: the address is the
+    // caller's to write when the connection is created, and the form it takes is the one a
+    // Marketo token endpoint is written in.
     profile("MARKETO")
+        .granting(OAUTH2_GRANT_CLIENT_CREDENTIALS)
         .properties(&[
             PropertySpec::new(
                 "MUNCHKIN_ID",
@@ -936,7 +1021,13 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .token_urls(&[described_value(
             "https://{MUNCHKIN_ID}.mktorest.com/identity/oauth/token",
             "Marketo token URL.",
-        )]),
+        )])
+        .oauth2(&[PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+            .required()
+            .matching(
+                MARKETO_TOKEN_URL_PATTERN,
+                "entry must be in valid marketo token url",
+            )]),
     profile("ZOOM")
         .authorization_urls(&[described_value(
             "https://zoom.us/oauth/authorize",
@@ -1079,10 +1170,132 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://www.paypal.com/connect",
             "PayPal authorization code URL.",
         )])
-        .token_urls(&[described_value(
-            "https://api-m.paypal.com/v1/oauth2/token",
-            "PayPal token URL.",
-        )]),
+        .token_urls(PAYPAL_TOKEN_URLS)
+        // The provider runs one token endpoint per environment of the product and the CALLER
+        // writes the one its account lives on, so the address is stated when the connection is
+        // created and matched against the form a PayPal token endpoint is written in.
+        .oauth2(&[PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+            .required()
+            .matching(PAYPAL_TOKEN_URL_PATTERN, "entry must be in valid paypal token url")]),
+    profile("ADOBEANALYTICS")
+        .properties(&[
+            PropertySpec::new(
+                INSTANCE_URL,
+                "Enter the address of the Adobe Analytics API this connection reads through.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION)
+            .documented(),
+            PropertySpec::new(
+                "X_API_KEY",
+                "Enter the API key of the Adobe developer project this connection reads as.",
+            )
+            .required()
+            .documented(),
+        ])
+        .options(&[api_version("Select the Adobe Analytics API version.")
+            .required()
+            .admitting(&[value("2.0")])
+            .defaulting_to("2.0")
+            .scoped_to(&[DATA_OPERATION_READ])])
+        .oauth2(&[PropertySpec::new(
+            "AuthorizationCodeUrl",
+            "AdobeAnalytics authorization code URL.",
+        )
+        .published()
+        .defaulting_to("https://ims-na1.adobelogin.com/ims/authorize/v2")])
+        .asking_for("openid AdobeID additional_info.projectedProductContext"),
+    profile("BLACKBAUD")
+        .properties(&[PropertySpec::new(
+            "SUBSCRIPTION_KEY",
+            "Enter the subscription key of your Blackbaud SKY API subscription.",
+        )
+        .required()
+        .documented()])
+        .oauth2(&[PropertySpec::new(
+            "AuthorizationCodeUrl",
+            "Blackbaud authorization code URL.",
+        )
+        .published()
+        .defaulting_to("https://app.blackbaud.com/oauth/authorize")]),
+    // The provider authorizes the client APPLICATION rather than a user, so the grant its
+    // token is obtained by is the client-credentials one and the credentials that grant calls
+    // for are the ones a create of such a connection states.
+    profile("DOMO")
+        .granting(OAUTH2_GRANT_CLIENT_CREDENTIALS)
+        .oauth2(&[PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+            .required()
+            .published()
+            .supplied_at_connection_creation()
+            .defaulting_to("https://api.domo.com/oauth/token")
+            .matching(DOMO_TOKEN_URL_PATTERN, "entry must be in valid domo token url")])
+        .asking_for("data"),
+    profile("MONDAY")
+        .credentials(&[PropertySpec::new(
+            "personalAccessToken",
+            "Your monday.com personal API token.",
+        )
+        .required()
+        .credential()])
+        .oauth2(&[
+            PropertySpec::new("AuthorizationCodeUrl", "Monday authorization code URL.")
+                .published()
+                .defaulting_to("https://auth.monday.com/oauth2/authorize"),
+            PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+                .required()
+                .defaulting_to("https://auth.monday.com/oauth2/token")
+                .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
+        .asking_for("me:read boards:read"),
+    profile("NETSUITEERP")
+        .properties(&[
+            PropertySpec::new(
+                "ACCOUNT_ID",
+                "Enter the id of the NetSuite account this connection reads.",
+            )
+            .required()
+            .documented(),
+            PropertySpec::new(
+                INSTANCE_URL,
+                "Enter the address of the NetSuite REST endpoint of that account.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION)
+            .documented(),
+        ])
+        // Both endpoints of the provider are the ACCOUNT's own, addressed by the account id,
+        // so the authorization server the user is sent to is published per account and the
+        // token endpoint is written by the caller.
+        .oauth2(&[
+            PropertySpec::new("AuthorizationCodeUrl", "NetSuiteERP authorization code URL.")
+                .published()
+                .defaulting_to(
+                    "https://{ACCOUNT_ID}.app.netsuite.com/app/login/oauth2/authorize.nl",
+                ),
+            PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+                .required()
+                .defaulting_to(
+                    "https://{ACCOUNT_ID}.suitetalk.api.netsuite.com/services/rest/auth/oauth2/v1/token",
+                )
+                .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
+        .asking_for("rest_webservices"),
+    profile("PRODUCTBOARD")
+        .credentials(&[PropertySpec::new(
+            "accessToken",
+            "Your Productboard access token.",
+        )
+        .required()
+        .credential()])
+        .oauth2(&[
+            PropertySpec::new("AuthorizationCodeUrl", "Productboard authorization code URL.")
+                .published()
+                .defaulting_to("https://app.productboard.com/oauth2/authorize"),
+            PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+                .required()
+                .defaulting_to("https://app.productboard.com/oauth2/token")
+                .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ]),
     profile("FRESHDESK").properties(&[PropertySpec::new(
         SUBDOMAIN,
         "The subdomain of the Freshdesk account this connection reads.",
@@ -1364,6 +1577,38 @@ const SALESFORCE_TOKEN_URLS: &[PublishedValue] = &[
     )
     .named(SANDBOX_ENVIRONMENT),
 ];
+
+/// The address of the PayPal token endpoint, one per environment of the product, each under
+/// the label of the environment it issues tokens for ([`PRODUCTION_ENVIRONMENT`]).
+const PAYPAL_TOKEN_URLS: &[PublishedValue] = &[
+    described_value(
+        "https://api-m.paypal.com/v1/oauth2/token",
+        "PayPal Production token URL.",
+    )
+    .named(PRODUCTION_ENVIRONMENT),
+    described_value(
+        "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+        "PayPal Sandbox token URL.",
+    )
+    .named(SANDBOX_ENVIRONMENT),
+];
+
+/// The form a connector's own token endpoint is written in, where the catalog publishes one
+/// rather than the form every address of this document takes: the address of THAT provider's
+/// token endpoint, with the tenant, environment or account part of it left to the value. What
+/// such a form requires of the value is worded the way the catalog words it for the connector
+/// — a valid token URL of that connector — rather than the form of an address in general
+/// ([`ENDPOINT_URL_PATTERN`]).
+const PAYPAL_TOKEN_URL_PATTERN: &str =
+    r"^https://api(-m)?(\.sandbox)?\.paypal\.com/v1/oauth2/token$";
+
+/// See [`PAYPAL_TOKEN_URL_PATTERN`]: the one address the provider issues tokens at.
+const DOMO_TOKEN_URL_PATTERN: &str = r"^https://api\.domo\.com/oauth/token$";
+
+/// See [`PAYPAL_TOKEN_URL_PATTERN`]: the endpoint of ONE subscription of the product,
+/// addressed by that subscription's own Munchkin id.
+const MARKETO_TOKEN_URL_PATTERN: &str =
+    r"^https://[a-zA-Z0-9-]+\.mktorest\.com/identity/oauth/token$";
 
 /// The address of Google's own authorization server, which every connector reading a Google
 /// product is authorized through.

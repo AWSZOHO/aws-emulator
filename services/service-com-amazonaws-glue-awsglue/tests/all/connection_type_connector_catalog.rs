@@ -188,7 +188,7 @@ const ENDPOINT_ROWS: &[EndpointRow] = &[
     },
     EndpointRow {
         case: "an OAuth2 connector the catalog records no endpoint of its own for",
-        connection_type: "ADOBEANALYTICS",
+        connection_type: "GOOGLECLOUDSTORAGE",
         token_urls: 0,
         authorization_code_urls: 0,
     },

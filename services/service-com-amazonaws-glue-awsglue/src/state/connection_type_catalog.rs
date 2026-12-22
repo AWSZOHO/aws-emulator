@@ -105,6 +105,12 @@ pub const PHASE_AUTHENTICATION: &str = "AUTHENTICATION";
 /// the catalog reports as conditionally required ([`required_for_grants`]).
 pub const OAUTH2_GRANT_AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
 
+/// The OAuth2 grant that obtains a token from the provider with the client application's own
+/// credentials and sends no user to an authorization server, one of the modelled
+/// `OAuth2GrantType` values: the grant a connector whose provider authorizes its CLIENT rather
+/// than a user records as its own ([`ConnectorProfile::grant`]).
+pub const OAUTH2_GRANT_CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
+
 /// The member of the OAuth2 configuration a conditional requirement is decided by, which is
 /// the key such a condition names the grant under: `OAuth2Properties$OAuth2GrantType`, "the
 /// OAuth2 grant type", so a client reading a condition addresses the same member a create
@@ -116,7 +122,7 @@ const OAUTH2_GRANT_TYPE_CONDITION: &str = "OAuth2GrantType";
 /// endpoint is addressed in, since every one of them obtains its token there.
 const OAUTH2_GRANTS: &[&str] = &[
     OAUTH2_GRANT_AUTHORIZATION_CODE,
-    "CLIENT_CREDENTIALS",
+    OAUTH2_GRANT_CLIENT_CREDENTIALS,
     "JWT_BEARER",
     "REFRESH_TOKEN",
 ];
@@ -1302,6 +1308,15 @@ fn compute_environment_description(environment: &str) -> &'static str {
 /// A property only ONE grant calls for is required CONDITIONALLY — of a create that states
 /// that grant and of no other — so the descriptor states the grants it is required for
 /// ([`required_for_grants`]) rather than being reported required of every create of the type.
+/// WHICH grant that is follows the connector: the catalog records per connector the grant its
+/// own authorization flow obtains a token by ([`ConnectorProfile::grant`]), and a connector
+/// whose provider authorizes its client rather than a user calls for those properties of that
+/// grant's creates instead.
+///
+/// Each member is published from the connector's OWN descriptor of it where the catalog
+/// records one ([`ConnectorProfile::published_oauth2_properties`]), over the descriptor every
+/// connector authorized through an OAuth2 authorization server carries — the same rule the
+/// create properties and the script options already follow.
 fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Property> {
     // An address of the provider's own authorization server, as the connector publishes it.
     //
@@ -1342,6 +1357,12 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
     };
     let token_urls = profile.map_or(&[][..], |profile| profile.token_urls);
     let authorization_code_urls = profile.map_or(&[][..], |profile| profile.authorization_code_urls);
+    // The grant this connector's own authorization flow obtains its token by: the grant the
+    // conditional requirements of its credentials name, which is the authorization-code grant
+    // unless the connector's catalog records another.
+    let connector_grants = [profile
+        .and_then(|profile| profile.grant)
+        .unwrap_or(OAUTH2_GRANT_AUTHORIZATION_CODE)];
     // The scopes the connector asks its token for, where the catalog records them: the value
     // the service supplies for the type, which is what makes the scope a property the caller
     // reads rather than one it states.
@@ -1350,13 +1371,13 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             read_only_property("Scope", SCOPE_DESCRIPTION),
             OAUTH_SCOPES_DISPLAY_NAME,
         ),
-        &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+        &connector_grants,
     );
     scope.default_value = profile
         .and_then(|profile| profile.scope)
         .map(ToString::to_string);
 
-    property_map(vec![
+    let shared = property_map(vec![
         defaulting(
             allowing(
                 required_input(
@@ -1388,7 +1409,7 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
                 authorization_code_urls,
                 false,
             ),
-            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+            &connector_grants,
         ),
         // The code itself is a value the CALLER carries back from the authorization server
         // and states on the create, and the catalog describes it by what it is: a property
@@ -1396,7 +1417,7 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         // are the client application's secret and the token obtained with the code).
         required_for_grants(
             optional_input("AuthorizationCode", AUTHORIZATION_CODE_DESCRIPTION),
-            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+            &connector_grants,
         ),
         optional_input(
             "RedirectUri",
@@ -1411,23 +1432,32 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         // create that states the authorization-code grant and does not authorize through the
         // client application this service registered, so each states that pair of cases as
         // its condition rather than being reported required of every create.
-        required_for_caller_managed_client_application(optional_input(
-            "UserManagedClientApplicationClientId",
-            USER_MANAGED_CLIENT_ID_DESCRIPTION,
-        )),
-        required_for_caller_managed_client_application(optional_secret(
-            "UserManagedClientApplicationClientSecret",
-            USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
-        )),
+        required_for_caller_managed_client_application(
+            optional_input(
+                "UserManagedClientApplicationClientId",
+                USER_MANAGED_CLIENT_ID_DESCRIPTION,
+            ),
+            connector_grants[0],
+        ),
+        required_for_caller_managed_client_application(
+            optional_secret(
+                "UserManagedClientApplicationClientSecret",
+                USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
+            ),
+            connector_grants[0],
+        ),
         // The client application THIS SERVICE registered with the provider: the reference to
         // it is stated on the create, by a create that authorizes through it.
-        required_for_service_managed_client_application(supplied_at(
-            read_only_property(
-                "AWSManagedClientApplicationReference",
-                AWS_MANAGED_CLIENT_REFERENCE_DESCRIPTION,
+        required_for_service_managed_client_application(
+            supplied_at(
+                read_only_property(
+                    "AWSManagedClientApplicationReference",
+                    AWS_MANAGED_CLIENT_REFERENCE_DESCRIPTION,
+                ),
+                PHASE_CONNECTION_CREATION,
             ),
-            PHASE_CONNECTION_CREATION,
-        )),
+            connector_grants[0],
+        ),
         // The keys a CREATE states each OAuth2 value under, which are values of the modelled
         // `ConnectionPropertyKey` enum rather than members of the OAuth2 structures: the
         // configuration publishes a descriptor per key a create of an OAuth2 connection may
@@ -1451,19 +1481,22 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
                 ),
                 PHASE_AUTHENTICATION,
             ),
-            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+            &connector_grants,
         ),
         read_only_property(
             "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
             AWS_MANAGED_CLIENT_ID_DESCRIPTION,
         ),
-        required_for_caller_managed_client_application(labelled(
-            optional_secret(
-                "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
-                USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
+        required_for_caller_managed_client_application(
+            labelled(
+                optional_secret(
+                    "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+                    USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
+                ),
+                USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME,
             ),
-            USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME,
-        )),
+            connector_grants[0],
+        ),
         // The scopes a create states for the token, which the authorization exchange asks
         // the provider for: the same value the structural `Scope` descriptor publishes, and
         // asked for at the same phase, but stated by the caller and stated of every create of
@@ -1482,7 +1515,7 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
                 read_only_property("Prompt", PROMPT_DESCRIPTION),
                 PHASE_AUTHENTICATION,
             ),
-            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+            &connector_grants,
         ),
         optional_secret("ACCESS_TOKEN", ACCESS_TOKEN_DESCRIPTION),
         required_for_grants(
@@ -1493,7 +1526,12 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             optional_secret("JWT_TOKEN", JWT_TOKEN_DESCRIPTION),
             &["JWT_BEARER"],
         ),
-    ])
+    ]);
+    // The connector's own descriptor of a member it records one for, over the shared one.
+    match profile {
+        Some(profile) => profile.published_oauth2_properties(shared),
+        None => shared,
+    }
 }
 
 /// What each member of the OAuth2 configuration IS, as the catalog publishes the descriptor:
@@ -2077,31 +2115,38 @@ pub fn required_for_grants(mut property: Property, grants: &[&str]) -> Property 
 /// application is used ([`CLIENT_APPLICATION_CONDITION`]) and the grant whose leg the client
 /// application is presented in, because a create that authorizes through the application this
 /// service registered supplies none of the caller's own.
+///
+/// `grant` is the grant the CONNECTOR's own authorization flow obtains its token by
+/// ([`ConnectorProfile::grant`]), which is the grant whose creates such a property is due of.
 #[must_use]
-pub fn required_for_caller_managed_client_application(property: Property) -> Property {
-    required_for_client_application(property, false)
+pub fn required_for_caller_managed_client_application(property: Property, grant: &str) -> Property {
+    required_for_client_application(property, false, grant)
 }
 
 /// The same property, required of a create that authorizes through the client application
 /// THIS SERVICE registered with the provider; see
 /// [`required_for_caller_managed_client_application`].
 #[must_use]
-pub fn required_for_service_managed_client_application(property: Property) -> Property {
-    required_for_client_application(property, true)
+pub fn required_for_service_managed_client_application(
+    property: Property,
+    grant: &str,
+) -> Property {
+    required_for_client_application(property, true, grant)
 }
 
 /// The condition a client application's own property is required under: the client
 /// application the create states, and the grant whose leg presents it.
-fn required_for_client_application(mut property: Property, service_managed: bool) -> Property {
+fn required_for_client_application(
+    mut property: Property,
+    service_managed: bool,
+    grant: &str,
+) -> Property {
     property.conditionally_required = Some(vec![HashMap::from([
         (
             CLIENT_APPLICATION_CONDITION.to_string(),
             service_managed.to_string(),
         ),
-        (
-            OAUTH2_GRANT_TYPE_CONDITION.to_string(),
-            OAUTH2_GRANT_AUTHORIZATION_CODE.to_string(),
-        ),
+        (OAUTH2_GRANT_TYPE_CONDITION.to_string(), grant.to_string()),
     ])]);
     property
 }

@@ -545,23 +545,32 @@ const EXPECTED_OAUTH2: &[Expected] = &[
 #[tokio::test]
 async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
     let router = emulator();
-    // A connector whose provider's endpoints the catalog publishes, and one it records none
-    // for, whose caller states them instead.
-    for connection_type in ["SERVICENOW", "ADOBEANALYTICS"] {
+    // A connector whose provider's token endpoint the catalog publishes, and one it records
+    // none for, whose caller writes it instead — each row stating how that endpoint's own
+    // address is supplied, since the catalog records that per connector.
+    for (connection_type, token_url_supplied_by) in
+        [("SERVICENOW", READ_ONLY), ("ADOBEANALYTICS", "USER_INPUT")]
+    {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
-        let publishes_endpoints = !oauth2["TokenUrl"]["AllowedValues"].is_null();
         for Expected {
             key,
             property_type,
             phase,
         } in EXPECTED_OAUTH2
         {
-            // An address the connector publishes none of is the one the caller states.
-            let endpoint = ["TokenUrl", "AuthorizationCodeUrl"].contains(key);
-            let (property_type, phase) = if endpoint && !publishes_endpoints {
-                ("USER_INPUT", CONNECTION_CREATION)
+            // An address the caller writes is stated when the connection is created, and one
+            // the service supplies is read in the authorization exchange.
+            let (property_type, phase) = if *key == "TokenUrl" {
+                (
+                    token_url_supplied_by,
+                    if token_url_supplied_by == READ_ONLY {
+                        AUTHENTICATION
+                    } else {
+                        CONNECTION_CREATION
+                    },
+                )
             } else {
                 (*property_type, *phase)
             };

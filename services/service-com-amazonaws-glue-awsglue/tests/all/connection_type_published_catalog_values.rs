@@ -407,16 +407,25 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
                     );
                 }
             }
-            let shared = |connection_type: &str, read: &Value| {
-                let own = own_published_keys(connection_type, member);
+            // The keys set aside are the ones EITHER connector publishes a descriptor of its
+            // own for: a connector may publish its own descriptor for a key the way its source
+            // is reached also states (its own API version, say), so a key one of the two
+            // publishes is set aside for both — what is left is the keys that WAY states. Each
+            // connector still has to ANSWER every key it publishes (the loop above), so setting
+            // one aside cannot hide a descriptor a connector dropped of its own.
+            let own_keys: BTreeSet<String> = own_published_keys(pair.left, member)
+                .union(&own_published_keys(pair.right, member))
+                .cloned()
+                .collect();
+            let shared = |read: &Value| {
                 descriptor_keys(read, member)
-                    .difference(&own)
+                    .difference(&own_keys)
                     .cloned()
                     .collect::<BTreeSet<String>>()
             };
             assert_eq!(
-                shared(pair.left, &left),
-                shared(pair.right, &right),
+                shared(&left),
+                shared(&right),
                 "case {case:?}: {} and {} are reached the same way, so a create of either is \
                  configured with the same {member} beside each connector's own keys, got {left} \
                  and {right}",
