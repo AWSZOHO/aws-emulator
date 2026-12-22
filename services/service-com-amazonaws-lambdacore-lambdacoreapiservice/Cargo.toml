@@ -27,6 +27,10 @@ tracing = { workspace = true }
 # authenticated bytes travel on a query parameter, where every character of that rendering
 # is its own (`src/state/page_tokens.rs`).
 hex = { workspace = true }
+# The identifiers this service mints for its own resources (a connector `Id`, a runtime
+# `Id`): the maintained generator of version-4 UUIDs, drawn from the host's randomness
+# (`src/state.rs`).
+uuid = { version = "1", features = ["v4"] }
 # The AWS SDK for EC2, driven over the in-process callback
 # (`OperationContext::callback`): a connector's subnets and security groups are
 # EC2's resources, so `CreateNetworkConnector` and `UpdateNetworkConnector`

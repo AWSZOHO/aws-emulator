@@ -33,6 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::network_connector_lifecycle::{
     at, call, emulator, emulator_with_engine, poll_until, signed_for, text, Answer, REGION,
 };
+use crate::runtime_instant_and_id_form::names_an_opaque_runtime_id;
 
 /// How far in the future a case puts a due instant it wants NOT reached: long enough that
 /// no call of a case can arrive after it.
@@ -347,7 +348,7 @@ async fn every_answer_about_the_runtime_tree_is_read_off_the_stored_record() {
             read.body
         );
         assert!(
-            text(&read.body, "/Id").starts_with("rt-"),
+            names_an_opaque_runtime_id(&text(&read.body, "/Id")),
             "case {case:?}: GetRuntime reports the Id the service assigned, got {:?}",
             read.body
         );

@@ -102,18 +102,48 @@ pub fn recovery_window(days: Option<i32>) -> Duration {
     Duration::from_secs(u64::try_from(days).unwrap_or(0).saturating_mul(SECONDS_PER_DAY))
 }
 
+/// How many digits of the fractional second a `RuntimeTimestamp` carries: the MILLISECOND
+/// field, which is the precision this control plane reports an instant at ([`timestamp`]).
+const SUBSECOND_DIGITS: u32 = 3;
+
+/// The time-zone designator a `RuntimeTimestamp` carries: `Z`, the UTC designator of the
+/// ISO-8601 / RFC 3339 instant every answer of this tree writes ([`timestamp`]).
+const UTC_DESIGNATOR: &str = "Z";
+
+/// How many digits a nanosecond field holds, which is the whole fractional second
+/// [`SUBSECOND_DIGITS`] takes its field out of.
+const NANOSECOND_DIGITS: u32 = 9;
+
 /// `at` as a `RuntimeTimestamp`: "a timestamp, represented as a string".
 ///
-/// The shape is a plain `string` with no `@timestampFormat` to read a rendering off, so the
-/// rendering is the ISO-8601 / RFC 3339 instant in UTC that every AWS JSON API writes a
-/// date-time string as — and the one the tree's single timestamp renderer
-/// (`aws_smithy_types::DateTime`) produces for that format, so this service cannot disagree
-/// with another about what an instant looks like. It is well inside the modelled
+/// The shape is a plain `string` with no `@timestampFormat` to read a rendering off, so what
+/// this control plane's OWN answers for such a member carry decides the form: the ISO-8601 /
+/// RFC 3339 instant in UTC written to the MILLISECOND — `yyyy-MM-dd'T'HH:mm:ss.SSSZ`, a fixed
+/// 24 characters — which is the one pattern a client parses every instant of this API with.
+/// The date library's own date-time rendering is not that form: handed a `SystemTime` it
+/// writes out the whole fractional second it was given, six digits of it for an instant read
+/// off this host's clock, which is a precision no answer of this API reports.
+///
+/// The fractional field is TRUNCATED to that width and written at exactly that many digits,
+/// so two instants this service reports compare as strings the way they compare as instants;
+/// trimming trailing zeros instead would make one rendering a PREFIX of another (`…:43.8`
+/// against `…:43.848`) and so reverse their order under a string comparison, and a caller
+/// reading such a member twice has only the string to order them by. Well inside the modelled
 /// `@length(min: 1, max: 64)`.
 pub fn timestamp(at: SystemTime) -> String {
-    ::aws_smithy_types::DateTime::from(at)
+    let instant = ::aws_smithy_types::DateTime::from(at);
+    // The calendar is the date library's, asked for the whole second alone so that nothing
+    // here spells out a fractional field it would then have to take apart again.
+    let seconds = ::aws_smithy_types::DateTime::from_secs(instant.secs())
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let width = SUBSECOND_DIGITS as usize;
+    let fraction =
+        u64::from(instant.subsec_nanos()) / 10_u64.pow(NANOSECOND_DIGITS - SUBSECOND_DIGITS);
+    format!(
+        "{}.{fraction:0width$}{UTC_DESIGNATOR}",
+        seconds.trim_end_matches(UTC_DESIGNATOR)
+    )
 }
 
 /// How many characters a `RuntimeLifecycleDate` has: "a UTC calendar date, yyyy-mm-dd".
@@ -951,6 +981,93 @@ mod tests {
         assert!(
             pending_deletion_text(STATE_PENDING_DELETION, None).is_none(),
             "a record with no scheduled instant reports none"
+        );
+    }
+
+    /// RULE: every `RuntimeTimestamp` this tree reports is the instant written as the ISO-8601
+    /// / RFC 3339 UTC date-time this control plane reports an instant as, to the MILLISECOND
+    /// (`yyyy-MM-dd'T'HH:mm:ss.SSSZ`).
+    ///
+    /// The rows vary what the rule generalises over — where the instant sits on the calendar
+    /// and what its fractional second holds: the epoch itself, a whole second with no
+    /// fraction, a fraction of exactly millisecond width, one finer than that width (which is
+    /// truncated, not rounded), the largest fraction a nanosecond field holds, one whose
+    /// milliseconds are leading zeros (the digits a trimming formatter would drop), and a
+    /// date past the year 2038.
+    #[test]
+    fn every_runtime_instant_is_written_in_the_control_plane_s_iso_8601_form() {
+        let rows = [
+            ("the epoch itself", Duration::ZERO, "1970-01-01T00:00:00.000Z"),
+            (
+                "a whole second",
+                Duration::from_secs(1_800_000_000),
+                "2027-01-15T08:00:00.000Z",
+            ),
+            (
+                "a fraction of millisecond width",
+                Duration::new(1_800_000_000, 123_000_000),
+                "2027-01-15T08:00:00.123Z",
+            ),
+            (
+                "a fraction finer than the reported width",
+                Duration::new(1_800_000_000, 123_456_789),
+                "2027-01-15T08:00:00.123Z",
+            ),
+            (
+                "the largest fraction a nanosecond field holds",
+                Duration::new(1_800_000_000, 999_999_999),
+                "2027-01-15T08:00:00.999Z",
+            ),
+            (
+                "a fraction whose milliseconds are leading zeros",
+                Duration::new(1_800_000_000, 7_000_000),
+                "2027-01-15T08:00:00.007Z",
+            ),
+            (
+                "a date past 2038",
+                Duration::from_secs(4_102_444_800),
+                "2100-01-01T00:00:00.000Z",
+            ),
+        ];
+
+        for (case, since_epoch, expected) in rows {
+            let at = SystemTime::UNIX_EPOCH + since_epoch;
+            let rendered = timestamp(at);
+            assert_eq!(
+                rendered, expected,
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+            assert!(
+                rendered.len() <= 64 && !rendered.is_empty(),
+                "case {case:?}: a RuntimeTimestamp is 1..64 characters, got {} in {rendered:?}",
+                rendered.len()
+            );
+            assert_eq!(
+                today(at),
+                expected[..LIFECYCLE_DATE_LENGTH],
+                "case {case:?}: today reads the calendar date off the same rendering, got {:?}",
+                today(at)
+            );
+        }
+
+        // Two instants inside one millisecond render alike, and one in a later millisecond
+        // renders LATER as a string too: the fractional field is written at a fixed width, so
+        // string order never reverses instant order.
+        let base = SystemTime::UNIX_EPOCH + Duration::new(1_800_000_000, 1_000_000);
+        let same = SystemTime::UNIX_EPOCH + Duration::new(1_800_000_000, 1_999_999);
+        let later = SystemTime::UNIX_EPOCH + Duration::new(1_800_000_000, 20_000_000);
+        assert_eq!(
+            timestamp(base),
+            timestamp(same),
+            "two instants inside one millisecond render alike, got {:?} and {:?}",
+            timestamp(base),
+            timestamp(same)
+        );
+        assert!(
+            timestamp(base) < timestamp(later),
+            "a later instant renders later as a string, got {:?} and {:?}",
+            timestamp(base),
+            timestamp(later)
         );
     }
 }

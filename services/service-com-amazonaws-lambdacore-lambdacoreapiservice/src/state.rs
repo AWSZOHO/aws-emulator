@@ -473,12 +473,28 @@ pub const ARN_RESOURCE_INFIX: &str = ":network-connector:";
 /// ([`ComAmazonawsLambdacoreLambdacoreapiserviceState::mint_connector_id`]).
 pub const CONNECTOR_ID_PREFIX: &str = "nc-";
 
-/// The prefix of every runtime `Id` this service assigns
-/// ([`ComAmazonawsLambdacoreLambdacoreapiserviceState::mint_runtime_id`]).
-pub const RUNTIME_ID_PREFIX: &str = "rt-";
-
 /// How many hex digits that prefix is followed by.
 const CONNECTOR_ID_DIGITS: usize = 16;
+
+/// One OPAQUE identifier token: the canonical rendering of a version-4 UUID, drawn from the
+/// host's randomness by the maintained `uuid` crate.
+///
+/// An identifier the SERVICE mints for a resource carries nothing a caller can predict and
+/// nothing of the order the store's resources were created in — so an id minted in one run of
+/// this emulator never names a resource of another run, and holding one id says nothing about
+/// any other. A counter is both of those things: the first resource of every run carries the
+/// same id text, and the next id is the one after it.
+fn opaque_token() -> String {
+    ::uuid::Uuid::new_v4().hyphenated().to_string()
+}
+
+/// The first `digits` hexadecimal digits of such a token, for an identifier whose WIDTH is
+/// fixed because the form is what tells it from a name ([`names_a_connector_id`]).
+fn opaque_token_digits(digits: usize) -> String {
+    let mut hex = ::uuid::Uuid::new_v4().simple().to_string();
+    hex.truncate(digits);
+    hex
+}
 
 /// Whether `value` has the form of a `NetworkConnectorId` this service ASSIGNS, rather
 /// than of a `NetworkConnectorName` a caller chose.
@@ -514,8 +530,6 @@ pub struct ComAmazonawsLambdacoreLambdacoreapiserviceState {
     /// which evicts the oldest entry rather than letting caller-supplied tokens
     /// accumulate without end.
     pub idempotency: HashMap<String, TokenOutcome>,
-    /// The counter connector ids are minted from.
-    pub connector_id_seq: u64,
     /// The counter that orders remembered client tokens, so the oldest can be
     /// identified for eviction.
     pub token_seq: u64,
@@ -524,8 +538,6 @@ pub struct ComAmazonawsLambdacoreLambdacoreapiserviceState {
     /// its `NextToken` indexes into, and each runtime holds its own versions and aliases in
     /// maps of the same kind.
     pub runtimes: BTreeMap<String, runtime::Runtime>,
-    /// The counter runtime ids are minted from.
-    pub runtime_id_seq: u64,
     /// The secret this store's paginated listings authenticate their `NextToken`s under,
     /// drawn from the system's randomness when the store is created
     /// ([`page_tokens`]). It is what lets a listing tell a token it ISSUED from a value a
@@ -573,13 +585,15 @@ impl ComAmazonawsLambdacoreLambdacoreapiserviceState {
     /// Mint an unused connector id.
     ///
     /// `NetworkConnectorId` is "assigned by the service at creation time" and
-    /// carries no pattern, so the shape is the emulator's: `nc-` and 16 hex
-    /// digits. Sixteen hex digits hold the whole counter, and the loop skips an
-    /// id already taken.
+    /// carries no pattern, so the shape is the emulator's: [`CONNECTOR_ID_PREFIX`]
+    /// and [`CONNECTOR_ID_DIGITS`] hex digits of an opaque token
+    /// ([`opaque_token_digits`]). The loop skips an id already taken.
     pub fn mint_connector_id(&mut self) -> String {
         loop {
-            self.connector_id_seq = self.connector_id_seq.wrapping_add(1);
-            let id = format!("nc-{:016x}", self.connector_id_seq);
+            let id = format!(
+                "{CONNECTOR_ID_PREFIX}{}",
+                opaque_token_digits(CONNECTOR_ID_DIGITS)
+            );
             if self.connectors.values().all(|c| c.id != id) {
                 return id;
             }
@@ -638,14 +652,16 @@ impl ComAmazonawsLambdacoreLambdacoreapiserviceState {
 
     /// Mint an unused runtime id.
     ///
-    /// `Id` is "the unique identifier of the runtime" and the model gives it no pattern, so
-    /// the shape is the emulator's, built the way this service already mints a connector id
-    /// ([`Self::mint_connector_id`]): a per-resource prefix and 16 hex digits, which hold
-    /// the whole counter. The loop skips an id already taken.
+    /// `Id` is "the unique identifier of the runtime", a plain `String` the model puts no
+    /// pattern or length on, so it is an OPAQUE token and nothing more: the whole canonical
+    /// rendering of one ([`opaque_token`]), with no prefix, because nothing addresses a
+    /// runtime by its id — `RuntimeIdentifier` admits a `RuntimeName` or an ARN, and neither
+    /// carries it — so there is no name grammar to be told apart from (the connector id's
+    /// prefix and width are owed to exactly that, [`names_a_connector_id`]). The loop skips an
+    /// id already taken.
     pub fn mint_runtime_id(&mut self) -> String {
         loop {
-            self.runtime_id_seq = self.runtime_id_seq.wrapping_add(1);
-            let id = format!("{RUNTIME_ID_PREFIX}{:016x}", self.runtime_id_seq);
+            let id = opaque_token();
             if self.runtimes.values().all(|held| held.id != id) {
                 return id;
             }
@@ -1001,4 +1017,102 @@ pub fn session_audit_directory<Eng: Send + Sync + 'static>(
                 ::service_common::management_events::SessionAuditDirectory,
             >,
         )
+}
+
+#[cfg(test)]
+mod tests {
+    //! The rules this module settles, each over a SET of inputs.
+
+    use super::*;
+
+    /// How many ids a case mints from one store: enough that a minter repeating itself, or
+    /// walking a visible sequence, shows up.
+    const MINTED_PER_STORE: usize = 25;
+
+    /// RULE: an identifier this service mints for a resource of its own is an OPAQUE token —
+    /// unique inside a store, carrying nothing of the order that store's resources were
+    /// created in, and not the same text as the identifier another store mints in its place.
+    ///
+    /// The rows are both identifiers this service assigns: the connector `Id`, whose width is
+    /// fixed because its FORM is what tells an id from a name ([`names_a_connector_id`]), and
+    /// the runtime `Id`, which nothing addresses a resource by and which therefore carries the
+    /// whole token. Each is minted many times from one store (uniqueness within a run) and
+    /// once more from a second, independent store standing for another RUN of the emulator: a
+    /// counter would make the two stores agree on every id in order, an opaque token on none.
+    #[test]
+    fn a_minted_identifier_is_an_opaque_token_rather_than_a_store_ordinal() {
+        type Mint = fn(&mut ComAmazonawsLambdacoreLambdacoreapiserviceState) -> String;
+        let rows: [(&str, Mint, usize); 2] = [
+            (
+                "a connector id",
+                ComAmazonawsLambdacoreLambdacoreapiserviceState::mint_connector_id,
+                CONNECTOR_ID_PREFIX.len() + CONNECTOR_ID_DIGITS,
+            ),
+            (
+                "a runtime id",
+                ComAmazonawsLambdacoreLambdacoreapiserviceState::mint_runtime_id,
+                opaque_token().len(),
+            ),
+        ];
+
+        for (case, mint, width) in rows {
+            let mut store = ComAmazonawsLambdacoreLambdacoreapiserviceState::default();
+            let mut other = ComAmazonawsLambdacoreLambdacoreapiserviceState::default();
+            let mut seen: Vec<String> = Vec::new();
+
+            for index in 0..MINTED_PER_STORE {
+                let id = mint(&mut store);
+                assert_eq!(
+                    id.len(),
+                    width,
+                    "case {case:?} #{index}: expected {width} characters, got {id:?}"
+                );
+                assert!(
+                    id.chars()
+                        .all(|character| character.is_ascii_lowercase()
+                            || character.is_ascii_digit()
+                            || character == '-'),
+                    "case {case:?} #{index}: an identifier is written in lowercase \
+                     hexadecimal under its prefix, got {id:?}"
+                );
+                assert!(
+                    !seen.contains(&id),
+                    "case {case:?} #{index}: every identifier of a store is its own, got \
+                     {id:?} again among {seen:?}"
+                );
+                assert_ne!(
+                    mint(&mut other),
+                    id,
+                    "case {case:?} #{index}: another run of this emulator mints another \
+                     identifier in its place, got {id:?} twice"
+                );
+                seen.push(id);
+            }
+        }
+    }
+
+    /// RULE: a connector id keeps the FORM that tells it from a `NetworkConnectorName` a caller
+    /// chose, whatever the opaque token under its prefix is.
+    #[test]
+    fn a_minted_connector_id_is_recognised_as_an_id_and_not_as_a_name() {
+        let mut store = ComAmazonawsLambdacoreLambdacoreapiserviceState::default();
+        for index in 0..MINTED_PER_STORE {
+            let id = store.mint_connector_id();
+            assert!(
+                names_a_connector_id(&id),
+                "#{index}: the id the service mints must be recognised as an id, got {id:?}"
+            );
+        }
+        // And a name of that spelling is still a name: the prefix alone does not make one.
+        for (case, value) in [
+            ("a bare name", "my-connector"),
+            ("the prefix with too few digits", "nc-0123"),
+            ("the prefix with a non-hex digit", "nc-0123456789abcdeg"),
+        ] {
+            assert!(
+                !names_a_connector_id(value),
+                "case {case:?}: {value:?} is not an id this service mints"
+            );
+        }
+    }
 }
