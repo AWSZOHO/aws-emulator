@@ -75,6 +75,12 @@ pub const DIRECT_CONNECT_GATEWAY_TYPE_DEFAULT: &str = "Default";
 pub const CONNECTION_ARN_PATH: &str = "dxcon";
 pub const VIRTUAL_INTERFACE_ARN_PATH: &str = "dxvif";
 
+/// The resource path a link aggregation GROUP's ARN carries before the LAG's own id
+/// (`arn:<partition>:directconnect:<region>:<account>:dxlag/<id>`), which is the id prefix
+/// AWS mints a LAG under. A LAG bundles connections at one Direct Connect location, so its
+/// ARN carries that resource's own Region, exactly as a connection's does.
+pub const LAG_ARN_PATH: &str = "dxlag";
+
 /// Which kind of this service's resources an ARN names, and the identifier and Region
 /// it names it under.
 ///

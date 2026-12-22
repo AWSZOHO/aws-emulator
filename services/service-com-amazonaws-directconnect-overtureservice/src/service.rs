@@ -41,8 +41,16 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
+use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
+use aws_smithy_schema_server::ProtocolError;
+use smithy_server_runtime::{
+    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service, Violation,
+};
 use std::sync::Arc;
+
+/// Whether IAM lets a request perform the action it names ON THE RESOURCE it names — the
+/// decision taken in front of every operation of this service.
+mod authorization;
 
 /// The enumerated value sets this service states in an order of its OWN: one row per
 /// enumerated type, holding the values as the MODEL declares them and the same values in
@@ -87,6 +95,107 @@ fn in_stated_enum_order(violation: &Violation) -> Violation {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// THE AUTHORIZATION GATE every request of this service passes through, which serves the
+    /// modelled operation the request named once IAM permits the action on the resource the
+    /// request implies ([`AuthorizationGate`]).
+    gate: AuthorizationGate<Eng>,
+}
+
+/// THE GATE every request this service serves passes through, as an operation the dispatch
+/// path can run: whether IAM permits the ACTION the request named on the RESOURCE it implies
+/// ([`authorization::authorize`]).
+///
+/// The order is AWS's: authorization is decided by the IAM layer in FRONT of the service, so
+/// it is answered before anything about the request's own resource is resolved, let alone
+/// deserialized or constraint-checked. A request it does not refuse is handed to the modelled
+/// operation the request named, read off this service's own generated routing table, so it is
+/// served by exactly the centralized deserialize -> validate -> handle walk every other
+/// request takes: the gate changes WHICH refusal comes first, not whether the modelled
+/// constraints are enforced.
+///
+/// It names no operation of its own, because the operation is the routing key the request
+/// carries: ONE gate stands in front of all of this service's operations, and the action it
+/// judges is that key under this service's own IAM prefix.
+pub struct AuthorizationGate<Eng> {
+    /// The same shared engine the entry constructed each operation from, so the decision reads
+    /// the account's own IAM and STS stores rather than a second copy of them.
+    engine: Arc<Eng>,
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r WireRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, WireResponse> {
+        Box::pin(async move {
+            // The operation the request named, read exactly as dispatch reads it: the routing
+            // key the protocol THIS request is served in resolves. It borrows the request, not
+            // the definition, so nothing that is not `Sync` is held across the await below.
+            let Ok(operation) = svc
+                .definition()
+                .wire_protocol(req)
+                .protocol()
+                .routing_key(req)
+            else {
+                // `override_operation` picks this gate only for a request whose key resolves,
+                // so this is unreachable; answered as the request naming no modelled
+                // operation, which is what it would be.
+                return svc.definition().routing_error_response(req);
+            };
+            // The resources the request ADDRESSES, in the Region it was signed for, which is
+            // the Region segment of a regional ARN this service mints.
+            let resources = authorization::judged_resources(
+                &crate::state::request_region(&ctx.parts().headers),
+                operation,
+                req.body().bytes().unwrap_or_default(),
+            );
+            // IAM's decision, taken before the operation reads or writes anything. A refused
+            // request never reaches the delegate, so it mints nothing and reports nothing.
+            if let Err(denial) =
+                authorization::authorize(&*self.engine, ctx, operation, &resources)
+            {
+                return access_denied(svc, req, &denial);
+            }
+            match svc.definition().routing_table().get(operation) {
+                Some(modelled) => modelled.run(svc, req, ctx).await,
+                // Unreachable in practice: the key came from this service's own protocol.
+                // Answer the framework's own no-such-operation response rather than inventing
+                // one.
+                None => svc.definition().routing_error_response(req),
+            }
+        })
+    }
+
+    /// `None`, NOT an empty list: the request is still signed as the operation the MODEL
+    /// names, so wrapping every operation in this gate changes which schemes sign none of
+    /// them.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+}
+
+/// The wire answer to a request the gate refused: `AccessDeniedException` with IAM's own
+/// sentence, in the envelope this service renders every other pre-dispatch failure in.
+///
+/// The code and the message the renderer would otherwise pick are REPLACED and nothing else
+/// is: the status, the media type and the body's shape stay the protocol's, and it is
+/// rendered from an empty violation list because an authorization refusal names no member of
+/// the request.
+fn access_denied(
+    svc: &dyn Service,
+    req: &WireRequest,
+    denial: &authorization::Denial,
+) -> WireResponse {
+    svc.definition().refusal_response(
+        ProtocolError::Invalid(Vec::new()),
+        Some(Refused {
+            code: authorization::ACCESS_DENIED_EXCEPTION.to_string(),
+            message: denial.message.clone(),
+        }),
+        req,
+    )
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -95,7 +204,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            // The SAME shared engine the entry's own operations were constructed from, so the
+            // gate reads the one store — and the operation it hands an authorized request to
+            // is the entry's own, off this service's routing table.
+            gate: AuthorizationGate { engine },
         }
     }
 }
@@ -130,12 +243,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // THE AUTHORIZATION GATE, and the only seam it can run in: a request is authorized
+        // before its shape is validated, because the framework's centralized walk is
+        // deserialize -> validate -> handle and a handler therefore runs only AFTER
+        // modelled-constraint enforcement, while AWS answers the IAM decision in front of all
+        // of it ([`AuthorizationGate`]). NOT a re-route: the gate serves the very operation
+        // the model's own routing key names, so a key the model does not name resolves to
+        // `None` here exactly as it does in the generated table.
+        if self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .is_err()
+        {
+            return None;
+        }
+        Some(&self.gate as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

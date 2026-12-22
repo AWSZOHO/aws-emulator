@@ -30,7 +30,19 @@ tracing = { workspace = true }
 aws-sdk-ec2 = { version = "1", default-features = false, features = ["behavior-version-latest"] }
 # `arn::region_label`: the ONE reading of a caller-supplied Region as a Region
 # LABEL, which is what the endpoint the EC2 call above is made at is built from.
+# `iam_authorization`: the tree's one evaluation of an IAM policy document against
+# the `(action, resource)` a request asks for, which is the decision the
+# authorization gate in front of every operation takes (`src/service/authorization.rs`).
 service-common = { path = "../common" }
+# The identity-based policy documents in force on the principal a request speaks for, and
+# the permissions boundary that caps them, which is what that decision is made from: the
+# IAM service's own state struct in the SAME shared engine, read through its own accessors
+# rather than through a second copy of them.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The STS store that decision resolves the caller through: the session a request's access
+# key id belongs to is the record `sts:GetCallerIdentity` answers from, read through that
+# service's own accessor in the SAME shared engine.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
