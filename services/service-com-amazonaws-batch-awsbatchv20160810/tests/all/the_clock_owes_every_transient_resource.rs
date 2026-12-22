@@ -88,7 +88,11 @@ fn owed(batch: &Batch, now: i64) -> Owed {
 }
 
 /// Look again until `environment` reports `VALID`, and answer its detail.
-async fn until_environment_valid(batch: &Batch, case: &str, environment: &str) -> Value {
+///
+/// `pub(crate)` because the suites that need a compute environment SETTLED before they assert
+/// anything about it wait for the condition through this one reader rather than copying the
+/// loop, the way they wait for a queue through [`until_queue_valid`].
+pub(crate) async fn until_environment_valid(batch: &Batch, case: &str, environment: &str) -> Value {
     for _ in 0..POLLS {
         let described = describe_compute_environment(batch, environment).await;
         if described["status"].as_str() == Some(state::STATUS_VALID) {

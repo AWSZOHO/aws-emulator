@@ -3,7 +3,8 @@
 //! How a settled SEQUENTIAL array job is ENUMERATED and ACCOUNTED FOR, driven end to end across
 //! Batch, Amazon ECS, Amazon VPC and CloudWatch Logs on one engine.
 //!
-//! The suite beside this one (`batch_sequential_array_children_run_one_at_a_time.rs`) pins what
+//! The suite beside this one, now retired onto the owning crate's own
+//! `sequential_array_children_run_in_index_order.rs`, pinned what
 //! the children DO: that they run one at a time in ascending index order, each with its own
 //! index, exit code, stream and lines. This one pins what a client can then SEE of the settled
 //! array, which that suite does not assert:
@@ -45,7 +46,10 @@ use crate::batch_job_dependency_gate::{
     batch, estate, network_of, router, until_terminal, DEADLINE, IMAGE, POLL_INTERVAL, QUEUE,
     SUCCEEDED,
 };
-use crate::batch_sequential_array_children_run_one_at_a_time::logs;
+// The ONE CloudWatch Logs call this test crate keeps, signed for the same region this suite's
+// Batch calls are (`logs_and_cloudwatch_wire`: "every test that used to carry its own copy of
+// these calls now calls these"), so no suite holds a second copy of that state machine.
+use crate::logs_and_cloudwatch_wire::logs;
 
 /// The account this emulator mints its ARNs under, which the execution role below is named in.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;

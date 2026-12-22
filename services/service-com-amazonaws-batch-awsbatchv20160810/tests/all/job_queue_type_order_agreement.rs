@@ -31,7 +31,13 @@
 //!   endpoint holds nothing for or more than once, and the create also carrying a
 //!   `jobStateTimeLimitActions` entry or a `schedulingPolicyArn` that would itself be
 //!   refused — and a correctly shaped service queue created before them is left untouched
-//!   ([`the_type_order_cross_check_is_raised_before_everything_else_the_create_carries`]).
+//!   ([`the_type_order_cross_check_is_raised_before_everything_else_the_create_carries`]);
+//! * the refusal names the id of the refused call itself — the same string in the envelope
+//!   and in the header an SDK surfaces as the call's request id — whatever compute order it
+//!   carries and whether or not the environments that order names have settled; and it writes
+//!   NOTHING, so the name it refused is still free and the same name
+//!   then takes the queue its type is shaped for and settles
+//!   ([`a_refused_service_queue_create_names_its_own_request_and_leaves_the_name_free`]).
 
 use serde_json::{json, Value};
 
@@ -45,7 +51,7 @@ use crate::job_lifecycle::{
 };
 use crate::refusal_contract::enveloped;
 use crate::service_job_submission::{sagemaker_queue, service_environment};
-use crate::the_clock_owes_every_transient_resource::until_queue_valid;
+use crate::the_clock_owes_every_transient_resource::{until_environment_valid, until_queue_valid};
 
 /// Which environment order a create carries.
 #[derive(Clone, Copy, Debug)]
@@ -461,4 +467,172 @@ async fn the_type_order_cross_check_is_raised_before_everything_else_the_create_
         "case the positive control after the refusals: expected no computeEnvironmentOrder, \
          got {described}"
     );
+}
+
+/// The header AWS reports a response's own request id in, and the name an SDK surfaces as
+/// `ResponseMetadata.RequestId`. Written out as the literal a client reads rather than taken
+/// from the service's own constant, so changing that constant fails this assertion.
+const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
+/// One `computeEnvironmentOrder` a service-type create can carry.
+struct ComputeOrder {
+    /// What this row varies; named in every assertion.
+    label: &'static str,
+    /// The `computeEnvironmentOrder` member's value.
+    entries: Value,
+}
+
+/// The order forms the rows below span: how MANY entries the order carries — none at all,
+/// one, and the three the member admits ("You can associate up to three compute environments
+/// with a job queue", `smithy_query(query="operation", operation="CreateJobQueue")`) — and
+/// whether the environments it names have SETTLED, so the refusal is pinned independent of
+/// both.
+fn compute_orders(settled: &[String], unsettled: &str) -> Vec<ComputeOrder> {
+    vec![
+        ComputeOrder {
+            label: "an empty computeEnvironmentOrder",
+            entries: json!([]),
+        },
+        ComputeOrder {
+            label: "an order naming a compute environment that has not settled yet",
+            entries: json!([{"order": 1, "computeEnvironment": unsettled}]),
+        },
+        ComputeOrder {
+            label: "an order of the three compute environments the member admits",
+            entries: json!([
+                {"order": 1, "computeEnvironment": settled[0]},
+                {"order": 2, "computeEnvironment": settled[1]},
+                {"order": 3, "computeEnvironment": settled[2]},
+            ]),
+        },
+    ]
+}
+
+/// RULE: a create whose stated `jobQueueType` runs on service environments and which carries
+/// no `serviceEnvironmentOrder` is refused with that type's one sentence however its
+/// `computeEnvironmentOrder` is shaped; the refusal names the id of THAT call both inside the
+/// envelope and in the header a client reads the request id off, and writes nothing — so the
+/// refused name is still free and the same name then takes the queue its type is shaped for
+/// and settles.
+#[tokio::test]
+async fn a_refused_service_queue_create_names_its_own_request_and_leaves_the_name_free() {
+    let batch = Batch::new();
+    // The three environments the biggest order below names, each WAITED for until it reports
+    // VALID — the status `computeEnvironmentOrder`'s own doc requires of an environment a queue
+    // is associated with.
+    let mut settled: Vec<String> = Vec::new();
+    for index in 0..3 {
+        let name = format!("ce-free-{index}");
+        settled.push(compute_environment(&batch, &name).await);
+        until_environment_valid(&batch, &format!("the settled environment {name}"), &name).await;
+    }
+    // One the suite does NOT wait for: it is created and named straight away, so its row sends
+    // the create while the clock still owes that environment its move out of CREATING.
+    let unsettled = compute_environment(&batch, "ce-free-unsettled").await;
+
+    let mut request_ids: Vec<String> = Vec::new();
+    let mut refused: Vec<(String, String, &str)> = Vec::new();
+    let rows = compute_orders(&settled, &unsettled);
+    let row_count = rows.len();
+    for (index, row) in rows.into_iter().enumerate() {
+        // Every `JobQueueType` whose work runs through service environments, so the rule
+        // holds for each of them rather than for one named value.
+        for queue_type in SERVICE_ENVIRONMENT_TYPE_VALUES.iter().copied() {
+            let case = format!("a {queue_type} create carrying {}", row.label);
+            let name = format!("jq-free-{index}-{queue_type}");
+            let body = json!({
+                "jobQueueName": &name,
+                "priority": 1,
+                "jobQueueType": queue_type,
+                "computeEnvironmentOrder": row.entries.clone(),
+            });
+            let (status, headers, answered) = batch
+                .send_reported("POST", "/v1/createjobqueue", Some(body))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case}: expected the modelled ClientException 400, got {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ClientException",
+                "case {case}: expected the modelled ClientException, got {answered}"
+            );
+            let message = error_message(&answered);
+            let (detail, request_id) = enveloped(&case, &message);
+            let wanted =
+                format!("Job queues of type {queue_type} must have serviceEnvironmentOrder.");
+            assert_eq!(
+                detail, wanted,
+                "case {case}: expected the detail {wanted:?}, got {message:?}"
+            );
+            // The id the message states is the id the response itself reports, so a client
+            // reading the message and one reading its response metadata hold one value.
+            let reported = headers
+                .get(REQUEST_ID_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("<none>");
+            assert_eq!(
+                reported, request_id,
+                "case {case}: expected the refusal to name its own request, got {reported:?} \
+                 beside {message:?}"
+            );
+            request_ids.push(request_id);
+            refused.push((case, name, queue_type));
+        }
+    }
+
+    assert_eq!(
+        refused.len(),
+        row_count * SERVICE_ENVIRONMENT_TYPE_VALUES.len(),
+        "case the order-shape table: expected every row refused for every service type \
+         {SERVICE_ENVIRONMENT_TYPE_VALUES:?}, got {} refusals",
+        refused.len()
+    );
+    let mut distinct = request_ids.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        request_ids.len(),
+        "case every refusal of the table: expected one request id per call, got {request_ids:?}"
+    );
+
+    // Each refused name is still FREE: the refusal wrote no record under it, so the same name
+    // takes the queue its type is shaped for. A service environment serves ONE queue, so each
+    // reclaimed name is created over an environment of its own.
+    for (index, (case, name, queue_type)) in refused.iter().enumerate() {
+        let service = service_environment(&batch, &format!("se-free-{index}")).await;
+        let created = batch
+            .ok(
+                "/v1/createjobqueue",
+                create_body(name, Some(queue_type), Order::Service, &settled[0], &service),
+            )
+            .await;
+        assert_eq!(
+            created["jobQueueName"].as_str(),
+            Some(name.as_str()),
+            "case {case}: expected the refused name to be free, got {created}"
+        );
+        let described = until_queue_valid(&batch, case, name).await;
+        assert_eq!(
+            described["jobQueueType"].as_str(),
+            Some(*queue_type),
+            "case {case}: expected the reclaimed queue's stated type, got {described}"
+        );
+        assert_eq!(
+            described["serviceEnvironmentOrder"].as_array().map(Vec::len),
+            Some(1),
+            "case {case}: expected the reclaimed queue's one service environment, got {described}"
+        );
+        // No compute order: the member reported empty, or not reported at all — a service
+        // queue orders no compute environment either way.
+        assert_eq!(
+            described["computeEnvironmentOrder"]
+                .as_array()
+                .map_or(0, Vec::len),
+            0,
+            "case {case}: expected no computeEnvironmentOrder, got {described}"
+        );
+    }
 }
