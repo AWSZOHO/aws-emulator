@@ -78,6 +78,10 @@ impl Cluster {
             // itself resolved into it, so every reader reports the group the
             // cluster runs rather than only what the create spelled out.
             broker_node_group_info: resolve_broker_node_group_info(input.broker_node_group_info),
+            // A create brings the cluster up on ONE broker type; only a broker-type
+            // migration across the two broker categories leaves it running two
+            // ([`Self::is_mixed_broker_mode`]).
+            mixed_mode_instance_type: None,
             client_authentication: input.client_authentication,
             encryption_info: resolve_encryption_info(region, input.encryption_info),
             enhanced_monitoring: input
@@ -191,6 +195,9 @@ impl Cluster {
             // broker or ZooKeeper endpoints.
             number_of_broker_nodes: 0,
             broker_node_group_info: BrokerNodeGroupInfo::default(),
+            // MSK Serverless runs the brokers itself, so there is no broker type of
+            // its own to run a second one beside.
+            mixed_mode_instance_type: None,
             client_authentication: None,
             // MSK Serverless encrypts data in transit between clients and the
             // cluster, so the stored record says TLS rather than the
@@ -555,23 +562,89 @@ impl Cluster {
         broker_type_cluster_info(&self.broker_node_group_info.instance_type)
     }
 
-    /// Whether `instance_type` is a broker type this cluster HAS: the one its
-    /// brokers run, or the one an accepted `UpdateBrokerType` is moving them to.
+    /// Whether `instance_type` is a broker type this cluster HAS, which is every
+    /// type [`Self::broker_instance_types`] reads off the record.
     ///
     /// What `StartTopicReassignmentRequest$TargetInstanceType` requires of the type
     /// it names ("must exist in the cluster"): partitions can only be reassigned
-    /// onto brokers the cluster has, and a cluster whose broker-type update is
-    /// still rolling out has the type it is moving to as well as the one it is
-    /// moving from. Derived from the stored record and its pending change, so the
-    /// answer moves exactly when [`Self::settle`] applies that change.
+    /// onto brokers the cluster has, and a cluster mid-migration has the type it is
+    /// moving to as well as the one it is moving from.
     pub fn has_broker_instance_type(&self, instance_type: &str) -> bool {
-        if self.broker_node_group_info.instance_type == instance_type {
-            return true;
+        self.broker_instance_types().contains(&instance_type)
+    }
+
+    /// Every broker type this cluster RUNS, in no particular order and without
+    /// repetition: the one its broker group names, the one it still runs beside it
+    /// while a migration between the broker categories has not finished
+    /// ([`Self::mixed_mode_instance_type`]), and the one an accepted
+    /// `UpdateBrokerType` is moving its brokers to while that update is still
+    /// rolling out.
+    ///
+    /// The ONE reading of "which broker types does this cluster have", so the
+    /// admission of a reassignment's target type and the mixed-mode question below
+    /// cannot disagree. Derived from the stored record and its pending change, so
+    /// the answer moves exactly when [`Self::settle`] applies that change.
+    pub fn broker_instance_types(&self) -> Vec<&str> {
+        let pending = match self.pending_update.as_ref().map(|pending| &pending.change) {
+            Some(ClusterChange::BrokerType { instance_type }) => Some(instance_type.as_str()),
+            _ => None,
+        };
+        let mut held: Vec<&str> = Vec::new();
+        for instance_type in [
+            Some(self.broker_node_group_info.instance_type.as_str()),
+            self.mixed_mode_instance_type.as_deref(),
+            pending,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|instance_type| !instance_type.is_empty())
+        {
+            if !held.contains(&instance_type) {
+                held.push(instance_type);
+            }
         }
-        matches!(
-            self.pending_update.as_ref().map(|pending| &pending.change),
-            Some(ClusterChange::BrokerType { instance_type: target }) if target == instance_type
-        )
+        held
+    }
+
+    /// How many Availability Zones this cluster's brokers sit in: one per DISTINCT
+    /// client subnet of its broker group, since Amazon MSK places a broker group's
+    /// elastic network interfaces one subnet per zone
+    /// ([`broker_count_zone_violation`], which admits a broker count against that
+    /// same spread).
+    ///
+    /// Zero for a cluster whose record names no client subnets at all, which is
+    /// what a serverless record holds: MSK Serverless places its brokers itself.
+    pub fn broker_zone_count(&self) -> usize {
+        let mut zones: Vec<&str> = Vec::new();
+        for subnet in self
+            .broker_node_group_info
+            .client_subnets
+            .iter()
+            .filter(|subnet| !subnet.is_empty())
+        {
+            if !zones.contains(&subnet.as_str()) {
+                zones.push(subnet);
+            }
+        }
+        zones.len()
+    }
+
+    /// Whether this cluster is in MIXED BROKER MODE: it runs brokers of BOTH
+    /// broker categories at once ([`broker_instance_category`]).
+    ///
+    /// That is what a migration between the categories leaves behind — the brokers
+    /// of the target category stand beside the ones the cluster already ran, from
+    /// the moment the `UpdateBrokerType` is accepted until its partitions have
+    /// moved — and it is the state a topic reassignment moves partitions WITHIN:
+    /// "Initiates topic partition reassignment between broker types in a
+    /// mixed-mode cluster" (`StartTopicReassignment`).
+    pub fn is_mixed_broker_mode(&self) -> bool {
+        let held = self.broker_instance_types();
+        let category = |wanted: &str| {
+            held.iter()
+                .any(|instance_type| broker_instance_category(instance_type) == wanted)
+        };
+        category(BROKER_CATEGORY_EXPRESS) && category(BROKER_CATEGORY_STANDARD)
     }
 
     /// The cluster's broker count as the `MutableClusterInfo` a cluster
@@ -940,6 +1013,18 @@ impl Cluster {
                 // Every broker of the cluster moves to the one type the update
                 // named, which is what `BrokerNodeGroupInfo$InstanceType` is: the
                 // type of the group's nodes, not of one node.
+                //
+                // A move ACROSS the two broker categories is a migration rather
+                // than a resize: the brokers of the target category are provisioned
+                // beside the ones the cluster already ran, so the cluster keeps the
+                // type it is moving FROM until its partitions have been reassigned
+                // onto the new one ([`Self::is_mixed_broker_mode`]). A move within
+                // one category leaves no second type behind, which is what clearing
+                // it here says.
+                let migrating = broker_instance_category(&self.broker_node_group_info.instance_type)
+                    != broker_instance_category(&instance_type);
+                self.mixed_mode_instance_type = migrating
+                    .then(|| self.broker_node_group_info.instance_type.clone());
                 self.broker_node_group_info.instance_type = instance_type;
             }
             ClusterChange::BrokerCount {

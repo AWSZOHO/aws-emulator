@@ -6,8 +6,10 @@
 //! `UpdateBrokerType` reports, driven end to end over the same
 //! `MultiServiceRouter` the emulator serves from.
 //!
-//! RULE 1: a reassignment is a stored operation of one cluster whose TOPICS are the
-//! cluster's own, selected by the include patterns minus the exclude patterns, and
+//! RULE 1: a reassignment is a stored operation of one cluster IN MIXED BROKER MODE
+//! — one running brokers of both broker categories, which is what a migration
+//! between them leaves behind — whose TOPICS are the cluster's own, selected by the
+//! include patterns minus the exclude patterns, and
 //! whose counts are those topics' — so `TotalTopics` and `TotalPartitions` are what
 //! the cluster really holds under those patterns. Its status walks `PENDING` ->
 //! `IN_PROGRESS` -> `COMPLETE` on the clock, its progress never exceeds its totals
@@ -53,6 +55,13 @@ const TOPICS: &[(&str, i64)] = &[
     ("payments", 1),
     ("telemetry", 4),
 ];
+
+/// The broker type a cluster of this suite is created on, and the one a migration
+/// moves it to: a Standard type and an Express type, which is what makes a
+/// migrating cluster run brokers of both categories at once.
+const STANDARD_TYPE: &str = "kafka.m5.large";
+/// See [`STANDARD_TYPE`].
+const EXPRESS_TYPE: &str = "express.m7g.large";
 
 async fn start_reassignment(emulator: &Emulator, cluster_arn: &str, body: Value) -> Reply {
     emulator
@@ -124,11 +133,17 @@ async fn cluster_with_topics(
     };
     let arn = emulator.create_ok(&request).await;
     let version = poll_until_active(emulator, &arn, name).await;
+    put_topics(emulator, &arn, name).await;
+    (arn, version)
+}
+
+/// Put [`TOPICS`] on the cluster `arn`, which has to be serving.
+async fn put_topics(emulator: &Emulator, arn: &str, name: &str) {
     for (topic, partitions) in TOPICS {
         let created = emulator
             .call(
                 "POST",
-                &format!("/v1/clusters/{}/topics", pct(&arn)),
+                &format!("/v1/clusters/{}/topics", pct(arn)),
                 Some(json!({
                     "topicName": topic,
                     "partitionCount": partitions,
@@ -142,7 +157,65 @@ async fn cluster_with_topics(
             created.status, created.body
         );
     }
-    (arn, version)
+}
+
+/// ONE cluster per name, each holding [`TOPICS`] and moved into MIXED BROKER MODE:
+/// created on [`STANDARD_TYPE`], with an accepted `UpdateBrokerType` migrating its
+/// brokers to [`EXPRESS_TYPE`], so it runs brokers of both categories — the one
+/// state `StartTopicReassignment` reassigns partitions within. Answered as their
+/// ARNs, in the order the names were given, once every migration has settled.
+///
+/// Stood up in PHASES rather than one cluster at a time — every cluster created
+/// together, every migration asked for together — so the spans the clock owes them
+/// run alongside each other and the whole set costs about one span per phase.
+/// Each phase waits for the CONDITION (the cluster reporting `ACTIVE`) rather than
+/// for a span, so nothing here depends on how fast the host runs.
+async fn mixed_mode_clusters(emulator: &Emulator, names: &[String]) -> Vec<String> {
+    let mut arns: Vec<String> = Vec::new();
+    for name in names {
+        let request = ClusterRequest {
+            instance_type: STANDARD_TYPE,
+            ..ClusterRequest::named(name)
+        };
+        arns.push(emulator.create_ok(&request).await);
+    }
+    let mut versions: Vec<String> = Vec::new();
+    for (arn, name) in arns.iter().zip(names) {
+        versions.push(poll_until_active(emulator, arn, name).await);
+        put_topics(emulator, arn, name).await;
+    }
+    for ((arn, version), name) in arns.iter().zip(&versions).zip(names) {
+        let accepted = emulator
+            .call(
+                "PUT",
+                &format!("/v1/clusters/{}/nodes/type", pct(arn)),
+                Some(json!({
+                    "currentVersion": version,
+                    "targetInstanceType": EXPRESS_TYPE,
+                    // The documented default, stated so the service starts no
+                    // reassignment of its own: the suites below file their own.
+                    "topicReassignment": "MANUAL",
+                })),
+            )
+            .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {name}: expected UpdateBrokerType to answer 200, got {} {}",
+            accepted.status, accepted.body
+        );
+    }
+    for (arn, name) in arns.iter().zip(names) {
+        poll_until_active(emulator, arn, name).await;
+    }
+    arns
+}
+
+/// The one of those clusters a suite that drives a single cluster needs.
+async fn mixed_mode_cluster_with_topics(emulator: &Emulator, name: &str) -> String {
+    mixed_mode_clusters(emulator, &[name.to_string()])
+        .await
+        .pop()
+        .unwrap_or_else(|| panic!("case {name}: the setup stands up one cluster"))
 }
 
 /// Poll `DescribeTopicReassignment` until it reports `status`, and hand that read
@@ -237,18 +310,20 @@ fn partitions_of(selected: &[&str]) -> i64 {
 #[tokio::test(flavor = "current_thread")]
 async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_the_clock() {
     let emulator = Emulator::new();
-    for row in rows() {
+    let rows = rows();
+    // One mixed-broker-mode cluster per row, stood up TOGETHER: the spans the clock
+    // owes them run alongside each other rather than one after another.
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| format!("reassign-{}", row.case))
+        .collect();
+    let clusters = mixed_mode_clusters(&emulator, &names).await;
+    for (row, cluster_arn) in rows.iter().zip(&clusters) {
         let case = row.case;
-        let (cluster_arn, _) = cluster_with_topics(
-            &emulator,
-            &format!("reassign-{case}"),
-            "kafka.m5.large",
-        )
-        .await;
 
         let started = start_reassignment(
             &emulator,
-            &cluster_arn,
+            cluster_arn,
             json!({
                 "targetInstanceType": "kafka.m5.large",
                 "topicsToInclude": row.include,
@@ -287,7 +362,7 @@ async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_t
 
         let expected_topics = i64::try_from(row.selected.len()).unwrap_or(i64::MAX);
         let expected_partitions = partitions_of(&row.selected);
-        let reading = describe_reassignment(&emulator, &cluster_arn, &operation_arn).await;
+        let reading = describe_reassignment(&emulator, cluster_arn, &operation_arn).await;
         assert_eq!(
             reading.status, 200,
             "case {case}: expected DescribeTopicReassignment to answer 200, got {} {}",
@@ -336,7 +411,7 @@ async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_t
 
         let done = poll_until_status(
             &emulator,
-            &cluster_arn,
+            cluster_arn,
             &operation_arn,
             "COMPLETE",
             case,
@@ -353,7 +428,7 @@ async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_t
         );
 
         // The listing reports the same record, at the same counts.
-        let listed = list_reassignments(&emulator, &cluster_arn, "").await;
+        let listed = list_reassignments(&emulator, cluster_arn, "").await;
         assert_eq!(
             listed.status, 200,
             "case {case}: expected ListTopicReassignments to answer 200, got {} {}",
@@ -393,7 +468,7 @@ async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_t
         );
 
         // A reassignment that has finished has nothing left to stop.
-        let stopped = stop_reassignment(&emulator, &cluster_arn, &operation_arn).await;
+        let stopped = stop_reassignment(&emulator, cluster_arn, &operation_arn).await;
         assert_eq!(
             (stopped.status, stopped.error_code()),
             (400, "BadRequestException"),
@@ -410,8 +485,7 @@ async fn a_reassignment_counts_the_topics_its_patterns_select_and_completes_on_t
 async fn an_accepted_stop_freezes_the_progress_it_had_reached() {
     let emulator = Emulator::new();
     let case = "stop";
-    let (cluster_arn, _) =
-        cluster_with_topics(&emulator, "reassign-stop", "kafka.m5.large").await;
+    let cluster_arn = mixed_mode_cluster_with_topics(&emulator, "reassign-stop").await;
     let started = start_reassignment(
         &emulator,
         &cluster_arn,
@@ -505,8 +579,7 @@ async fn an_accepted_stop_freezes_the_progress_it_had_reached() {
 async fn a_reassignment_is_admitted_on_its_target_type_and_is_idempotent_per_client_token() {
     let emulator = Emulator::new();
     let case = "admission";
-    let (cluster_arn, _) =
-        cluster_with_topics(&emulator, "reassign-admission", "kafka.m5.large").await;
+    let cluster_arn = mixed_mode_cluster_with_topics(&emulator, "reassign-admission").await;
 
     // A type the service does not offer at all, in the service's own words.
     let unoffered = start_reassignment(
@@ -530,12 +603,13 @@ async fn a_reassignment_is_admitted_on_its_target_type_and_is_idempotent_per_cli
         unoffered.body
     );
 
-    // A type the service offers but this cluster has no brokers of.
+    // A type the service offers but this cluster has no brokers of — neither the
+    // type it migrated off nor the one it is migrating to.
     let elsewhere = start_reassignment(
         &emulator,
         &cluster_arn,
         json!({
-            "targetInstanceType": "express.m7g.large",
+            "targetInstanceType": "kafka.m7g.large",
             "topicsToInclude": [".*"],
         }),
     )
@@ -550,7 +624,7 @@ async fn a_reassignment_is_admitted_on_its_target_type_and_is_idempotent_per_cli
     assert!(
         elsewhere
             .error_message()
-            .contains("express.m7g.large"),
+            .contains("kafka.m7g.large"),
         "case {case}: the refusal names the type the request asked for, got {}",
         elsewhere.body
     );

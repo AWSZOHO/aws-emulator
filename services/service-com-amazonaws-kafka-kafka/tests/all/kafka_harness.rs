@@ -1297,6 +1297,10 @@ pub struct ClusterRequest {
     /// accepts clients that present no credential at all.
     pub unauthenticated: Option<bool>,
     pub storage_mode: Option<&'static str>,
+    /// `BrokerNodeGroupInfo$StorageInfo$EbsStorageInfo$VolumeSize`, the EBS data
+    /// volume each broker holds its partitions on. A row that names none submits no
+    /// `StorageInfo` at all, which is what the model's optional member admits.
+    pub volume_size: Option<i64>,
     pub enhanced_monitoring: Option<&'static str>,
     pub public_access: Option<&'static str>,
     pub network_type: Option<&'static str>,
@@ -1326,6 +1330,7 @@ impl ClusterRequest {
             tls_auth: None,
             unauthenticated: None,
             storage_mode: None,
+            volume_size: None,
             enhanced_monitoring: None,
             public_access: None,
             network_type: None,
@@ -1427,6 +1432,11 @@ impl ClusterRequest {
             "instanceType": self.instance_type,
             "clientSubnets": self.subnets,
         });
+
+        if let Some(volume_size) = self.volume_size {
+            broker_group["storageInfo"] =
+                json!({ "ebsStorageInfo": { "volumeSize": volume_size } });
+        }
 
         // The network type a create does not bring a cluster up on is left OUT of
         // the create and asked for by the update `Emulator::create_ok_in` then

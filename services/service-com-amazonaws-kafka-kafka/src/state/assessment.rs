@@ -93,6 +93,14 @@ pub const FINDING_SEVERITY_INFO: &str = "INFO";
 /// the default `CreateTopicRequest$ReplicationFactor` of a three-zone cluster.
 pub const RECOMMENDED_REPLICATION_FACTOR: i32 = 3;
 
+/// How many Availability Zones Amazon MSK spreads a cluster's brokers over at
+/// most, and so the spread the infrastructure check below reports a cluster BELOW:
+/// the three client subnets a placement may span ([`MAX_CLIENT_VPC_SUBNETS`]), one
+/// per zone — the placement [`RECOMMENDED_REPLICATION_FACTOR`] keeps a replica of
+/// every partition in, so a cluster spread over fewer zones has fewer of them to
+/// keep a replica in while the brokers of one zone move to another broker type.
+pub const RECOMMENDED_BROKER_ZONE_COUNT: usize = MAX_CLIENT_VPC_SUBNETS;
+
 /// The documentation an assessment finding points a reader at for the broker types
 /// the service offers: the Amazon MSK Developer Guide page the broker catalog
 /// itself is sourced from ([`BROKER_INSTANCE_TYPE_CATALOG`]).
@@ -386,6 +394,11 @@ impl ComAmazonawsKafkaKafkaState {
     ///   this assessment can be run against at all is refused by
     ///   [`assessment_target_instance_type_violation`] before the scan runs, so
     ///   no finding is minted for one.
+    /// * INFRASTRUCTURE — the cluster's brokers sit in fewer Availability Zones
+    ///   than Amazon MSK spreads them over ([`RECOMMENDED_BROKER_ZONE_COUNT`]).
+    /// * CAPACITY — the cluster's brokers hold a provisioned EBS volume and the
+    ///   target type's category manages its storage itself, so that volume does
+    ///   not carry over.
     /// * CAPACITY — the request named no target type, so the scan reports the one
     ///   this cluster's size maps to ([`express_instance_type_for`]), which is
     ///   what `AssessmentParameters$TargetInstanceType` documents.
@@ -462,6 +475,66 @@ impl ComAmazonawsKafkaKafkaState {
                         }),
                     ));
                 }
+            }
+        }
+
+        // The zones the cluster's brokers sit in: one per client subnet, since
+        // `BrokerNodeGroupInfo$ClientSubnets` is the list of subnets the service
+        // places an interface in per broker node, each in an Availability Zone of
+        // its own. A cluster spread over fewer than the recommended zones keeps
+        // fewer replicas of each partition available while its brokers move, which
+        // is what this reports.
+        let zones = cluster.broker_zone_count();
+        if zones < RECOMMENDED_BROKER_ZONE_COUNT {
+            findings.push(finding(
+                FINDING_CATEGORY_INFRASTRUCTURE,
+                FINDING_SEVERITY_WARNING,
+                "broker-zone-spread",
+                None,
+                format!(
+                    "The cluster's {} broker node(s) sit in {zones} Availability Zone(s). Amazon \
+                     MSK recommends {RECOMMENDED_BROKER_ZONE_COUNT}, so that a partition keeps a \
+                     replica in another zone while the brokers of one move to the target broker \
+                     type.",
+                    cluster.number_of_broker_nodes
+                ),
+                Some(FindingRemediation {
+                    action: Some(format!(
+                        "Create the cluster across {RECOMMENDED_BROKER_ZONE_COUNT} client subnets \
+                         in distinct Availability Zones before moving its broker type."
+                    )),
+                    documentation_url: Some(BROKER_TYPES_DOCUMENTATION_URL.to_string()),
+                }),
+            ));
+        }
+
+        // The storage the brokers hold their partitions on: a broker of the Express
+        // category manages its own storage, so the EBS volume a Standard broker was
+        // given is not carried over to it — what the cluster has provisioned is
+        // reported against a target of that category.
+        if let (Some(volume_size), Some(target)) = (cluster.volume_size_gb(), target_instance_type) {
+            if is_express_instance_type(target)
+                && !is_express_instance_type(&cluster.broker_node_group_info.instance_type)
+            {
+                findings.push(finding(
+                    FINDING_CATEGORY_CAPACITY,
+                    FINDING_SEVERITY_INFO,
+                    "provisioned-storage",
+                    None,
+                    format!(
+                        "Each broker of the cluster holds a {volume_size} GiB EBS volume. Brokers \
+                         of type {target} manage their own storage, so the volume size and the \
+                         throughput provisioned for it do not carry over to them."
+                    ),
+                    Some(FindingRemediation {
+                        action: Some(
+                            "Review how much data the cluster's topics retain before moving its \
+                             brokers to a type that manages its own storage."
+                                .to_string(),
+                        ),
+                        documentation_url: Some(BROKER_TYPES_DOCUMENTATION_URL.to_string()),
+                    }),
+                ));
             }
         }
 

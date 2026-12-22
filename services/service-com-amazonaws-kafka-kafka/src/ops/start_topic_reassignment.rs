@@ -4,6 +4,14 @@
 //! Files a topic reassignment of one cluster: the topics its patterns select move
 //! onto the broker type the request names.
 //!
+//! It is the operation of a MIXED-MODE cluster — one running brokers of both broker
+//! categories at once, which is what a migration between them leaves behind
+//! ([`crate::state::Cluster::is_mixed_broker_mode`]) — so a cluster running one
+//! category is refused `BadRequestException` whatever target it names, in the one
+//! sentence that states that precondition
+//! ([`crate::state::TOPIC_REASSIGNMENT_MIXED_MODE_ONLY_MESSAGE`]), and nothing is
+//! filed for it.
+//!
 //! What the call leaves behind is the operation record
 //! ([`crate::state::TopicReassignment`]): the topics and partitions it is moving
 //! are the cluster's own, selected when the operation is filed, and its status and
@@ -237,6 +245,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::CLUSTER_ARN_MEMBER,
                 crate::state::PROVISIONED_ONLY_MESSAGE.to_string(),
             ));
+        }
+        // "Initiates topic partition reassignment between broker types in a
+        // MIXED-MODE cluster": what this operation moves partitions between is the
+        // two broker types a migration across the broker categories runs side by
+        // side, so a cluster that runs ONE category has no such migration to
+        // reassign within. The precondition is the CLUSTER's broker mode and not
+        // the target the request names, so it is decided before the target is
+        // judged at all: a cluster's own current type and a type of the other
+        // category it does not run are refused alike, in the one sentence that
+        // states the precondition and the call that establishes it.
+        if !cluster.is_mixed_broker_mode() {
+            return Err(
+                StartTopicReassignmentErrorModeled::BadRequestException(BadRequestException {
+                    invalid_parameter: None,
+                    message: Some(
+                        crate::state::TOPIC_REASSIGNMENT_MIXED_MODE_ONLY_MESSAGE.to_string(),
+                    ),
+                })
+                .into(),
+            );
         }
         // "Instance type of the target brokers. Must exist in the cluster": the
         // partitions can only move onto brokers the cluster has, so a type the

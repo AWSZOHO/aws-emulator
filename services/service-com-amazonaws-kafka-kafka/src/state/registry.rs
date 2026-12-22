@@ -160,14 +160,45 @@ impl ComAmazonawsKafkaKafkaState {
         arn: &str,
         now: SystemTime,
     ) -> Option<&mut Cluster> {
-        let cluster = self.clusters.get_mut(arn)?;
-        // A regional endpoint serves only its own region's clusters, so this
-        // resolves a cluster of another region to `None` exactly as an absent one.
-        if cluster.region != region {
-            return None;
+        {
+            let cluster = self.clusters.get_mut(arn)?;
+            // A regional endpoint serves only its own region's clusters, so this
+            // resolves a cluster of another region to `None` exactly as an absent
+            // one.
+            if cluster.region != region {
+                return None;
+            }
+            cluster.settle(now);
         }
-        cluster.settle(now);
-        Some(cluster)
+        // And the end of a broker-type MIGRATION, a transition of this cluster the
+        // clock owes just as its update's completion is: the brokers of the type it
+        // moved OFF are retired once the partitions have moved onto the type it now
+        // runs, which is when a reassignment of its own onto that type has
+        // completed. Read against this registry's own reassignment records, so
+        // nothing a caller does has to end the migration.
+        if self.cluster_migration_is_over(arn, now) {
+            self.clusters.get_mut(arn)?.mixed_mode_instance_type = None;
+        }
+        self.clusters.get_mut(arn)
+    }
+
+    /// Whether the cluster `arn` is in mixed broker mode at `now` with its
+    /// partitions already moved: a reassignment of its own onto the broker type it
+    /// now runs has reached `COMPLETE`, so the brokers of the type it migrated off
+    /// hold nothing any more.
+    fn cluster_migration_is_over(&self, arn: &str, now: SystemTime) -> bool {
+        let Some(cluster) = self.clusters.get(arn) else {
+            return false;
+        };
+        if cluster.mixed_mode_instance_type.is_none() {
+            return false;
+        }
+        let target = cluster.broker_node_group_info.instance_type.as_str();
+        self.topic_reassignments.values().any(|reassignment| {
+            reassignment.cluster_arn == arn
+                && reassignment.target_instance_type == target
+                && reassignment.status(now) == TOPIC_REASSIGNMENT_STATUS_COMPLETE
+        })
     }
 
     /// The ARN registered for the configuration `name` in `region`, if any. This

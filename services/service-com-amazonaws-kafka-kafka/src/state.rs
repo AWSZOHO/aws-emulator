@@ -1545,6 +1545,19 @@ pub struct Cluster {
     pub state: String,
     pub number_of_broker_nodes: i32,
     pub broker_node_group_info: BrokerNodeGroupInfo,
+    /// The broker type this cluster STILL RUNS beside
+    /// [`BrokerNodeGroupInfo::instance_type`], and `None` for one running a single
+    /// type.
+    ///
+    /// A broker-type change that crosses the two broker categories
+    /// ([`broker_instance_category`]) is a MIGRATION rather than a resize: the
+    /// brokers of the target category are provisioned beside the ones the cluster
+    /// already runs, so the cluster runs both until its partitions have been moved
+    /// onto the new type ([`Cluster::is_mixed_broker_mode`], the condition
+    /// `StartTopicReassignment` exists for). Set when such a change applies and
+    /// cleared when a reassignment onto the current type completes, so the two
+    /// broker types a reader sees follow from the stored record alone.
+    pub mixed_mode_instance_type: Option<String>,
     pub client_authentication: Option<ClientAuthentication>,
     /// Always stored with its defaults resolved, so every reader reports the
     /// effective settings the cluster actually runs with.

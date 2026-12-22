@@ -77,6 +77,20 @@ pub const TOPIC_REASSIGNMENT_MODE_AUTO: &str = "AUTO";
 /// customers manage topic reassignment using the StartTopicReassignment API".
 pub const TOPIC_REASSIGNMENT_MODE_MANUAL: &str = "MANUAL";
 
+/// What Amazon MSK refuses a `StartTopicReassignment` on a cluster that is NOT in
+/// mixed broker mode with — a cluster running brokers of ONE broker category, which
+/// has no migration between categories to reassign partitions within.
+///
+/// One fixed sentence with no variable part: it states the precondition and the
+/// call that establishes it, so the caller reads the runbook (start the migration
+/// with `UpdateBrokerType`, then reassign) out of the refusal itself. Reported with
+/// no `InvalidParameter` beside it, because no parameter of the request is at fault:
+/// the cluster's broker mode is.
+pub const TOPIC_REASSIGNMENT_MIXED_MODE_ONLY_MESSAGE: &str =
+    "Topic reassignment is only supported on a cluster that is migrating to Express brokers and \
+     has both Standard and Express brokers. To start a migration, use the UpdateBrokerType API, \
+     and retry the operation after the Express brokers are provisioned.";
+
 /// The topic-selection patterns that name every topic of a cluster, which is what
 /// an `UpdateBrokerType` whose `TopicReassignment` is `AUTO` reassigns: "MSK
 /// automatically reassigns ALL topics to the target broker type"

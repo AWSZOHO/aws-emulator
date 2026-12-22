@@ -15,7 +15,9 @@
 //!
 //! The rows differ along what the rule generalises over: the broker type the
 //! cluster runs, whether the request names a target instance type, whether the
-//! cluster holds topics below the replication factor Amazon MSK recommends, and the
+//! cluster holds topics below the replication factor Amazon MSK recommends, how many
+//! Availability Zones its brokers are spread over, whether it provisions an EBS
+//! volume its target broker category would not carry over, and the
 //! state the cluster is in when the scan runs. A target instance type the service
 //! cannot assess against at all is refused rather than scanned, which is
 //! `cluster_create_and_assessment_contracts`'s subject.
@@ -39,6 +41,12 @@ const ASSESSMENT_DEADLINE: Duration = Duration::from_secs(60);
 /// The cadence an unsettled assessment is re-read at — a probing interval, not a
 /// bound on the transition.
 const ASSESSMENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The client subnets a row spreads its cluster's brokers over: one per Availability
+/// Zone, so these are the two spreads Amazon MSK places a broker group over.
+const THREE_ZONES: [&str; 3] = ["subnet-a", "subnet-b", "subnet-c"];
+/// See [`THREE_ZONES`].
+const TWO_ZONES: [&str; 2] = ["subnet-a", "subnet-b"];
 
 async fn create_assessment(emulator: &Emulator, cluster_arn: &str, body: Value) -> Reply {
     emulator
@@ -187,6 +195,11 @@ struct Row {
     case: &'static str,
     instance_type: &'static str,
     brokers: i64,
+    /// The client subnets the cluster is created over — one per Availability Zone,
+    /// which is what the zone-spread check reads.
+    subnets: Vec<&'static str>,
+    /// `EbsStorageInfo$VolumeSize`, for a row whose cluster provisions one.
+    volume_size: Option<i64>,
     topics: Vec<TopicRow>,
     target_instance_type: Option<&'static str>,
     /// The findings the scan must detect, as (category, severity, resource) —
@@ -206,6 +219,8 @@ fn rows() -> Vec<Row> {
             case: "recommendation-only",
             instance_type: "kafka.m5.large",
             brokers: 3,
+            subnets: THREE_ZONES.to_vec(),
+            volume_size: None,
             topics: vec![TopicRow {
                 name: "orders",
                 partitions: 3,
@@ -221,6 +236,8 @@ fn rows() -> Vec<Row> {
             case: "topics-below-recommended-factor",
             instance_type: "kafka.m7g.xlarge",
             brokers: 3,
+            subnets: THREE_ZONES.to_vec(),
+            volume_size: None,
             topics: vec![
                 TopicRow {
                     name: "events",
@@ -252,6 +269,54 @@ fn rows() -> Vec<Row> {
             case: "no-findings",
             instance_type: "express.m7g.large",
             brokers: 3,
+            subnets: THREE_ZONES.to_vec(),
+            volume_size: None,
+            topics: Vec::new(),
+            target_instance_type: Some("express.m7g.large"),
+            expected: Vec::new(),
+            blocking: false,
+        },
+        // A cluster spread over TWO Availability Zones rather than the three Amazon
+        // MSK places a broker group over: fewer zones to keep a replica of each
+        // partition in while the brokers of one move, which is an INFRASTRUCTURE
+        // finding of the cluster's own layout.
+        Row {
+            case: "two-zone-cluster",
+            instance_type: "kafka.m7g.large",
+            brokers: 2,
+            subnets: TWO_ZONES.to_vec(),
+            volume_size: None,
+            topics: Vec::new(),
+            target_instance_type: Some("express.m7g.large"),
+            expected: vec![("INFRASTRUCTURE", "WARNING", None)],
+            blocking: false,
+        },
+        // The same spread with a provisioned EBS volume, assessed against a target
+        // category that manages its own storage: the zone finding and the CAPACITY
+        // one about the volume that does not carry over.
+        Row {
+            case: "two-zone-cluster-with-provisioned-storage",
+            instance_type: "kafka.m7g.large",
+            brokers: 2,
+            subnets: TWO_ZONES.to_vec(),
+            volume_size: Some(16),
+            topics: Vec::new(),
+            target_instance_type: Some("express.m7g.large"),
+            expected: vec![
+                ("CAPACITY", "INFO", None),
+                ("INFRASTRUCTURE", "WARNING", None),
+            ],
+            blocking: false,
+        },
+        // A cluster ALREADY on the Express category: its brokers manage their own
+        // storage, so a volume it provisioned is not reported against a target of
+        // that same category.
+        Row {
+            case: "express-cluster-with-provisioned-storage",
+            instance_type: "express.m7g.large",
+            brokers: 3,
+            subnets: THREE_ZONES.to_vec(),
+            volume_size: Some(16),
             topics: Vec::new(),
             target_instance_type: Some("express.m7g.large"),
             expected: Vec::new(),
@@ -298,6 +363,8 @@ async fn an_assessment_reports_the_findings_its_cluster_state_implies() {
         let mut request = ClusterRequest::named(&format!("assess-{case}"));
         request.brokers = row.brokers;
         request.instance_type = row.instance_type;
+        request.subnets = row.subnets.clone();
+        request.volume_size = row.volume_size;
         let cluster_arn = emulator.create_ok(&request).await;
         poll_until_active(&emulator, &cluster_arn, case).await;
         for topic in &row.topics {
