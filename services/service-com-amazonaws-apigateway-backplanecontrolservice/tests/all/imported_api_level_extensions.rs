@@ -9,8 +9,10 @@
 //! > API-LEVEL `x-amazon-apigateway-*` extension the document declares — the API key source,
 //! > the compression threshold, the endpoint configuration and the resource policy — is a
 //! > setting of the created API, and a setting the document declares nothing for keeps the
-//! > value the API would have had anyway. A declared value outside what the member accepts
-//! > is reported as a warning of the import rather than stored.
+//! > value the API would have had anyway. A declared value the member cannot stand for at
+//! > all is reported as a warning of the import rather than stored, while a value the member
+//! > CAN stand for but which lies outside its own published range refuses the whole
+//! > definition with that member's own sentence and creates nothing.
 //!
 //! Every case drives the real wire path — `POST /restapis?mode=import` and
 //! `PUT /restapis/{restApiId}` through the multi-service router — so what is asserted is what
@@ -28,7 +30,7 @@ use serde_json::{json, Value};
 
 use crate::execute_api_data_plane::{policy_document_of, stored_policy_document};
 use crate::rest_api_create_from_import::{import, import_created};
-use crate::rest_api_lifecycle::{assert_failure, string_member, Gateway};
+use crate::rest_api_lifecycle::{assert_failure, page_items, string_member, Answer, Gateway};
 
 /// The Region the shared control-plane harness scopes its requests to, and so the Region of
 /// the method ARNs a stored resource policy names.
@@ -43,6 +45,12 @@ const DEFAULT_API_KEY_SOURCE: &str = "HEADER";
 /// bytes, inclusive".
 const MIN_COMPRESSION_SIZE: i64 = 0;
 const MAX_COMPRESSION_SIZE: i64 = 10_485_760;
+
+/// The sentence a `minimumCompressionSize` outside that window is refused with: fixed text
+/// naming the member's own published bounds, quoting the rejected size back nowhere — the
+/// same sentence the operations that take the member as a request member answer with.
+const INVALID_COMPRESSION_SIZE: &str =
+    "Invalid minimum compression size, must be between 0 and 10485760";
 
 /// `arn:aws:execute-api:{region}:{account}:{api-id}`, which the `execute-api:/…` shorthand's
 /// own leading `/` follows in a stored document.
@@ -71,9 +79,15 @@ fn deny_invoke(resource: &str) -> Value {
 /// rather than through `serde_json::Map`: the document's own key order is what the import
 /// walks.
 fn json_definition(extensions: &[(&str, Value)]) -> String {
+    titled_json_definition("api-level", extensions)
+}
+
+/// The same document under `title`, so a document whose import is REFUSED can be looked for
+/// in the account by the name the API would have been created under.
+fn titled_json_definition(title: &str, extensions: &[(&str, Value)]) -> String {
     let mut members: Vec<String> = vec![
         "\"openapi\": \"3.0.1\"".to_string(),
-        "\"info\": {\"title\": \"api-level\", \"version\": \"2026-01-01\"}".to_string(),
+        format!("\"info\": {{\"title\": \"{title}\", \"version\": \"2026-01-01\"}}"),
     ];
     for (key, value) in extensions {
         members.push(format!("\"{key}\": {value}"));
@@ -84,15 +98,25 @@ fn json_definition(extensions: &[(&str, Value)]) -> String {
 
 /// The same document in the Swagger 2.0 dialect, which declares its version under `swagger`.
 fn swagger_definition(extensions: &[(&str, Value)]) -> String {
-    json_definition(extensions).replacen("\"openapi\": \"3.0.1\"", "\"swagger\": \"2.0\"", 1)
+    titled_swagger_definition("api-level", extensions)
+}
+
+/// [`titled_json_definition`] in the Swagger 2.0 dialect.
+fn titled_swagger_definition(title: &str, extensions: &[(&str, Value)]) -> String {
+    titled_json_definition(title, extensions)
+        .replacen("\"openapi\": \"3.0.1\"", "\"swagger\": \"2.0\"", 1)
 }
 
 /// The same document written in YAML — the other form `body` documents ("only OpenAPI
 /// definition JSON/YAML files are supported"). A YAML mapping admits JSON flow style for its
 /// values, so each extension is written as the one-line flow mapping it is.
 fn yaml_definition(extensions: &[(&str, Value)]) -> String {
-    let mut text =
-        "openapi: 3.0.1\ninfo:\n  title: api-level\n  version: '2026-01-01'\n".to_string();
+    titled_yaml_definition("api-level", extensions)
+}
+
+/// [`titled_json_definition`] written in YAML.
+fn titled_yaml_definition(title: &str, extensions: &[(&str, Value)]) -> String {
+    let mut text = format!("openapi: 3.0.1\ninfo:\n  title: {title}\n  version: '2026-01-01'\n");
     for (key, value) in extensions {
         text.push_str(&format!("{key}: {value}\n"));
     }
@@ -356,10 +380,13 @@ async fn an_api_level_extension_outside_its_members_catalog_is_reported_as_a_war
     let gateway = Gateway::new();
 
     // Rows differ along HOW the declared value misses what the member accepts: a word outside
-    // the API key source's two values, that catalog in another case, a compression size one
-    // past each published bound, a size that is no integer at all, a flag that spells neither
-    // boolean, and a list entry that is no value at all. The third column is the member the
-    // warning has to name.
+    // the API key source's two values, that catalog in another case, a size that is no integer
+    // at all, a flag that spells neither boolean, and a list entry that is no value at all. The
+    // third column is the member the warning has to name. A compression size that IS an integer
+    // but lies outside the member's published window is not this class: it refuses the whole
+    // import, which
+    // `an_imported_compression_size_outside_its_published_window_refuses_the_whole_import`
+    // pins.
     let rows: Vec<WarningCase> = vec![
         (
             "a word outside the API key source catalog",
@@ -370,22 +397,6 @@ async fn an_api_level_extension_outside_its_members_catalog_is_reported_as_a_war
             "a catalog value in another case",
             vec![("x-amazon-apigateway-api-key-source", json!("authorizer"))],
             "x-amazon-apigateway-api-key-source",
-        ),
-        (
-            "a compression size below the published minimum",
-            vec![(
-                "x-amazon-apigateway-minimum-compression-size",
-                json!(MIN_COMPRESSION_SIZE - 1),
-            )],
-            "x-amazon-apigateway-minimum-compression-size",
-        ),
-        (
-            "a compression size above the published maximum",
-            vec![(
-                "x-amazon-apigateway-minimum-compression-size",
-                json!(MAX_COMPRESSION_SIZE + 1),
-            )],
-            "x-amazon-apigateway-minimum-compression-size",
         ),
         (
             "a compression size that is no integer",
@@ -593,4 +604,194 @@ async fn put_rest_api_applies_the_same_api_level_extensions() {
         "case {case:?}: expected the stored settings {expected:?} to stand, got {reported:?}"
     );
     assert_policy(&answer.body, &api, &document, case);
+}
+
+/// The `name` of every API the account holds, read through `GetRestApis` on one page wide
+/// enough for every API this suite creates (`limit` publishes the `1..=500` window).
+async fn api_names(gateway: &Gateway, case: &str) -> Vec<String> {
+    let answer = gateway.call("GET", "/restapis?limit=500", None).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: GetRestApis expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    page_items(&answer.body, case)
+        .iter()
+        .filter_map(|item| item["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Assert `answer` is the modelled `BadRequestException` carrying exactly `message`.
+fn assert_refusal(answer: &Answer, message: &str, case: &str) {
+    assert_failure(answer, 400, "BadRequestException", case);
+    assert_eq!(
+        answer.body["message"].as_str(),
+        Some(message),
+        "case {case:?}: expected the message {message:?}, got {:?}",
+        answer.body["message"]
+    );
+}
+
+#[tokio::test]
+async fn an_imported_compression_size_outside_its_published_window_refuses_the_whole_import() {
+    let gateway = Gateway::new();
+
+    // Source: the `minimumCompressionSize` member's own documentation — compression is enabled
+    // "with non-negative between 0 and 10485760 (10M) bytes, inclusive". The rows differ along
+    // WHERE the size the document declares falls against that window: each published bound, a
+    // size well inside it, each bound overstepped by one, a size far past the maximum, and a
+    // magnitude wider than any integer member carries. The third column is whether the import
+    // is served.
+    let rows: &[(&str, i64, bool)] = &[
+        ("the smallest published size", MIN_COMPRESSION_SIZE, true),
+        ("a size well inside the window", 262_144, true),
+        ("the largest published size", MAX_COMPRESSION_SIZE, true),
+        ("one below the smallest", MIN_COMPRESSION_SIZE - 1, false),
+        ("one past the largest", MAX_COMPRESSION_SIZE + 1, false),
+        ("far past the largest", i64::from(i32::MAX), false),
+        (
+            "a magnitude no integer member carries",
+            i64::from(i32::MAX) + 1,
+            false,
+        ),
+    ];
+
+    for (index, (row, size, served)) in rows.iter().enumerate() {
+        let declared = vec![("x-amazon-apigateway-minimum-compression-size", json!(size))];
+        // The same declaration in each dialect and each form a definition is written in, so
+        // what decides is the size the DOCUMENT declares rather than one spelling of it.
+        for (form_index, form) in ["openapi 3 JSON", "swagger 2.0 JSON", "openapi 3 YAML"]
+            .iter()
+            .enumerate()
+        {
+            // A title of its own per case, so the account can be asked whether the document
+            // left an API behind under the name it would have been created with.
+            let title = format!("compression-{index}-{form_index}");
+            let body = match form_index {
+                0 => titled_json_definition(&title, &declared),
+                1 => titled_swagger_definition(&title, &declared),
+                _ => titled_yaml_definition(&title, &declared),
+            };
+            let case = format!("{row} ({size}, {form})");
+            let answer = import(&gateway, &body, false, &[]).await;
+
+            if !*served {
+                // The document states a threshold the service does not take, so the whole
+                // import is refused with the member's own sentence...
+                assert_refusal(&answer, INVALID_COMPRESSION_SIZE, &case);
+                // ...and nothing is created: the account holds no API under the refused
+                // document's title.
+                let names = api_names(&gateway, &case).await;
+                assert!(
+                    !names.contains(&title),
+                    "case {case:?}: expected no API named {title:?} after the refusal, got \
+                     {names:?}"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                answer.status, 201,
+                "case {case:?}: ImportRestApi expected 201, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.body["minimumCompressionSize"].as_i64(),
+                Some(*size),
+                "case {case:?}: expected the created API to carry minimumCompressionSize \
+                 {size}, got {:?}",
+                answer.body["minimumCompressionSize"]
+            );
+            assert_eq!(
+                answer.body["warnings"],
+                Value::Null,
+                "case {case:?}: expected a size inside the window to be carried over without a \
+                 warning, got {:?}",
+                answer.body["warnings"]
+            );
+
+            // Round trip: the threshold is the STORED API's, which is what a later read and
+            // every deployment of the API go on.
+            let api = string_member(&answer.body, "id", &case);
+            let read = read_api(&gateway, &api, &case).await;
+            assert_eq!(
+                read["minimumCompressionSize"].as_i64(),
+                Some(*size),
+                "case {case:?}: expected GetRestApi to report minimumCompressionSize {size}, \
+                 got {:?}",
+                read["minimumCompressionSize"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn put_rest_api_refuses_a_compression_size_outside_the_same_window() {
+    // `PutRestApi` reads the same `body` member through the same definition reader, so a
+    // document declaring a threshold the member does not take is refused there too — and the
+    // API keeps the threshold it already held, because a refused update changes nothing.
+    let gateway = Gateway::new();
+    let created = gateway
+        .call(
+            "POST",
+            "/restapis",
+            Some(json!({ "name": "put-compression", "minimumCompressionSize": 2048 })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "CreateRestApi expected 201, got {} with {:?}",
+        created.status, created.body
+    );
+    let api = string_member(&created.body, "id", "the created API");
+
+    for (row, size) in [
+        ("one below the smallest", MIN_COMPRESSION_SIZE - 1),
+        ("one past the largest", MAX_COMPRESSION_SIZE + 1),
+        ("far past the largest", i64::from(i32::MAX)),
+    ] {
+        for mode in ["merge", "overwrite"] {
+            let case = format!("{row} ({size}, mode={mode})");
+            let body = json_definition(&[(
+                "x-amazon-apigateway-minimum-compression-size",
+                json!(size),
+            )]);
+            let answer = gateway
+                .call_raw("PUT", &format!("/restapis/{api}?mode={mode}"), &body)
+                .await;
+            assert_refusal(&answer, INVALID_COMPRESSION_SIZE, &case);
+
+            let read = read_api(&gateway, &api, &case).await;
+            assert_eq!(
+                read["minimumCompressionSize"].as_i64(),
+                Some(2048),
+                "case {case:?}: expected the stored threshold 2048 to stand, got {:?}",
+                read["minimumCompressionSize"]
+            );
+        }
+    }
+
+    // The window's own bounds still reach the API through the same operation.
+    for size in [MIN_COMPRESSION_SIZE, MAX_COMPRESSION_SIZE] {
+        let case = format!("PutRestApi(minimumCompressionSize={size})");
+        let body = json_definition(&[(
+            "x-amazon-apigateway-minimum-compression-size",
+            json!(size),
+        )]);
+        let answer = gateway
+            .call_raw("PUT", &format!("/restapis/{api}?mode=overwrite"), &body)
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: PutRestApi expected 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let read = read_api(&gateway, &api, &case).await;
+        assert_eq!(
+            read["minimumCompressionSize"].as_i64(),
+            Some(size),
+            "case {case:?}: expected GetRestApi to report {size}, got {:?}",
+            read["minimumCompressionSize"]
+        );
+    }
 }

@@ -618,9 +618,15 @@ pub struct ImportedDefinition {
 /// The imported document is the source of truth for an API provisioned from one, so each
 /// member the document declares is applied to the API the import writes
 /// ([`apply_api_level_extensions`]) and each it leaves out leaves the stored value alone —
-/// the same rule the document's `info` object and its binary media types are read under. A
-/// value outside what the member accepts is REPORTED as a warning of the import rather than
-/// stored, exactly as a security scheme of a type no authorizer covers is.
+/// the same rule the document's `info` object and its binary media types are read under.
+///
+/// A declared value the member cannot stand for at all — a word outside a catalog, a list
+/// entry that is no value — is REPORTED as a warning of the import rather than stored,
+/// exactly as a security scheme of a type no authorizer covers is. A value the member CAN
+/// stand for but which lies outside the member's own published RANGE is a different thing:
+/// the document states a threshold the service does not take, so the whole definition is
+/// REFUSED with that member's own sentence, by the very checker the operations that take the
+/// member as a request member hold it to.
 #[derive(Debug, Clone, Default)]
 pub struct ApiLevelExtensions {
     /// [`API_KEY_SOURCE_EXTENSION`].
@@ -640,8 +646,16 @@ impl ApiLevelExtensions {
     /// import resolves already resolved in the policy document.
     ///
     /// `warnings` collects what the document declared and the import could not carry over: a
-    /// value outside the member's catalog or published range.
-    fn of(document: &Node, scope: &ImportScope, warnings: &mut Vec<String>) -> Self {
+    /// value outside the member's own catalog, or one that is no value of the member's type
+    /// at all.
+    ///
+    /// `Err` carries the refusal for a declared value that lies outside a member's published
+    /// RANGE, which refuses the definition rather than being carried over as a warning.
+    fn of(
+        document: &Node,
+        scope: &ImportScope,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, String> {
         let mut read = Self::default();
 
         if let Some(declared) = document
@@ -664,20 +678,27 @@ impl ApiLevelExtensions {
             .member(MINIMUM_COMPRESSION_SIZE_EXTENSION)
             .and_then(Node::text)
         {
-            // A definition's scalars are read as the text they were written in
-            // ([`Node`]), so the size is read off that text and then held to the window
-            // the member publishes — the very one `CreateRestApi` holds the member it
-            // takes to.
-            match declared
-                .parse::<i32>()
-                .ok()
-                .and_then(|size| super::create_rest_api::accepted_compression_size(size).ok())
-            {
-                Some(size) => read.minimum_compression_size = Some(size),
-                None => warn(
+            // A definition's scalars are read as the text they were written in ([`Node`]), so
+            // the size is read off that text. A text that SPELLS an integer declares a
+            // threshold, so it is held to the window the member publishes — by the very
+            // checker `CreateRestApi` and `UpdateRestApi` hold the member they take to, and
+            // with the same refusal: a declared threshold the service does not take refuses
+            // the definition rather than importing an API with compression silently off. A
+            // magnitude no `minimumCompressionSize` could carry is outside that window too.
+            if spells_integer(declared) {
+                let size = declared
+                    .parse::<i32>()
+                    .map_err(|_| super::create_rest_api::invalid_compression_size())
+                    .and_then(super::create_rest_api::accepted_compression_size)?;
+                read.minimum_compression_size = Some(size);
+            } else {
+                // A value that spells no integer at all declares no threshold the member
+                // could carry, which is the warning class every other unreadable extension
+                // value falls in.
+                warn(
                     warnings,
                     unsupported_extension_value(MINIMUM_COMPRESSION_SIZE_EXTENSION, declared),
-                ),
+                );
             }
         }
 
@@ -722,8 +743,19 @@ impl ApiLevelExtensions {
             }
         }
 
-        read
+        Ok(read)
     }
+}
+
+/// Whether `text` spells a decimal INTEGER, whatever its magnitude: an optional sign and
+/// then digits, and nothing else.
+///
+/// Read off the text rather than from a parse into a fixed width, so a magnitude too large
+/// for the member to carry is still read as the integer the document wrote — it declares a
+/// threshold, and one outside the member's published window.
+fn spells_integer(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Apply the API-level extensions `declared` to the API an import writes.
@@ -1469,9 +1501,10 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
     };
 
     // The API-LEVEL extensions, which describe the API ITSELF rather than one of its paths:
-    // read before anything else the document declares, so a value outside what one of them
-    // accepts is reported in the same warning set every other reading reports into.
-    definition.api_level = ApiLevelExtensions::of(document, scope, &mut definition.warnings);
+    // read before anything else the document declares, so a value none of them can carry is
+    // reported in the same warning set every other reading reports into, and a value outside
+    // a member's published window refuses the definition before the rest of it is read.
+    definition.api_level = ApiLevelExtensions::of(document, scope, &mut definition.warnings)?;
 
     // The gateway responses the document customizes, which describe the API ITSELF
     // rather than one of its paths.
