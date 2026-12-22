@@ -137,6 +137,10 @@ pub(super) fn function_call_failure(
     counted: ArgumentCountClause,
 ) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    // The same text with its literals left in place, which is what an operand that IS a literal
+    // is read from: the two carry the same characters at the same offsets, so a span read off
+    // one is a span of the other ([`masked_literals`]).
+    let written: Vec<char> = arguments.chars().collect();
     // Where a failure about the operands of `call` is placed, read off the clause the stage
     // counts them in ([`ArgumentCountClause`]).
     let counted_clause = |call: &Call| match counted {
@@ -202,6 +206,20 @@ pub(super) fn function_call_failure(
                     counted_clause(&call),
                 ));
             }
+            // A period is written in the unit that COUNTS the span, and each unit counts a span
+            // inside the next larger one: a count past the greatest that unit counts names a span
+            // the next unit expresses, so the call is written over no period the compiler builds
+            // ([`period_past_its_unit_cap`]). The text at fault is the period itself.
+            if let Some(over) = period_past_its_unit_cap(&period.text) {
+                return Some(period_cap_failure(
+                    &over,
+                    &inside_text(&written, &call),
+                    (
+                        arguments_offset + period.at,
+                        arguments_offset + period.at + period.text.chars().count(),
+                    ),
+                ));
+            }
         }
         // A PERCENTILE answers the value standing at a rank among the group's values, and that
         // rank is a PERCENT: a number outside the percents is no rank, so the call computes
@@ -217,6 +235,14 @@ pub(super) fn function_call_failure(
                     ),
                 ));
             }
+        }
+        // Every operand a call is written over carries a value of the TYPE that function computes
+        // over there ([`OPERAND_TYPES`]): a literal of another type is a value the function is not
+        // defined over, so the compiler cannot build the call.
+        if let Some(failure) =
+            operand_type_failure(&characters, &written, &call, counted_clause(&call))
+        {
+            return Some(failure);
         }
     }
     None
@@ -334,6 +360,15 @@ struct Argument {
 /// This is the ONE reading of a call's arguments, so a count and a failure about one of them
 /// cannot disagree about where an argument starts or how many there are.
 fn argument_spans(characters: &[char], call: &Call) -> Vec<Argument> {
+    split_arguments(characters, characters, call)
+}
+
+/// The same split, reading each argument's TEXT from `source` rather than from the text the
+/// split reads its structure in: the two carry the same characters at the same offsets, so an
+/// argument's span is the same either way, and reading the text from the query's own characters
+/// is what lets an argument that IS a literal read as that literal rather than as the blanks
+/// standing for it ([`masked_literals`]).
+fn split_arguments(characters: &[char], source: &[char], call: &Call) -> Vec<Argument> {
     let from = call.arguments_at.min(characters.len());
     let inside = arguments_text(characters, call);
     if inside.trim().is_empty() {
@@ -355,7 +390,7 @@ fn argument_spans(characters: &[char], call: &Call) -> Vec<Argument> {
             }
             _ => {}
         }
-        text.push(character);
+        text.push(*source.get(from + index).unwrap_or(&character));
     }
     arguments.push(trimmed_argument(&text, from + start));
     arguments
@@ -509,6 +544,162 @@ const FIELD_OPERAND_MESSAGE: &str = "The query writes an expression where a fiel
 /// What the compile error states for such a call written over NO operand where a field was owed.
 const MISSING_FIELD_OPERAND_MESSAGE: &str = "The query names no field where one is required.";
 
+/// The failure a call written over a LITERAL of another type than the one its function computes
+/// over at that position is refused with — `None` for a call whose literals are all of the type
+/// it takes, which is every call written over fields alone.
+///
+/// A function is defined over values of a TYPE: an arithmetic function computes over numbers and
+/// a string function over text ([`OPERAND_TYPES`]), so a literal of the other type is a value
+/// that function is not defined over and the compiler cannot build the call. Only a LITERAL is
+/// judged — a field reference and a nested call carry whatever the record holds, which is a
+/// question about the log events rather than about the query string.
+///
+/// Such a query PARSES — the text is the call it is written as — so the refusal states which way
+/// the call is wrong and the span of the clause the compiler read the operands in, the way this
+/// service's other diagnostics about the operands a call was given state one
+/// ([`TYPE_MISMATCH_LABEL`], [`ArgumentCountClause`]). The modelled detail beside it names the two
+/// types.
+fn operand_type_failure(
+    characters: &[char],
+    written: &[char],
+    call: &Call,
+    clause: (usize, usize),
+) -> Option<QueryCompileFailure> {
+    let taken = OPERAND_TYPES
+        .iter()
+        .find(|(function, _)| call.name.eq_ignore_ascii_case(function))
+        .map(|(_, types)| *types)?;
+    for (position, argument) in split_arguments(characters, written, call)
+        .iter()
+        .enumerate()
+    {
+        // A signature written over a LIST of operands types every operand of the list, which is
+        // the last position it names.
+        let Some(required) = taken.get(position).or_else(|| taken.last()).copied() else {
+            break;
+        };
+        let Some(carried) = literal_type(&argument.text) else {
+            continue;
+        };
+        if required == OperandType::Either || carried == required {
+            continue;
+        }
+        let (start_char_offset, end_char_offset) = clause;
+        return Some(QueryCompileFailure {
+            message: format!(
+                "The query writes {} where {} is required.",
+                carried.named(),
+                required.named()
+            ),
+            refusal: Some(format!(
+                "{TYPE_MISMATCH_LABEL} ([{start_char_offset},{}])",
+                end_char_offset.saturating_sub(1)
+            )),
+            start_char_offset,
+            end_char_offset,
+        });
+    }
+    None
+}
+
+/// The TYPE of value a function computes over at one position of its signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperandType {
+    /// A number, which is what an arithmetic function computes over.
+    Number,
+    /// A string, which is what a string function computes over.
+    Text,
+    /// Anything a record may carry, for a position whose signature names no one type.
+    Either,
+}
+
+impl OperandType {
+    /// The type as a compile diagnostic names it.
+    fn named(self) -> &'static str {
+        match self {
+            Self::Number => "a number",
+            Self::Text => "a string",
+            Self::Either => "a value",
+        }
+    }
+}
+
+/// The type each operand of a function carries, by position, for the functions whose signature
+/// names one — lowercased the way a call's name is matched. The LAST position also types every
+/// further operand, which is what types the whole list of a function written over one.
+///
+/// Source: the operations-and-functions list of the CloudWatch Logs Insights query syntax
+/// `StartQuery` refers to, the same document [`FUNCTION_ARITIES`] is read off, which names the
+/// operands of each signature: the ARITHMETIC functions are written over numbers
+/// (`abs(a)`, `sqrt(a)`, and `greatest`/`least` over a list of them), and the STRING functions
+/// over strings — `strlen(string)`, `strcontains(string1, string2)`, `replace(string1, string2,
+/// string3)`, `substr(string1, number1[, number2])`, whose index operands are numbers, and the
+/// IP-address functions, which read an address and a subnet written as text. A function whose
+/// signature names no one type for an operand (`coalesce`, `concat`, an aggregation over
+/// whatever a field holds) is absent, and an operand of no definite type inside a signature that
+/// is here is [`OperandType::Either`].
+const OPERAND_TYPES: [(&str, &[OperandType]); 27] = [
+    // Arithmetic.
+    ("abs", &[OperandType::Number]),
+    ("ceil", &[OperandType::Number]),
+    ("floor", &[OperandType::Number]),
+    ("sqrt", &[OperandType::Number]),
+    ("log", &[OperandType::Number]),
+    ("greatest", &[OperandType::Number]),
+    ("least", &[OperandType::Number]),
+    // Strings.
+    ("strlen", &[OperandType::Text]),
+    ("isempty", &[OperandType::Text]),
+    ("isblank", &[OperandType::Text]),
+    ("lower", &[OperandType::Text]),
+    ("tolower", &[OperandType::Text]),
+    ("upper", &[OperandType::Text]),
+    ("toupper", &[OperandType::Text]),
+    ("trim", &[OperandType::Text]),
+    ("ltrim", &[OperandType::Text]),
+    ("rtrim", &[OperandType::Text]),
+    (
+        "replace",
+        &[OperandType::Text, OperandType::Text, OperandType::Text],
+    ),
+    (
+        "strcontains",
+        &[OperandType::Text, OperandType::Text, OperandType::Either],
+    ),
+    (
+        "substr",
+        &[OperandType::Text, OperandType::Number, OperandType::Number],
+    ),
+    // IP addresses.
+    ("isvalidip", &[OperandType::Text]),
+    ("isvalidipv4", &[OperandType::Text]),
+    ("isvalidipv6", &[OperandType::Text]),
+    ("isipinsubnet", &[OperandType::Text, OperandType::Text]),
+    ("isipv4insubnet", &[OperandType::Text, OperandType::Text]),
+    ("isipv6insubnet", &[OperandType::Text, OperandType::Text]),
+    // Datetime: the instant a conversion reads is epoch milliseconds, which is a number.
+    ("frommillis", &[OperandType::Number]),
+];
+
+/// The type the LITERAL `text` carries, or `None` for text that is no literal at all — a field
+/// reference, an expression or a call, each of which carries whatever the record holds.
+///
+/// A literal is written the way the query language writes one: a quoted string, and a number
+/// written as its digits (with the sign and the fractional part a number may carry). Text that
+/// opens with a digit and goes on with something else is no number — a period (`5m`) is read
+/// where a span of time is taken ([`is_written_as_a_period`]) and is no literal of a type here.
+fn literal_type(text: &str) -> Option<OperandType> {
+    let trimmed = text.trim();
+    let first = trimmed.chars().next()?;
+    if matches!(first, '\'' | '"') {
+        return Some(OperandType::Text);
+    }
+    if !first.is_ascii_digit() && !matches!(first, '-' | '+' | '.') {
+        return None;
+    }
+    trimmed.parse::<f64>().ok().map(|_| OperandType::Number)
+}
+
 /// Refuse a `filterIndex` command whose operand CALLS a function.
 ///
 /// That command compares a field with a value or with a list of values, and the comparison is
@@ -547,6 +738,147 @@ pub(super) fn index_filter_call(
 const INDEX_FILTER_FIELD_MESSAGE: &str =
     "FilterIndex compilation Failed : FilterIndex operation does not support a function \
      expression as an operand";
+
+/// Refuse a `sort` command whose key CALLS a function.
+///
+/// That command orders the records by the FIELDS it names, so a key of the order is a reference
+/// to a field: the grammar reads the name and then the next key or the order to sort it in, and a
+/// bracket opening a call's operands is none of those — so the parse STOPS at that bracket, which
+/// is the symbol the compiler reports and where it sits ([`super::stopped_at`]). `query` is the
+/// whole query the compiler read, which is the text that place is a place in.
+///
+/// Whether the field a key names is one the records carry is a question about the log events
+/// rather than about the query string, so it is not asked here.
+pub(super) fn sort_key_call(
+    query: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Result<(), QueryCompileFailure> {
+    let masked: Vec<char> = masked_literals(super::SORT, arguments).chars().collect();
+    let Some(call) = calls(&masked).into_iter().next() else {
+        return Ok(());
+    };
+    Err(super::stopped_at(
+        query,
+        SORT_KEY_FIELD_MESSAGE.to_string(),
+        arguments_offset + call.at + call.name.chars().count(),
+    ))
+}
+
+/// What the compile error states for a `sort` command whose key is a call. Fixed text — it names
+/// nothing of the query, the symbol the parse stopped on being stated beside it.
+const SORT_KEY_FIELD_MESSAGE: &str = "The sort command orders by the fields it names.";
+
+/// The failure a stage that writes a function's NAME where the brackets its operands go in never
+/// open is refused with — `None` for a stage whose function names are all written as calls.
+///
+/// Every function of the query language is written as a CALL: the name, and right after it the
+/// brackets its operands stand between (`latest(fieldName)`). A name the language defines a
+/// function for, written with an operand BESIDE it instead, is therefore no call — and the
+/// grammar writes nothing else there either, so the parse STOPS at that operand: the symbol
+/// standing where the brackets were owed and the place it sits ([`super::stopped_at`]). A bare
+/// name with no operand after it is left alone: nothing says the name was meant as a call rather
+/// than as a field a record carries under it.
+///
+/// `query` is the whole query the compiler read, which is the text that place is a place in.
+pub(super) fn uncalled_function_failure(
+    query: &str,
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    let written = words(&characters);
+    for (index, word) in written.iter().enumerate() {
+        if !is_named_function(&word.text) {
+            continue;
+        }
+        let after = word.at + word.text.chars().count();
+        // A name the arguments it is given open right after IS a call.
+        if characters.get(after) == Some(&'(') {
+            continue;
+        }
+        // A QUOTED name is a field reference, which is how a query writes a field whose name
+        // carries anything a bare name may not — the function the language defines under that
+        // name is not what such a reference means.
+        if word.at > 0 && matches!(characters[word.at - 1], '`' | '"' | '\'') {
+            continue;
+        }
+        let Some(next) = written.get(index + 1) else {
+            continue;
+        };
+        // Only BLANKS stand between the name and what follows it: an operator or a separator
+        // between the two makes the name an operand of its own rather than a call missing its
+        // brackets.
+        if characters
+            .get(after..next.at.min(characters.len()))
+            .unwrap_or_default()
+            .iter()
+            .any(|character| !character.is_whitespace())
+        {
+            continue;
+        }
+        // A KEYWORD after the name opens a clause of the command, so the name stands on its own
+        // there and is read as a field.
+        if CLAUSE_WORDS
+            .iter()
+            .any(|keyword| next.text.eq_ignore_ascii_case(keyword))
+        {
+            continue;
+        }
+        return Some(super::stopped_at(
+            query,
+            format!(
+                "The function {} takes the operands it computes over in brackets.",
+                word.text
+            ),
+            arguments_offset + after,
+        ));
+    }
+    None
+}
+
+/// The words the query language writes as KEYWORDS rather than as operands, lowercased: the
+/// clause keywords (`as`, `by`, `into`, `OUTPUT`), the operators it writes as words, the sort
+/// orders, and the keyword a row bound may be written with.
+///
+/// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, which writes each of
+/// these as part of a command's own grammar — so a word standing after a name is an OPERAND only
+/// when it is none of them.
+const CLAUSE_WORDS: [&str; 12] = [
+    super::AS, "by", "into", "output", "asc", "desc", "any", "like", "in", "and", "or", "not",
+];
+
+/// One WORD of a command's arguments: a run of the characters a name is written from, and where
+/// that run starts.
+///
+/// A field reference is part of the same word as the name it refers to, so the `@` a system field
+/// opens with and the `.` a member of a structure is addressed through belong to the word.
+fn words(characters: &[char]) -> Vec<Argument> {
+    let mut found: Vec<Argument> = Vec::new();
+    let mut index = 0usize;
+    while index < characters.len() {
+        if !is_word_character(characters[index]) {
+            index += 1;
+            continue;
+        }
+        let mut end = index;
+        while end < characters.len() && is_word_character(characters[end]) {
+            end += 1;
+        }
+        found.push(Argument {
+            text: characters[index..end].iter().collect(),
+            at: index,
+        });
+        index = end.max(index + 1);
+    }
+    found
+}
+
+/// Whether `character` stands inside one such word.
+fn is_word_character(character: char) -> bool {
+    is_name_character(character) || matches!(character, '@' | '.')
+}
 
 /// One function CALL inside a command's arguments: a name the arguments it is given open right
 /// after, which is how every one of the language's functions is written.
@@ -781,6 +1113,11 @@ const TOO_FEW_ARGUMENTS_LABEL: &str = "Too Few Arguments";
 /// The same for a call given MORE of them than its function takes.
 const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
 
+/// The same for a call written over an operand whose type its function does not compute over
+/// ([`operand_type_failure`]). It states which way the call is wrong and nothing else: neither the
+/// name the call used nor which of its operands carried the other type.
+const TYPE_MISMATCH_LABEL: &str = "Type Mismatch";
+
 /// The functions the query grammar admits only in a FORM of its own, rather than as one more
 /// call it resolves by name, lowercased the way a call's name is matched:
 ///
@@ -924,6 +1261,107 @@ fn is_written_as_a_period(text: &str) -> bool {
 /// The functions that truncate a timestamp to a PERIOD, lowercased the way a call's name is
 /// matched.
 const TRUNCATION_FUNCTIONS: [&str; 2] = ["datefloor", "dateceil"];
+
+/// The compiler's account of a PERIOD counting more of its unit than a period written in that
+/// unit counts, or `None` for a period inside its unit's cap.
+///
+/// A period is a number and the unit that number counts, and each unit counts a span INSIDE the
+/// next larger one a period is written in: a thousand milliseconds are a second, sixty seconds a
+/// minute, sixty minutes an hour, twenty-four hours a day and seven days a week. The greatest a
+/// unit counts is therefore the count the next unit stands for ([`PERIOD_UNIT_CAPS`]), and a
+/// number past it names a span that unit does not count — a duration the next unit up expresses.
+/// Weeks are the largest unit a period is written in
+/// ([`crate::state::insights::expression::duration_ms`]), so a count of them is bounded by the
+/// span a period may name and by nothing smaller.
+fn period_past_its_unit_cap(text: &str) -> Option<PeriodOverItsCap> {
+    let trimmed = text.trim();
+    let digits: String = trimmed
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '.')
+        .collect();
+    let count = digits.parse::<f64>().ok()?;
+    let unit = trimmed[digits.len()..].trim().to_string();
+    let (_, cap) = PERIOD_UNIT_CAPS.iter().find(|(spellings, _)| {
+        spellings
+            .iter()
+            .any(|spelling| unit.eq_ignore_ascii_case(spelling))
+    })?;
+    (count > f64::from(*cap)).then_some(PeriodOverItsCap { unit, cap: *cap })
+}
+
+/// A period's unit as the call wrote it, and the greatest count that unit counts.
+struct PeriodOverItsCap {
+    unit: String,
+    cap: u32,
+}
+
+/// The greatest count each unit of a period counts, with the spellings that unit is written in —
+/// the same spellings one reading of a period admits
+/// ([`crate::state::insights::expression::duration_ms`]), so a period the compiler accepts is one
+/// the run buckets by.
+const PERIOD_UNIT_CAPS: [(&[&str], u32); 5] = [
+    (&["ms"], 1_000),
+    (&["s", "sec", "secs", "second", "seconds"], 60),
+    (&["m", "min", "mins", "minute", "minutes"], 60),
+    (&["h", "hr", "hrs", "hour", "hours"], 24),
+    (&["d", "day", "days"], 7),
+];
+
+/// The failure a call whose period counts more of its unit than that unit counts is refused with.
+///
+/// Such a query PARSES — the period is the span it is written as — so the diagnostic is the
+/// COMPILE FAILURE of the bucketing rather than a symbol the parser stopped on, in the form this
+/// service states one in ([`super::COMPILE_ERROR_PREFIX`]): WHAT failed to compile, then the rule
+/// it broke. What failed to compile is the BUCKETING the period is read by, which the compiler
+/// names with the operands the call wrote (`inside`), and the rule names the unit as the call
+/// wrote it and the greatest count that unit counts.
+///
+/// The location is the period itself, the text at fault.
+fn period_cap_failure(
+    over: &PeriodOverItsCap,
+    inside: &str,
+    span: (usize, usize),
+) -> QueryCompileFailure {
+    let (start_char_offset, end_char_offset) = span;
+    let rule = format!(
+        "Invalid {BUCKETING_CALL}({}): value exceeds the maximum for {} ({}). {PERIOD_UNIT_ADVICE}",
+        system_field_sigils(inside),
+        over.unit,
+        over.cap
+    );
+    QueryCompileFailure {
+        refusal: Some(format!("{}{rule}", super::COMPILE_ERROR_PREFIX)),
+        message: rule,
+        start_char_offset,
+        end_char_offset,
+    }
+}
+
+/// How the compiler names the bucketing a period is read by, whichever call wrote the period: a
+/// truncation buckets the timestamp it truncates by the same span, so the compile failure of the
+/// period names that one bucketing.
+const BUCKETING_CALL: &str = "bin";
+
+/// What such a refusal states after the rule: what to do about it, which is to write the span in
+/// the unit that counts it.
+const PERIOD_UNIT_ADVICE: &str = "Use a larger time unit to express this duration.";
+
+/// `text` with the sigil a SYSTEM field reference opens with written as the compiler writes it in
+/// a diagnostic that echoes the operands a call was given.
+fn system_field_sigils(text: &str) -> String {
+    text.replace('@', SYSTEM_FIELD_SIGIL)
+}
+
+/// The character the compiler writes that sigil as there.
+const SYSTEM_FIELD_SIGIL: &str = "\u{fdef}";
+
+/// The text standing INSIDE `call`'s brackets as the query WROTE it — the operands a diagnostic
+/// about the call echoes.
+fn inside_text(written: &[char], call: &Call) -> String {
+    let from = call.arguments_at.min(written.len());
+    let until = call.end.saturating_sub(1).min(written.len()).max(from);
+    written[from..until].iter().collect()
+}
 
 /// How many arguments one function of the language is written over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

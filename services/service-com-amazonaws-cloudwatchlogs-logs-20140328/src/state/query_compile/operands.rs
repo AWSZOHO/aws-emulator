@@ -14,7 +14,9 @@
 //! * a comparison compares two operands, so an expression ending ON its operator is an
 //!   expression the query did not finish writing;
 //! * the log groups a `SOURCE` command selects by NAME PREFIX are bounded in number, and a
-//!   selection naming one prefix past that bound is not a selection the service resolves.
+//!   selection naming one prefix past that bound is not a selection the service resolves;
+//! * that command's log-group selector selects by the PROPERTIES it names a key for, so a key it
+//!   does not define selects no log group at all.
 //!
 //! WHAT BOUNDS IT: one left-to-right pass over a command's arguments, which are part of a query
 //! string the model constrains to `@length(0..10000)`.
@@ -34,7 +36,7 @@ const LIST_COMMANDS: [&str; 5] = [
     "display",
     super::FIELDS,
     "dedup",
-    "sort",
+    super::SORT,
     super::STATS,
 ];
 
@@ -244,6 +246,99 @@ fn name_prefixes(arguments: &str) -> usize {
 /// Source: the `SOURCE` command's own documentation, which bounds the prefixes a selection names
 /// (recorded: a sixth prefix is refused).
 const MAX_NAME_PREFIXES: usize = 5;
+
+/// The failure a `SOURCE` command whose log-group selector names a key that selector does not
+/// define is refused with — `None` for a command selecting by the keys it defines, and for one
+/// that writes no such selector at all.
+///
+/// The selector selects log groups by their PROPERTIES, each named by a key of its own
+/// ([`SELECTOR_KEYS`]): those keys are the words that selector is written with, so a word that is
+/// none of them is a word the parse cannot read. That selection is the SNIPPET a query selects
+/// its own log groups through, which is read before the pipeline reading them is compiled, so the
+/// fault is stated as a fault in that syntax ([`super::SNIPPET_SYNTAX_PREFIX`]) and names the
+/// symbol the parse stopped on and where it sits ([`super::unexpected_symbol_at`]).
+///
+/// `query` is the whole query the compiler read, which is the text that place is a place in.
+pub(super) fn unknown_selector_key(
+    query: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let (key, at) = undefined_key(arguments)?;
+    let (start_char_offset, end_char_offset) = (
+        arguments_offset + at,
+        arguments_offset + at + key.chars().count(),
+    );
+    Some(QueryCompileFailure {
+        message: format!("The log group selector has no {key} key."),
+        refusal: Some(format!(
+            "{}{}",
+            super::SNIPPET_SYNTAX_PREFIX,
+            super::unexpected_symbol_at(query, start_char_offset, end_char_offset)
+        )),
+        start_char_offset,
+        end_char_offset,
+    })
+}
+
+/// The first key a `SOURCE` command's log-group selector names that the selector does not define,
+/// and where that key starts inside the command's arguments — `None` for a command whose keys it
+/// all defines.
+///
+/// The keys are read where the selector writes them
+/// ([`crate::state::insights::read_selector_keys`]), so the keys judged are the keys that select
+/// and not every `name: value` pair in the text. Only the selector that selects log groups by
+/// their properties is read: a `SOURCE` command naming its log groups directly writes no keys,
+/// and a selector of another kind — a data source the query reads instead of a log group — is
+/// written with keys of its own.
+fn undefined_key(arguments: &str) -> Option<(String, usize)> {
+    let open = arguments.find('(')?;
+    if !crate::state::insights::names_log_groups_selector(&arguments[..open]) {
+        return None;
+    }
+    let close = arguments[open..].rfind(')').map(|at| open + at)?;
+    let inside = &arguments[open + 1..close];
+    let key = crate::state::insights::read_selector_keys(inside)
+        .into_iter()
+        .map(|(key, _)| key)
+        .find(|key| !selects_log_groups(key))?;
+    // Where the key stands, in CHARACTER offsets into the command's arguments, which is what a
+    // reported place is counted in.
+    let at = inside.find(key.as_str()).map_or(open + 1, |byte| {
+        arguments[..open + 1 + byte].chars().count()
+    });
+    Some((key, at))
+}
+
+/// Whether `key` is one of the keys that selector selects log groups by, however the query cased
+/// it and whether it names itself in the singular or the plural — the same reading the selectors
+/// themselves are read by ([`crate::state::insights::read_group_selectors`]).
+fn selects_log_groups(key: &str) -> bool {
+    let written = crate::state::insights::trim_identifier(key).to_lowercase();
+    SELECTOR_KEYS.iter().any(|defined| {
+        written == *defined
+            || written.strip_suffix('s') == Some(defined)
+            || written.strip_suffix("es") == Some(defined)
+    })
+}
+
+/// The keys the log-group selector of a `SOURCE` command selects log groups by, lowercased and in
+/// the singular.
+///
+/// Source: `StartQuery`'s own documentation of that command — "The SOURCE command can select log
+/// groups based on log group name prefix, account ID, and log class" and "In LogsQL, the SOURCE
+/// command also supports filtering by log group tags" — together with the two keys that name a
+/// log group outright, which is how a query names the groups this service resolves a selection
+/// against ([`crate::state::insights::read_group_selectors`]). A key outside this set names no
+/// property of a log group, so it selects none.
+const SELECTOR_KEYS: [&str; 6] = [
+    "loggroupname",
+    "loggroupidentifier",
+    "nameprefix",
+    "accountidentifier",
+    "logclass",
+    "tag",
+];
 
 #[cfg(test)]
 mod tests {

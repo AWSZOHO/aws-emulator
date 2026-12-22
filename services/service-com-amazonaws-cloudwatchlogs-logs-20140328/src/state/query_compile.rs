@@ -29,8 +29,10 @@
 //!   `stats`, `sort`, `filter`, `dedup`) declares nothing;
 //! * the functions each stage CALLS, which have to be functions the language defines, each
 //!   given the number of arguments it takes ([`functions`]) and each ARGUMENT a value that
-//!   function is written over — a percentile's rank is a percent, and a bucket's or a
-//!   truncation's period is a number and the unit it counts;
+//!   function is written over — a percentile's rank is a percent, a bucket's or a
+//!   truncation's period is a number and the unit it counts (no more of that unit than the unit
+//!   counts), and a literal operand carries the type the function computes over there — and each
+//!   written as a CALL, its operands between the brackets its name opens;
 //! * a `limit` command's count, which is a positive integer no greater than the most log events
 //!   a query returns ([`MAX_LIMIT_ROWS`]) — written on its own, or after the `any` keyword that
 //!   asks for that many of the matching records rather than for the first that many of an order;
@@ -40,14 +42,15 @@
 //! * the SHAPE of the operand a stage does write ([`operands`]): every item of a comma-separated
 //!   list is present, a comparison is written over both its operands, a clause that names a field
 //!   names one, and a `SOURCE` command selects by no more name prefixes than one selection may
-//!   name;
+//!   name and by no key its log-group selector does not define;
 //! * the fields a `parse` command's regular expression names, which are its NAMED capture
 //!   groups: an expression naming none, in a command that names none in an `as` clause either,
 //!   extracts nothing;
 //! * the clause an `unnest` command puts one element of its list under, which that command
-//!   requires (`unnest <listField> into <target>`);
+//!   requires (`unnest <listField> into <target>`), over the ONE list field it walks;
 //! * the operand of a `filterIndex` command, which compares a field a log group indexes with a
-//!   value and so is no place for a function call;
+//!   value and so is no place for a function call, and the keys a `sort` command orders by,
+//!   which are fields of the records and so no place for one either;
 //! * the commands the language writes with no operand at all
 //!   ([`COMMANDS_TAKING_NO_OPERAND`]), which act on the records the stage before them produced:
 //!   a stage that writes anything after such a command word is a stage the parser cannot read,
@@ -163,7 +166,7 @@ impl CompiledQuery {
 /// `filterIndex`, `stats`, `sort`, `limit`, `parse`, `pattern`, `anomaly`, `diff`, `dedup`,
 /// `unmask` and `unnest`.
 pub const COMMANDS: [&str; 16] = [
-    SOURCE, "display", "fields", "filter", FILTER_INDEX, "stats", "sort", "limit", "parse",
+    SOURCE, "display", "fields", "filter", FILTER_INDEX, STATS, SORT, "limit", "parse",
     PATTERN, ANOMALY, DIFF, "dedup", "unmask", LOOKUP, UNNEST,
 ];
 
@@ -189,6 +192,10 @@ const FIELDS: &str = "fields";
 /// command of a pipeline that folds a group — so it is the one command an aggregate function
 /// may be called in. Lowercased, the way a command is matched.
 const STATS: &str = "stats";
+
+/// The command that orders the records by the fields it names, which is what a key of that order
+/// is. Lowercased, the way a command is matched.
+const SORT: &str = "sort";
 
 /// `text` with every blank taken out of it, which is how a compile diagnostic of this service
 /// names the offending command: the command word and what it acts on, run together
@@ -447,6 +454,11 @@ fn compile_stage(
         if lowercased == FILTER_INDEX {
             functions::index_filter_call(arguments, arguments_offset)?;
         }
+        // A `sort` command orders the records by the FIELDS it names, so a key of that order is a
+        // field reference and not a value computed per record.
+        if lowercased == SORT {
+            functions::sort_key_call(query, arguments, arguments_offset)?;
+        }
         // An `unnest` command names the field whose list it walks AND the field one element is
         // put under, so a stage that never wrote the `into` clause is a command the query did
         // not finish writing — the compiler stops where that clause was owed.
@@ -500,6 +512,12 @@ fn compile_stage(
             if let Some(failure) = operands::too_many_name_prefixes(arguments, clause) {
                 return Err(failure);
             }
+            // That command selects log groups by the PROPERTIES its selector names a key for, so
+            // a key the selector does not define selects no log group at all.
+            if let Some(failure) = operands::unknown_selector_key(query, arguments, arguments_offset)
+            {
+                return Err(failure);
+            }
         }
         // Every function a stage calls has to be one the language defines and has to be given
         // the arguments that function takes: a call to a name it defines none for computes
@@ -526,6 +544,23 @@ fn compile_stage(
                 call_clause,
             ) {
                 return Err(failure);
+            }
+            // A function is written as a CALL: the name, and right after it the brackets its
+            // operands stand between. A name the language defines a function for, written with an
+            // operand beside it rather than in brackets, is therefore no call — and the two
+            // operands standing side by side are nothing the grammar writes either. The one
+            // command this is not asked of is the one whose grammar DOES write two names side by
+            // side: a `lookup` names the table it reads and then the column it joins on, each an
+            // identifier of the reference data rather than an expression of the query.
+            if lowercased != LOOKUP {
+                if let Some(failure) = functions::uncalled_function_failure(
+                    query,
+                    &lowercased,
+                    arguments,
+                    arguments_offset,
+                ) {
+                    return Err(failure);
+                }
             }
         }
         // An AGGREGATION function, and the non-aggregation `stats` functions beside it, compute
@@ -647,6 +682,56 @@ pub fn line_and_position(query: &str, offset: usize) -> (usize, usize) {
     }
     (line, position)
 }
+
+/// The diagnostic a query the parser stopped READING is refused with: the symbol it stopped on,
+/// and where in the query it compiled that symbol sits.
+///
+/// The symbol is the text the failure spans, read out of `query` — so it is the caller's own
+/// token and never a word of this emulator's. A span that holds no text is the end of the query,
+/// where the compiler ran out of input with a command or an argument still owed, and that is
+/// reported as [`END_OF_QUERY_SYMBOL`]. A query may carry newlines (`QueryString` bounds only its
+/// length), so the place is stated the way a parser states one ([`line_and_position`]): the LINE
+/// the symbol is on, counted from one, and its character position WITHIN that line, counted from
+/// zero — both in the text that was COMPILED, which for a request naming its log groups as
+/// parameters opens with the clause they stand for.
+///
+/// ONE wording of that sentence: a failure this module reports as a span alone has it worded by
+/// the caller, and one this module words itself ([`SNIPPET_SYNTAX_PREFIX`]) states the same
+/// sentence from the same span.
+pub fn unexpected_symbol_at(
+    query: &str,
+    start_char_offset: usize,
+    end_char_offset: usize,
+) -> String {
+    let symbol: String = query
+        .chars()
+        .skip(start_char_offset)
+        .take(end_char_offset.saturating_sub(start_char_offset))
+        .collect();
+    let symbol = symbol.trim();
+    let symbol = if symbol.is_empty() {
+        END_OF_QUERY_SYMBOL
+    } else {
+        symbol
+    };
+    let (line, position) = line_and_position(query, start_char_offset);
+    format!("unexpected symbol found {symbol} at line {line} and position {position}")
+}
+
+/// What that diagnostic names as the symbol when the compiler stopped at the END of the query
+/// string: there is no text there to name, and the fault is that the query ended.
+pub const END_OF_QUERY_SYMBOL: &str = "<EOF>";
+
+/// The fixed text a syntax fault in the text a query string is read as a query definition
+/// SNIPPET through opens with, the symbol the parse stopped on following it.
+///
+/// A snippet is how a query selects the log groups it reads for itself — the `SOURCE` command and
+/// the selector inside it — so the syntax that selection is written in is read on its own, before
+/// the pipeline that reads those groups is compiled: a fault in it is a fault in the SNIPPET and
+/// is stated as one, while a fault in a later command of the pipeline is stated as the compile
+/// failure of that command. The same prefix states a query string that is read as a snippet
+/// because the request names its log groups nowhere else.
+pub const SNIPPET_SYNTAX_PREFIX: &str = "Invalid syntax while using query definition snippets: ";
 
 /// The failure a query the compiler stopped READING at `at` is refused with, stating `message`
 /// as what is wrong.
@@ -1438,6 +1523,8 @@ pub fn unordered_limit(arguments: &str) -> Option<(&str, usize)> {
 /// A stage that wrote no such clause — or wrote the keyword and no name after it — is a
 /// command the query did not finish writing, so the compiler stops where the clause was owed
 /// ([`missing_operand_failure`]), the way it stops on any other operand a command still owes.
+/// The command also walks ONE list, which is the field named before that clause: a stage naming
+/// several, or none, stops the parse at the symbol standing where the keyword was owed.
 fn unnest_target(
     query: &str,
     arguments: &str,
@@ -1452,6 +1539,29 @@ fn unnest_target(
         // The clause was owed at the end of what the stage wrote.
         return Err(owed(arguments_offset + arguments.chars().count()));
     };
+    // The command walks ONE list, which is the field named before that clause: the grammar reads
+    // that name and then the keyword, so a stage naming several lists — or none — is one the
+    // parse stops on, at the symbol standing where the keyword was owed ([`stopped_at`]).
+    let before = &read[..keyword];
+    let names_one_list = before.len() == 1 && is_field_name(&trimmed_name(&before[0].text));
+    if !names_one_list {
+        // Where the parse stopped: one past the name the stage did write, which is where the
+        // separator or the second name stands — or the keyword itself for a stage that named no
+        // list at all.
+        let at = before.first().map_or(read[keyword].offset, |first| {
+            first.offset
+                + first
+                    .text
+                    .chars()
+                    .take_while(|character| is_word_character(*character))
+                    .count()
+        });
+        return Err(stopped_at(
+            query,
+            UNNEST_ONE_LIST_MESSAGE.to_string(),
+            arguments_offset + at,
+        ));
+    }
     let target = read
         .get(keyword + 1)
         .map(|token| trimmed_name(&token.text))
@@ -1462,6 +1572,12 @@ fn unnest_target(
         })?;
     Ok(target)
 }
+
+/// What the compile error states for an `unnest` command that names no ONE list field to walk —
+/// several of them, or none. Fixed text: it names nothing of the query, the symbol the parse
+/// stopped on being stated beside it.
+const UNNEST_ONE_LIST_MESSAGE: &str =
+    "The query names no one list field for the unnest command to walk.";
 
 /// The list field an `unnest` command walks and the field one element of it is put under, for
 /// a caller that RUNS the command — `None` for a stage that names neither, which the compiler

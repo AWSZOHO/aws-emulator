@@ -1179,12 +1179,7 @@ pub fn read_group_selectors(text: &str) -> Vec<GroupSelector> {
             return selectors;
         }
         let keyword = rest[..open].trim();
-        let selector_call = keyword
-            .rsplit(|character: char| character.is_whitespace() || character == '=')
-            .next()
-            .map(trim_identifier)
-            .unwrap_or_default()
-            .eq_ignore_ascii_case(LOG_GROUPS_SELECTOR);
+        let selector_call = names_log_groups_selector(keyword);
         let Some(close) = rest[open..].find(')').map(|at| open + at) else {
             break;
         };
@@ -1237,6 +1232,18 @@ pub const MAX_GROUP_SELECTORS: usize = super::MAX_QUERY_LOG_GROUPS;
 
 /// The function a query's source selector calls to select log groups by their properties.
 const LOG_GROUPS_SELECTOR: &str = "loggroups";
+
+/// Whether the text standing before a selector call's brackets names THAT selector — the one
+/// that selects log groups by their properties — however the query cased it, wrote it quoted and
+/// joined it to the `source` keyword (`source = logGroups(…)`).
+pub(crate) fn names_log_groups_selector(before_the_brackets: &str) -> bool {
+    before_the_brackets
+        .rsplit(|character: char| character.is_whitespace() || character == '=')
+        .next()
+        .map(trim_identifier)
+        .unwrap_or_default()
+        .eq_ignore_ascii_case(LOG_GROUPS_SELECTOR)
+}
 
 /// The key of that call that selects by name prefix.
 const NAME_PREFIX_KEY: &str = "nameprefix";

@@ -256,42 +256,13 @@ fn compiler_diagnostic(body: &str) -> String {
 /// the envelope clause): the recorded refusal of a query that does not compile carries the
 /// diagnostic, the same text the modelled `QueryCompileError` beside it carries.
 ///
-/// The symbol is the text the failure spans, read out of `query` — so it is the caller's own
-/// token and never a word of this emulator's. A span that holds no text is the end of the
-/// query, where the compiler ran out of input with a command or an argument still owed, and
-/// that is reported as [`END_OF_QUERY_SYMBOL`]. A query may carry newlines (`QueryString`
-/// bounds only its length), so the place is stated the way a parser states one: the LINE the
-/// symbol is on, counted from one, and its character position WITHIN that line, counted from
-/// zero — both in the text that was COMPILED, which for a request naming its log groups as
-/// parameters opens with the clause they stand for ([`statement_prefix`]).
+/// One wording, shared with the compiler, which states the same sentence for a fault it words
+/// itself ([`crate::state::query_compile::unexpected_symbol_at`]) — so a diagnostic this operation
+/// words from a span the compiler reported and one the compiler words from the same span cannot
+/// read differently.
 fn unexpected_symbol_at(query: &str, start_char_offset: usize, end_char_offset: usize) -> String {
-    let symbol: String = query
-        .chars()
-        .skip(start_char_offset)
-        .take(end_char_offset.saturating_sub(start_char_offset))
-        .collect();
-    let symbol = symbol.trim();
-    let symbol = if symbol.is_empty() {
-        END_OF_QUERY_SYMBOL
-    } else {
-        symbol
-    };
-    let (line, position) = line_and_position(query, start_char_offset);
-    format!("unexpected symbol found {symbol} at line {line} and position {position}")
+    crate::state::query_compile::unexpected_symbol_at(query, start_char_offset, end_char_offset)
 }
-
-/// Where the character at `offset` sits in `query`: its line, counted from one, and its
-/// position within that line, counted from zero — the place a parser reports beside the
-/// symbol it stopped on. One reading of a place, shared with the compiler, which words the
-/// diagnostics that state a place of their own
-/// ([`crate::state::query_compile::line_and_position`]).
-fn line_and_position(query: &str, offset: usize) -> (usize, usize) {
-    crate::state::query_compile::line_and_position(query, offset)
-}
-
-/// What the diagnostic names as the symbol when the compiler stopped at the END of the query
-/// string: there is no text there to name, and the fault is that the query ended.
-const END_OF_QUERY_SYMBOL: &str = "<EOF>";
 
 /// The log groups a request names as PARAMETERS: one entry per group, each resolved to the
 /// name the store keys it by and paired with the identifier the request named it by.
@@ -426,13 +397,14 @@ fn log_groups_unnamed(query: &str) -> StartQueryError {
 /// The fixed text that diagnostic opens with: which syntax was being read when the compiler
 /// stopped — the query definition snippet a query string that has to select its own log
 /// groups is read as.
-const SNIPPET_SYNTAX_PREFIX: &str = "Invalid syntax while using query definition snippets: ";
+const SNIPPET_SYNTAX_PREFIX: &str = crate::state::query_compile::SNIPPET_SYNTAX_PREFIX;
 
 /// The span of the FIRST symbol of `query`, in character offsets: the first run of
 /// non-whitespace characters, which is the symbol a snippet's opening command would be.
 ///
 /// A query string that is blank has no symbol at all, and the span that holds no text is
-/// reported as the end of the query string ([`END_OF_QUERY_SYMBOL`]).
+/// reported as the end of the query string
+/// ([`crate::state::query_compile::END_OF_QUERY_SYMBOL`]).
 fn first_symbol_span(query: &str) -> (usize, usize) {
     let characters: Vec<char> = query.chars().collect();
     let start = characters
