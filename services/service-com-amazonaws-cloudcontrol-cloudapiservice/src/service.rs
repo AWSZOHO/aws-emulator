@@ -42,16 +42,18 @@
 
 //! ## This service's edited seam: how a broken constraint is stated
 //!
-//! Three parts of a constraint refusal are this service's rather than the framework's: a
+//! Four parts of a constraint refusal are this service's rather than the framework's: a
 //! `@pattern` is quoted as the expression the value has to satisfy, without the `^` / `$`
 //! the model writes around it to make the match total; a constraint a LIST's ELEMENTS break
-//! is stated at the list member, quoting the list the request sent; and the requirement an
+//! is stated at the list member, quoting the list the request sent; the requirement an
 //! expression this model writes a `.` in states is applied as the class it is, because the
 //! engines behind the boundary read that `.` as reaching a line terminator
-//! ([`applied_patterns`]). The wording of all three is [`element_refusals`], over the tree's
-//! shared renderer, so it lives in one place; the last two need the REQUEST, which
-//! `override_refusal` is never handed, so the operations whose input declares such a list or
-//! such a member are served through [`StatedPerOperation`].
+//! ([`applied_patterns`]); and a member's clauses state the expression ahead of the bounds on
+//! its length, each quoting the value the request carried however long it is. The wording of
+//! all four is [`element_refusals`], over the tree's shared renderer, so it lives in one
+//! place; all but the first need the REQUEST, which `override_refusal` is never handed, so the
+//! operations whose input declares such a list, such a member or a member whose value can
+//! outrun the framework's own echo ceiling are served through [`StatedPerOperation`].
 
 mod applied_patterns;
 mod element_refusals;
@@ -164,14 +166,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The operations whose input carries a member this service judges from the REQUEST:
         // `ListResourceRequests`, the ONE operation whose input declares a list of scalar
         // values (the two criteria `ResourceRequestStatusFilter` carries, so a constraint a
-        // list's elements break can arise in no other operation this model declares), and
-        // every operation declaring a member whose expression writes a `.`
+        // list's elements break can arise in no other operation this model declares), every
+        // operation declaring a member whose expression writes a `.`
         // ([`applied_patterns`]) — an `Identifier`, a resource listing's `NextToken` or a
-        // `RoleArn`. The two that declare neither (`CancelResourceRequest` and
-        // `GetResourceRequestStatus`, whose only text member is a `RequestToken`) are served
-        // by the generated table alone, so no request of theirs is read twice for a clause
-        // that cannot arise in it. An operation this model grows such a member in is added
-        // here as well.
+        // `RoleArn` — and every one declaring a member whose value can outrun the echo
+        // ceiling the framework's own walk elides at, which is every member the model declares
+        // a `@length` maximum above that ceiling on. The two that declare none of the three
+        // (`CancelResourceRequest` and `GetResourceRequestStatus`, whose only text member is a
+        // `RequestToken`, declared at most 128 characters) are served by the generated table
+        // alone, so no request of theirs is read twice for a clause that cannot differ in it.
+        // An operation this model grows such a member in is added here as well.
         wrap_operations!(
             stated,
             engine,

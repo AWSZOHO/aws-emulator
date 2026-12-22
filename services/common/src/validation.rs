@@ -335,6 +335,31 @@ pub fn refusing_violations_with_lists<O: Operation>(
     )
 }
 
+/// [`refusing_violations_with_lists`] with the redaction the validating walk made for a
+/// `@sensitive` member KEPT, exactly as [`refusing_violations_withholding_sensitive`] keeps
+/// it: such a violation carries no value and keeps [`Violation::sensitive`] set.
+///
+/// The two choices a service makes about the value half of its clauses are independent — how
+/// a clause stated at a LIST member quotes the list, and whether a clause about a
+/// `@sensitive` member quotes anything at all — so a service that quotes the whole submitted
+/// value of every OTHER member reads both out of the SAME walk here rather than reading the
+/// request twice. Everything else is [`refusing_violations_with_lists`]'s: the same
+/// violations, the same restoration of every value the model does not mark, and the same
+/// lists on the same condition.
+#[must_use]
+pub fn refusing_violations_with_lists_withholding_sensitive<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    violations_and_lists(
+        read_of::<O>(),
+        <O as Operation>::INPUT_SCHEMA,
+        protocol,
+        req,
+        Echoes::SubmittedWithListsWithholdingSensitive,
+    )
+}
+
 /// [`refusing_violations_with_lists`], pairing each violation with how a clause can state
 /// the value it is about ([`SubmittedEcho`]) as well — from the ONE read of the request the
 /// violations come from.
@@ -1341,6 +1366,9 @@ pub(crate) enum Echoes {
     Withheld,
     /// Restore each echo, and collect the request's lists too ([`submitted_lists`]).
     SubmittedWithLists,
+    /// As [`Self::SubmittedWithLists`], with the redaction the validating walk made for a
+    /// `@sensitive` member kept, as [`Self::SubmittedWithholdingSensitive`] keeps it.
+    SubmittedWithListsWithholdingSensitive,
     /// As [`Self::SubmittedWithLists`], pairing each violation with how a clause can state
     /// its value as well ([`refusing_violations_with_lists_and_echoes`]).
     SubmittedWithListsEchoed,
@@ -2185,6 +2213,31 @@ fn refusing_of_built_input(
                         .any(|violation| list_of_element(&violation.path).is_some());
                     Refusing {
                         violations: with_submitted_values(violations, input, schema),
+                        lists: if wanted {
+                            submitted_lists(input, schema)
+                        } else {
+                            HashMap::new()
+                        },
+                        echoes: Vec::new(),
+                    }
+                }
+                Echoes::SubmittedWithListsWithholdingSensitive => {
+                    // The lists are read on the same condition as `SubmittedWithLists` and
+                    // from the same built input; the only difference is that the value of a
+                    // `@sensitive` member stays withheld on the violation, which is what the
+                    // clause builder of a service that states such a member and its
+                    // requirement alone reads.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    Refusing {
+                        violations: submitted_values_up_to(
+                            violations,
+                            input,
+                            schema,
+                            MAX_RESTORED_ECHO,
+                            SensitiveValues::Withheld,
+                        ),
                         lists: if wanted {
                             submitted_lists(input, schema)
                         } else {

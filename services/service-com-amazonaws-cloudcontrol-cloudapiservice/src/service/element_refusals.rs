@@ -3,9 +3,10 @@
 //! A constraint a LIST's ELEMENTS break, stated the way this service states it: at the list
 //! member, quoting the list the request sent — and, beside it, the requirement an expression
 //! whose `.` reaches a line terminator states, which no engine of this tree applies from the
-//! expression's text ([`super::applied_patterns`]).
+//! expression's text ([`super::applied_patterns`]), the ORDER a member's clauses are stated
+//! in, and the VALUE each of them quotes.
 //!
-//! ## The rule
+//! ## The rules
 //!
 //! The framework's constraint walk reports such a violation at the ELEMENT it found it on —
 //! `'<list>.<1-based position>.member'`, quoting that one element — because that is where the
@@ -15,27 +16,41 @@
 //! `Member must satisfy constraint: [ … ]`. So a client that matches or reports the refusal
 //! sees the member it submitted and the value it submitted for it.
 //!
-//! That is one rule about every list member of every operation, not about one filter, so it
-//! is applied over the violations the framework's OWN walk found rather than in any handler:
+//! Beside it, two rules about EVERY clause of this service's constraint envelope:
+//!
+//! * the clauses about ONE member state the EXPRESSION that member's value has to match
+//!   before the bounds on that value's length, where the framework's walk states a broken
+//!   bound first ([`in_pattern_first_order`]) — the expression is the shape of the value and
+//!   every bound is a measure of it;
+//! * the value a clause quotes is the one the REQUEST carried, whole, whatever its length,
+//!   where the framework's walk stores an elision of it past a ceiling of its own
+//!   (`<prefix>... [<n> bytes]`, which is wire text AWS never emits): the echoed value is how
+//!   a caller tells WHICH of its inputs was rejected, so it has to round-trip. The one value
+//!   no clause quotes is a `@sensitive` member's, which stays out of the message and leaves
+//!   the clause naming the member and the requirement alone.
+//!
+//! Those are rules about every member of every operation, not about one filter, so they are
+//! applied over the violations the framework's OWN walk found rather than in any handler:
 //! nothing here re-checks anything, and a request the framework would accept is never refused
 //! by this.
 //!
-//! The grouping, the nesting and the envelope are the tree's shared ones
+//! The grouping, the nesting, the ordering and the envelope are the tree's shared ones
 //! (`service_common::validation_message`). What is this service's own is how it quotes a
 //! `@pattern` — without the pair of anchors a model writes around a whole-value expression —
 //! the ORDER its front door lists an enumerated type's value set in, and the list itself,
 //! which no violation carries and only the request can answer
-//! (`service_common::validation::refusing_violations_with_lists`).
+//! (`service_common::validation::refusing_violations_with_lists_withholding_sensitive`).
 //!
 //! ## Where it is applied
 //!
 //! In [`super::StatedPerOperation`], the wrapper the operations whose input declares such a
-//! list — or a member whose expression this tree's engines read too widely — are served
-//! through, because both collecting halves need the REQUEST: `Service::override_refusal` is
-//! handed the violations alone, so neither the value a clause states at a list member nor a
-//! value no walk of the boundary refused is among them. A refusal that reaches the centralized
-//! walk anyway is stated through the SAME function with no list in hand, so the two paths
-//! cannot word one refusal differently — that one just has only the violations to state from.
+//! list — or a member whose expression this tree's engines read too widely, or one whose value
+//! can outrun the framework's echo ceiling — are served through, because every one of those
+//! halves needs the REQUEST: `Service::override_refusal` is handed the violations alone, so
+//! neither the value a clause states at a list member, nor a value no walk of the boundary
+//! refused, nor the bytes the framework elided is among them. A refusal that reaches the
+//! centralized walk anyway is stated through the SAME function, so the two paths cannot word
+//! one refusal differently — that one just has only the violations to state from.
 
 use ::std::collections::HashMap;
 
@@ -43,10 +58,10 @@ use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::service_common::unapplied_patterns::{
     stated_together, violations_outside_the_applied_class,
 };
-use ::service_common::validation::{list_of_element, unanchored};
+use ::service_common::validation::unanchored;
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating, element_constraint_set, element_set_requirement,
-    hashed_enum_order, in_hashed_enum_order, requirement,
+    hashed_enum_order, in_hashed_enum_order, in_pattern_first_order, requirement,
 };
 use ::smithy_server_runtime::{
     Operation, Refusal, Refused, ServerHttpProtocol, Violation, ViolationKind,
@@ -73,9 +88,14 @@ const SHAPES_DECLARING_A_LIST_MEMBER: &[&::aws_smithy_schema::Schema] =
 /// rebuilt from the violations: the subject is the value the member held, which only the
 /// request carries.
 pub(super) fn stated(violations: &[Violation], lists: &HashMap<String, String>) -> Option<Refused> {
-    // Every enumerated type's value set in the order this service's front door lists one,
-    // whichever clause states it.
-    let restated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
+    // The clauses about ONE member in the order this service's front door states them — the
+    // expression the value has to match ahead of the bounds on its length — and every
+    // enumerated type's value set in the order that front door lists one, whichever clause
+    // states it.
+    let restated: Vec<Violation> = in_pattern_first_order(violations)
+        .into_iter()
+        .map(in_hashed_enum_order)
+        .collect();
     aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(restated),
         // A `@pattern` is quoted as this service publishes one: without the pair of anchors
@@ -118,23 +138,30 @@ fn element_set(collection: &str) -> Option<String> {
 }
 
 /// The refusal this service states for `req` under the operation `O`, and the violations it
-/// is about — or `None` when the request breaks nothing this service has to state itself,
-/// which leaves the centralized walk's own path (and this service's wording of it) exactly as
-/// it is.
+/// is about — or `None` when the request breaks nothing at all, which leaves the operation's
+/// own sequence to serve it.
 ///
-/// Two classes need the REQUEST rather than the violations alone, so both are decided here:
-/// a constraint a list's ELEMENTS break, whose clause quotes the list the request sent, and
-/// the requirement an expression this model writes a `.` in states, which no engine of this
-/// tree applies from the expression's text ([`super::applied_patterns`]). The two sets are
-/// stated TOGETHER, so a request breaking a constraint the walk found and one it did not is
-/// ONE counted refusal with a clause for each — the clauses in the order AWS aggregates them
-/// in, each naming the member's own declared expression.
+/// Every refusal of a wrapped operation is stated HERE, from the request, because every half
+/// of its clauses needs the request: a constraint a list's ELEMENTS break, whose clause quotes
+/// the list the request sent; the requirement an expression this model writes a `.` in states,
+/// which no engine of this tree applies from the expression's text
+/// ([`super::applied_patterns`]); and the VALUE every other clause quotes, which this service
+/// quotes as the request sent it however long it is, where the framework's own walk stores an
+/// elision of it past a ceiling of its own. The two found sets are stated TOGETHER, so a
+/// request breaking a constraint the walk found and one it did not is ONE counted refusal with
+/// a clause for each — the clauses in the order AWS aggregates them in, each naming the
+/// member's own declared expression.
 pub(super) fn stated_from_request<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
+    // The value a clause quotes is the one the request carried, with the one exception the
+    // model states: a `@sensitive` member's value stays out of the message, so the clause
+    // about it names the member and the requirement alone.
     let (walked, lists) =
-        ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+        ::service_common::validation::refusing_violations_with_lists_withholding_sensitive::<O>(
+            protocol, req,
+        );
     let outside: Vec<Violation> = violations_outside_the_applied_class::<O>(
         protocol,
         req,
@@ -146,17 +173,6 @@ pub(super) fn stated_from_request<O: Operation>(
     // beside it is dropped.
     .map(|(violation, _echo)| violation)
     .collect();
-    // Only those two classes need the request. Everything else — an absent required member, a
-    // bound, or an expression the boundary applies on a plain member — is stated identically
-    // from the violations alone, so a request that breaks only those is handed straight to the
-    // operation and the centralized walk keeps answering it.
-    if outside.is_empty()
-        && !walked
-            .iter()
-            .any(|violation| list_of_element(&violation.path).is_some())
-    {
-        return None;
-    }
     let violations = stated_together(O::INPUT_SCHEMA, walked, outside);
     if violations.is_empty() {
         return None;
