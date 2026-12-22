@@ -618,6 +618,39 @@ fn cursor_from_stamp(
     })
 }
 
+/// Where a session starts when the chunk it has to start with is THE LATEST CHUNK on the
+/// stream: the cursor of the ONE fragment this stream numbered last ([`cursor_delivering`]),
+/// and the end of a log that holds no chunk at all.
+///
+/// "NOW - Start with the latest chunk on the stream" names ONE chunk — the newest — which
+/// the model states beside "EARLIEST - Start with earliest available chunk on the stream",
+/// so the two name the same chunk only for a log holding one. Which chunk is the newest is
+/// the order this service RECEIVED the log's fragments in, and the finest receive order the
+/// archive holds is the stream's own NUMBERING: one number is minted per fragment as it is
+/// taken in ([`crate::state::MediaStream::next_fragment_number`]), so it separates fragments
+/// a coarser proxy cannot. The server STAMP is such a proxy — it has millisecond resolution
+/// and one ingest session dates every fragment it takes at the instant the request arrived
+/// ([`crate::service::put_media`]) — so resolving this from the newest stamp would start the
+/// session at the first chunk of the newest producer session rather than at its latest, and
+/// for a log one session wrote would answer the whole backlog an `EARLIEST` read answers.
+///
+/// The session still runs contiguously from there to the end of the log, as every cursor
+/// this handler resolves does ([`cursor_delivering`]): the log is held in capture order, so
+/// a chunk the producer captured after the latest-received one sits behind it in the log and
+/// is carried with it.
+fn cursor_at_the_latest_chunk(fragments: &[crate::state::Fragment]) -> usize {
+    let latest = fragments
+        .iter()
+        .map(|fragment| fragment.fragment_number.as_str())
+        .max_by(|left, right| fragment_number_order(left, right));
+    match latest {
+        Some(latest) => {
+            cursor_delivering(fragments, |fragment| fragment.fragment_number == latest)
+        }
+        None => fragments.len(),
+    }
+}
+
 /// Where a session starts when the chunk it has to start with is named by the fragment it
 /// starts AFTER: the cursor of the fragments this stream numbered after `after`
 /// ([`cursor_delivering`]).
@@ -1284,28 +1317,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_endpoint());
             }
             let fragments = stream.fragments;
-            // "The latest chunk on the stream" is the one the service received most
-            // recently, so it is the GREATEST server stamp the log carries and not the
-            // stamp of its last element: the log is held in capture order
-            // ([`crate::state::MediaStream::fragments`]), so the fragment received last
-            // can sit at any index. It is what NOW names and what every emitted chunk's
-            // `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from, so one reading of
-            // that sentence serves both.
+            // The instant the latest chunk on the stream reached this service: the GREATEST
+            // server stamp the log carries and not the stamp of its last element, since the
+            // log is held in capture order ([`crate::state::MediaStream::fragments`]) and
+            // the fragment received last can sit at any index. It is what every emitted
+            // chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from ("how far behind
+            // the chunk returned in the response is from the latest chunk on the stream"),
+            // so no chunk reports a negative distance; WHICH chunk is the latest is the
+            // stream's receive numbering ([`cursor_at_the_latest_chunk`]).
             let newest_server_millis = newest_stamp(fragments, server_millis_of);
             let start = match selector_type {
                 // "EARLIEST - Start with earliest available chunk on the stream."
                 "EARLIEST" => SessionStart::At(0),
-                // "NOW - Start with the latest chunk on the stream": the chunk the service
-                // received most recently, which is the one carrying the greatest server
-                // stamp the log holds — resolved like any other cursor named by a stamp,
-                // so the session starts at the lowest index of the fragments that carry
-                // it and the chunk it starts with reports no milliseconds behind now. An
-                // empty log carries no chunk at all, and its cursor sits at its end.
-                "NOW" => SessionStart::At(cursor_from_stamp(
-                    fragments,
-                    server_millis_of,
-                    newest_server_millis,
-                )),
+                // "NOW - Start with the latest chunk on the stream": the ONE chunk this
+                // service received most recently, which is the fragment the stream numbered
+                // last and not every fragment sharing the newest server millisecond
+                // ([`cursor_at_the_latest_chunk`] states that rule). An empty log carries no
+                // chunk at all, and its cursor sits at its end.
+                "NOW" => SessionStart::At(cursor_at_the_latest_chunk(fragments)),
                 // "FRAGMENT_NUMBER - Start with the chunk AFTER a specific fragment."
                 "FRAGMENT_NUMBER" => {
                     let after = selector.after_fragment_number.as_deref().unwrap_or_default();

@@ -5,25 +5,28 @@
 //!
 //! The rule under test, one level above any single call:
 //!
-//! > `NOW` starts the session with the chunk the service received most recently — the
-//! > fragment carrying the GREATEST server timestamp the log holds, whatever index the
-//! > log's own (capture) order puts it at — resolved like any other cursor a stamp names:
-//! > the session's run begins at the lowest index of the fragments carrying that stamp and
-//! > runs contiguously to the end of the log, so the chunk that IS the latest chunk on the
-//! > stream reports no milliseconds behind it
+//! > `NOW` starts the session with the ONE chunk the service received most recently — the
+//! > fragment the stream NUMBERED last, since a number is minted per fragment as it is
+//! > taken in, whatever index the log's own (capture) order puts it at — and the session
+//! > runs contiguously from there to the end of the log, so the chunk that IS the latest
+//! > chunk on the stream reports no milliseconds behind it
 //! > (`StartSelector$StartSelectorType`: "NOW - Start with the latest chunk on the
+//! > stream.", stated beside "EARLIEST - Start with earliest available chunk on the
 //! > stream."; `GetMediaOutput$Payload`'s `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW`: "how far
 //! > behind the chunk returned in the response is from the latest chunk on the stream").
-//! > It is therefore the same cursor a `SERVER_TIMESTAMP` read at that instant resolves,
-//! > and that run is answered in the order this operation documents for the stream it
-//! > returns: by fragment number.
+//! > The server STAMP does not name that chunk: it has millisecond resolution and one
+//! > ingest session dates every fragment it takes at one instant, so a `SERVER_TIMESTAMP`
+//! > read at the newest stamp — the chunks CONTAINING that instant — starts where `NOW`
+//! > does only when that stamp names a single chunk. Either run is answered in the order
+//! > this operation documents for the stream it returns: by fragment number.
 //!
 //! The rows span what the rule generalises over: how much media the log holds (none, one
-//! chunk, two, three), WHERE the chunk received most recently sits in the log's capture
-//! order (at its end — the plain append an in-order producer makes, at its start, in its
-//! middle, and with the whole receive order reversed), and whether the greatest server
-//! stamp is carried by one fragment or SHARED by two (which one `/putMedia` session, that
-//! stamps every fragment it takes with one server instant, produces).
+//! chunk, two, three, four), WHERE the chunk received most recently sits in the log's
+//! capture order (at its end — the plain append an in-order producer makes, at its start,
+//! in its middle, and with the whole receive order reversed), and how many fragments share
+//! the greatest server stamp (one, two, a whole ingest session's worth — which is what one
+//! `/putMedia` request, stamping every fragment it takes with one server instant,
+//! produces).
 //!
 //! The last case drives the same rule through the real ingest plane: a reconnecting
 //! producer session whose capture instants fall inside the span the log already covers,
@@ -170,6 +173,10 @@ struct Row {
     /// them — by fragment number — written out per row rather than computed, so the table
     /// is its own oracle.
     delivered: &'static [usize],
+    /// The fragment numbers a `SERVER_TIMESTAMP` read at the newest receive instant must
+    /// deliver: the chunks CONTAINING that instant and everything stamped later, which is
+    /// the same run `NOW` delivers exactly when one fragment carries that stamp.
+    by_stamp: &'static [usize],
 }
 
 /// The rows: the chunk received most recently sits at every place the log's capture order
@@ -181,45 +188,77 @@ fn rows() -> Vec<Row> {
             case: "a log that holds nothing",
             received: &[],
             delivered: &[],
+            by_stamp: &[],
         },
         Row {
             case: "one chunk, which is the latest chunk there is",
             received: &[(10_000, 10_000)],
             delivered: &[1],
+            by_stamp: &[1],
         },
         Row {
             case: "capture order and receive order agree, so the latest chunk is the last",
             received: &[(10_000, 10_000), (20_000, 20_000), (30_000, 30_000)],
             delivered: &[3],
+            by_stamp: &[3],
         },
         Row {
             case: "the chunk received last was captured before everything held",
             received: &[(20_000, 10_000), (10_000, 20_000)],
             delivered: &[1, 2],
+            by_stamp: &[1, 2],
         },
         Row {
             case: "the chunk received last was captured between two chunks held",
             received: &[(10_000, 10_000), (30_000, 20_000), (20_000, 30_000)],
             delivered: &[2, 3],
+            by_stamp: &[2, 3],
         },
         Row {
             case: "receive order is the reverse of capture order",
             received: &[(30_000, 10_000), (20_000, 20_000), (10_000, 30_000)],
             delivered: &[1, 2, 3],
+            by_stamp: &[1, 2, 3],
         },
         Row {
             case: "two chunks share the newest receive instant, as one ingest session stamps them",
             received: &[(10_000, 10_000), (30_000, 20_000), (20_000, 20_000)],
             delivered: &[2, 3],
+            by_stamp: &[2, 3],
+        },
+        Row {
+            case: "one ingest session stamps every chunk the log holds with one instant",
+            received: &[(10_000, 10_000), (20_000, 10_000), (30_000, 10_000)],
+            delivered: &[3],
+            by_stamp: &[1, 2, 3],
+        },
+        Row {
+            case: "a second ingest session, whose two chunks share their own instant",
+            received: &[
+                (10_000, 10_000),
+                (20_000, 10_000),
+                (30_000, 20_000),
+                (40_000, 20_000),
+            ],
+            delivered: &[4],
+            by_stamp: &[3, 4],
+        },
+        Row {
+            case: "three chunks share one receive instant and the latest was captured in the \
+                   middle",
+            received: &[(30_000, 10_000), (10_000, 10_000), (20_000, 10_000)],
+            delivered: &[1, 3],
+            by_stamp: &[1, 2, 3],
         },
     ]
 }
 
-/// RULE: a `NOW` read's session covers the chunk the service received most recently — the
-/// greatest server timestamp the log carries, at whatever index capture order puts it — and
-/// the run of the log from there, answered in fragment-number order, so the chunk that IS
-/// the latest chunk on the stream reports no milliseconds behind it. The same cursor a
-/// `SERVER_TIMESTAMP` read at that instant resolves.
+/// RULE: a `NOW` read's session starts at the chunk the service received most recently —
+/// the one the stream numbered last, at whatever index capture order puts it — and runs
+/// from there to the end of the log, answered in fragment-number order, so the chunk that
+/// IS the latest chunk on the stream reports no milliseconds behind it. It is not every
+/// chunk sharing the newest server stamp, which is what a `SERVER_TIMESTAMP` read at that
+/// instant delivers, and it is not the whole log, which is what `EARLIEST` delivers.
 #[tokio::test]
 async fn now_starts_at_the_chunk_the_service_received_most_recently() {
     for (index, row) in rows().into_iter().enumerate() {
@@ -309,9 +348,13 @@ async fn now_starts_at_the_chunk_the_service_received_most_recently() {
             );
         }
 
-        // One cursor rule, two spellings: `NOW` names the instant the latest chunk reached
-        // the service, so a `SERVER_TIMESTAMP` read at that instant starts in the same
-        // place.
+        // One cursor rule, two spellings: a `SERVER_TIMESTAMP` read at the instant the
+        // latest chunk reached the service delivers the chunks CONTAINING that instant and
+        // everything stamped later, which is the run `NOW` delivers exactly when one
+        // fragment carries that stamp and a longer one when a producer session shares it.
+        let by_stamp_media: Vec<Vec<u8>> = row.by_stamp.iter().copied().map(chunk_bytes).collect();
+        let by_stamp_expected: Vec<String> =
+            row.by_stamp.iter().map(|number| number.to_string()).collect();
         let by_stamp = harness
             .get_media(
                 &addressing,
@@ -328,11 +371,44 @@ async fn now_starts_at_the_chunk_the_service_received_most_recently() {
             status(&by_stamp),
             error_code(&by_stamp)
         );
-        let by_stamp_numbers = numbers_of(&delivered(case, by_stamp.body(), &expected_media));
+        let by_stamp_numbers = numbers_of(&delivered(case, by_stamp.body(), &by_stamp_media));
         assert_eq!(
-            by_stamp_numbers, expected_numbers,
-            "case {case:?}: a SERVER_TIMESTAMP read at the newest receive instant must start \
-             where NOW does ({expected_numbers:?}), got {by_stamp_numbers:?}"
+            by_stamp_numbers, by_stamp_expected,
+            "case {case:?}: a SERVER_TIMESTAMP read at the newest receive instant must deliver \
+             the chunks containing it ({by_stamp_expected:?}), got {by_stamp_numbers:?}"
+        );
+
+        // And `NOW` names a different starting point from `EARLIEST`, which answers the
+        // whole log: the two deliver the same chunks only where the latest chunk is the
+        // earliest one the log still holds.
+        let whole_log: Vec<usize> = (1..=row.received.len()).collect();
+        let whole_log_media: Vec<Vec<u8>> = whole_log.iter().copied().map(chunk_bytes).collect();
+        let whole_log_numbers: Vec<String> =
+            whole_log.iter().map(|number| number.to_string()).collect();
+        let earliest = harness
+            .get_media(
+                &addressing,
+                serde_json::json!({ "StartSelectorType": "EARLIEST" }),
+            )
+            .await;
+        assert_eq!(
+            status(&earliest),
+            200,
+            "case {case:?}: the EARLIEST read expected HTTP 200, got {} ({})",
+            status(&earliest),
+            error_code(&earliest)
+        );
+        let earliest_numbers = numbers_of(&delivered(case, earliest.body(), &whole_log_media));
+        assert_eq!(
+            earliest_numbers, whole_log_numbers,
+            "case {case:?}: an EARLIEST read answers the whole log ({whole_log_numbers:?}), got \
+             {earliest_numbers:?}"
+        );
+        assert_eq!(
+            numbers == earliest_numbers,
+            row.delivered.len() == row.received.len(),
+            "case {case:?}: NOW delivered {numbers:?} and EARLIEST {earliest_numbers:?}, which \
+             may name the same chunks only when the latest chunk is the earliest one held"
         );
     }
 }
@@ -458,5 +534,127 @@ async fn now_starts_at_the_chunk_a_reconnecting_producer_sent_last() {
         "case \"NOW after the reconnecting session\": the chunk received most recently IS \
          the latest chunk on the stream, so it must report 0 ms behind it, got {}",
         latest.millis_behind_now
+    );
+}
+
+/// RULE, through the real ingest plane: one `/putMedia` session stamps EVERY fragment it
+/// takes with one server instant, so the newest server stamp a log so written carries names
+/// every chunk of it — and a `NOW` read still starts at the latest chunk alone, the one the
+/// stream numbered last, instead of answering the backlog an `EARLIEST` read answers.
+#[tokio::test]
+async fn now_after_one_ingest_session_starts_at_that_sessions_newest_chunk() {
+    const CASE: &str = "one ingest session, three Clusters";
+
+    let harness = Harness::new();
+    let name = "now-after-one-ingest-session";
+    let arn = harness.create_stream(name).await;
+
+    // Three Clusters in ONE request, captured in order, which the ingest plane takes as
+    // three fragments numbered 1, 2 and 3 and dates with the one instant it received the
+    // request at.
+    let response = put_media(
+        &harness,
+        &ingest_headers(
+            ("x-amzn-stream-name", name.to_string()),
+            "RELATIVE",
+            at(BASE_MILLIS),
+        ),
+        Container::of(vec![
+            cluster(10_000, 2, 33, 0xC1),
+            cluster(20_000, 2, 33, 0xC2),
+            cluster(30_000, 2, 33, 0xC3),
+        ])
+        .bytes(),
+    )
+    .await;
+    assert_eq!(
+        status(&response),
+        200,
+        "case {CASE:?}: the ingest expected HTTP 200, got {} ({}) {:?}",
+        status(&response),
+        error_code(&response),
+        String::from_utf8_lossy(response.body())
+    );
+
+    // The log that session left, in its own (capture) order, which here is also the order
+    // it was received in: fragment 1, 2, then 3.
+    let held = stored_chunks(&harness, &arn);
+    assert_eq!(
+        held.len(),
+        3,
+        "case {CASE:?}: expected three persisted fragments, got {}",
+        held.len()
+    );
+
+    // An EARLIEST read answers the whole log, and its framing shows the condition under
+    // test: every fragment of the one session carries the SAME server stamp.
+    let earliest = harness
+        .get_media(
+            &serde_json::json!({ "StreamName": name }),
+            serde_json::json!({ "StartSelectorType": "EARLIEST" }),
+        )
+        .await;
+    assert_eq!(
+        status(&earliest),
+        200,
+        "case {CASE:?}: the EARLIEST read expected HTTP 200, got {} ({})",
+        status(&earliest),
+        error_code(&earliest)
+    );
+    let whole_log = delivered(CASE, earliest.body(), &held);
+    let whole_log_numbers = numbers_of(&whole_log);
+    assert_eq!(
+        whole_log_numbers,
+        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        "case {CASE:?}: an EARLIEST read answers every chunk the log holds, got \
+         {whole_log_numbers:?}"
+    );
+    let shared_stamp = whole_log
+        .first()
+        .expect("a delivered chunk")
+        .server_millis;
+    for framing in &whole_log {
+        assert_eq!(
+            framing.server_millis, shared_stamp,
+            "case {CASE:?}: one ingest session stamps every fragment it takes with one \
+             instant, so fragment {} must report {shared_stamp}, got {}",
+            framing.number, framing.server_millis
+        );
+    }
+
+    // And the NOW read starts at the latest chunk: fragment 3 alone, reporting no
+    // milliseconds behind the latest chunk on the stream.
+    let live_edge = harness
+        .get_media(&serde_json::json!({ "StreamName": name }), now())
+        .await;
+    assert_eq!(
+        status(&live_edge),
+        200,
+        "case {CASE:?}: the NOW read expected HTTP 200, got {} ({})",
+        status(&live_edge),
+        error_code(&live_edge)
+    );
+    let latest_only: Vec<Vec<u8>> = held[2..].to_vec();
+    let got = delivered(CASE, live_edge.body(), &latest_only);
+    let numbers = numbers_of(&got);
+    assert_eq!(
+        numbers,
+        vec!["3".to_string()],
+        "case {CASE:?}: NOW starts with the latest chunk on the stream (fragment 3), got \
+         {numbers:?}"
+    );
+    let latest = got.last().expect("a delivered chunk");
+    assert_eq!(
+        latest.millis_behind_now, 0,
+        "case {CASE:?}: the chunk NOW starts with IS the latest chunk on the stream, so it \
+         must report 0 ms behind it, got {}",
+        latest.millis_behind_now
+    );
+    assert_ne!(
+        live_edge.body(),
+        earliest.body(),
+        "case {CASE:?}: NOW and EARLIEST are distinct starting points, so a log of three \
+         chunks must not answer both reads with one payload of {} byte(s)",
+        live_edge.body().len()
     );
 }
