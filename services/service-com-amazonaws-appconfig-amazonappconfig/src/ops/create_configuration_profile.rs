@@ -293,6 +293,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // WHERE a profile of that kind keeps its configuration follows from the kind: a
+        // feature-flags profile's content is a flag document AppConfig itself authors,
+        // validates and resolves, and the only store it writes one into is its own, so
+        // declaring that kind over a `LocationUri` naming another store is refused rather
+        // than recorded as a profile whose bytes the flags machinery cannot reach
+        // (`crate::state::location_uri_refusal_for_type`). Checked here, with
+        // the other member rules, so such a request mints no id and stores no profile.
+        if let Some(reason) = crate::state::location_uri_refusal_for_type(
+            input
+                .r#type
+                .as_deref()
+                .unwrap_or(crate::state::FREEFORM_PROFILE_TYPE),
+            &input.location_uri,
+        ) {
+            return Err(CreateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         // A `LAMBDA` validator names a function by ARN, so its `Content` is read as one
         // before this profile is written: see
         // `crate::state::validators::first_content_rejection`. Checked here, with the other

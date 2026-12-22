@@ -376,6 +376,29 @@ impl StoredValue {
         self.kind == value.kind && self.fingerprint == fingerprint(value.kind, &value.bytes)
     }
 
+    /// The value IN THE CLEAR, for a value this store holds as it was sent; `None` when a
+    /// customer managed key sealed it.
+    ///
+    /// This is what a service POINTED AT a secret has to be handed when the secret's value is
+    /// the content of its own resource — a configuration whose location names a secret, say:
+    /// such a service does not read the value through `GetSecretValue`, it serves those very
+    /// bytes to its own caller, so there is nothing it can derive the answer from.
+    ///
+    /// `None` is the same answer [`Self::stated_field_names`] gives for such a value, and for
+    /// the same reason: opening a sealed value takes the KMS call a store read is not
+    /// ([`open`]), and the authority that call is judged on is held by the read that names the
+    /// key — so a caller reports that it could not retrieve the value rather than serving
+    /// something else in its place.
+    pub fn in_the_clear(&self) -> Option<SecretValue> {
+        let Content::AsSent(bytes) = &self.content else {
+            return None;
+        };
+        Some(SecretValue {
+            kind: self.kind,
+            bytes: bytes.clone(),
+        })
+    }
+
     /// The NAMES of the fields this value states, read as the key/value JSON document a
     /// secret value is written as ("a JSON text that you want to encrypt",
     /// `CreateSecretRequest$SecretString`, this service's Smithy model) — and nothing of

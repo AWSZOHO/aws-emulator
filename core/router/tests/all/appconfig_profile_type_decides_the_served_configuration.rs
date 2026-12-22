@@ -14,11 +14,18 @@
 //! from — `hosted` for AppConfig's own configuration store, `ssm-parameter://<parameter
 //! name>` or a parameter ARN for a Systems Manager Parameter Store parameter,
 //! `s3://<bucket>/<objectKey>` for an Amazon S3 object (`smithy_query(query="doc",
-//! shape="CreateConfigurationProfileRequest", member="LocationUri")`) — so two profiles of
-//! different `Type` at the SAME source are served differently, and one profile is served the
-//! same wherever its bytes live. Every reader of a deployed configuration answers from that
-//! one projection: the data plane's `GetLatestConfiguration`, the control plane's own
-//! `GetConfiguration`, and the validators that judge a version before it is deployed.
+//! shape="CreateConfigurationProfileRequest", member="LocationUri")`) — so one profile is
+//! served the same wherever its bytes live, and two profiles of different `Type` over the same
+//! authoring bytes are served differently. Every reader of a deployed configuration answers
+//! from that one projection: the data plane's `GetLatestConfiguration`, the control plane's
+//! own `GetConfiguration`, and the validators that judge a version before it is deployed.
+//!
+//! WHERE a feature-flags profile may live is the one thing the `Type` does decide: its flag
+//! document is authored through AppConfig, so such a profile is created only with
+//! `LocationUri` `hosted` — "for the AppConfig hosted configuration store and for feature
+//! flags, specify `hosted`" (the same member's documentation). So the two-`Type` comparison is
+//! made at the store a feature-flags profile may use, and at every other store the rule is
+//! asserted for the profile kinds those stores admit.
 //!
 //! Only a cross-service suite can state that end to end: Parameter Store owns the parameter
 //! and Amazon S3 the object, AppConfig's control plane owns the profile and the deployment,
@@ -740,20 +747,23 @@ async fn a_profiles_type_decides_the_served_bytes_in_every_store() {
         );
         let strategy = given_strategy(&router, &format!("projection-fast-{suffix}")).await;
 
-        // The same source, read by two profiles that differ only in their `Type`: what each is
-        // served is the projection its own Type owes.
-        for (number, (kind, profile_type, expected)) in [
-            (
+        // The same authoring bytes, read by the profile kinds the row's store admits: what each
+        // is served is the projection its own `Type` owes. A feature-flags profile is one of
+        // them only in AppConfig's own hosted store, the one `LocationUri` that kind is created
+        // with ("for the AppConfig hosted configuration store and for feature flags, specify
+        // `hosted`"), so the two-`Type` comparison is made there and the other stores are
+        // asserted for the kind they admit.
+        let mut projections: Vec<(&str, &str, &[u8])> = Vec::new();
+        if matches!(row.source, Source::Hosted) {
+            projections.push((
                 "feature flags",
                 FEATURE_FLAGS_PROFILE_TYPE,
                 row.resolved.as_bytes(),
-            ),
-            ("freeform", FREEFORM_PROFILE_TYPE, row.authoring.as_bytes()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let number = i64::try_from(number + 1).expect("two profiles per row");
+            ));
+        }
+        projections.push(("freeform", FREEFORM_PROFILE_TYPE, row.authoring.as_bytes()));
+        for (number, (kind, profile_type, expected)) in projections.into_iter().enumerate() {
+            let number = i64::try_from(number + 1).expect("at most two profiles per row");
             let case = format!("{case} / a {kind} profile");
             let case = case.as_str();
             let mut request = json!({
@@ -890,12 +900,17 @@ const RESOLVED_DOCUMENT_SCHEMA: &str = r#"{
 /// RULE (the same one, for the reader that JUDGES a version): the document a configuration
 /// profile's validators are run against is the content a consumer of that profile would be
 /// served, so it is the profile's own projection of the version's bytes — the resolved flag
-/// document for a feature-flags profile, the stored bytes for a freeform one — whichever store
-/// holds them. So of two profiles at one parameter carrying one schema that admits only the
-/// resolved document, `ValidateConfiguration` answers its modelled 204 for the feature-flags
-/// profile and `BadRequestException` / HTTP 400 for the freeform one
+/// document for a feature-flags profile, the stored bytes for a freeform one. So of two
+/// profiles carrying one schema that admits only the resolved document, over the SAME authoring
+/// bytes, `ValidateConfiguration` answers its modelled 204 for the feature-flags profile and
+/// `BadRequestException` / HTTP 400 for the freeform one
 /// (`smithy_query(query="operation", operation="ValidateConfiguration")`), and
 /// `StartDeployment` of that version is accepted for the one and refused for the other.
+///
+/// Each profile sits in the store its own `Type` may use: the feature-flags one in AppConfig's
+/// hosted store, the only `LocationUri` that kind is created with, and the freeform one at a
+/// Parameter Store parameter — so the verdict turns on the projection and not on the store,
+/// which the suite's other test holds fixed the other way round.
 #[tokio::test]
 async fn a_validator_judges_the_bytes_the_profiles_type_would_serve() {
     let router = build_router();
@@ -929,8 +944,24 @@ async fn a_validator_judges_the_bytes_the_profiles_type_would_serve() {
         ("feature flags", FEATURE_FLAGS_PROFILE_TYPE, true),
         ("freeform", FREEFORM_PROFILE_TYPE, false),
     ] {
-        let case = format!("a {kind} profile at a parameter, judged by one schema");
+        let hosted = profile_type == FEATURE_FLAGS_PROFILE_TYPE;
+        let case = format!(
+            "a {kind} profile judged by one schema, in the store that kind may use"
+        );
         let case = case.as_str();
+        let mut request = json!({
+            "Name": format!("projection-validated-{kind}").replace(' ', "-"),
+            "LocationUri": if hosted {
+                HOSTED.to_string()
+            } else {
+                format!("{PARAMETER_URI_PREFIX}{parameter}")
+            },
+            "Type": profile_type,
+            "Validators": [{"Type": "JSON_SCHEMA", "Content": RESOLVED_DOCUMENT_SCHEMA}],
+        });
+        if !hosted {
+            request["RetrievalRoleArn"] = json!(retrieval_role_arn("validated"));
+        }
         let profile = minted_id(
             case,
             "the configuration profile",
@@ -938,16 +969,33 @@ async fn a_validator_judges_the_bytes_the_profiles_type_would_serve() {
                 &router,
                 "POST",
                 &format!("/applications/{application}/configurationprofiles"),
-                &json!({
-                    "Name": format!("projection-validated-{kind}").replace(' ', "-"),
-                    "LocationUri": format!("{PARAMETER_URI_PREFIX}{parameter}"),
-                    "Type": profile_type,
-                    "RetrievalRoleArn": retrieval_role_arn("validated"),
-                    "Validators": [{"Type": "JSON_SCHEMA", "Content": RESOLVED_DOCUMENT_SCHEMA}],
-                }),
+                &request,
             )
             .await,
         );
+        // The hosted profile's version is AppConfig's own, so the authoring bytes the parameter
+        // already holds are written into it — the same document, numbered 1 as the parameter's
+        // own first version is.
+        if hosted {
+            let written = appconfig_payload(
+                &router,
+                "POST",
+                &format!(
+                    "/applications/{application}/configurationprofiles/{profile}\
+                     /hostedconfigurationversions"
+                ),
+                JSON_CONTENT_TYPE,
+                VALIDATED_AUTHORING.as_bytes(),
+            )
+            .await;
+            assert_eq!(
+                written.status,
+                201,
+                "case {case:?}: writing the hosted version must succeed, got {} with {}",
+                written.status,
+                written.text()
+            );
+        }
 
         let validated = appconfig(
             &router,

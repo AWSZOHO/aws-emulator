@@ -76,6 +76,14 @@ fn rows() -> Vec<Row> {
     ];
     for declared in declarations {
         for (location_case, location) in &locations {
+            // A feature-flags profile keeps its flag document in AppConfig's own hosted store,
+            // so that kind is declarable only at `hosted`
+            // (`state::location_uri_refusal_for_type`, asserted over every location in
+            // `secret_sourced_configuration`): this table is about the kind a CREATED profile
+            // reports, so the pairs no profile can be created from are not rows of it.
+            if declared == Some(FEATURE_FLAGS_PROFILE_TYPE) && *location_case != "hosted" {
+                continue;
+            }
             rows.push(Row {
                 case: format!("{location_case}, Type={}", declared.unwrap_or("<absent>")),
                 declared,

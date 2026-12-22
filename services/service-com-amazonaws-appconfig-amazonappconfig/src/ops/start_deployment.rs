@@ -790,10 +790,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if let Some(refusal) = crate::state::configuration_sources::source_version_refusal(
                 &*self.engine,
+                &region,
                 location_uri,
                 &input.configuration_version,
             ) {
-                return Err(source_read_failed(refusal));
+                // WHICH class this call answers is the class of the answer AppConfig relayed:
+                // a source that said it holds no such version is reported as the resource
+                // that was not found — the version the request named, exactly as a hosted
+                // version this store does not hold is — while a source that refused the READ
+                // said nothing about whether the version is there, so that is reported as the
+                // failure of the call.
+                return Err(match refusal {
+                    crate::state::configuration_sources::SourceVersionRefusal::NoSuchVersion(
+                        message,
+                    ) => not_found(message, input.configuration_version.clone()),
+                    crate::state::configuration_sources::SourceVersionRefusal::ReadRefused(
+                        message,
+                    ) => source_read_failed(message),
+                });
             }
             // Configuration data a customer managed key seals is deployed only by a call that
             // NAMES a key — the gate the hosted store's own versions pass above — and for a

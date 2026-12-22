@@ -4,8 +4,9 @@
 //! them is refused.
 //!
 //! One concern, in one file: which store a configuration profile's `LocationUri` selects
-//! ([`invalid_location_uri`]), and which of the two handles a hosted version answers to —
-//! its number or its label — with the uniqueness that makes a label a handle at all
+//! ([`invalid_location_uri`], [`location_uri_refusal_for_type`]), and which of the two handles
+//! a hosted version answers to — its number or its label — with the uniqueness that makes a
+//! label a handle at all
 //! ([`duplicate_version_label`], [`names_a_version_number`]). A version label that resolved
 //! to two versions would not be a handle, and a refusal that named the wrong handle would
 //! misdirect the caller to the other one, so both sides of that question live together.
@@ -20,6 +21,30 @@ use super::*;
 /// not the profile, not the application and not the content.
 pub fn invalid_location_uri(location_uri: &str) -> String {
     format!("Invalid location URI (must be '{HOSTED_LOCATION_URI}'): {location_uri}")
+}
+
+/// Why a configuration profile declaring the type `profile_type` may not be created at
+/// `location_uri`, or `None` for every pair AppConfig admits.
+///
+/// A feature-flags profile's configuration is AUTHORED through AppConfig: its content is a
+/// flag document this service validates and resolves ([`super::feature_flags`]), and the only
+/// store it writes such a document into is its own — "for the AppConfig hosted configuration
+/// store and for feature flags, specify `hosted`"
+/// (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="LocationUri")`).
+/// So declaring that type over a `LocationUri` naming any other store asks for a profile
+/// whose bytes live where the flags machinery can neither author nor validate them, and the
+/// create is refused.
+///
+/// The clause states the profile type the rule is about and the one `LocationUri` such a
+/// profile may carry ([`HOSTED_LOCATION_URI`]), both read from the names this service holds
+/// them under, and nothing else of the request.
+pub fn location_uri_refusal_for_type(profile_type: &str, location_uri: &str) -> Option<String> {
+    (profile_type == FEATURE_FLAGS_PROFILE_TYPE && location_uri != HOSTED_LOCATION_URI).then(|| {
+        format!(
+            "ConfigurationProfiles of type '{FEATURE_FLAGS_PROFILE_TYPE}' can only have a \
+             locationUri of '{HOSTED_LOCATION_URI}'"
+        )
+    })
 }
 
 /// Which of the two spellings of a hosted configuration version `configuration_version` is

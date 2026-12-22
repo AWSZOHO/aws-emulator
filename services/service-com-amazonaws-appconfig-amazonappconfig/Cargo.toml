@@ -75,6 +75,11 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # deployed configuration serves is the named object VERSION's bytes, read through that
 # service's own state accessors (`state::configuration_sources`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The Secrets Manager store a configuration profile whose `LocationUri` is
+# `secretsmanager://<secret name>` deploys its configuration from: the content a reader of
+# that deployed configuration serves is the named secret VERSION's value, read through that
+# service's own state accessors (`state::configuration_sources`).
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # The key store a configuration profile's (and a deployment's) `KmsKeyIdentifier` is
 # resolved and AUTHORIZED against: whether the caller may have AppConfig draw a data key
 # from that key, and open it again, is that service's own decision

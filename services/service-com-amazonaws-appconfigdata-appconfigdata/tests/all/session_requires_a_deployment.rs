@@ -727,8 +727,7 @@ async fn a_session_whose_deployed_configuration_cannot_be_read_is_refused_the_co
             ),
             Some(location_uri) => format!(
                 "Configuration version '{expected_version}' of configuration profile \
-                 '{profile}' could not be retrieved from {location_uri}: Configuration version \
-                 '{expected_version}' could not be retrieved from {location_uri}."
+                 '{profile}' could not be retrieved from {location_uri}."
             ),
         };
 
