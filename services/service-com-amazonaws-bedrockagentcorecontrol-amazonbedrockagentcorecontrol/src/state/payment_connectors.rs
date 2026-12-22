@@ -32,7 +32,7 @@ use super::*;
 use super::consent_portals::escaped;
 use crate::ops::types::{
     CreatePaymentConnectorOutput, CredentialsProviderConfiguration, GetPaymentConnectorOutput,
-    UpdatePaymentConnectorOutput, ValidationException,
+    PaymentConnectorSummary, UpdatePaymentConnectorOutput, ValidationException,
 };
 
 /// `PaymentConnectorStatus` members this service drives. The enum's full value
@@ -531,6 +531,28 @@ impl PaymentConnectorRecord {
             credentials_updated_at: None,
         }
     }
+
+    /// This connector as one row of `ListPaymentConnectors`: the members
+    /// `PaymentConnectorSummary` declares, read off the same record every other
+    /// response renders from, so a listing cannot report a connector differently
+    /// from `GetPaymentConnector`.
+    ///
+    /// `provisionMode` is reported for every connector — "Payment connectors that
+    /// were created before this field was available return `MANUAL`"
+    /// (`smithy_query doc shape=PaymentConnectorSummary member=provisionMode`), and
+    /// every connector this service holds was created with a mode of its own — and
+    /// `lastUpdatedAt` is the instant of the last write to the record, the one the
+    /// read of this connector reports under that member.
+    pub fn summary(&self, now: SystemTime) -> PaymentConnectorSummary {
+        PaymentConnectorSummary {
+            payment_connector_id: self.payment_connector_id.clone(),
+            name: self.name.clone(),
+            r#type: self.connector_type.clone(),
+            provision_mode: Some(self.provision_mode.clone()),
+            status: self.status_at(now).to_string(),
+            last_updated_at: timestamp(self.updated_at),
+        }
+    }
 }
 
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
@@ -606,6 +628,15 @@ impl PaymentConnectorStore {
     /// `payment_connector_id`.
     pub fn contains(&self, payment_connector_id: &str) -> bool {
         self.connectors.contains_key(payment_connector_id)
+    }
+
+    /// Every connector of this manager in `paymentConnectorId` order, which is
+    /// what a listing of them pages over
+    /// ([`super::page_over`]): the keys of a [`BTreeMap`] iterate in ascending
+    /// order, so the cursor "resume strictly after the id the last page ended on"
+    /// is sound and the order is the same on every call.
+    pub fn records(&self) -> &BTreeMap<String, PaymentConnectorRecord> {
+        &self.connectors
     }
 
     /// How many connectors this manager holds, which is what the per-manager
