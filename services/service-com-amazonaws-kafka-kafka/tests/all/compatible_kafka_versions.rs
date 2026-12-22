@@ -32,9 +32,7 @@
 //! is asserted against itself.
 
 use serde_json::Value;
-use service_com_amazonaws_kafka_kafka::state::{
-    new_cluster_kafka_versions, KAFKA_VERSION_ACTIVE, KAFKA_VERSION_CATALOG,
-};
+use service_com_amazonaws_kafka_kafka::state::{KAFKA_VERSION_ACTIVE, KAFKA_VERSION_CATALOG};
 
 use crate::kafka_harness::{
     kafka_version_line, kafka_version_release, pct, ClusterRequest, Emulator, Reply, ACCOUNT,
@@ -92,7 +90,7 @@ fn entries(reply: &Reply) -> Vec<(String, Vec<String>)> {
 /// The target versions the catalog ITSELF implies for `source`, computed here
 /// from the published entries rather than from the service's ladder helper, so it
 /// is an independent check of the handler's answer: a version the service still
-/// builds new clusters on that is either NEWER on the source's own upgradable line
+/// offers that is either NEWER on the source's own upgradable line
 /// — ZooKeeper mode, which the `.tiered` spelling is on too, or KRaft — or, when
 /// the source sits at the final offered ZooKeeper-mode release, the `.kraft`
 /// version of that release. A source on any other line, one below the oldest
@@ -126,9 +124,8 @@ fn targets_from_catalog(source: &str) -> Vec<String> {
         .unwrap_or_default();
     let mut targets: Vec<String> = Vec::new();
     for entry in KAFKA_VERSION_CATALOG {
-        // An upgrade installs the software the service still ships, which is the
-        // set a NEW cluster of either broker category may name — both categories
-        // are offered the same versions, so one of them says it.
+        // An upgrade installs the software the service still OFFERS, which the
+        // catalog's `ACTIVE` rows name.
         if !shipped_for_a_new_cluster(entry.version) {
             continue;
         }
@@ -149,7 +146,7 @@ fn targets_from_catalog(source: &str) -> Vec<String> {
 }
 
 /// The statuses the catalog publishes for `version` — one per ROW it publishes
-/// for it, which for two of its versions is two rows.
+/// for it, which is one row per version.
 fn published_statuses(version: &str) -> Vec<&'static str> {
     KAFKA_VERSION_CATALOG
         .iter()
@@ -182,13 +179,13 @@ fn publishes_a_path_off(version: &str) -> bool {
         .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR)
 }
 
-/// Whether the service still builds a NEW cluster on `version` — the offering a
-/// create is admitted on, which is the software an in-place update installs. Read
-/// for the standard broker category; both categories are offered the same
-/// versions, and `new_cluster_kafka_version_offering.rs` pins that set against the
-/// create refusal's own valid-value sentence.
+/// Whether the service still INSTALLS `version` on a cluster — whether the catalog
+/// publishes it as offered, which is the software an in-place update installs,
+/// whichever broker category a NEW cluster of it would be steered to
+/// (`new_cluster_kafka_version_offering.rs` pins that narrower per-category set
+/// against the create refusal's own valid-value sentence).
 fn shipped_for_a_new_cluster(version: &str) -> bool {
-    new_cluster_kafka_versions("kafka.m5.large").contains(&version)
+    is_offered(version)
 }
 
 /// Every version the catalog publishes, each once, in published order.
@@ -290,8 +287,9 @@ fn the_catalog_is_published_in_ascending_release_order() {
 ///
 /// Rows: the two `.x` ZooKeeper-mode versions a create admits (the one below and
 /// the one at the release the KRaft crossing is offered at, which is terminal on
-/// its line), and every KRaft source a create admits, up to the newest one — which
-/// has a target the catalog publishes two rows for. The expected lists are written
+/// its line), and every KRaft source a create admits, up to the newest one — whose
+/// one target is the line the service offers the Express brokers' new clusters
+/// alone and still installs on a running cluster. The expected lists are written
 /// out from the catalog documented in `src/state.rs`.
 ///
 /// Every row's source version is one a CREATE ADMITS — the set MSK still offers a
@@ -315,14 +313,17 @@ async fn compatible_targets_are_the_upgrades_the_catalog_permits() {
         // ZooKeeper mode.
         (
             "3.8.x.kraft",
-            versions(&["3.9.x.kraft", "4.0.x.kraft", "4.1.x.kraft"]),
+            versions(&["3.9.x.kraft", "4.0.x.kraft", "4.1.x.kraft", "4.2.x.kraft"]),
         ),
-        ("3.9.x.kraft", versions(&["4.0.x.kraft", "4.1.x.kraft"])),
-        ("4.0.x.kraft", versions(&["4.1.x.kraft"])),
-        // The newest KRaft version a create admits: nothing above it is software
-        // the service still ships, so it is terminal — the catalog publishing a
-        // newer `.kraft` row does not make that row an upgrade target.
-        ("4.1.x.kraft", Vec::new()),
+        (
+            "3.9.x.kraft",
+            versions(&["4.0.x.kraft", "4.1.x.kraft", "4.2.x.kraft"]),
+        ),
+        ("4.0.x.kraft", versions(&["4.1.x.kraft", "4.2.x.kraft"])),
+        // The newest KRaft version a create of these brokers admits: above it the
+        // catalog offers one more line, which MSK steers only the Express brokers'
+        // NEW clusters onto while still installing it on a running cluster.
+        ("4.1.x.kraft", versions(&["4.2.x.kraft"])),
     ];
 
     for (index, (version, expected)) in rows.iter().enumerate() {
@@ -427,18 +428,23 @@ async fn the_matrix_is_the_published_table_of_per_source_rows() {
         distinct.len() > 1,
         "expected the matrix to offer different targets per source, got {answered:?}"
     );
-    // And it is the service's OWN table rather than this catalog read twice: some
-    // source is published on more than one row, carrying its own list on each.
+    // And it is the service's OWN table rather than this catalog read twice: it
+    // publishes ONE row per source and none at all for a version the catalog
+    // carries, so the row sequence is the publication's and not the catalog's.
     let mut lists_per_source: std::collections::BTreeMap<&String, Vec<&Vec<String>>> =
         Default::default();
     for (source, targets) in &answered {
         lists_per_source.entry(source).or_default().push(targets);
     }
     assert!(
-        lists_per_source
-            .values()
-            .any(|lists| lists.len() > 1 && lists.iter().any(|list| *list != lists[0])),
-        "expected a source published on two rows with two target lists, got {answered:?}"
+        lists_per_source.values().all(|lists| lists.len() == 1),
+        "expected one published row per source, got {answered:?}"
+    );
+    assert!(
+        catalogued()
+            .iter()
+            .any(|version| !lists_per_source.keys().any(|source| source.as_str() == *version)),
+        "expected the table to publish no row for some catalogued version, got {answered:?}"
     );
 }
 
@@ -586,7 +592,8 @@ fn page_versions(reply: &Reply) -> Vec<String> {
 /// RULE: the table this operation publishes without a `ClusterArn` names only versions
 /// the service's catalog publishes — so a client that folds the table and one that reads
 /// `ListKafkaVersions` talk about the same broker software — while being the service's
-/// OWN table: the rows it publishes per version are its own count, not the catalog's.
+/// OWN table: which versions it publishes a row for is its own choice, not the
+/// catalog's.
 /// Asserted from the WIRE alone, so a table naming a version no catalog read reports
 /// would fail here.
 #[tokio::test]
@@ -612,7 +619,7 @@ async fn the_published_table_names_only_versions_the_catalog_publishes() {
 
     // Spelled out per version as well, so the two publications' counts are read
     // rather than assumed equal: the table publishes its own number of rows for a
-    // version, which for some version is more than the catalog's.
+    // version, which for some version is fewer than the catalog's.
     let mut catalog_rows: std::collections::BTreeMap<&String, usize> = Default::default();
     for version in &published {
         *catalog_rows.entry(version).or_default() += 1;
@@ -622,9 +629,9 @@ async fn the_published_table_names_only_versions_the_catalog_publishes() {
         *table_rows.entry(source).or_default() += 1;
     }
     assert!(
-        table_rows
+        catalog_rows
             .iter()
-            .any(|(version, rows)| catalog_rows.get(version).copied().unwrap_or_default() < *rows),
+            .any(|(version, rows)| table_rows.get(version).copied().unwrap_or_default() < *rows),
         "expected the table to publish its own row count for some version, got {table_rows:?} \
          against {catalog_rows:?}"
     );

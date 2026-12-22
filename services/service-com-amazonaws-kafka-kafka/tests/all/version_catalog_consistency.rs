@@ -179,16 +179,24 @@ async fn the_matrix_and_the_listing_answer_from_one_catalog() {
             );
         }
     }
-    // The table publishes its own rows rather than the listing's: some version is a
-    // source more than once, and the two publications' row sequences are not equal.
+    // The table publishes its own rows rather than the listing's: it publishes one
+    // row per source and none at all for a version the listing publishes, so the
+    // two publications' row sequences are not equal.
     let sources: Vec<&String> = matrix.iter().map(|(source, _)| source).collect();
     let mut rows_per_source: BTreeMap<&String, usize> = BTreeMap::new();
     for source in &sources {
         *rows_per_source.entry(source).or_default() += 1;
     }
     assert!(
-        rows_per_source.values().any(|rows| *rows > 1),
-        "expected the table to publish some source on more than one row, got {rows_per_source:?}"
+        rows_per_source.values().all(|rows| *rows == 1),
+        "expected the table to publish one row per source, got {rows_per_source:?}"
+    );
+    assert!(
+        catalog
+            .keys()
+            .any(|version| !rows_per_source.contains_key(version)),
+        "expected the table to publish no row for some published version, got \
+         {rows_per_source:?}"
     );
     let published_rows = published_sequence(&list_versions(&emulator).await);
     for version in &published_rows {

@@ -11,8 +11,7 @@
 //!    row's `KafkaVersionStatus` — in the catalogue's own published order, so a
 //!    walk of the pages reproduces it row for row: every variant spelling the
 //!    service publishes a row for (the `.tiered` storage line, the `.kraft`
-//!    metadata-mode lines, the `link` line) and a version's second, other-status
-//!    row included.
+//!    metadata-mode lines) included, each version published once.
 //! 2. Which versions an operation TAKES for a NEW RESOURCE is a SEPARATE and
 //!    narrower fact: a provisioned cluster's versions are its broker category's
 //!    offering, which the refusal of a version outside it advertises, so a row the
@@ -26,8 +25,8 @@
 //! Each suite asserts that over a TABLE whose rows differ along what the rule
 //! generalises over: the FORM of the published version string (a three-component
 //! release, a four-component one, the `.x` patch name, the `.tiered` and `.kraft`
-//! and `link` variant lines), how many rows the catalogue publishes for the
-//! version, and — for the second half — the combinations of published against
+//! variant lines), the lifecycle status the catalogue publishes it under, and —
+//! for the second half — the combinations of published against
 //! admitted (published and taken everywhere, published and admitted by a
 //! configuration only, published and built on by nothing, not published at all).
 //! The expected rows are hand-written from the catalogue the service publishes
@@ -162,8 +161,8 @@ async fn standard_cluster_offering(emulator: &Emulator) -> Vec<String> {
     advertised(probe.error_message(), "the Standard offering")
 }
 
-/// RULE (first half): the listing serves the catalogue's published ROWS — the
-/// variant lines and a version's second lifecycle row included — and a walk of
+/// RULE (first half): the listing serves the catalogue's published ROWS — every
+/// variant line included, each version once — and a walk of
 /// the pages at any page size reproduces that sequence row for row.
 #[tokio::test]
 async fn the_listing_serves_every_published_row_including_the_variant_lines() {
@@ -181,18 +180,16 @@ async fn the_listing_serves_every_published_row_including_the_variant_lines() {
         ("2.4.1.1", &["DEPRECATED"]),
         // The `.tiered` storage line.
         ("2.8.2.tiered", &["DEPRECATED"]),
-        // An offered release, and the `.x` patch name.
-        ("3.6.0", &["ACTIVE"]),
-        ("3.7.x", &["ACTIVE"]),
-        // The `.kraft` metadata-mode line.
+        // The releases the service has stopped offering most recently, on the
+        // plain line and on the `.x` patch name.
+        ("3.6.0", &["DEPRECATED"]),
+        ("3.7.x", &["DEPRECATED"]),
+        // The `.kraft` metadata-mode line, offered and deprecated.
+        ("3.7.x.kraft", &["DEPRECATED"]),
         ("3.8.x.kraft", &["ACTIVE"]),
-        // The `link` line of that same release, which the service publishes
-        // deprecated.
-        ("3.8.link", &["DEPRECATED"]),
-        // Versions the catalogue publishes on TWO rows: both lifecycle statuses,
-        // the offering row last.
-        ("3.9.x", &["DEPRECATED", "ACTIVE"]),
-        ("4.2.x.kraft", &["DEPRECATED", "ACTIVE"]),
+        // The offered releases, including the newest KRaft line.
+        ("3.9.x", &["ACTIVE"]),
+        ("4.2.x.kraft", &["ACTIVE"]),
     ];
     for (version, statuses) in expected {
         let served: Vec<&str> = published
@@ -208,7 +205,7 @@ async fn the_listing_serves_every_published_row_including_the_variant_lines() {
 
     // A version the catalogue does not publish is served by no row, whatever
     // spelling it is asked for under.
-    for absent in ["3.8.x.link", "3.9.link", "2.8.2", "9.9.9", "3.8.LINK", ""] {
+    for absent in ["3.8.link", "3.8.x.link", "3.9.link", "2.8.2", "9.9.9", "3.8.LINK", ""] {
         assert!(
             !published.iter().any(|(name, _)| name == absent),
             "case version={absent:?}: must not be published, got {published:?}"
@@ -247,24 +244,24 @@ async fn a_published_row_is_not_a_version_an_operation_admits() {
     // Rows: the combinations of published against admitted, plus a second
     // published-and-built-on-by-nothing spelling, so the rule is checked on more
     // than the one row the catalogue gained. The last column is whether a NEW
-    // standard-broker cluster may be built on the version, which is the catalogue's
-    // own `ACTIVE` verdict — a wider set than the one the refusal ADVERTISES, since
-    // MSK goes on offering a version to a cluster that already runs it after it has
-    // stopped steering new clusters onto it.
+    // standard-broker cluster may be built on the version: the catalogue's own
+    // `ACTIVE` verdict narrowed by the lines MSK steers only the Express brokers'
+    // new clusters onto, which a cluster that already runs an older line is still
+    // upgraded onto.
     let table: &[(&str, &str, bool, bool)] = &[
         // Published and taken by both operations.
         ("offered-everywhere", "3.9.x", true, true),
-        // Published as offered, so a new cluster may still be built on it, though
-        // the refusal's valid-value list no longer advertises it.
-        ("offered-not-advertised-for-a-new-cluster", "3.6.0", true, true),
+        // Published as offered, yet no new STANDARD cluster is built on it: MSK
+        // offers the newest KRaft line to the Express brokers alone.
+        ("offered-for-the-express-brokers-only", "4.2.x.kraft", true, false),
         // Published deprecated: a configuration may still name it, because
         // clusters are still running it, but no new cluster is built on it.
         ("deprecated-but-named-by-a-configuration", "1.1.1", true, false),
         ("deprecated-variant-line", "2.8.2.tiered", true, false),
-        // Published, built on by nothing, and named by no advertised list: the
-        // `link` line. A configuration may still name it — the catalogue publishes
-        // it, so a client can only have learnt it from this service.
-        ("published-only", "3.8.link", true, false),
+        // The release the catalogue has stopped offering most recently, on the
+        // plain line and on its `.kraft` line.
+        ("deprecated-recently", "3.6.0", true, false),
+        ("deprecated-kraft-line", "3.7.x.kraft", true, false),
         // Not published at all.
         ("never-published", "9.9.9", false, false),
         ("never-published-variant", "3.8.x.link", false, false),
@@ -415,11 +412,13 @@ async fn a_published_row_is_not_a_version_an_operation_admits() {
     }
 
     // Not vacuous: the table really covers both directions, and the two
-    // offerings really differ from the published catalogue and from each other.
-    assert!(
-        published.len() > for_configurations.len(),
-        "the catalogue must publish more rows than a configuration may name, got {published:?} \
-         and {for_configurations:?}"
+    // offerings really differ from each other — a configuration may name every
+    // version the catalogue publishes, a new cluster only a few of them.
+    assert_eq!(
+        published.len(),
+        for_configurations.len(),
+        "a configuration may name every published version, got {published:?} and \
+         {for_configurations:?}"
     );
     assert!(
         for_configurations.len() > for_clusters.len(),
@@ -429,12 +428,13 @@ async fn a_published_row_is_not_a_version_an_operation_admits() {
 }
 
 /// RULE: the published compatibility matrix names the same published VERSIONS
-/// — so the variant-line row the catalogue publishes is a source there too, and
-/// since the service does not offer it, it is terminal and no source may be
-/// upgraded onto it. WHICH rows that table publishes, and in which order, is its
-/// own publication (`published_compatibility_matrix_rows.rs`).
+/// — so a version the catalogue publishes is a source there too, and a source the
+/// service publishes nothing newer on its line for is terminal, while a version
+/// the service no longer offers is no source's target. WHICH rows that table
+/// publishes, and in which order, is its own publication
+/// (`published_compatibility_matrix_rows.rs`).
 #[tokio::test]
-async fn the_matrix_publishes_the_variant_line_row_as_a_terminal_source() {
+async fn the_matrix_publishes_the_terminal_rows_as_terminal_sources() {
     let emulator = Emulator::new();
     let published = rows(&list_versions(&emulator, "").await);
     let reply = emulator
@@ -484,10 +484,11 @@ async fn the_matrix_publishes_the_variant_line_row_as_a_terminal_source() {
         );
     }
 
-    // Rows: the published versions whose line has no upgrade off it — the `link`
-    // line, which is on no metadata-mode line at all, and the newest KRaft
-    // version, which nothing newer is published beside.
-    for terminal in ["3.8.link", "4.2.x.kraft"] {        let targets: Vec<&Vec<String>> = entries
+    // Rows: the published versions whose line has no upgrade off it — the newest
+    // KRaft version, which nothing newer is published beside, and the oldest
+    // release, which the service publishes no path off at all.
+    for terminal in ["4.2.x.kraft", "1.1.1"] {
+        let targets: Vec<&Vec<String>> = entries
             .iter()
             .filter(|(source, _)| source == terminal)
             .map(|(_, targets)| targets)
@@ -506,7 +507,7 @@ async fn the_matrix_publishes_the_variant_line_row_as_a_terminal_source() {
 
     // And a version the service does not offer is nobody's upgrade target.
     for (source, targets) in &entries {
-        for unoffered in ["3.8.link", "1.1.1", "2.8.2.tiered"] {
+        for unoffered in ["3.6.0", "3.7.x", "1.1.1", "2.8.2.tiered"] {
             assert!(
                 !targets.iter().any(|target| target == unoffered),
                 "case source={source:?}: {unoffered:?} is not offered, so it must be no \

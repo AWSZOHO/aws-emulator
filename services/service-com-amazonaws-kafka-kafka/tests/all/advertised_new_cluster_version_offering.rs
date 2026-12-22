@@ -8,18 +8,18 @@
 //! the service will not build a new cluster on, the refusal's bracketed list is the
 //! versions Amazon MSK OFFERS A NEW CLUSTER of the broker category the request's
 //! `BrokerNodeGroupInfo$InstanceType` names — MSK's own recorded offering for that
-//! category — and not a projection of the version catalogue's `ACTIVE` rows, which
-//! is a wider set serving the clusters that already run those versions. The list is
+//! category, which is the version catalogue's `ACTIVE` rows narrowed by the lines
+//! MSK steers only the other category's new clusters onto. The list is
 //! therefore the SAME whatever value was refused and whatever size of that
 //! category's family the request asked for, every version it names is one the
-//! create is admitted on, and a version the catalogue publishes as `ACTIVE` but
-//! this offering omits is still admitted while never being advertised.
+//! create is admitted on, and every version the catalogue publishes as `ACTIVE`
+//! and that category may name is advertised.
 //!
 //! The suites assert that over TABLES whose rows differ along what the rule
 //! generalises over: the broker category and the instance FAMILY and SIZE inside
 //! it, the FORM of the refused version, which create submitted it, and — for the
 //! second suite — every version `ListKafkaVersions` publishes as offered, split by
-//! whether the offering advertises it. The advertised sets are written out here
+//! whether that category may name it. The advertised sets are written out here
 //! from the sentence the service answers such a create with, so they are pinned by
 //! this suite rather than by the code under test, while the catalogue's own
 //! `ACTIVE` rows are read off the wire, so the two cannot agree by construction.
@@ -237,14 +237,15 @@ async fn the_refusal_advertises_its_categorys_new_cluster_offering() {
     );
 }
 
-/// RULE: the advertised offering is NOT the catalogue's `ACTIVE` rows. Every
+/// RULE: the advertised offering names exactly the catalogue's `ACTIVE` rows this
+/// broker category is admitted on. Every
 /// version it names is one a create of that category is admitted on and builds the
-/// cluster it reports back, while a version the catalogue publishes as offered and
-/// the offering omits is still admitted — and never advertised — unless it is a
+/// cluster it reports back, and every version the catalogue publishes as offered is
+/// advertised too — unless it is a
 /// line the other broker category is offered alone, which that category's create
 /// refuses with this same sentence.
 #[tokio::test]
-async fn the_advertised_offering_is_narrower_than_the_catalogues_offered_rows() {
+async fn the_advertised_offering_names_the_catalogues_offered_rows() {
     let emulator = Emulator::new();
     let offered = offered_versions(&emulator).await;
     let express_only = express_only();
@@ -264,18 +265,27 @@ async fn the_advertised_offering_is_narrower_than_the_catalogues_offered_rows() 
             );
         }
 
-        // And the two sets really differ, so the rule below is not vacuous: the
-        // catalogue goes on publishing versions as offered that this category is
-        // admitted on and never advertised.
+        // And nothing published as offered and admitted for this category is left
+        // unadvertised: the steer a client reads is the whole offering it may use.
         let offered_unadvertised: Vec<&String> = offered
             .iter()
             .filter(|version| !advertised.contains(&version.as_str()))
             .filter(|version| !express_only.contains(&version.as_str()))
             .collect();
         assert!(
-            !offered_unadvertised.is_empty(),
-            "case {category}: the catalogue must publish an offered version the advertised list \
-             omits, got {offered:?} against {advertised:?}"
+            offered_unadvertised.is_empty(),
+            "case {category}: every offered version this category may name must be advertised, \
+             got {offered_unadvertised:?} against {advertised:?}"
+        );
+        // Not vacuous: there really is a published offered version this sentence
+        // does not name for the standard brokers — the line the Express brokers are
+        // offered alone.
+        assert!(
+            offered
+                .iter()
+                .any(|version| express_only.contains(&version.as_str())),
+            "case {category}: the catalogue must publish the Express-only line as offered, got \
+             {offered:?}"
         );
 
         for version in &offered {

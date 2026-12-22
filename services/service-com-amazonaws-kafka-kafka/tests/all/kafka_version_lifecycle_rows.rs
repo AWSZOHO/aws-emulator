@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A version's LIFECYCLE ROWS: the Apache Kafka version catalog is a sequence of
-//! published `{version, status}` rows rather than a version -> status map, so a
-//! version the service publishes under both lifecycle statuses is served on BOTH
-//! rows, in the order it publishes them — while every answer about a VERSION
-//! (which versions the service offers, which it accepts, which it lists as an
-//! upgrade source) is computed over the de-duplicated version set, so a second row
-//! changes none of them.
+//! A version's LIFECYCLE ROW: the Apache Kafka version catalog is a sequence of
+//! published `{version, status}` rows, each version published exactly ONCE and
+//! carrying the lifecycle status the service honours for it — so a client folding
+//! the listing into a version -> status map reads every version the way the same
+//! service answers a request naming it (which versions it offers, which a create
+//! may name, which an upgrade may land on).
 //!
 //! Driven end to end over the same `MultiServiceRouter` the emulator serves from
 //! (the shared harness in `tests/all/kafka_harness.rs`).
@@ -102,29 +101,29 @@ async fn walk(emulator: &Emulator, page_size: usize, pages_allowed: usize) -> Ve
     }
 }
 
-/// RULE: the listing publishes one entry per catalog ROW, so a version the
-/// catalog publishes under both lifecycle statuses is served TWICE — once per row,
-/// in the order the catalog publishes them — and a walk of the pages at any page
-/// size reproduces that row sequence exactly, duplicates included.
+/// RULE: the listing publishes one entry per catalog ROW and the catalog publishes
+/// each version once, under the status the service honours for it — and a walk of
+/// the pages at any page size reproduces that row sequence exactly.
 #[tokio::test]
-async fn a_version_published_under_two_statuses_is_served_on_both_rows() {
+async fn every_published_version_carries_one_lifecycle_row() {
     let emulator = Emulator::new();
     let catalog = published_rows(&emulator).await;
 
     // Hand-written from the catalog Amazon MSK publishes (the Developer Guide's
     // "Supported Apache Kafka versions" list, and the rows the service itself
-    // publishes). The table spans the multiplicities a published version comes in
-    // — one offered row, one deprecated row, two rows (the offering one last) —
-    // across the
-    // version spellings the catalog uses, and includes versions neither this rule
-    // nor its report was derived from (`2.3.1`, `3.7.x.kraft`, `2.8.2.tiered`).
+    // publishes). The table spans both lifecycle statuses across the version
+    // spellings the catalog uses — the plain releases, the `.tiered` storage line,
+    // the `.x` patch name and the `.kraft` metadata-mode lines — and includes
+    // versions neither this rule nor its report was derived from (`2.3.1`,
+    // `2.8.2.tiered`, `3.8.x.kraft`).
     let expected: &[(&str, &[&str])] = &[
         ("2.3.1", &["DEPRECATED"]),
         ("2.8.2.tiered", &["DEPRECATED"]),
-        ("3.6.0", &["ACTIVE"]),
-        ("3.7.x.kraft", &["ACTIVE"]),
-        ("3.9.x", &["DEPRECATED", "ACTIVE"]),
-        ("4.2.x.kraft", &["DEPRECATED", "ACTIVE"]),
+        ("3.6.0", &["DEPRECATED"]),
+        ("3.7.x.kraft", &["DEPRECATED"]),
+        ("3.8.x.kraft", &[ACTIVE]),
+        ("3.9.x", &[ACTIVE]),
+        ("4.2.x.kraft", &[ACTIVE]),
     ];
     for (version, statuses) in expected {
         let served = published_statuses(&catalog, version);
@@ -134,25 +133,17 @@ async fn a_version_published_under_two_statuses_is_served_on_both_rows() {
         );
     }
 
-    // At least one version really is published on two rows, so the rule above is
-    // not vacuous, and the catalog carries more rows than versions.
+    // No version is published twice, so the row sequence and the version set are
+    // the same read and a client folding the page loses nothing.
     let versions = distinct_versions(&catalog);
-    let multi_row: Vec<&String> = versions
-        .iter()
-        .filter(|version| published_statuses(&catalog, version).len() > 1)
-        .collect();
-    assert!(
-        !multi_row.is_empty(),
-        "the catalog must publish a version under both lifecycle statuses, got {catalog:?}"
-    );
-    assert!(
-        catalog.len() > versions.len(),
-        "a version published twice means more rows than versions, got {catalog:?}"
+    assert_eq!(
+        catalog.len(),
+        versions.len(),
+        "the catalog must publish each version once, got {catalog:?}"
     );
 
-    // Paging is over ROWS, so every walk reproduces the row sequence including the
-    // second rows: page sizes smaller than, dividing, equal to and larger than the
-    // row count, plus a size that splits a multi-row version's rows across pages.
+    // Paging is over ROWS, so every walk reproduces the row sequence: page sizes
+    // smaller than, dividing, equal to and larger than the row count.
     let sizes = [1usize, 2, 3, catalog.len() - 1, catalog.len(), 100];
     for page_size in sizes {
         let seen = walk(&emulator, page_size, catalog.len() + 1).await;
@@ -163,17 +154,15 @@ async fn a_version_published_under_two_statuses_is_served_on_both_rows() {
     }
 }
 
-/// RULE: a second row for a version changes no answer ABOUT that version: the
-/// version set is de-duplicated, so a version the catalog publishes an `ACTIVE`
-/// row for is offered exactly once wherever the service answers about versions —
-/// the upgrade table's target lists, the valid-value list a refusal carries — and
-/// the create gate judges it by the version too, admitting exactly the versions
-/// that refusal lists. The upgrade table's SOURCES are its OWN publication instead:
-/// that answer publishes a table rather than answering about one version, so it may
-/// publish a version on several rows or on none
+/// RULE: a version's published row is what every answer ABOUT that version agrees
+/// with: the create gate admits exactly the versions the refusal lists, each named
+/// once, and every version the upgrade table names as a target is one the catalog
+/// publishes an `ACTIVE` row for. The upgrade table's SOURCES are its OWN
+/// publication instead: that answer publishes a table rather than answering about
+/// one version, so it may publish a version on several rows or on none
 /// (`published_compatibility_matrix_rows.rs`).
 #[tokio::test]
-async fn a_second_row_changes_no_answer_about_the_version() {
+async fn the_published_row_is_the_answer_about_the_version() {
     let emulator = Emulator::new();
     let catalog = published_rows(&emulator).await;
     let versions = distinct_versions(&catalog);
@@ -231,9 +220,8 @@ async fn a_second_row_changes_no_answer_about_the_version() {
         }
     }
 
-    // The valid-value list a refusal carries is drawn from that same de-duplicated
-    // set, filtered to the versions the service offers, each named once — a second
-    // row for a version never puts it in the list twice.
+    // The valid-value list a refusal carries is drawn from the published catalog,
+    // filtered to the versions the service offers, each named once.
     let refusal = emulator
         .create(&ClusterRequest {
             kafka_version: "9.9.9",
@@ -275,17 +263,17 @@ async fn a_second_row_changes_no_answer_about_the_version() {
         );
     }
 
-    // And a version the catalog publishes on two rows, one of them `ACTIVE`, is
-    // answered about by the VERSION rather than by its last row: the one the
-    // refusal lists is admitted by the create gate, and the one it does not list is
-    // still offered as an upgrade target, which a version read as deprecated never
-    // is.
+    // And a version the catalog publishes as offered is answered about by its row:
+    // the one the refusal lists is admitted by the create gate, and the one it does
+    // not list is still offered as an upgrade target, which a version read as
+    // deprecated never is.
     for version in ["3.9.x", "4.2.x.kraft"] {
         let statuses = published_statuses(&catalog, version);
-        assert!(
-            statuses.len() > 1 && statuses.iter().any(|status| status == ACTIVE),
-            "case version={version:?}: this case needs a version with an ACTIVE row among \
-             several, got {statuses:?}"
+        assert_eq!(
+            statuses,
+            vec![ACTIVE.to_string()],
+            "case version={version:?}: this case needs a version published as offered, got \
+             {statuses:?}"
         );
         let created = emulator
             .create(&ClusterRequest {

@@ -277,8 +277,8 @@ fn offered_above(catalog: &BTreeMap<String, Vec<String>>, source: &str) -> BTree
 /// catalog, which is small enough to walk) and then spelled out for a table of
 /// named sources, so a ladder that drifts says which source it drifted for.
 ///
-/// WHICH rows the service publishes per source — one, several with different
-/// ladders, or none — is its own published table
+/// WHICH rows the service publishes per source — one, or none — is its own
+/// published table
 /// (`published_compatibility_matrix_rows.rs`), so this test reads a source's rows
 /// rather than assuming one.
 #[tokio::test]
@@ -305,8 +305,7 @@ async fn every_published_row_carries_its_own_sources_ladder() {
     // The named sources this rule is stated over, with the ladder every ROW the
     // service publishes for them carries — hand-written from what the service
     // publishes (every version here is one the catalog lists), and including sources
-    // the rule was not derived from (`2.8.2.tiered`, `3.7.x`). A source the service
-    // publishes several rows for is written out as several ladders.
+    // the rule was not derived from (`2.8.2.tiered`, `3.7.x`).
     let expected: &[(&str, &[&[&str]])] = &[
         // The oldest release the catalog publishes: below the oldest release the
         // service publishes a path off, so terminal though the service ships much
@@ -315,39 +314,38 @@ async fn every_published_row_carries_its_own_sources_ladder() {
         // The `.tiered` storage spelling of a deprecated release: on the
         // ZooKeeper line, and carrying that line's whole offered ladder, since the
         // path off a deprecated version is what a cluster running it is moved on.
-        ("2.8.2.tiered", &[&["3.6.0", "3.7.x", "3.8.x", "3.9.x"]]),
-        // Still offered: the service publishes two rows for it, each with its own
-        // ladder of the offered ZooKeeper-mode versions above its release.
-        (
-            "3.6.0",
-            &[&["3.7.x", "3.8.x", "3.9.x"], &["3.9.x", "3.8.x"]],
-        ),
+        ("2.8.2.tiered", &[&["3.8.x", "3.9.x"]]),
+        // Deprecated: the offered ZooKeeper-mode versions above its release.
+        ("3.6.0", &[&["3.8.x", "3.9.x"]]),
         ("3.7.x", &[&["3.8.x", "3.9.x"]]),
         // A KRaft source climbs its own line only; there is no way back to
         // ZooKeeper mode.
         (
             "3.7.x.kraft",
-            &[&["4.1.x.kraft", "3.8.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]],
+            &[&[
+                "4.1.x.kraft",
+                "3.8.x.kraft",
+                "3.9.x.kraft",
+                "4.2.x.kraft",
+                "4.0.x.kraft",
+            ]],
         ),
-        ("3.8.x", &[&["3.9.x"], &["3.9.x"]]),
+        ("3.8.x", &[&["3.9.x"]]),
         (
             "3.8.x.kraft",
-            &[&["4.1.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]],
+            &[&["4.1.x.kraft", "3.9.x.kraft", "4.2.x.kraft", "4.0.x.kraft"]],
         ),
-        // The `link` line: a spelling MSK publishes a row for and no upgrade path
-        // off.
-        ("3.8.link", &[&[]]),
         // The final release still offered in ZooKeeper mode: nothing newer on its
         // own line, so its one target is the crossing to KRaft.
-        ("3.9.x", &[&["3.9.x.kraft"], &["3.9.x.kraft"]]),
+        ("3.9.x", &[&["3.9.x.kraft"]]),
         (
             "3.9.x.kraft",
-            &[&["4.1.x.kraft", "4.0.x.kraft"], &["4.2.x.kraft"]],
+            &[&["4.1.x.kraft", "4.2.x.kraft", "4.0.x.kraft"]],
         ),
-        ("4.0.x.kraft", &[&["4.1.x.kraft"]]),
-        // The newest KRaft lines, which the service publishes no path off.
-        ("4.1.x.kraft", &[&[]]),
-        ("4.2.x.kraft", &[&[], &[]]),
+        ("4.0.x.kraft", &[&["4.1.x.kraft", "4.2.x.kraft"]]),
+        ("4.1.x.kraft", &[&["4.2.x.kraft"]]),
+        // The newest KRaft line, which the service publishes no path off.
+        ("4.2.x.kraft", &[&[]]),
     ];
     for (source, ladders) in expected {
         assert!(
@@ -465,8 +463,9 @@ async fn the_matrix_is_a_per_source_graph_and_not_one_blanket_list() {
 /// and a version the matrix withholds is never installed.
 ///
 /// Rows: a ZooKeeper-mode source in the middle of its line, the source at the
-/// release the crossing to KRaft is offered at, a KRaft source with a ladder, and
-/// the top of the KRaft ladder, which is terminal.
+/// release the crossing to KRaft is offered at, a KRaft source with a ladder, the
+/// top of the KRaft ladder, and a target the matrix withholds (a release below the
+/// source, which no ladder names).
 #[tokio::test]
 async fn the_published_ladder_is_the_update_gate() {
     let emulator = Emulator::new();
@@ -479,7 +478,8 @@ async fn the_published_ladder_is_the_update_gate() {
         ("mid-zookeeper-line", "3.8.x", "3.9.x"),
         ("the-kraft-crossing", "3.9.x", "3.9.x.kraft"),
         ("mid-kraft-line", "3.8.x.kraft", "4.1.x.kraft"),
-        ("terminal-kraft-source", "4.1.x.kraft", "4.2.x.kraft"),
+        ("the-top-of-the-kraft-ladder", "4.1.x.kraft", "4.2.x.kraft"),
+        ("a-withheld-target", "3.9.x.kraft", "3.8.x.kraft"),
     ];
 
     for &(case, source, target) in rows {

@@ -10,15 +10,14 @@
 //! that row carries, since a configuration is applied to clusters still running
 //! an older version — and only a version the catalogue publishes no row for is
 //! refused. The valid-value list the refusal advertises is the service's own
-//! recorded sentence and a NARROWER fact: a published version it does not name is
-//! still one a create is accepted with.
+//! recorded sentence: it names those same versions, in an order of its own.
 //!
 //! Each suite asserts that over a TABLE whose rows differ along what the rule
 //! generalises over: how a client built its list out of the catalogue it just
 //! read (the whole catalogue sorted, the whole catalogue in published order, the
 //! deprecated rows only, the offered rows only, one version at a time, and a
-//! single entry), the LIFECYCLE STATUS of the versions named, whether the
-//! versions named are ones the refusal advertises, and — for the refusals — the
+//! single entry), the LIFECYCLE STATUS of the versions named, where the version
+//! sits in the published sequence, and — for the refusals — the
 //! FORM of the unpublished entry and its POSITION in the submitted list.
 //!
 //! Every expectation is read off the WIRE: the catalogue comes from
@@ -236,45 +235,59 @@ async fn a_configuration_may_name_every_version_the_catalogue_publishes() {
     }
 }
 
-/// RULE: the gate is the published catalogue, which is WIDER than the valid-value
-/// list the refusal advertises — so every published version that list does not
-/// name is accepted all the same, while a version the catalogue publishes no row
-/// for is refused HTTP 400 `BadRequestException` naming `kafkaVersions`, with the
-/// service's sentence over the FIRST such entry and the versions it advertises.
+/// RULE: the gate is the published catalogue, and the valid-value list the refusal
+/// advertises names exactly those versions — in an order of its own — so every
+/// published version is accepted however it is submitted, while a version the
+/// catalogue publishes no row for is refused HTTP 400 `BadRequestException` naming
+/// `kafkaVersions`, with the service's sentence over the FIRST such entry and the
+/// versions it advertises.
 ///
-/// Walked EXHAUSTIVELY over the published versions the advertised list omits,
-/// which is the whole input space of the first half.
+/// The accepted half is sampled across the published catalogue (every spelling and
+/// both lifecycle statuses are covered version by version by the suite above);
+/// the refused half walks the FORMS an unpublished entry takes.
 #[tokio::test]
-async fn the_gate_is_wider_than_the_list_the_refusal_advertises() {
+async fn the_gate_is_the_catalogue_the_refusal_advertises() {
     let emulator = Emulator::new();
     let published = distinct(&published_rows(&emulator).await);
     let listed = advertised_list(&emulator).await;
 
-    // The advertised list is contained in the catalogue, and strictly: there is
-    // at least one published version it does not name, which is what makes the
-    // two separate facts.
+    // The advertised list and the catalogue name the same versions, and differ in
+    // ORDER alone: the sentence is the service's own sequence of the versions a
+    // configuration may be declared for.
     for version in &listed {
         assert!(
             published.contains(version),
             "case version={version:?}: an advertised version must be published, got {published:?}"
         );
     }
-    let omitted: Vec<String> = published
-        .iter()
-        .filter(|version| !listed.contains(version))
-        .cloned()
-        .collect();
-    assert!(
-        !omitted.is_empty(),
-        "the catalogue must publish a version the advertised list omits, got {published:?} and \
-         {listed:?}"
+    for version in &published {
+        assert!(
+            listed.contains(version),
+            "case version={version:?}: a published version must be advertised, got {listed:?}"
+        );
+    }
+    assert_ne!(
+        listed, published,
+        "the advertised list is named in an order of its own, got {listed:?}"
     );
 
-    // Every one of them is accepted, alone and beside an advertised version: a
+    // A sample across the catalogue, accepted alone and beside another version: a
     // version a client can only have learnt from this service's own catalogue is
     // never refused by the next call.
+    let mut sampled: Vec<String> = published.iter().step_by(7).cloned().collect();
+    if let Some(last) = published.last() {
+        if !sampled.contains(last) {
+            sampled.push(last.clone());
+        }
+    }
+    assert!(
+        sampled.len() > 2,
+        "the sample must span the catalogue, got {sampled:?}"
+    );
+
+    // Every one of them is accepted, alone and beside an advertised version.
     let advertised_version = listed.first().expect("the advertised list is not empty");
-    for version in &omitted {
+    for version in &sampled {
         for (shape, versions) in [
             ("alone", vec![version.clone()]),
             (
@@ -288,8 +301,7 @@ async fn the_gate_is_wider_than_the_list_the_refusal_advertises() {
             assert_eq!(
                 (reply.status, reply.error_code()),
                 (200, ""),
-                "case {case} ({versions:?}): a published version the advertised list omits must \
-                 still be accepted, got {} {}",
+                "case {case} ({versions:?}): a published version must be accepted, got {} {}",
                 reply.status,
                 reply.body
             );

@@ -45,7 +45,7 @@ use crate::kafka_harness::{pct, ConfigurationRequest, Emulator, Reply};
 /// rather than read from the service's own table, so this suite pins the list
 /// instead of the code under test pinning it; it is cross-checked below against
 /// the list the refusal advertises and against the catalogue `ListKafkaVersions`
-/// publishes, which CONTAINS it.
+/// publishes, whose versions it names exactly — in an order of its own.
 const VALID_VALUE_ORDER: &[&str] = &[
     "4.2.x.kraft",
     "4.1.x.kraft",
@@ -168,8 +168,8 @@ async fn the_refusal_lists_the_published_versions_in_the_services_own_order() {
     // The hand-written order above must name exactly the versions the refusal
     // advertises, and every one of them must be a version the catalogue
     // publishes: the expectation below then pins the ORDER against this suite's
-    // sequence, the MEMBERSHIP against the list on the wire, and the containment
-    // against the catalogue on the wire.
+    // sequence and the MEMBERSHIP against both the list on the wire and the
+    // catalogue on the wire.
     let ordered: Vec<String> = VALID_VALUE_ORDER.iter().map(|v| v.to_string()).collect();
     let probe = create(&emulator, "badver-list-probe", &["9.9.9"]).await;
     let probe_message = probe.error_message();
@@ -185,14 +185,20 @@ async fn the_refusal_lists_the_published_versions_in_the_services_own_order() {
              publishes, got {published:?}"
         );
     }
-    // And the containment is strict: the catalogue publishes at least one version
-    // this sentence does not name, so the two lists are not the same fact — and
-    // such a version is still one a create is admitted with, which the second
-    // suite walks.
-    assert!(
-        published.iter().any(|version| !ordered.contains(version)),
-        "case \"the published catalogue\": it must publish a version the advertised list omits, \
-         got {published:?}"
+    // The two publications name the SAME versions and differ in ORDER alone: a
+    // configuration may name every version the catalogue publishes, and this
+    // sentence names them in the service's own sequence rather than the
+    // catalogue's published one.
+    assert_eq!(
+        as_set(&ordered),
+        as_set(&published),
+        "case \"the published catalogue\": the advertised list must name exactly the published \
+         versions, got {published:?}"
+    );
+    assert_ne!(
+        ordered, published,
+        "case \"the published catalogue\": the advertised list is named in an order of its own, \
+         got {ordered:?}"
     );
 
     let expected_list = VALID_VALUE_ORDER.join(", ");
@@ -284,8 +290,8 @@ async fn the_refusal_lists_the_published_versions_in_the_services_own_order() {
 
 /// RULE: every version the refusal advertises is one the very same create is
 /// accepted with — and stores verbatim — and so is every OTHER version the
-/// catalogue publishes, including the published rows the sentence does not name,
-/// because a configuration declares the versions it may be applied to. A version
+/// catalogue publishes, because a configuration declares the versions it may be
+/// applied to. A version
 /// the catalogue publishes no row for is advertised by no refusal and accepted by
 /// no create.
 ///
@@ -309,8 +315,7 @@ async fn every_advertised_version_is_one_a_create_accepts() {
         "case \"advertised-probe\": expected the published versions, got {listed:?}"
     );
 
-    // The advertised set is a subset of the catalogue's, each version named once,
-    // and a proper one: the catalogue publishes a row the sentence does not name.
+    // The advertised set is drawn from the catalogue's, each version named once.
     let published = published_versions(&emulator).await;
     for version in &listed {
         assert!(
@@ -318,11 +323,6 @@ async fn every_advertised_version_is_one_a_create_accepts() {
             "case version={version:?}: an advertised version must be published, got {published:?}"
         );
     }
-    assert!(
-        published.iter().any(|version| !listed.contains(version)),
-        "case \"advertised-probe\": the catalogue must publish a version the advertised list \
-         omits, got {published:?}"
-    );
     let mut distinct = as_set(&listed);
     distinct.dedup();
     assert_eq!(
@@ -333,8 +333,7 @@ async fn every_advertised_version_is_one_a_create_accepts() {
 
     // Every version the catalogue publishes is retryable: the same create naming
     // it succeeds and the stored configuration reports it back. Walked over the
-    // whole published catalogue, which is the gate — so it covers every version
-    // the refusal advertises AND the published rows it does not name.
+    // whole published catalogue, which is the gate.
     for version in &published {
         let advertised_here = listed.contains(version);
         let name = format!("published-{}", version.replace('.', "-"));

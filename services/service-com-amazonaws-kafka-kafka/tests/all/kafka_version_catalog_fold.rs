@@ -203,8 +203,7 @@ fn cluster_name(version: &str) -> String {
 ///
 /// The table of folds is hand-written from the catalog Amazon MSK publishes (the
 /// Developer Guide's "Supported Apache Kafka versions" list, and the rows the
-/// service itself publishes), and spans the multiplicities a published version
-/// comes in — one offered row, one deprecated row, two rows — across the version
+/// service itself publishes), and spans both lifecycle statuses across the version
 /// spellings the catalog uses, including versions the report this rule came from
 /// does not cite (`3.6.0`, `3.7.x.kraft`, `2.3.1`, `2.8.2.tiered`).
 #[tokio::test]
@@ -213,13 +212,14 @@ async fn the_status_a_client_folds_out_of_the_catalog_is_the_status_the_service_
     let rows = published_rows(&emulator).await;
     let folded = folded(&rows);
 
-    // The fold itself, over the multiplicities a version is published in.
+    // The fold itself, over both statuses and several version spellings.
     let expected: &[(&str, &str)] = &[
         ("2.3.1", DEPRECATED),
         ("2.8.2.tiered", DEPRECATED),
-        ("3.6.0", ACTIVE),
+        ("3.6.0", DEPRECATED),
         ("3.6.0.1", DEPRECATED),
-        ("3.7.x.kraft", ACTIVE),
+        ("3.7.x.kraft", DEPRECATED),
+        ("3.8.x", ACTIVE),
         ("3.9.x", ACTIVE),
         ("4.2.x.kraft", ACTIVE),
     ];
@@ -233,11 +233,12 @@ async fn the_status_a_client_folds_out_of_the_catalog_is_the_status_the_service_
         );
     }
 
-    // The fold is not vacuous: the catalog really does publish a version on more
-    // than one row, so the LAST row is what decides the fold.
-    assert!(
-        rows.len() > folded.len(),
-        "a version published on two rows means more rows than folded versions, got {rows:?}"
+    // The fold loses nothing: the catalog publishes each version on ONE row, so a
+    // client reading it as a version -> status map reads every published row.
+    assert_eq!(
+        rows.len(),
+        folded.len(),
+        "the catalog must publish each version once, got {rows:?}"
     );
 
     // The versions the service names as the ones a CREATE may use are drawn from

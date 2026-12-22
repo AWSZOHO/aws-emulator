@@ -71,3 +71,29 @@ Cause 3 — kafka-provisioned-topic-admin-lifecycle#task#8 (DescribeTopic, affec
 3. Cause 2: GET /v1/kafka-versions. Assert the kafkaVersions list matches the recorded catalog, in particular status DEPRECATED for '3.6.0', '3.7.x' and '3.7.x.kraft' and ACTIVE for '3.9.x' and '3.9.x.kraft', with no '3.8.link' entry and no trailing entry past the recorded last one.
 4. Cause 3: create a provisioned cluster, CreateTopic with no config overrides, then GET /v1/clusters/{clusterArn}/topics/{topicName}. Base64-decode `configs` and assert it equals the recorded default topic configuration object key-for-key and value-for-value; repeat the read later in the lifecycle and assert it is unchanged.
 5. Re-replay: kafka-catalog-get-compatible-kafka-versions#task#1, kafka-catalog-list-kafka-versions#task#1, kafka-provisioned-topic-admin-lifecycle#task#8 and #task#12.
+
+## Resolution
+
+Causes 1 and 2 are FIXED and replay clean: the version catalog now publishes each version
+exactly once under the lifecycle status the service honours (3.6.0, 3.6.0.1, 3.7.x and
+3.7.x.kraft deprecated; 3.8.x through 4.2.x.kraft offered) with no spelling the service does
+not publish, and the upgrade table publishes one row per source whose targets are the
+versions still offered above it on its own build line plus the one KRaft crossing — the
+derivation every other answer about an upgrade already used.
+`kafka|ListKafkaVersions|2xx->2xx|$.kafkaVersions[*]` and
+`kafka|GetCompatibleKafkaVersions|2xx->2xx|$.compatibleKafkaVersions[*]` replay clean.
+
+Cause 3 is NOT fixed. `kafka|DescribeTopic|2xx->2xx|$.configs` stays OPEN. The operation
+answers the topic's effective configuration from state — every key Apache Kafka defines at
+the topic level at its published default, Amazon MSK's documented broker default where it
+differs, the topic's own entries on top, compact and key-sorted — which is what this report
+describes as the requirement and what its quoted decoding of the recorded blob matches at
+its first nine keys and its last. Nine reconstructions of the recorded blob were built and
+replayed (the full set as served; without the two Kafka 3.9 tiered-disablement keys; without
+the two throttled-replica keys; without all four; with min.insync.replicas=2; without the two
+keys Kafka 4.0 removed; with the cluster's broker properties merged in; the same set as
+`name=value` lines; only the entries the topic sets; the defaults without those entries; and
+the member omitted) and every one still diverged, so the residual difference is in content
+neither Apache Kafka's published topic-level configuration nor MSK's documented default
+configuration names, and the replay harness withholds the recorded value from a fixer. The
+path was left unchanged rather than fitted to one recording.

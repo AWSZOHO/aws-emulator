@@ -101,11 +101,8 @@ const NOT_RUNNING_MESSAGE: &str = "Invalid parameter replicatorArn: This operati
 /// which is what this suite checks it against) minus the lines MSK offers the
 /// EXPRESS brokers alone — the newest KRaft line — so it is narrower than the
 /// published catalog, which goes on publishing a version, and going on offering it
-/// as an upgrade target, after MSK has deprecated it.
+/// as an upgrade source, after MSK has deprecated it.
 const STANDARD_NEW_CLUSTER_VERSIONS: &[&str] = &[
-    "3.6.0",
-    "3.7.x",
-    "3.7.x.kraft",
     "3.8.x",
     "3.8.x.kraft",
     "3.9.x",
@@ -117,9 +114,6 @@ const STANDARD_NEW_CLUSTER_VERSIONS: &[&str] = &[
 /// The same for the EXPRESS broker category, which is offered the newest KRaft line
 /// as well — the one version the two offerings differ by.
 const EXPRESS_NEW_CLUSTER_VERSIONS: &[&str] = &[
-    "3.6.0",
-    "3.7.x",
-    "3.7.x.kraft",
     "3.8.x",
     "3.8.x.kraft",
     "3.9.x",
@@ -142,9 +136,9 @@ fn new_cluster_versions(category: &str) -> &'static [&'static str] {
 /// valid-value list of that refusal, written out here so the sentence is pinned by
 /// this suite rather than by the code under test.
 ///
-/// It is narrower than the set the create ADMITS ([`STANDARD_NEW_CLUSTER_VERSIONS`],
-/// which this suite checks it against): MSK goes on admitting a version it has
-/// stopped steering new clusters onto.
+/// It names the same versions as the set the create of that category ADMITS
+/// ([`STANDARD_NEW_CLUSTER_VERSIONS`], which this suite checks it against): every
+/// version a client is steered to is one the next create is accepted with.
 const STANDARD_ADVERTISED_VERSIONS: &[&str] = &[
     "3.8.x",
     "3.8.x.kraft",

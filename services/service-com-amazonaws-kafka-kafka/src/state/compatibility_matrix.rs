@@ -9,26 +9,25 @@
 //! behaviour — like the version catalog itself
 //! ([`crate::state::KAFKA_VERSION_CATALOG`]) and the valid-value lists the create
 //! refusals advertise. It is served row for row, in published order, each row
-//! carrying its OWN target list: the table publishes a source on as many rows as
-//! the service publishes paths off it, two rows of one source carry two different
-//! lists, and the rows are not ordered by release — three facts no rule over the
-//! catalog can produce, which is why the table is recorded rather than derived.
+//! carrying its OWN target list: the table publishes ONE row per source and none
+//! at all for a version its catalog carries, the rows are not ordered by release,
+//! and a row's targets are not sorted either — facts no rule over the catalog can
+//! produce, which is why the ROWS are recorded here rather than derived.
 //!
-//! It is NOT the answer about ONE cluster's version. A cluster-scoped call asks
-//! what the service would install on the cluster it names, which is the one
-//! derivation behind that answer and behind the admission gate of an in-place
-//! version update ([`crate::state::compatible_target_versions`]) — a question about
-//! a version, not a row of a published table, and one this table cannot answer
-//! because it publishes more than one row for a source.
+//! What a row's target SET holds is not recorded: it is the versions the service
+//! would install on a cluster running that source
+//! ([`crate::state::compatible_target_versions`]), the one derivation behind every
+//! answer about an upgrade, which is why a cluster-scoped call — a question about a
+//! version rather than a row of a published table — agrees with the row published
+//! for the version it runs.
 //!
 //! Every version named here, as a source or as a target, is one the catalog
 //! publishes ([`crate::state::catalogued_kafka_versions`], which
 //! [`published_matrix_names_catalogued_versions`] holds this table to), so a
 //! version string reaching it that the catalog does not publish names no broker
 //! software. The converse does NOT hold and is recorded as such: the service
-//! publishes no row at all for one version its catalog carries, while publishing
-//! several for others, which is one more reason the table is recorded rather than
-//! projected from that catalog.
+//! publishes no row at all for one version its catalog carries, which is one more
+//! reason the table is recorded rather than projected from that catalog.
 
 use super::*;
 
@@ -56,41 +55,58 @@ const fn published_row(
 }
 
 /// The target list the service publishes under every legacy ZooKeeper-mode source
-/// it still carries a path off: the same four versions, whichever of those
-/// sources is asked about.
+/// it still carries a path off: the same two versions, whichever of those
+/// sources is asked about — the ZooKeeper-mode versions the service still offers
+/// ([`crate::state::offered_kafka_versions`]), since an upgrade installs software
+/// the service has not stopped offering.
 ///
 /// Named once because the published table repeats it row for row, rather than
 /// because a rule derives it: the rows that carry it are written out below like
 /// every other row.
-const LEGACY_UPGRADE_TARGETS: &[&str] = &["3.6.0", "3.7.x", "3.8.x", "3.9.x"];
+const LEGACY_UPGRADE_TARGETS: &[&str] = &["3.8.x", "3.9.x"];
 
 /// The upgrade-compatibility table Amazon MSK publishes to a caller that names no
 /// cluster, ROW FOR ROW and in published order.
 ///
 /// Recorded from the service's own answer. The rows are neither sorted nor
-/// derived: the table publishes several rows for one source (each with its own
-/// target list) and none at all for another the catalog carries, orders its rows
+/// derived: the table publishes ONE row per source and none at all for a version
+/// the catalog carries, orders its rows
 /// the way the service publishes them rather than by release, and publishes target
 /// lists whose own order is not a sort either (the newest KRaft target the service
 /// installs is named first on the KRaft rows) — facts a rule over the catalog
 /// cannot produce, which is why the table is recorded here.
+///
+/// What each row's target SET holds is the one derivation behind every answer
+/// about an upgrade ([`crate::state::compatible_target_versions`]): the versions
+/// the service still offers on that source's own line, above its release, plus the
+/// one crossing to the KRaft line. Only the ORDER of the rows and of each list is
+/// the publication's own, which is why the table is written out rather than
+/// projected.
 ///
 /// A client reads this table to pick the version it then passes to
 /// `UpdateClusterKafkaVersion`, so a row it loses is an upgrade path a client
 /// cannot discover and a row it gains is one the real service would refuse.
 pub const PUBLISHED_COMPATIBILITY_MATRIX: &[CompatibilityMatrixRow] = &[
     published_row("3.9.x", &["3.9.x.kraft"]),
-    published_row("3.9.x.kraft", &["4.1.x.kraft", "4.0.x.kraft"]),
+    published_row(
+        "3.9.x.kraft",
+        &["4.1.x.kraft", "4.2.x.kraft", "4.0.x.kraft"],
+    ),
     published_row("3.8.x", &["3.9.x"]),
-    published_row("3.8.link", &[]),
     published_row(
         "3.7.x.kraft",
-        &["4.1.x.kraft", "3.8.x.kraft", "3.9.x.kraft", "4.0.x.kraft"],
+        &[
+            "4.1.x.kraft",
+            "3.8.x.kraft",
+            "3.9.x.kraft",
+            "4.2.x.kraft",
+            "4.0.x.kraft",
+        ],
     ),
     published_row("2.4.1.1", LEGACY_UPGRADE_TARGETS),
     published_row("3.3.2", LEGACY_UPGRADE_TARGETS),
     published_row("3.5.1", LEGACY_UPGRADE_TARGETS),
-    published_row("3.6.0", &["3.7.x", "3.8.x", "3.9.x"]),
+    published_row("3.6.0", LEGACY_UPGRADE_TARGETS),
     published_row("3.1.1", LEGACY_UPGRADE_TARGETS),
     published_row("3.2.0", LEGACY_UPGRADE_TARGETS),
     published_row("4.2.x.kraft", &[]),
@@ -98,7 +114,6 @@ pub const PUBLISHED_COMPATIBILITY_MATRIX: &[CompatibilityMatrixRow] = &[
     published_row("3.4.0", LEGACY_UPGRADE_TARGETS),
     published_row("2.1.0", LEGACY_UPGRADE_TARGETS),
     published_row("2.2.1", LEGACY_UPGRADE_TARGETS),
-    published_row("3.9.x.kraft", &["4.2.x.kraft"]),
     published_row("2.4.1", LEGACY_UPGRADE_TARGETS),
     published_row("2.5.1", LEGACY_UPGRADE_TARGETS),
     published_row("2.6.1", LEGACY_UPGRADE_TARGETS),
@@ -109,17 +124,16 @@ pub const PUBLISHED_COMPATIBILITY_MATRIX: &[CompatibilityMatrixRow] = &[
     published_row("2.6.0", LEGACY_UPGRADE_TARGETS),
     published_row("2.8.0", LEGACY_UPGRADE_TARGETS),
     published_row("2.7.0", LEGACY_UPGRADE_TARGETS),
-    published_row("3.6.0", &["3.9.x", "3.8.x"]),
     published_row("2.3.1", LEGACY_UPGRADE_TARGETS),
     published_row("2.8.1", LEGACY_UPGRADE_TARGETS),
-    published_row("4.2.x.kraft", &[]),
     published_row("2.8.2.tiered", LEGACY_UPGRADE_TARGETS),
-    published_row("4.0.x.kraft", &["4.1.x.kraft"]),
-    published_row("4.1.x.kraft", &[]),
-    published_row("3.8.x.kraft", &["4.1.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]),
+    published_row("4.0.x.kraft", &["4.1.x.kraft", "4.2.x.kraft"]),
+    published_row("4.1.x.kraft", &["4.2.x.kraft"]),
+    published_row(
+        "3.8.x.kraft",
+        &["4.1.x.kraft", "3.9.x.kraft", "4.2.x.kraft", "4.0.x.kraft"],
+    ),
     published_row("3.7.x", &["3.8.x", "3.9.x"]),
-    published_row("3.8.x", &["3.9.x"]),
-    published_row("3.9.x", &["3.9.x.kraft"]),
     published_row("1.1.1", &[]),
 ];
 
@@ -189,37 +203,52 @@ mod tests {
         );
     }
 
-    /// RULE: the table publishes a source on as many rows as it publishes paths
-    /// off it, each row with its own target list — so a repeated source is not a
-    /// duplicate row to be folded away.
+    /// RULE: the table publishes ONE row per source and none at all for a version
+    /// the catalog carries, and every row's target SET is the ladder the service
+    /// would install on a cluster running that source — only the ORDER of the rows
+    /// and of each list is the publication's own.
     #[test]
-    fn a_source_published_twice_carries_its_own_target_list_on_each_row() {
-        // `(the source, how many rows it is published on, whether those rows
-        // differ in their target lists)`, from the published table.
-        let rows: Vec<(&str, usize, bool)> = vec![
-            ("3.9.x.kraft", 2, true),
-            ("3.6.0", 2, true),
-            ("3.9.x", 2, false),
-            ("3.8.x", 2, false),
-            ("4.2.x.kraft", 2, false),
-            ("1.1.1", 1, false),
-            // A version the catalog publishes and the table carries no row for.
-            ("3.6.0.1", 0, false),
+    fn every_source_is_published_once_with_its_own_ladder() {
+        // `(the source, how many rows it is published on)`, from the published
+        // table: the KRaft lines, the ZooKeeper lines, the oldest release and a
+        // version the catalog publishes that the table carries no row for.
+        let rows: Vec<(&str, usize)> = vec![
+            ("3.9.x.kraft", 1),
+            ("3.6.0", 1),
+            ("3.9.x", 1),
+            ("3.8.x", 1),
+            ("4.2.x.kraft", 1),
+            ("1.1.1", 1),
+            ("3.6.0.1", 0),
         ];
-        for (source, published_on, lists_differ) in rows {
+        for (source, published_on) in rows {
             let published: Vec<&CompatibilityMatrixRow> = matrix_rows_for(source);
             assert_eq!(
                 published.len(),
                 published_on,
                 "case {source:?}: expected {published_on} published row(s), got {published:?}"
             );
-            let differ = published
-                .windows(2)
-                .any(|pair| pair[0].target_versions != pair[1].target_versions);
+        }
+
+        // Exhaustively: no source is published twice, and each row's targets are
+        // the versions the service would install on that source, as a set.
+        for (index, row) in PUBLISHED_COMPATIBILITY_MATRIX.iter().enumerate() {
+            assert!(
+                !PUBLISHED_COMPATIBILITY_MATRIX[..index]
+                    .iter()
+                    .any(|earlier| earlier.source_version == row.source_version),
+                "case {:?}: a source is published once, got a second row at {index}",
+                row.source_version
+            );
+            let mut published: Vec<String> =
+                row.target_versions.iter().map(ToString::to_string).collect();
+            published.sort_unstable();
+            let mut installed = compatible_target_versions(row.source_version);
+            installed.sort_unstable();
             assert_eq!(
-                differ, lists_differ,
-                "case {source:?}: expected the rows' target lists to differ={lists_differ}, got \
-                 {published:?}"
+                published, installed,
+                "case {:?}: the row must publish the ladder the service installs",
+                row.source_version
             );
         }
     }

@@ -49,8 +49,8 @@ pub const KAFKA_VERSION_VARIANT_TIERED: &str = "tiered";
 /// Source: the Amazon MSK Developer Guide, "Supported Apache Kafka versions"
 /// (<https://docs.aws.amazon.com/msk/latest/developerguide/supported-kafka-versions.html>),
 /// which lists the versions MSK offers, the variants it offers them in (the
-/// `.kraft` metadata-mode lines, the `.tiered` storage line, the `link` line) and
-/// the ones it has deprecated, together with the catalog the service itself
+/// `.kraft` metadata-mode lines and the `.tiered` storage line) and the ones it
+/// has deprecated, together with the catalog the service itself
 /// publishes, which this table reproduces ROW FOR ROW. A version the catalog
 /// publishes a deprecated row for is no upgrade TARGET — the service installs no
 /// software it has stopped offering — while it stays an upgrade SOURCE: the
@@ -80,29 +80,18 @@ pub const KAFKA_VERSION_VARIANT_TIERED: &str = "tiered";
 /// ([`valid_kafka_versions`]) is the service's own recorded sentence and a
 /// separate fact from that gate.
 ///
-/// A row is a version together with ONE status the service publishes it under,
-/// and a version may be published on MORE THAN ONE row: the guide lists a
-/// version among the ones MSK offers and among the ones it has deprecated while
-/// clusters are still being moved off it, and the catalog publishes a row per
-/// such listing. The published shape is therefore a SEQUENCE OF ROWS rather than
-/// a version -> status map, and a walk of the listing's pages reproduces it row
-/// for row — a version's second, other-status row included.
-///
-/// Those rows are published in ONE order: the LAST row published for a version
-/// carries the status the service offers that version under
-/// ([`kafka_version_status`]), so the catalog's final word about a version agrees
-/// with the gates that accept it — a client reducing the published rows to one
-/// status per version (a version has one lifecycle status) reads the version the
-/// way a create naming it is answered. A version whose offering row came last
-/// here would otherwise be published as deprecated while every create naming it
-/// is accepted.
+/// A row is a version together with the ONE status the service publishes it
+/// under, and the catalog publishes each version EXACTLY ONCE: the published
+/// shape is a sequence of rows ordered by release, so a walk of the listing's
+/// pages reproduces it row for row and a client reducing those rows to a
+/// version -> status map loses nothing.
 ///
 /// Everything that asks a QUESTION about a version — rather than publishing the
 /// catalog — reads these rows through [`kafka_version_status`] (the status a
 /// version is offered under: a version the catalog publishes an `ACTIVE` row for
 /// is one the service still offers) and [`catalogued_kafka_versions`] (each
-/// published version once, in published order), so publishing a second row for a
-/// version never changes which versions the service offers.
+/// published version once, in published order), so the catalog a client reads
+/// and the gates the next call is admitted on cannot contradict each other.
 ///
 /// This is the one catalog: `GetCompatibleKafkaVersions` derives its matrix from
 /// it, so nothing has to keep a second copy of the version list in step.
@@ -130,32 +119,21 @@ pub const KAFKA_VERSION_CATALOG: &[KafkaVersionEntry] = &[
     KafkaVersionEntry { version: "3.3.2", status: KAFKA_VERSION_DEPRECATED },
     KafkaVersionEntry { version: "3.4.0", status: KAFKA_VERSION_DEPRECATED },
     KafkaVersionEntry { version: "3.5.1", status: KAFKA_VERSION_DEPRECATED },
-    KafkaVersionEntry { version: "3.6.0", status: KAFKA_VERSION_ACTIVE },
+    // The releases the service has stopped offering most recently: a cluster
+    // still running one of them is carried forward by the published upgrade
+    // paths off it, and no new cluster is built on it.
+    KafkaVersionEntry { version: "3.6.0", status: KAFKA_VERSION_DEPRECATED },
     KafkaVersionEntry { version: "3.6.0.1", status: KAFKA_VERSION_DEPRECATED },
-    KafkaVersionEntry { version: "3.7.x", status: KAFKA_VERSION_ACTIVE },
-    KafkaVersionEntry { version: "3.7.x.kraft", status: KAFKA_VERSION_ACTIVE },
+    KafkaVersionEntry { version: "3.7.x", status: KAFKA_VERSION_DEPRECATED },
+    KafkaVersionEntry { version: "3.7.x.kraft", status: KAFKA_VERSION_DEPRECATED },
+    // The releases the service still offers, on both metadata-mode lines up to
+    // the final ZooKeeper-mode release and on the KRaft line beyond it.
     KafkaVersionEntry { version: "3.8.x", status: KAFKA_VERSION_ACTIVE },
     KafkaVersionEntry { version: "3.8.x.kraft", status: KAFKA_VERSION_ACTIVE },
-    // The `link` line of that same release: a spelling the service publishes a
-    // row for and has deprecated, on no upgradable line of its own
-    // ([`KafkaVersionLine::Other`]). No NEW CLUSTER is built on it and no upgrade
-    // targets it, while a configuration may still declare itself valid for it
-    // ([`is_configuration_kafka_version`]), because the service publishes it and
-    // a cluster may be running it.
-    KafkaVersionEntry { version: "3.8.link", status: KAFKA_VERSION_DEPRECATED },
-    // The deprecation row of a version the catalog also publishes as offered,
-    // ahead of the row offering it and beside it: the LAST row the catalog
-    // publishes for a version carries the status the service offers that version
-    // under, and the rows of one version stay together, so the published order is
-    // still ascending by release with a release's base version ahead of the
-    // variant lines built on it.
-    KafkaVersionEntry { version: "3.9.x", status: KAFKA_VERSION_DEPRECATED },
     KafkaVersionEntry { version: "3.9.x", status: KAFKA_VERSION_ACTIVE },
     KafkaVersionEntry { version: "3.9.x.kraft", status: KAFKA_VERSION_ACTIVE },
     KafkaVersionEntry { version: "4.0.x.kraft", status: KAFKA_VERSION_ACTIVE },
     KafkaVersionEntry { version: "4.1.x.kraft", status: KAFKA_VERSION_ACTIVE },
-    // The same for the newest release.
-    KafkaVersionEntry { version: "4.2.x.kraft", status: KAFKA_VERSION_DEPRECATED },
     KafkaVersionEntry { version: "4.2.x.kraft", status: KAFKA_VERSION_ACTIVE },
 ];
 
@@ -212,13 +190,10 @@ pub fn offered_kafka_versions() -> &'static [&'static str] {
 /// The version of every ROW the catalog publishes, in published order — a version
 /// published on more than one row appearing once PER ROW.
 ///
-/// This is the sequence the published upgrade-compatibility matrix is a table of
-/// (`GetCompatibleKafkaVersions` with no `ClusterArn`): that answer publishes one
-/// row per (source version -> target versions) pair the service publishes, so a
-/// version the catalog publishes twice is a source twice, exactly as
-/// `ListKafkaVersions` pages that version's two rows. It is NOT the version set
-/// ([`catalogued_kafka_versions`]), which is what every answer ABOUT a version
-/// reads.
+/// The ROW sequence rather than the version set ([`catalogued_kafka_versions`],
+/// which is what every answer ABOUT a version reads): the two coincide while the
+/// catalog publishes each version once, and this one is what a reader of the
+/// published listing walks.
 ///
 /// Derived from the catalog once, like [`catalogued_kafka_versions`]: both
 /// factors are constants.
@@ -256,32 +231,30 @@ pub fn final_zookeeper_release() -> &'static [u32] {
 }
 
 /// The Apache Kafka versions this service would INSTALL on a cluster that already
-/// exists: the versions a new cluster of the standard brokers may be BUILT on
-/// ([`new_cluster_kafka_versions`]), each once, in published order.
+/// exists: every version it still OFFERS ([`offered_kafka_versions`]), each once,
+/// in published order.
 ///
 /// An in-place version update installs software the service still supports, which
 /// is what the catalog's `ACTIVE` status says it does ([`kafka_version_status`]) —
-/// the same question a create's admission gate asks, and a WIDER set than the one a
-/// create's refusal ADVERTISES ([`advertised_new_cluster_kafka_versions`]): MSK goes
-/// on upgrading a cluster onto a version it has stopped steering NEW clusters onto,
-/// which is what keeps a cluster on an older line able to climb it.
+/// so a version the catalog publishes as deprecated is no landing place, while
+/// every version it publishes as offered is one the published upgrade table
+/// carries as a target.
 ///
 /// The broker CATEGORY is not a question an upgrade asks — the cluster already has
-/// its brokers — so this is ONE set: the standard category's, which is the software
-/// the service installs on brokers of either category (a line it offers the Express
-/// brokers alone is not software it installs on a running cluster).
+/// its brokers, and the lines MSK steers only the Express brokers' NEW clusters
+/// onto ([`KAFKA_VERSIONS_FOR_EXPRESS_BROKERS_ONLY`]) are software it does install
+/// on a running cluster, which is why the published matrix carries them as targets
+/// of the lines below them. So this is ONE set, and it is WIDER than what a
+/// create's refusal advertises ([`advertised_new_cluster_kafka_versions`]) and
+/// wider than a category's new-cluster offering
+/// ([`new_cluster_kafka_versions`]): MSK goes on upgrading a cluster onto a
+/// version it has stopped steering new clusters onto.
 ///
-/// Derived once, like [`catalogued_kafka_versions`]: both factors are constants.
+/// The one set the published upgrade table's rows are drawn from: an ALIAS of
+/// [`offered_kafka_versions`], named for the question an upgrade asks, so no reader
+/// takes a narrowing to happen here.
 pub fn upgrade_target_kafka_versions() -> &'static [&'static str] {
-    static TARGETS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
-        let shipped = new_cluster_offering(BROKER_CATEGORY_STANDARD);
-        catalogued_kafka_versions()
-            .iter()
-            .filter(|version| shipped.contains(*version))
-            .copied()
-            .collect()
-    });
-    &TARGETS
+    offered_kafka_versions()
 }
 
 /// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
@@ -456,18 +429,13 @@ pub fn kafka_version_index(version: &str) -> Option<usize> {
 /// The support status `version` is OFFERED under, or `None` when MSK knows no
 /// such version.
 ///
-/// A version the catalog publishes on a single row is that row's status. A
-/// version it publishes on more than one row ([`KAFKA_VERSION_CATALOG`]) is
-/// offered under [`KAFKA_VERSION_ACTIVE`] whenever ANY of its rows is `ACTIVE`,
-/// whatever order the rows are published in: the deprecation row of a version
-/// the catalog still offers is published beside the offering row while clusters
-/// are moved off it, and the service goes on accepting the version for as long as
-/// it publishes an `ACTIVE` row for it. So this answers the version's lifecycle
-/// question — a create may name it and an upgrade may target it — rather than
-/// reporting whichever row comes first or last. The catalog publishes the rows so
-/// that its LAST row for a version carries exactly this status
-/// ([`KAFKA_VERSION_CATALOG`]), which is what makes the published catalog and this
-/// answer agree.
+/// The catalog publishes each version on ONE row ([`KAFKA_VERSION_CATALOG`]), so
+/// this is that row's status — the version's lifecycle question, which is what a
+/// create naming it and an upgrade targeting it are answered from, and what a
+/// client folding the published listing into a version -> status map reads. Were
+/// a version ever published on more than one row, an `ACTIVE` row anywhere among
+/// them would be the status it is offered under, since the service goes on
+/// accepting a version for as long as it publishes one.
 pub fn kafka_version_status(version: &str) -> Option<&'static str> {
     let mut published: Option<&'static str> = None;
     for entry in KAFKA_VERSION_CATALOG
@@ -584,9 +552,11 @@ pub fn valid_kafka_versions() -> &'static [&'static str] {
 /// `ListKafkaVersions` pages), this is the configuration validator's own list of
 /// builds, and the two disagree in both order and spelling — the newest release is
 /// named here on its base line (`4.2.x`) where the catalog publishes it on its
-/// KRaft line (`4.2.x.kraft`). Narrowed to the releases the service still OFFERS
+/// KRaft line (`4.2.x.kraft`). Narrowed to the releases the catalog PUBLISHES
 /// ([`property_key_checked_versions`]), which is the one thing the two share: a key
-/// is consulted against the software the service still runs brokers on.
+/// is consulted against broker software this service knows, whatever lifecycle
+/// status the catalog publishes that release under — a cluster still running a
+/// deprecated one is what a stored `server.properties` body is applied to.
 ///
 /// Source: the sentence the service itself renders in this refusal, which is both
 /// the builds it names and the order it names them in — the same kind of recorded
@@ -611,45 +581,60 @@ const KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST: &[&str] = &[
 
 /// The versions a `server.properties` key is checked against, as the per-property
 /// refusal quotes them: the builds the service enumerates
-/// ([`KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST`]), narrowed to the ones whose
-/// RELEASE the service still offers.
+/// ([`KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST`]), narrowed to the ones the
+/// catalog publishes a row for at all.
 ///
-/// The LIVE half of that sentence, and the only part of it this service derives: a
-/// key is consulted against the software a cluster could be given, so a build of a
-/// release the catalog has stopped offering — one it goes on publishing so the
-/// clusters already on it stay discoverable — is named no longer, while a release
-/// the catalog offers under any line is named by the build the sentence lists it
-/// as. Narrowing by RELEASE rather than by version string is what makes the two
-/// agree despite the spelling: `4.2.x` and the catalog's `4.2.x.kraft` are the same
-/// release ([`kafka_version_release`]), and the variant component names a line
-/// rather than a release.
+/// The sentence names the builds the service states it consulted, and it is NOT
+/// the live offering: the recorded sentence enumerates builds of releases the
+/// catalog publishes as deprecated beside the ones it still offers, because a
+/// stored `server.properties` body is applied to clusters that are still running
+/// them. Narrowing by PUBLICATION rather than by status is therefore the only
+/// narrowing this service derives — it keeps the sentence from naming a build no
+/// reader of this service knows — and it reads the RELEASE rather than the version
+/// string, since `4.2.x` and the catalog's `4.2.x.kraft` are the same release
+/// ([`kafka_version_release`]) and the variant component names a line rather than
+/// a release.
 ///
 /// A property of the SERVICE, not of the request, and derived once like
 /// [`catalogued_kafka_versions`]: both factors are constants.
 pub fn property_key_checked_versions() -> &'static [&'static str] {
     static CHECKED: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
-        KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST
-            .iter()
-            .filter(|build| is_offered_kafka_release(build))
-            .copied()
-            .collect::<Vec<&'static str>>()
+        builds_of_published_releases(KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST)
     });
     &CHECKED
 }
 
-/// Whether the service still OFFERS the release `version` names, under any of the
-/// lines it publishes that release on: whether some version it offers
-/// ([`offered_kafka_versions`]) names the same release
+/// The builds of `enumeration` the service names in that sentence: the ones whose
+/// RELEASE the catalog publishes, in the order the enumeration states them,
+/// repeats included.
+///
+/// The narrowing itself, as a function of the enumeration it is applied to, so a
+/// build of a release the catalog publishes no row for is dropped wherever such an
+/// enumeration names one — and so the rule is readable over an enumeration other
+/// than the one recorded constant.
+pub(crate) fn builds_of_published_releases(
+    enumeration: &[&'static str],
+) -> Vec<&'static str> {
+    enumeration
+        .iter()
+        .filter(|build| is_published_kafka_release(build))
+        .copied()
+        .collect()
+}
+
+/// Whether the catalog PUBLISHES the release `version` names, under any of the
+/// lines it publishes that release on: whether some catalogued version
+/// ([`catalogued_kafka_versions`]) names the same release
 /// ([`kafka_version_release`]).
 ///
-/// The release-level reading of [`is_offered_kafka_version`], for an answer that is
+/// The release-level reading of [`is_configuration_kafka_version`], for an answer
 /// about the broker software of a release rather than about one published spelling
 /// of it.
-pub fn is_offered_kafka_release(version: &str) -> bool {
+pub fn is_published_kafka_release(version: &str) -> bool {
     let release = kafka_version_release(version);
-    offered_kafka_versions()
+    catalogued_kafka_versions()
         .iter()
-        .any(|offered| kafka_version_release(offered) == release)
+        .any(|published| kafka_version_release(published) == release)
 }
 
 /// Whether a configuration may name `version`: whether the service PUBLISHES it
@@ -962,9 +947,9 @@ const KAFKA_VERSION_PAGE_TOKEN_PREFIX: &str = "kafka:kafka-versions:";
 /// [`KAFKA_VERSION_CATALOG`] — as a token, through the same [`encode_page_token`]
 /// every listing here mints its tokens with.
 ///
-/// A page resumes after a row rather than after a version string because the
-/// catalog publishes two of its versions under more than one row, so a version
-/// string would not name the row a page stopped at. The position inside is only
+/// A page resumes after a row rather than after a version string: a row is what
+/// the listing pages, so a position names the row a page stopped at whatever the
+/// catalog comes to publish. The position inside is only
 /// resolved against the public catalog, so a forged resume point can only skip or
 /// repeat entries every caller may already list.
 pub fn encode_kafka_version_page_token(last_index: usize) -> String {
@@ -997,8 +982,7 @@ pub struct KafkaVersionPage {
 /// `page_size` is clamped into the `MaxResults` range the model declares, so no
 /// caller of this module can size the page from an unchecked value. Every page is
 /// a contiguous run of the catalog in its published order, so the pages of any
-/// walk partition the catalog exactly once — row for row, a version the catalog
-/// publishes twice included.
+/// walk partition the catalog exactly once, row for row.
 ///
 /// A `resume_after` naming the LAST catalogued row yields an empty final page
 /// with no token: the listing never mints a token for the last row (the page

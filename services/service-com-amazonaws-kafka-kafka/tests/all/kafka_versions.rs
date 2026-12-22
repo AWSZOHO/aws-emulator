@@ -154,9 +154,8 @@ async fn the_catalog_is_reported_with_every_version_and_its_support_status() {
     // component, the `.tiered` spelling, the `.x` patch name and the
     // `.kraft` metadata-mode lines) and both support statuses, so the table spans
     // the class rather than one example. Each row is the status SEQUENCE published
-    // for that version, in published order: one status for a version published
-    // once, and both lifecycle statuses for a version the catalog publishes on two
-    // rows, whose offering row comes last.
+    // for that version, in published order: the catalog publishes each version
+    // once, so each sequence is one status.
     let expected: &[(&str, &[&str])] = &[
         ("1.1.1", &["DEPRECATED"]),
         ("2.4.1.1", &["DEPRECATED"]),
@@ -164,15 +163,16 @@ async fn the_catalog_is_reported_with_every_version_and_its_support_status() {
         ("2.8.1", &["DEPRECATED"]),
         ("2.8.2.tiered", &["DEPRECATED"]),
         ("3.5.1", &["DEPRECATED"]),
-        ("3.6.0", &["ACTIVE"]),
+        ("3.6.0", &["DEPRECATED"]),
         ("3.6.0.1", &["DEPRECATED"]),
-        ("3.7.x", &["ACTIVE"]),
-        ("3.7.x.kraft", &["ACTIVE"]),
-        ("3.9.x", &["DEPRECATED", "ACTIVE"]),
+        ("3.7.x", &["DEPRECATED"]),
+        ("3.7.x.kraft", &["DEPRECATED"]),
+        ("3.8.x", &["ACTIVE"]),
+        ("3.9.x", &["ACTIVE"]),
         ("3.9.x.kraft", &["ACTIVE"]),
         ("4.0.x.kraft", &["ACTIVE"]),
         ("4.1.x.kraft", &["ACTIVE"]),
-        ("4.2.x.kraft", &["DEPRECATED", "ACTIVE"]),
+        ("4.2.x.kraft", &["ACTIVE"]),
     ];
     for (version, statuses) in expected {
         let reported: Vec<&str> = versions
@@ -213,9 +213,8 @@ async fn the_catalog_is_reported_with_every_version_and_its_support_status() {
     }
 
     // Every reported entry is well formed: a modelled status value, a non-empty
-    // version, and no identical ROW published twice — a version may be published
-    // on more than one row, but the two rows are the two lifecycle statuses of
-    // that version, never the same status repeated.
+    // version, and no identical ROW published twice — the catalog publishes each
+    // version under exactly one status.
     let total = versions.len();
     let mut rows: Vec<(&str, &str)> = versions
         .iter()

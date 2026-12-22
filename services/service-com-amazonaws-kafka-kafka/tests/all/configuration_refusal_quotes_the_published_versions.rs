@@ -5,20 +5,21 @@
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE under test: a `server.properties` key is admitted or refused by the
-//! SERVICE, which checks it against the broker software it still runs — so the
+//! SERVICE, which checks it against the broker software it names — so the
 //! version list the refusal quotes ("Key checked against versions: [...]") is the
 //! SEQUENCE the service enumerates for that sentence ([`CHECKED_AGAINST_ORDER`],
 //! written out here rather than read from the code under test), identical for every
-//! request and for both writers that store a body, and its releases are exactly the
-//! releases the same service publishes as offered through `ListKafkaVersions`
-//! (`Status` = `ACTIVE`): every offered release is named, and a release the service
-//! has retired — one it goes on publishing so the clusters already on it stay
-//! discoverable — is named by none. A caller that pins one version is not told its
-//! key was checked against that version alone.
+//! request and for both writers that store a body, and its releases are releases
+//! the same service publishes through `ListKafkaVersions`: every release it
+//! publishes as offered (`Status` = `ACTIVE`) is named, the sentence names no
+//! release the catalog publishes no row for, and it also names a release the
+//! catalog publishes only as deprecated — software clusters are still running. A
+//! caller that pins one version is not told its key was checked against that
+//! version alone.
 //!
 //! So neither half of the clause is asserted against the helper that builds it: the
-//! sequence is this suite's own constant, and the live half is read off the
-//! service's own published catalog, so it holds whatever the catalog comes to
+//! sequence is this suite's own constant, and the published half is read off the
+//! service's own catalog, so it holds whatever the catalog comes to
 //! publish.
 //!
 //! The rows differ along what the rule generalises over: what the request declares
@@ -355,10 +356,12 @@ async fn an_updates_refusal_quotes_the_same_versions() {
     );
 }
 
-/// RULE, the live half: the releases the quoted list names are exactly the releases
-/// the service publishes as offered — every one of them, including releases no row
-/// of this suite names, and none of the releases it publishes only as deprecated,
-/// which a configuration may still DECLARE itself valid for.
+/// RULE, the published half: every release the quoted list names is one the
+/// service's catalog publishes, and every release it publishes as OFFERED is named
+/// — while the sequence also names a release the catalog publishes only as
+/// deprecated, which a configuration may still DECLARE itself valid for, because a
+/// key is checked against the builds the service names rather than against the
+/// live offering alone.
 ///
 /// Read off the service's own published catalog, so the assertion holds whatever
 /// the catalog comes to publish, and compared at RELEASE level because a version
@@ -412,6 +415,14 @@ async fn the_quoted_releases_are_exactly_the_ones_the_service_offers() {
     let named = quoted_releases(quoted);
 
     let offered_releases = quoted_releases(&offered.join(", "));
+    let published_releases = quoted_releases(
+        &offered
+            .iter()
+            .chain(deprecated.iter())
+            .cloned()
+            .collect::<Vec<String>>()
+            .join(", "),
+    );
     for version in &offered {
         assert!(
             named.contains(&kafka_version_release(version)),
@@ -419,22 +430,21 @@ async fn the_quoted_releases_are_exactly_the_ones_the_service_offers() {
              {quoted:?}"
         );
     }
-    for version in &deprecated {
-        // A release the catalog also publishes an ACTIVE row for is offered: only a
-        // release with no offered line at all is one the service has retired.
-        if offered_releases.contains(&kafka_version_release(version)) {
-            continue;
-        }
+    for release in &named {
         assert!(
-            !named.contains(&kafka_version_release(version)),
-            "case deprecated={version:?}: a release the service no longer offers must not be \
-             named, got {quoted:?}"
+            published_releases.contains(release),
+            "case named={release:?}: the sentence may only name a release the catalog \
+             publishes, got {quoted:?}"
         );
     }
-    assert_eq!(
-        named.len(),
-        offered_releases.len(),
-        "expected the quoted list to name the offered releases and nothing else, got {quoted:?} \
-         against {offered:?}"
+    // Not merely the live offering: the sequence names a release the catalog
+    // publishes only as deprecated, which is software clusters are still running.
+    assert!(
+        deprecated.iter().any(|version| {
+            let release = kafka_version_release(version);
+            named.contains(&release) && !offered_releases.contains(&release)
+        }),
+        "expected the quoted list to name a release the catalog publishes only as deprecated, \
+         got {quoted:?} against {deprecated:?}"
     );
 }

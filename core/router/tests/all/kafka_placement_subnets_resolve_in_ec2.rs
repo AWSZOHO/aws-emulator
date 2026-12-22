@@ -845,3 +845,119 @@ async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
         }
     }
 }
+
+/// What Amazon MSK answers a create whose name the Region already holds: fixed text end to
+/// end, naming neither the name submitted nor the resource already carrying it. Written out
+/// here rather than read from the service's own constant, so the wording is pinned by this
+/// suite instead of by the code under test.
+const NAME_ALREADY_EXISTS_MESSAGE: &str = "A resource with this name already exists.";
+
+/// What it answers a `CreateReplicator` whose service-execution role belongs to another
+/// account, with the status and wire code that refusal carries.
+const CROSS_ACCOUNT_PASS_ROLE_MESSAGE: &str = "Cross-account pass role is not allowed.";
+/// See [`CROSS_ACCOUNT_PASS_ROLE_MESSAGE`].
+const ACCESS_DENIED_STATUS: u16 = 403;
+/// See [`CROSS_ACCOUNT_PASS_ROLE_MESSAGE`].
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// An IAM role of an account this emulator does not serve, which no caller of it may pass.
+const FOREIGN_ROLE_ARN: &str = "arn:aws:iam::111122223333:role/service-role/MskReplicatorRole";
+
+/// RULE, the same order read over MSK's OTHER own decisions: a create MSK refuses on its own
+/// terms — a name the Region already holds, a service-execution role of another account — is
+/// answered with THAT refusal, in that refusal's own class, and never with the placement
+/// refusal, so the subnets it names are not resolved at all.
+///
+/// The rows differ along WHICH of MSK's own decisions pre-empts the lookup and along the
+/// operation the decision is taken on (both creates for the name, `CreateReplicator` for the
+/// role). Asserted here because the pre-emption is observable only with EC2 beside Amazon
+/// MSK: without it the placement gate never fires, so there is nothing to pre-empt.
+#[tokio::test]
+async fn msks_own_refusals_pre_empt_the_subnet_resolution() {
+    let router = emulator();
+    let network = ec2_network(&router).await;
+    let unknown = "subnet-0f1e2d3c4b5a69780".to_string();
+
+    // A cluster the Region really holds, placed in subnets EC2 itself minted, so the rows
+    // below are refused for the NAME rather than for the placement. One broker per
+    // Availability Zone those subnets span, which is the layout MSK admits.
+    let brokers = u32::try_from(network.subnets.len()).unwrap_or(1);
+    let held = create_v1_ok(
+        &router,
+        v1_body("already-held", brokers, &network.subnets),
+        "the held cluster",
+    )
+    .await;
+
+    for (operation, uri, body) in [
+        (
+            "CreateCluster",
+            "/v1/clusters",
+            v1_body("already-held", 2, std::slice::from_ref(&unknown)),
+        ),
+        (
+            "CreateClusterV2",
+            "/api/v2/clusters",
+            v2_provisioned_body("already-held", 2, std::slice::from_ref(&unknown)),
+        ),
+    ] {
+        let case = format!("{operation} naming a held name and a subnet EC2 holds none of");
+        let refused = kafka(&router, "POST", uri, Some(body)).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (409, "ConflictException"),
+            "case {case:?}: expected the taken-name refusal, got {} with {}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            NAME_ALREADY_EXISTS_MESSAGE,
+            "case {case:?}: expected the fixed taken-name sentence, got {}",
+            refused.body
+        );
+        assert!(
+            !refused.message().contains(unknown.as_str())
+                && refused.message() != SUBNETS_ABSENT_MESSAGE,
+            "case {case:?}: the subnets must not be resolved at all, got {}",
+            refused.body
+        );
+    }
+
+    // The same order for a role no caller may pass: the replicator's own placement is named
+    // in subnets EC2 holds none of, and the answer is still about the role.
+    let target = create_v1_ok(
+        &router,
+        v1_body("replicated-target", brokers, &network.subnets),
+        "the replication target",
+    )
+    .await;
+    let mut body = replicator_body(
+        "foreign-role",
+        &held,
+        &target,
+        std::slice::from_ref(&unknown),
+    );
+    body["serviceExecutionRoleArn"] = json!(FOREIGN_ROLE_ARN);
+    let case = "CreateReplicator passing another account's role with a subnet EC2 holds none of";
+    let refused = kafka(&router, "POST", "/replication/v1/replicators", Some(body)).await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE),
+        "case {case:?}: expected the cross-account pass-role refusal, got {} with {}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        CROSS_ACCOUNT_PASS_ROLE_MESSAGE,
+        "case {case:?}: expected the fixed pass-role sentence, got {}",
+        refused.body
+    );
+    assert!(
+        !refused.message().contains(unknown.as_str())
+            && refused.message() != SUBNETS_ABSENT_MESSAGE,
+        "case {case:?}: the subnets must not be resolved at all, got {}",
+        refused.body
+    );
+}

@@ -191,8 +191,8 @@ fn cluster_name(prefix: &str, version: &str) -> String {
 /// any page size the model allows reads the same status for every version as one
 /// that reads it in a single page — and that status is the one the service honours.
 ///
-/// The page sizes span the model's `MaxResults` range: the smallest page (one row,
-/// so a multi-row version's rows land on different pages), small sizes that do and
+/// The page sizes span the model's `MaxResults` range: the smallest page (one row
+/// per page), small sizes that do and
 /// do not divide the row count, the sizes either side of the whole catalog, and the
 /// largest page the model allows. The folds are checked against a table written by
 /// hand from the catalog Amazon MSK publishes (the Developer Guide's "Supported
@@ -211,12 +211,12 @@ async fn a_paged_walk_of_the_catalog_folds_to_the_status_the_service_honours() {
     );
     let single_page = folded(&whole);
 
-    // Not vacuous: the catalog really does publish a version on more than one row,
-    // so the LAST row for a version is what decides the fold.
-    assert!(
-        whole.len() > single_page.len(),
-        "a version published on more than one row means more rows than folded versions, got \
-         {whole:?}"
+    // Not vacuous: the catalog publishes each version on ONE row, so a paged walk
+    // and a single-page read fold to the same map with nothing dropped.
+    assert_eq!(
+        whole.len(),
+        single_page.len(),
+        "the catalog must publish each version once, got {whole:?}"
     );
 
     let sizes = [1usize, 2, 7, whole.len() - 1, whole.len(), MAX_RESULTS];
@@ -234,14 +234,14 @@ async fn a_paged_walk_of_the_catalog_folds_to_the_status_the_service_honours() {
         ("1.1.1", DEPRECATED),
         ("2.4.1.1", DEPRECATED),
         ("2.8.2.tiered", DEPRECATED),
-        ("3.6.0", ACTIVE),
+        ("3.6.0", DEPRECATED),
         ("3.8.x", ACTIVE),
         ("3.9.x", ACTIVE),
         ("3.9.x.kraft", ACTIVE),
         ("4.2.x.kraft", ACTIVE),
     ];
-    // Read at the harshest page size — one row per page, which is where a version's
-    // two rows are served on two different pages.
+    // Read at the harshest page size — one row per page, so every row is served on
+    // a page of its own.
     let paged = folded(&walk(&emulator, 1, whole.len() + 1).await);
     for (version, status) in expected {
         let actual = folded_status(&paged, version);

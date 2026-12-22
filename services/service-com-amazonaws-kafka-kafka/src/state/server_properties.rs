@@ -188,8 +188,8 @@ mod tests {
 
     /// RULE: the refusal is bounded at both its factors — at most
     /// [`MAX_REPORTED_PROPERTIES`] declarations, and the versions each is checked
-    /// against are the service's own enumeration, narrowed to the releases it
-    /// still offers.
+    /// against are the service's own enumeration, narrowed to the releases the
+    /// catalogue publishes.
     #[test]
     fn the_refusal_is_bounded_at_both_factors() {
         let many: Vec<u8> = (0..MAX_REPORTED_PROPERTIES * 3)
@@ -210,33 +210,44 @@ mod tests {
         );
 
         // The checked list is a PROPERTY of the service rather than of the
-        // request, and its live half is derived from the catalogue: every build it
-        // names belongs to a release the service still offers, and a release the
-        // service has retired is named by none — which is what bounds the
+        // request, and the one narrowing it derives is publication: a build whose
+        // release the catalogue publishes is named, and one whose release it
+        // publishes no row for is named by none — which is what bounds the
         // refusal's second factor whatever the catalogue comes to publish.
         let checked = checked_versions();
         assert!(
             !checked.is_empty(),
-            "case \"the checked versions\": expected the service to offer at least one version"
+            "case \"the checked versions\": expected the service to name at least one build"
         );
         for version in checked {
             assert!(
-                crate::state::is_offered_kafka_release(version),
-                "case \"the checked versions\": expected {version} to name a release the service \
-                 still offers"
+                crate::state::is_published_kafka_release(version),
+                "case \"the checked versions\": expected {version} to name a release the \
+                 catalogue publishes"
             );
         }
-        for entry in crate::state::KAFKA_VERSION_CATALOG {
-            let names_the_release = checked.iter().any(|named| {
-                crate::state::kafka_version_release(named)
-                    == crate::state::kafka_version_release(entry.version)
-            });
-            assert_eq!(
-                names_the_release,
-                crate::state::is_offered_kafka_release(entry.version),
-                "case \"the checked versions\": expected the release of {} to be named exactly \
-                 while the service offers it, got {checked:?}",
-                entry.version
+        // Both directions of that narrowing, read over an enumeration of this
+        // suite's own: a build whose release the catalogue publishes is named —
+        // under the spelling the enumeration used, repeats included — and one
+        // whose release it publishes no row for is dropped.
+        let narrowed = crate::state::builds_of_published_releases(&[
+            "3.9.x",
+            "5.0.x",
+            "4.2.x",
+            "0.9.0.1",
+            "3.9.x",
+        ]);
+        assert_eq!(
+            narrowed,
+            vec!["3.9.x", "4.2.x", "3.9.x"],
+            "case \"the checked versions\": expected the builds of published releases, got \
+             {narrowed:?}"
+        );
+        for build in crate::state::property_key_checked_versions() {
+            assert!(
+                checked.contains(build),
+                "case \"the checked versions\": expected the sentence to name {build}, got \
+                 {checked:?}"
             );
         }
     }

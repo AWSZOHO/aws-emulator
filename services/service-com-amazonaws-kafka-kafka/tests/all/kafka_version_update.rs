@@ -30,7 +30,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    new_cluster_kafka_versions, BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, KAFKA_VERSION_ACTIVE,
+    BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, KAFKA_VERSION_ACTIVE,
     KAFKA_VERSION_CATALOG, OPERATION_STATE_COMPLETE, OPERATION_STATE_IN_PROGRESS,
     OPERATION_TYPE_UPDATE_CLUSTER_KAFKA_VERSION, PROVISIONED_ONLY_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE,
@@ -169,10 +169,10 @@ const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
 
 /// Whether the catalog offers `target` as an update for a cluster running
 /// `source`, decided here from the PUBLISHED catalog rather than from the
-/// helper the handler uses: a target is offered when the service still SHIPS it to
-/// a new cluster ([`new_cluster_kafka_versions`], the software an in-place update
-/// installs — narrower than the versions the catalog publishes an `ACTIVE` row
-/// for) and it is either a strictly newer release on the SOURCE's own upgradable
+/// helper the handler uses: a target is offered when the catalog publishes it as
+/// still OFFERED (an `ACTIVE` row — the software an in-place update installs,
+/// whichever broker category a new cluster of it would be steered to) and it is
+/// either a strictly newer release on the SOURCE's own upgradable
 /// build line or, when the source sits at the final offered ZooKeeper-mode
 /// release, the `.kraft` version of that release — the KRaft migration, which MSK
 /// offers at that one release. A source on a line MSK publishes no upgrade path
@@ -181,11 +181,12 @@ const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
 /// of this, since MSK goes on publishing the path off a version it has deprecated —
 /// that path is how a cluster still running one is moved forward. Source: the
 /// `KAFKA_VERSION_CATALOG` rows (the Amazon MSK Developer Guide's "Supported
-/// Apache Kafka versions") and the per-category offering a create refusal
-/// advertises, plus the Developer Guide's rule that an MSK cluster's Apache Kafka
-/// version is updated in place and cannot be downgraded.
+/// Apache Kafka versions") and the Developer Guide's rule that an MSK cluster's
+/// Apache Kafka version is updated in place and cannot be downgraded.
 fn catalog_offers(source: &str, target: &str) -> bool {
-    let shipped = new_cluster_kafka_versions("kafka.m5.large").contains(&target);
+    let shipped = KAFKA_VERSION_CATALOG
+        .iter()
+        .any(|entry| entry.version == target && entry.status == KAFKA_VERSION_ACTIVE);
     let source_published = KAFKA_VERSION_CATALOG
         .iter()
         .any(|entry| entry.version == source)
@@ -497,15 +498,14 @@ async fn only_a_target_the_service_offers_is_accepted() {
     let rows: &[(&str, &'static str, &str)] = &[
         // Offered: the next minor on the ZooKeeper ladder, the KRaft migration at
         // the release MSK offers it at, a step and a far jump along the KRaft
-        // ladder, and its top.
+        // ladder, and its top — the line MSK steers only the Express brokers' NEW
+        // clusters onto and still installs on a running cluster.
         ("ladder-top", "3.8.x", "3.9.x"),
         ("kraft-migration", "3.9.x", "3.9.x.kraft"),
         ("kraft-next", "3.8.x.kraft", "3.9.x.kraft"),
         ("kraft-far", "3.8.x.kraft", "4.1.x.kraft"),
-        // Not offered.
-        // The newest `.kraft` row the catalog publishes: the service has stopped
-        // shipping it, so the top of the shipped ladder is terminal.
         ("kraft-ladder-top", "4.1.x.kraft", "4.2.x.kraft"),
+        // Not offered.
         ("same-version", "3.9.x", "3.9.x"),
         ("one-minor-back", "3.9.x", "3.8.x"),
         ("far-downgrade", "3.9.x", "2.8.1"),

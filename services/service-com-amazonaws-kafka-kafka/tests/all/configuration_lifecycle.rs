@@ -18,10 +18,12 @@ use serde_json::{json, Value};
 // The service's own version catalogue, so the suite and the handler cannot
 // disagree about which Apache Kafka versions exist; it is the same list
 // `ListKafkaVersions` reports, and the set a configuration may name.
-// `valid_kafka_versions` is the narrower list the unsupported-version refusal
+// `valid_kafka_versions` is the list the unsupported-version refusal
 // advertises, whose ORDER and MEMBERSHIP are pinned independently of the code
 // under test in `crate::configuration_version_valid_values`.
-use service_com_amazonaws_kafka_kafka::state::{valid_kafka_versions, KAFKA_VERSION_CATALOG};
+use service_com_amazonaws_kafka_kafka::state::{
+    valid_kafka_versions, KAFKA_VERSION_ACTIVE, KAFKA_VERSION_CATALOG,
+};
 
 // The router harness, the signing region, the account id and the URI encoder
 // every suite of this crate shares, so this one adds only its own rule and its
@@ -433,12 +435,14 @@ async fn kafka_versions_must_name_versions_the_service_publishes() {
         });
     let oldest = *taken.first().expect("the version catalogue is not empty");
     let newest = *taken.last().expect("the version catalogue is not empty");
-    // A published row the refusal's advertised list does NOT name: being absent
-    // from that sentence is not being refused, because the gate is the catalogue.
-    let published_not_advertised = *taken
+    // A published row whose release the service no longer offers: being deprecated
+    // is not being refused, because a configuration is applied to the clusters
+    // still running it.
+    let published_deprecated = KAFKA_VERSION_CATALOG
         .iter()
-        .find(|version| !valid_kafka_versions().contains(*version))
-        .expect("the catalogue publishes a version the advertised list omits");
+        .find(|entry| entry.status != KAFKA_VERSION_ACTIVE)
+        .map(|entry| entry.version)
+        .expect("the catalogue publishes a deprecated version");
     let every_version: Vec<String> = taken.iter().map(ToString::to_string).collect();
 
     let accepted: Vec<(&str, Vec<String>)> = vec![
@@ -453,15 +457,15 @@ async fn kafka_versions_must_name_versions_the_service_publishes() {
             "two-catalogued",
             vec!["2.8.1".to_string(), "3.6.0".to_string()],
         ),
-        // A row the catalogue publishes that the refusal's advertised list omits:
-        // a client that enumerated the catalogue may name it.
+        // A row the catalogue publishes as deprecated: a client that enumerated
+        // the catalogue may name it.
         (
-            "published-not-advertised",
-            vec![published_not_advertised.to_string()],
+            "published-deprecated",
+            vec![published_deprecated.to_string()],
         ),
         (
-            "advertised-beside-published-only",
-            vec![newest.to_string(), published_not_advertised.to_string()],
+            "offered-beside-deprecated",
+            vec![newest.to_string(), published_deprecated.to_string()],
         ),
         ("the-whole-catalogue", every_version),
     ];

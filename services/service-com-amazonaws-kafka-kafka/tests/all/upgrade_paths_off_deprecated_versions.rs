@@ -9,9 +9,8 @@
 //! final release still offered in ZooKeeper mode. Deprecating a version narrows what
 //! an upgrade may LAND on and never what it may start FROM: publishing the path off a
 //! deprecated version is how a cluster still running one is moved forward. A source
-//! carries an empty ladder only when its line has nothing offered above it, when its
-//! line carries no path at all, or when its release is below the oldest one the
-//! service publishes a path off.
+//! carries an empty ladder only when its line has nothing offered above it or when
+//! its release is below the oldest one the service publishes a path off.
 //!
 //! WHICH rows the service publishes, and in which order, is its own published table
 //! (`published_compatibility_matrix_rows.rs`): it may publish several rows for a
@@ -20,7 +19,7 @@
 //!
 //! Asserted over a TABLE whose rows differ along what the rule generalises over —
 //! the source's lifecycle status, its build line (ZooKeeper mode, the `.tiered`
-//! storage spelling, `.kraft`, the `link` line), how many components its version
+//! storage spelling, `.kraft`), how many components its version
 //! string has, and where it sits on its line — and then EXHAUSTIVELY over every row
 //! the matrix publishes, the input space being the catalog itself. The same ladder
 //! is read back through the per-cluster form of the operation, which shares the
@@ -227,13 +226,13 @@ async fn a_deprecated_source_carries_the_ladder_of_its_own_line() {
     let matrix = matrix(&emulator).await;
 
     let rows: &[(&str, &[&str])] = &[
-        ("2.1.0", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("2.2.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("2.4.1.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("2.6.3", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("2.7.0", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("2.8.2.tiered", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("3.5.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
+        ("2.1.0", &["3.8.x", "3.9.x"]),
+        ("2.2.1", &["3.8.x", "3.9.x"]),
+        ("2.4.1.1", &["3.8.x", "3.9.x"]),
+        ("2.6.3", &["3.8.x", "3.9.x"]),
+        ("2.7.0", &["3.8.x", "3.9.x"]),
+        ("2.8.2.tiered", &["3.8.x", "3.9.x"]),
+        ("3.5.1", &["3.8.x", "3.9.x"]),
     ];
 
     for (source, ladder) in rows {
@@ -322,12 +321,11 @@ async fn every_published_source_carries_its_lines_ladder_whatever_its_status() {
 }
 
 /// RULE: a source carries an EMPTY ladder only for a reason of its own — nothing
-/// installed above it on its line, a line carrying no upgrade path at all, or a
+/// installed above it on its line, or a
 /// release below the oldest one the service publishes a path off.
 ///
-/// Rows: the one release below that floor, the `link` line (a build of its own), the
-/// top of the installed `.kraft` ladder, and the published `.kraft` row above it
-/// that the service no longer installs.
+/// Rows: the one release below that floor, and the top of the published `.kraft`
+/// ladder, which nothing newer is published beside.
 #[tokio::test]
 async fn only_a_source_with_nowhere_to_go_is_terminal() {
     let emulator = Emulator::new();
@@ -335,9 +333,7 @@ async fn only_a_source_with_nowhere_to_go_is_terminal() {
 
     let rows: &[(&str, &str)] = &[
         ("below-the-oldest-upgradable-release", "1.1.1"),
-        ("a-line-with-no-upgrade-path", "3.8.link"),
-        ("the-top-of-the-installed-ladder", "4.1.x.kraft"),
-        ("a-published-row-no-longer-installed", "4.2.x.kraft"),
+        ("the-top-of-the-published-ladder", "4.2.x.kraft"),
     ];
 
     for (case, source) in rows {

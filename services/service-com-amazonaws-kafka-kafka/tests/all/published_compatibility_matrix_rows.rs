@@ -8,8 +8,8 @@
 //! (source version -> target versions) rows, served row for row and in published
 //! order, each row carrying its own target list. The model fixes nothing about its
 //! content, so the rows are the service's and not a projection of its version
-//! catalog: it publishes several rows for one source — with a different list on each
-//! — none at all for another version the catalog carries, and orders neither its rows
+//! catalog: it publishes one row per source, none at all for another version the
+//! catalog carries, and orders neither its rows
 //! nor a row's targets by release. Every version it names is still one the catalog
 //! publishes. The rows below are written out from the table the service publishes and
 //! are cross-checked against `ListKafkaVersions`, so neither the handler nor its
@@ -36,7 +36,7 @@
 //!
 //! The rows of each test differ along what its rule generalises over: for rule 1,
 //! every row of the published table (the input space is the table itself), the
-//! versions it publishes once, twice and not at all, and a second read of the same
+//! versions it publishes once and not at all, and a second read of the same
 //! answer; for rule 2, the way this endpoint comes to hold no cluster under the ARN,
 //! the body the call carries, and the part of the cluster the call acts on; for rule
 //! 3, the replicator operation that resolves the reference, the HTTP method, the name
@@ -76,8 +76,8 @@ const OTHER_ACCOUNT: &str = "999999999999";
 const OTHER_REGION: &str = "eu-central-1";
 
 /// The target list the service publishes under every legacy ZooKeeper-mode source it
-/// still carries a path off — the same four versions on each of those rows.
-const LEGACY: &[&str] = &["3.6.0", "3.7.x", "3.8.x", "3.9.x"];
+/// still carries a path off — the same two versions on each of those rows.
+const LEGACY: &[&str] = &["3.8.x", "3.9.x"];
 
 /// The upgrade-compatibility table the service publishes to a caller that names no
 /// cluster, ROW FOR ROW and in published order.
@@ -86,23 +86,31 @@ const LEGACY: &[&str] = &["3.6.0", "3.7.x", "3.8.x", "3.9.x"];
 /// `GetCompatibleKafkaVersions` with no `ClusterArn`, `GET
 /// /v1/compatible-kafka-versions`), so this suite pins the published sequence rather
 /// than reading it back out of the code that serves it. Note what no rule over the
-/// catalog produces: `3.9.x.kraft` is published twice with a different list each
-/// time, `3.9.x`, `3.8.x`, `3.6.0` and `4.2.x.kraft` twice, `3.6.0.1` not at all, the
-/// rows are not ordered by release, and a row's own targets are not sorted either.
+/// catalog produces: the rows are not ordered by release, a row's own targets are
+/// not sorted either, and `3.6.0.1` — a version the catalog publishes — carries no
+/// row at all.
 fn published_rows() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("3.9.x", vec!["3.9.x.kraft"]),
-        ("3.9.x.kraft", vec!["4.1.x.kraft", "4.0.x.kraft"]),
+        (
+            "3.9.x.kraft",
+            vec!["4.1.x.kraft", "4.2.x.kraft", "4.0.x.kraft"],
+        ),
         ("3.8.x", vec!["3.9.x"]),
-        ("3.8.link", vec![]),
         (
             "3.7.x.kraft",
-            vec!["4.1.x.kraft", "3.8.x.kraft", "3.9.x.kraft", "4.0.x.kraft"],
+            vec![
+                "4.1.x.kraft",
+                "3.8.x.kraft",
+                "3.9.x.kraft",
+                "4.2.x.kraft",
+                "4.0.x.kraft",
+            ],
         ),
         ("2.4.1.1", LEGACY.to_vec()),
         ("3.3.2", LEGACY.to_vec()),
         ("3.5.1", LEGACY.to_vec()),
-        ("3.6.0", vec!["3.7.x", "3.8.x", "3.9.x"]),
+        ("3.6.0", LEGACY.to_vec()),
         ("3.1.1", LEGACY.to_vec()),
         ("3.2.0", LEGACY.to_vec()),
         ("4.2.x.kraft", vec![]),
@@ -110,7 +118,6 @@ fn published_rows() -> Vec<(&'static str, Vec<&'static str>)> {
         ("3.4.0", LEGACY.to_vec()),
         ("2.1.0", LEGACY.to_vec()),
         ("2.2.1", LEGACY.to_vec()),
-        ("3.9.x.kraft", vec!["4.2.x.kraft"]),
         ("2.4.1", LEGACY.to_vec()),
         ("2.5.1", LEGACY.to_vec()),
         ("2.6.1", LEGACY.to_vec()),
@@ -121,17 +128,16 @@ fn published_rows() -> Vec<(&'static str, Vec<&'static str>)> {
         ("2.6.0", LEGACY.to_vec()),
         ("2.8.0", LEGACY.to_vec()),
         ("2.7.0", LEGACY.to_vec()),
-        ("3.6.0", vec!["3.9.x", "3.8.x"]),
         ("2.3.1", LEGACY.to_vec()),
         ("2.8.1", LEGACY.to_vec()),
-        ("4.2.x.kraft", vec![]),
         ("2.8.2.tiered", LEGACY.to_vec()),
-        ("4.0.x.kraft", vec!["4.1.x.kraft"]),
-        ("4.1.x.kraft", vec![]),
-        ("3.8.x.kraft", vec!["4.1.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]),
+        ("4.0.x.kraft", vec!["4.1.x.kraft", "4.2.x.kraft"]),
+        ("4.1.x.kraft", vec!["4.2.x.kraft"]),
+        (
+            "3.8.x.kraft",
+            vec!["4.1.x.kraft", "3.9.x.kraft", "4.2.x.kraft", "4.0.x.kraft"],
+        ),
         ("3.7.x", vec!["3.8.x", "3.9.x"]),
-        ("3.8.x", vec!["3.9.x"]),
-        ("3.9.x", vec!["3.9.x.kraft"]),
         ("1.1.1", vec![]),
     ]
 }
@@ -226,9 +232,8 @@ async fn the_published_compatibility_table_is_served_row_for_row() {
     }
 
     // The table is the service's own publication, not this catalog read twice: it
-    // publishes two rows for a source with a different list on each, and no row at
-    // all for a version the catalog publishes — a version this issue's report does
-    // not cite.
+    // publishes ONE row per source and no row at all for a version the catalog
+    // publishes — a version this issue's report does not cite.
     let rows_for = |version: &str| -> Vec<&Vec<String>> {
         served
             .iter()
@@ -236,16 +241,14 @@ async fn the_published_compatibility_table_is_served_row_for_row() {
             .map(|(_, targets)| targets)
             .collect()
     };
-    let twice = rows_for("3.9.x.kraft");
-    assert_eq!(
-        twice.len(),
-        2,
-        "case \"a source published twice\": expected two rows, got {twice:?}"
-    );
-    assert_ne!(
-        twice[0], twice[1],
-        "case \"a source published twice\": expected two different target lists, got {twice:?}"
-    );
+    for source in ["3.9.x.kraft", "3.9.x", "3.8.x", "4.2.x.kraft"] {
+        let published = rows_for(source);
+        assert_eq!(
+            published.len(),
+            1,
+            "case source={source:?}: expected one published row, got {published:?}"
+        );
+    }
     let catalogued = catalogued_versions(&emulator).await;
     assert!(
         catalogued.iter().any(|version| version == "3.6.0.1"),
