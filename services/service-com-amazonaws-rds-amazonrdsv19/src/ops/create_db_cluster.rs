@@ -689,6 +689,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.engine_version.as_deref(),
         )
         .map_err(CreateDBClusterError::invalid_parameter_combination)?;
+        // And each `EnableCloudwatchLogsExports` entry names a log the engine the cluster runs
+        // actually writes: the member publishes "the following values are valid for each DB
+        // engine", so a type outside that engine's list names a log there is nothing to export
+        // from ([`crate::state::check_cluster_log_exports`]). Refused here, before anything is
+        // stored, so no cluster comes up exporting a log its engine does not write and no
+        // `/aws/rds/cluster/<id>/<log type>` group is ever provisioned for one. The refusal
+        // names the VERSION the cluster would run — the version resolved just above, which is
+        // the one the record stores further down.
+        crate::state::check_cluster_log_exports(
+            &input.engine,
+            resolved_version
+                .map(|entry| entry.engine_version)
+                .or(input.engine_version.as_deref()),
+            &cloudwatch_logs_exports,
+        )
+        .map_err(CreateDBClusterError::invalid_parameter_combination)?;
         // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
         // exactly as the one `AddRoleToDBCluster` records does: the entry is the same
         // association, so a role whose trust policy does not let this service assume it is the

@@ -524,6 +524,10 @@ pub use refusal_wording::*;
 // DB instance is held to before anything is stored.
 mod db_name;
 mod instance_log_exports;
+// And the log types the DB CLUSTER log-export members publish per engine: the same rule for a
+// request that configures a cluster's exports.
+mod cluster_log_exports;
+pub use cluster_log_exports::*;
 pub use db_name::*;
 pub use instance_log_exports::*;
 // And the character sets `CharacterSetName` / `NcharCharacterSetName` publish per DB engine:

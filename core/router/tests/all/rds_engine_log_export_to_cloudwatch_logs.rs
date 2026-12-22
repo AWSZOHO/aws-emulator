@@ -594,13 +594,13 @@ const ROWS: &[Row] = &[
     Row {
         case: "the engine's log type among several",
         identifier: "obs-export-several",
-        exports: &["postgresql", "upgrade"],
+        exports: &["postgresql", "instance"],
         exported: true,
     },
     Row {
         case: "a log type that is not the engine's own",
         identifier: "obs-export-other-type",
-        exports: &["upgrade"],
+        exports: &["instance"],
         exported: false,
     },
     Row {

@@ -492,6 +492,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::manage_master_user_password_conflict_message("MasterUserPassword"),
             ));
         }
+        // And the restored cluster has to have a master CREDENTIAL at all. `MasterUsername` is
+        // required here, so the restore always establishes a login on the cluster's own engine
+        // endpoint; the password that login is verified against is either the one the request
+        // carries or the one RDS generates for a request that asked it to manage the password.
+        // A request that carries neither names a login nothing could ever authenticate, which is
+        // why Amazon RDS refuses it — in the sentence it answers a master password it was not
+        // given, the one every member it was not given carries
+        // ([`crate::state::check_not_empty`]) — rather than restoring a cluster whose engine
+        // endpoint is opened for a user with no password.
+        if !manage_master_user_password {
+            crate::state::check_not_empty(
+                "MasterUserPassword",
+                input.master_user_password.as_deref().unwrap_or_default(),
+            )
+            .map_err(RestoreDBClusterFromS3Error::invalid_parameter_value)?;
+        }
         if !manage_master_user_password && input.master_user_secret_kms_key_id.is_some() {
             return Err(RestoreDBClusterFromS3Error::invalid_parameter_combination(
                 crate::state::master_user_secret_kms_key_without_management_message(
@@ -713,6 +729,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let resolved_version = crate::ops::describe_db_engine_versions::resolve_version(
                 &input.engine,
                 input.engine_version.as_deref(),
+            )
+            .map_err(RestoreDBClusterFromS3Error::invalid_parameter_combination)?;
+            // And each `EnableCloudwatchLogsExports` entry names a log the engine the restored
+            // cluster runs actually writes — the per-engine lists the member publishes, the same
+            // rule `CreateDBCluster` provisions a cluster by
+            // ([`crate::state::check_cluster_log_exports`]). Refused with nothing yet written,
+            // so a restore asking for a log that engine does not write leaves no cluster and no
+            // `/aws/rds/cluster/<id>/<log type>` group behind. The refusal names the version the
+            // restored cluster would run, resolved just above.
+            crate::state::check_cluster_log_exports(
+                &input.engine,
+                resolved_version
+                    .map(|entry| entry.engine_version)
+                    .or(input.engine_version.as_deref()),
+                &cloudwatch_logs_exports,
             )
             .map_err(RestoreDBClusterFromS3Error::invalid_parameter_combination)?;
             // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the

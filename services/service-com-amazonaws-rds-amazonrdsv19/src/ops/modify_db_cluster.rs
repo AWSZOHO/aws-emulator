@@ -713,6 +713,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+        // And each log type `CloudwatchLogsExportConfiguration` turns ON names a log the engine
+        // the cluster runs actually writes: the member publishes "the following values are valid
+        // for each DB engine", the same per-engine lists the create is held to
+        // ([`crate::state::check_cluster_log_exports`]). Decided here, with nothing yet written,
+        // so a modification asking for a log that engine does not write leaves
+        // `EnabledCloudwatchLogsExports` exactly as it was. The refusal names the version the
+        // cluster will be running — the one this call resolves to, else the one it runs now.
+        if let Some(exports) = &input.cloudwatch_logs_export_configuration {
+            if let Some(enabled) = &exports.enable_log_types {
+                let effective_version = resolved_engine_version
+                    .clone()
+                    .or_else(|| current_engine_version.clone());
+                crate::state::check_cluster_log_exports(
+                    &engine,
+                    effective_version.as_deref(),
+                    enabled,
+                )
+                .map_err(ModifyDBClusterError::invalid_parameter_combination)?;
+            }
+        }
         // `ServerlessV2ScalingConfiguration`: a rescale states the members it CHANGES, so what
         // the cluster ends up with is the request's members over the ones it carries now
         // ([`crate::state::merged_serverless_v2_scaling`]) — and that pair is what both the

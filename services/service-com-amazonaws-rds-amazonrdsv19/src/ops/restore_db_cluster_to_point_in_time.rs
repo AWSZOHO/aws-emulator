@@ -771,6 +771,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .ok()
             .flatten();
+            // And each `EnableCloudwatchLogsExports` entry names a log the engine the restored
+            // cluster runs — the source cluster's engine, which is what this restore keeps —
+            // actually writes: the per-engine lists the member publishes, the same rule
+            // `CreateDBCluster` provisions a cluster by
+            // ([`crate::state::check_cluster_log_exports`]). Refused with nothing yet written,
+            // so a restore asking for a log that engine does not write leaves no cluster and no
+            // `/aws/rds/cluster/<id>/<log type>` group behind.
+            crate::state::check_cluster_log_exports(
+                &source.engine,
+                resolved_version
+                    .map(|entry| entry.engine_version)
+                    .or(source.engine_version.as_deref()),
+                &cloudwatch_logs_exports,
+            )
+            .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_combination)?;
             // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the
             // engine version the restored cluster will RUN — the source cluster's, which is
             // what this restore keeps — exactly as `AddRoleToDBCluster` holds the one
