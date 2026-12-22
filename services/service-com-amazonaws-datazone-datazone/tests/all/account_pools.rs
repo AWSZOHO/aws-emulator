@@ -341,7 +341,9 @@ async fn created_account_pools_are_persisted_scoped_and_reported_by_get() {
         );
     }
 
-    // Deleting the domain takes its account pools with it.
+    // Deleting the domain takes its account pools with it: the identifier is then outside
+    // every scope the caller holds a permission on, so the read of a pool under it is
+    // denied rather than answered with an existence report.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -353,9 +355,11 @@ async fn created_account_pools_are_persisted_scoped_and_reported_by_get() {
     for (label, id, _) in &created {
         let gone = dz.call("GET", &format!("{pools_uri}/{id}"), None).await;
         assert_eq!(
-            gone.status, 404,
+            (gone.status, gone.error_code.as_str()),
+            (403, "AccessDeniedException"),
             "case {label:?}: a pool must go with its domain, got {} {:?}",
-            gone.status, gone.body
+            gone.status,
+            gone.body
         );
     }
 }

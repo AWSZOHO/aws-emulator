@@ -186,8 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             glossary_term_linked_message, not_permitted_message, now_ms, ResourceKind,
-            DOMAIN_STATUS_DELETED, GLOSSARY_TERM_NOT_DISABLED_MESSAGE,
-            GLOSSARY_TERM_STATUS_DISABLED,
+            GLOSSARY_TERM_NOT_DISABLED_MESSAGE, GLOSSARY_TERM_STATUS_DISABLED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -214,9 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A domain already being deleted is gone as far as its contents go — the same
         // liveness rule `GetGlossaryTerm` reads a term through.
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteGlossaryTermErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

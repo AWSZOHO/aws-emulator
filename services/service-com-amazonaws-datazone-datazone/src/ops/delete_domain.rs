@@ -12,10 +12,11 @@
 //!
 //! The `skipDeletionCheck` / `cascadeDelete` flags ask for the child entities to go
 //! with the domain, which is what this emulator always does, so neither changes the
-//! outcome. `clientToken` makes the call idempotent, and that idempotency needs no
-//! stored token: a repeat of a delete the domain already carries is recognised by the
-//! domain's own `DELETED` status and answers the same without moving the instant the
-//! record is reaped.
+//! outcome. `clientToken` covers a RETRY of a delete that is still in flight, not a
+//! delete of a domain the account no longer holds: once a delete has taken the domain,
+//! the identifier is outside every scope the caller holds a permission on
+//! (`crate::state::ComAmazonawsDatazoneDatazoneState::authorizes_domain`), so a repeat is
+//! refused rather than answered with the terminal status a second time.
 //!
 //! ## Shape of an operation
 //!
@@ -183,11 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock(now);
 
         // Authorization comes FIRST, and the identifier THIS call carries is the domain
-        // scope itself: a permission is held on a domain, so a caller holds none on an
-        // identifier this store serves no domain for, and the delete is denied instead
-        // of being answered with an existence report — the answer `GetDomain` gives the
-        // same identifier. The denial of a domain-level request says nothing further;
-        // see `DOMAIN_SCOPE_DENIED_MESSAGE`.
+        // scope itself: a permission is held on a domain a delete has not taken, so a
+        // caller holds none on an identifier this store serves no live domain for —
+        // whether it never named a domain or names one a delete has already taken — and
+        // the delete is denied instead of being answered with an existence report or with
+        // the terminal status again. The denial of a domain-level request says nothing
+        // further; see `DOMAIN_SCOPE_DENIED_MESSAGE`.
         if !store.authorizes_domain(&input.identifier) {
             return Err(DeleteDomainErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -206,18 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // A repeat of a delete the domain already carries reports the same status without
-        // moving the instant its record is reaped. The domain's own status is what makes the
-        // call idempotent, so no `clientToken` is remembered here.
-        //
         // The status stored is the TERMINAL one this call reports: the deletion is done as
         // far as the caller is concerned, and what the clock still owes is only the reaping
-        // of the record ([`crate::state::settle_clock`]).
-        if domain.status != DOMAIN_STATUS_DELETED {
-            domain.status = DOMAIN_STATUS_DELETED.to_string();
-            domain.last_updated_at_ms = now;
-            domain.status_due_ms = Some(now + LIFECYCLE_SETTLE_MS);
-        }
+        // of the record ([`crate::state::settle_clock`]). The gate above has already refused
+        // a delete of a domain that carries this status, so no `clientToken` is remembered
+        // here: there is no repeat for it to answer.
+        domain.status = DOMAIN_STATUS_DELETED.to_string();
+        domain.last_updated_at_ms = now;
+        domain.status_due_ms = Some(now + LIFECYCLE_SETTLE_MS);
         let status = domain.status.clone();
 
         Ok(DeleteDomainOutput { status })

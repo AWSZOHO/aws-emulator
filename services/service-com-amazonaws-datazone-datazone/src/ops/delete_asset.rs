@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{now_ms, ResourceKind, DOMAIN_STATUS_DELETED};
+        use crate::state::{now_ms, ResourceKind};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteAssetErrorModeled::InternalServerException(InternalServerException {
@@ -188,9 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A domain already being deleted is gone as far as its contents go — the same
         // liveness rule `GetAsset` and `CreateAssetFilter` reach an asset through.
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteAssetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: ResourceKind::Domain.not_found_message(),

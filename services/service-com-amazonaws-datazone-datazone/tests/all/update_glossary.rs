@@ -488,8 +488,8 @@ async fn an_update_needs_the_glossary_to_exist_in_the_named_domain() {
         );
     }
 
-    // A glossary goes with its domain: once the domain is on its way out it holds no
-    // glossary to patch.
+    // A glossary goes with its domain: once a delete has taken the domain, the identifier is
+    // outside every scope the caller holds a permission on, so the patch is denied.
     let deleted = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         deleted.status, 202,
@@ -505,7 +505,7 @@ async fn an_update_needs_the_glossary_to_exist_in_the_named_domain() {
         .await;
     assert_eq!(
         (gone.status, gone.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
+        (403, "AccessDeniedException"),
         "a glossary whose domain is gone must not be patchable, got {} {:?}",
         gone.status,
         gone.body

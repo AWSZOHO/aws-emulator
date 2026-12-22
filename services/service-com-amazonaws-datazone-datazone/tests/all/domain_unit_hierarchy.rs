@@ -498,8 +498,9 @@ async fn a_domain_unit_needs_a_stored_domain_an_available_domain_and_a_stored_pa
         );
     }
 
-    // A domain on its way out: deleted, and used on the very next call, before the
-    // deletion the clock owes has settled, so it is still stored and reports DELETING.
+    // A domain a delete has taken: deleted, and used on the very next call, before the
+    // reaping the clock owes has happened, so the identifier is already outside every scope
+    // the caller holds a permission on.
     let doomed_domain = dz.available_domain("on-its-way-out").await;
     let doomed_root = dz
         .call("GET", &format!("/v2/domains/{doomed_domain}"), None)
@@ -521,14 +522,11 @@ async fn a_domain_unit_needs_a_stored_domain_an_available_domain_and_a_stored_pa
         )
         .await;
     assert_eq!(
-        too_late.status, 409,
-        "case \"a domain that is being deleted\": expected 409, got {} {:?}",
-        too_late.status, too_late.body
-    );
-    assert_eq!(
-        too_late.error_code, "ConflictException",
-        "case \"a domain that is being deleted\": expected ConflictException, got {:?}",
-        too_late.error_code
+        (too_late.status, too_late.error_code.as_str()),
+        (403, "AccessDeniedException"),
+        "case \"a domain a delete has taken\": expected the modelled denial, got {} {:?}",
+        too_late.status,
+        too_late.body
     );
 
     // Reading a unit a stored domain does not hold is a not-found; reading a stored

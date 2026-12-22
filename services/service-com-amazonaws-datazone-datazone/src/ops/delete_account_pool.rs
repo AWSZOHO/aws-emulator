@@ -142,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             not_permitted_message, now_ms, ResourceKind,
-            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE, DOMAIN_STATUS_DELETED,
+            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -180,9 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A domain already on its way out is gone as far as its contents go — the same
         // liveness rule the other deletes inside a domain use.
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteAccountPoolErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

@@ -42,9 +42,6 @@ use service_com_amazonaws_datazone_datazone::state::{
 const TERM_NOT_FOUND: &str =
     "The given GlossaryTerm doesn't exist. Try creating GlossaryTerm before accessing it.";
 
-/// The same, for a domain the service cannot find.
-const DOMAIN_NOT_FOUND: &str = "Domain not found";
-
 /// The `ValidationException` message the service answers a delete addressed at a term
 /// that is still ENABLED: recorded behaviour, and a FIXED sentence naming neither the
 /// term nor its state (`crate::state::GLOSSARY_TERM_NOT_DISABLED_MESSAGE`).
@@ -687,8 +684,9 @@ async fn a_delete_addresses_a_term_of_the_domain_in_the_request_path() {
         denied.s("message")
     );
 
-    // A domain on its way out holds nothing to delete: its terms are about to go with
-    // it, so a term of it reads as a missing DOMAIN rather than a missing term.
+    // A domain a delete has taken holds nothing to delete: the identifier is outside every
+    // scope the caller holds a permission on, so the call is denied rather than answered with
+    // an existence report about the domain or the term.
     let doomed_term = create_term(
         &dz,
         &domain,
@@ -711,15 +709,15 @@ async fn a_delete_addresses_a_term_of_the_domain_in_the_request_path() {
         .await;
     assert_eq!(
         (orphan.status, orphan.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "a domain being deleted must hold no term to delete, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "a domain a delete has taken must deny the call, got {} {:?}",
         orphan.status,
         orphan.body
     );
     assert_eq!(
         orphan.s("message"),
-        DOMAIN_NOT_FOUND,
-        "expected {DOMAIN_NOT_FOUND:?}, got {:?}",
+        "User is not permitted to perform operation: DeleteGlossaryTerm",
+        "the denial must name the operation only, got {:?}",
         orphan.s("message")
     );
 }

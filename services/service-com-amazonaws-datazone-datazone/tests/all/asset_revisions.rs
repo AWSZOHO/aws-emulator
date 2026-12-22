@@ -611,8 +611,9 @@ async fn the_preconditions_a_revision_needs_are_refused_with_the_modelled_errors
         );
     }
 
-    // A domain on its way out: deleted, and revised on the very next call, before the
-    // deletion the clock owes has settled, so the domain is still stored and DELETING.
+    // A domain a delete has taken, revised on the very next call: the identifier is already
+    // outside every scope the caller holds a permission on, so the revision is denied rather
+    // than refused for the domain's status.
     let deleted = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         deleted.status, 202,
@@ -628,8 +629,8 @@ async fn the_preconditions_a_revision_needs_are_refused_with_the_modelled_errors
         .await;
     assert_eq!(
         (too_late.status, too_late.error_code.as_str()),
-        (409, "ConflictException"),
-        "case \"a domain that is being deleted\": expected 409 ConflictException, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "case \"a domain a delete has taken\": expected the modelled denial, got {} {:?}",
         too_late.status,
         too_late.body
     );

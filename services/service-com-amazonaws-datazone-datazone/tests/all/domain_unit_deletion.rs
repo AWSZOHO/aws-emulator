@@ -26,7 +26,7 @@
 //! The harness (`Emulator`, `Answer`) is the one every suite in this crate drives the
 //! service with.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 
 /// One object of a domain's ownership hierarchy as a deletion refusal names it:
@@ -661,8 +661,9 @@ async fn a_delete_scoped_to_a_domain_the_store_does_not_serve_is_denied() {
         intact.body
     );
 
-    // A domain on its way out holds nothing to delete inside it: deleted, then used on
-    // the very next call, before the deletion the clock owes has settled.
+    // A domain a delete has taken holds nothing to delete inside it, and the identifier is
+    // already outside every scope the caller holds a permission on: deleted, then used on
+    // the very next call, before the reaping the clock owes has happened.
     let doomed = dz.available_domain("on-its-way-out").await;
     let doomed_root = dz
         .call("GET", &format!("/v2/domains/{doomed}"), None)
@@ -684,21 +685,22 @@ async fn a_delete_scoped_to_a_domain_the_store_does_not_serve_is_denied() {
         .await;
     assert_eq!(
         (too_late.status, too_late.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "case \"a domain that is being deleted\": expected the modelled not-found, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "case \"a domain a delete has taken\": expected the modelled denial, got {} {:?}",
         too_late.status,
         too_late.body
     );
     assert_eq!(
         too_late.s("message"),
-        "Domain not found",
-        "case \"a domain that is being deleted\": unexpected message {:?}",
+        "User is not permitted to perform operation: DeleteDomainUnit",
+        "case \"a domain a delete has taken\": unexpected message {:?}",
         too_late.s("message")
     );
 
-    // Once that deletion has completed the identifier names no domain at all, so the
-    // same call is decided by authorization instead.
-    tokio::time::sleep(SETTLED).await;
+    // And once the record has been reaped as well, the same call is answered the same way:
+    // the caller cannot tell a domain it deleted from one that never existed. The wait is for
+    // the CONDITION — the record gone — never for a fixed time.
+    dz.await_domain_gone(&doomed).await;
     let gone = dz
         .call(
             "DELETE",

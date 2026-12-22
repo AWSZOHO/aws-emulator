@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETED,
+            not_permitted_message, now_ms, ResourceKind,
             LINEAGE_EVENT_PROCESSING_STATUS_DELETE_PENDING,
         };
         let _ = ctx;
@@ -196,9 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot be deleted either, and both answer the one not-found text for this kind. A
         // domain already on its way out is gone as far as its contents go.
         let removed = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .and_then(|domain| domain.lineage_events.remove(&input.identifier))
             .ok_or_else(|| {
                 DeleteLineageEventErrorModeled::ResourceNotFoundException(

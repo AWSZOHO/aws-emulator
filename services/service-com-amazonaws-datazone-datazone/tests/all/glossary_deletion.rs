@@ -37,9 +37,6 @@ use service_com_amazonaws_datazone_datazone::state::{
 const GLOSSARY_NOT_FOUND: &str =
     "The given Glossary doesn't exist. Try creating Glossary before accessing it.";
 
-/// The same, for a domain the service cannot find.
-const DOMAIN_NOT_FOUND: &str = "Domain not found";
-
 /// The `ConflictException` message a glossary that still has terms filed under it is
 /// refused with: the service's own wording
 /// (`crate::state::GLOSSARY_HAS_TERMS_MESSAGE`), a fixed sentence naming neither the
@@ -453,9 +450,9 @@ async fn a_delete_addresses_a_glossary_of_the_domain_in_the_request_path() {
         denied.s("message")
     );
 
-    // A domain on its way out holds nothing to delete: its glossaries are about to go
-    // with it, so a glossary of it reads as a missing DOMAIN rather than a missing
-    // glossary.
+    // A domain a delete has taken holds nothing to delete: the identifier is outside every
+    // scope the caller holds a permission on, so the call is denied rather than answered
+    // with an existence report about the domain or the glossary.
     let (doomed, doomed_project) = domain_with_project(&dz, "delete-scoping-doomed").await;
     let (glossary, _) = glossary_for(
         &dz,
@@ -476,15 +473,15 @@ async fn a_delete_addresses_a_glossary_of_the_domain_in_the_request_path() {
         .await;
     assert_eq!(
         (orphan.status, orphan.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "a domain being deleted must hold no glossary to delete, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "a domain a delete has taken must deny the call, got {} {:?}",
         orphan.status,
         orphan.body
     );
     assert_eq!(
         orphan.s("message"),
-        DOMAIN_NOT_FOUND,
-        "expected {DOMAIN_NOT_FOUND:?}, got {:?}",
+        "User is not permitted to perform operation: DeleteGlossary",
+        "the denial must name the operation only, got {:?}",
         orphan.s("message")
     );
     // A 204 carries no body: the operation models no output members at all, and the

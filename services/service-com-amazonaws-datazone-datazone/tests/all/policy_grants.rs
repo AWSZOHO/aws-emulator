@@ -409,8 +409,8 @@ async fn added_grants_are_persisted_and_reported_per_entity_and_policy_type() {
         );
     }
 
-    // A grant lives in its domain: once the domain is being deleted, the listing no
-    // longer identifies a domain to list grants for.
+    // A grant lives in its domain: once a delete has taken the domain, the identifier is
+    // outside every scope the caller holds a permission on, so the listing is denied.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -428,8 +428,8 @@ async fn added_grants_are_persisted_and_reported_per_entity_and_policy_type() {
         .await;
     assert_eq!(
         (after_delete.status, after_delete.error_code.as_str()),
-        (400, "ValidationException"),
-        "listing grants of a deleted domain must be refused, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "listing grants of a deleted domain must be denied, got {} {:?}",
         after_delete.status,
         after_delete.body
     );

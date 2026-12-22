@@ -28,7 +28,7 @@
 //!    `ValidationException` naming the requested form type, stores nothing, and succeeds
 //!    once the next revision disables it.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Map, Value};
 
 /// `FormTypeName`'s modelled maximum length, 1..128 (smithy_query shape="FormTypeName").
@@ -691,7 +691,7 @@ async fn a_delete_the_service_cannot_satisfy_is_refused_with_a_modelled_error() 
 }
 
 #[tokio::test]
-async fn a_form_type_in_a_domain_being_deleted_is_already_gone() {
+async fn a_form_type_in_a_domain_a_delete_has_taken_is_unreachable() {
     let dz = Emulator::new();
     let domain = dz.available_domain("deleting-domain").await;
     let project = dz.project(&domain, "deleting owner").await;
@@ -704,28 +704,18 @@ async fn a_form_type_in_a_domain_being_deleted_is_already_gone() {
         domain_deleted.status, domain_deleted.body
     );
 
-    // Straight away, while the domain is still reported DELETING, the form type is
-    // already gone with the domain that held it; once the clock has taken the domain
-    // away the identifier names no domain at all, so authorization denies the call.
-    let cases: [(&str, bool, u16, &str, String); 2] = [
-        (
-            "while the domain is DELETING",
-            false,
-            404,
-            "ResourceNotFoundException",
-            DOMAIN_NOT_FOUND.to_string(),
-        ),
-        (
-            "once it is gone",
-            true,
-            403,
-            "AccessDeniedException",
-            "User is not permitted to perform operation: DeleteFormType".to_string(),
-        ),
+    // Straight away, before the clock has reaped the domain's record, and again once it
+    // has: a domain a delete has taken is outside every scope the caller holds a permission
+    // on, so the delete of a form type under it is denied either way.
+    let cases: [(&str, bool); 2] = [
+        ("once the delete has reported", false),
+        ("once the record is reaped", true),
     ];
-    for (label, wait, status, code, message) in cases {
+    for (label, wait) in cases {
         if wait {
-            tokio::time::sleep(SETTLED).await;
+            // The wait is for the CONDITION the clock owes — the record reaped — looked for
+            // again until a generous deadline passes, never for a fixed time.
+            dz.await_domain_gone(&domain).await;
         }
         let answer = dz
             .call(
@@ -736,7 +726,11 @@ async fn a_form_type_in_a_domain_being_deleted_is_already_gone() {
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str(), answer.s("message")),
-            (status, code, message),
+            (
+                403,
+                "AccessDeniedException",
+                "User is not permitted to perform operation: DeleteFormType".to_string()
+            ),
             "case {label:?}: expected the domain to be unreachable, got {} {:?}",
             answer.status,
             answer.body

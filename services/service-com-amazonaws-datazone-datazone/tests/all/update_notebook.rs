@@ -694,8 +694,8 @@ async fn an_update_needs_the_notebook_to_exist_in_the_named_domain() {
         );
     }
 
-    // A notebook goes with its domain: once the domain is on its way out it holds no
-    // notebook to patch.
+    // A notebook goes with its domain: once a delete has taken the domain, the identifier is
+    // outside every scope the caller holds a permission on, so the patch is denied.
     let deleted = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         deleted.status, 202,
@@ -711,8 +711,8 @@ async fn an_update_needs_the_notebook_to_exist_in_the_named_domain() {
         .await;
     assert_eq!(
         (gone.status, gone.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "a notebook whose domain is gone expected a 404 ResourceNotFoundException, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "a notebook whose domain is gone expected the modelled denial, got {} {:?}",
         gone.status,
         gone.body
     );

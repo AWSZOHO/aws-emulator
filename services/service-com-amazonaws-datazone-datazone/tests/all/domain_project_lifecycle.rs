@@ -919,9 +919,9 @@ async fn deleting_a_domain_takes_its_projects_with_it() {
         deleted.s("status")
     );
 
-    // The record is kept for a moment after the delete is reported, and reads back with
-    // that same terminal status; a repeat of the call answers the same without moving the
-    // instant it is reaped.
+    // The record is kept for a moment after the delete is reported, and the domain's own
+    // status read reports that same terminal status; a repeat of the delete, though, is
+    // refused: the identifier is no longer one the account holds a domain under.
     let during = dz.call("GET", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         (during.status, during.s("status").as_str()),
@@ -932,10 +932,15 @@ async fn deleting_a_domain_takes_its_projects_with_it() {
     );
     let repeat = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
-        (repeat.status, repeat.s("status").as_str()),
-        (202, "DELETED"),
-        "a repeated DeleteDomain must answer the same, got {} {:?}",
+        (repeat.status, repeat.error_code.as_str()),
+        (403, "AccessDeniedException"),
+        "a repeated DeleteDomain must be refused, got {} {:?}",
         repeat.status,
+        repeat.body
+    );
+    assert!(
+        repeat.body.get("message").is_none(),
+        "the denial of a domain-level request carries no text, got {:?}",
         repeat.body
     );
 

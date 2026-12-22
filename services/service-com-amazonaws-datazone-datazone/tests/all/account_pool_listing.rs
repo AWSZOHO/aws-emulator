@@ -21,7 +21,7 @@
 //! 4. A domain this emulator does not hold, and a `nextToken` it never issued, are
 //!    refused with the modelled validation error.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 // The one `ResolutionStrategy` member as the service stores it, so a drift between the
 // constant and the value on the wire fails here.
@@ -519,10 +519,10 @@ async fn an_unknown_domain_or_a_token_this_service_never_issued_is_refused() {
         );
     }
 
-    // A domain on its way out holds no pools a caller may list: while it is still
-    // stored the listing refuses exactly where `GetAccountPool` reports nothing, and
-    // once the clock has taken it away the identifier names no domain at all, so
-    // authorization denies the call.
+    // A domain a delete has taken holds no pools a caller may list: the identifier is
+    // outside every scope the caller holds a permission on from the instant the delete
+    // reports its terminal status, and it still is once the clock has reaped the record,
+    // so the listing is denied in both passes.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -531,22 +531,19 @@ async fn an_unknown_domain_or_a_token_this_service_never_issued_is_refused() {
         "deleting the domain: expected 202, got {} {:?}",
         deleted.status, deleted.body
     );
-    for (label, status, code) in [
-        ("while the domain is being deleted", 400, "ValidationException"),
-        ("once it is gone", 403, "AccessDeniedException"),
-    ] {
+    for label in ["once the delete has reported", "once the record is reaped"] {
         let answer = dz
             .call("GET", &format!("/v2/domains/{domain}/account-pools"), None)
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (status, code),
-            "case {label:?}: expected {status} {code}, got {} {:?}",
+            (403, "AccessDeniedException"),
+            "case {label:?}: expected the modelled denial, got {} {:?}",
             answer.status,
             answer.body
         );
-        // Wait out the chosen lifecycle span so the second pass runs after the domain
-        // has gone.
-        tokio::time::sleep(SETTLED).await;
+        // Look again until the record the clock owed the reaping of is gone, so the second
+        // pass runs once the identifier names no domain at all.
+        dz.await_domain_gone(&domain).await;
     }
 }

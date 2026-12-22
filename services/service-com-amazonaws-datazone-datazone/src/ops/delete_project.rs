@@ -171,9 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|d| d.status != crate::state::DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: crate::state::ResourceKind::Domain.not_found_message(),

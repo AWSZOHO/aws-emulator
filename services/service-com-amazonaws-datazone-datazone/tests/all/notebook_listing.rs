@@ -723,9 +723,9 @@ async fn a_listing_naming_what_the_store_or_the_model_does_not_hold_is_refused()
         }
     }
 
-    // A domain on its way out holds no notebooks a caller may list: while it is still
-    // stored the listing refuses it as input naming no domain, and once the clock has taken
-    // it away the identifier names no domain at all, so authorization denies the call.
+    // A domain a delete has taken holds no notebooks a caller may list: the identifier is
+    // outside every scope the caller holds a permission on from the instant the delete
+    // reports, and it still is once the clock has reaped the record.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -737,8 +737,8 @@ async fn a_listing_naming_what_the_store_or_the_model_does_not_hold_is_refused()
     let deleting = list(&dz, &domain, &project, "").await;
     assert_eq!(
         (deleting.status, deleting.error_code.as_str()),
-        (400, "ValidationException"),
-        "a listing in a domain being deleted must be refused, got {} {:?}",
+        (403, "AccessDeniedException"),
+        "a listing in a domain a delete has taken must be denied, got {} {:?}",
         deleting.status,
         deleting.body
     );

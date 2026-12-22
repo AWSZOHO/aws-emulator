@@ -511,14 +511,17 @@ pub(crate) fn attribute_project_to(
     stored.put_membership(key, membership);
 }
 
-/// Put the stored domain `domain` into the status a delete leaves it in — the terminal
-/// `DELETED` that call reports — with no instant at which its record is reaped.
+/// Put the stored domain `domain` into the status a delete that is UNDER WAY leaves it in,
+/// with no instant at which it moves on.
 ///
 /// A FIXTURE seam, shared by every suite with a case about a domain that is not available: a
-/// domain is `AVAILABLE` from the call that creates it, and `DELETED` once a delete has taken
-/// it, whose record the clock then reaps, so no sequence of wire calls holds a domain in that
-/// status for as long as a case takes. Nothing is asserted from the store —
-/// every case still makes its assertion on the HTTP answer alone.
+/// domain is `AVAILABLE` from the call that creates it, and the delete this emulator serves
+/// reaches its terminal status at once, so no sequence of wire calls holds a domain in a
+/// status that is neither for as long as a case takes. A domain a delete has already TAKEN is
+/// a different case, reached through the wire delete itself: the identifier is then outside
+/// every scope the caller holds a permission on, so every domain-scoped call to it is denied.
+/// Nothing is asserted from the store — every case still makes its assertion on the HTTP
+/// answer alone.
 pub(crate) fn park_domain_unavailable(engine: &Arc<engine::InMemoryEngine>, domain: &str) {
     let state = service_com_amazonaws_datazone_datazone::state::service_state(&**engine)
         .expect("the DataZone store is reachable");
@@ -532,6 +535,7 @@ pub(crate) fn park_domain_unavailable(engine: &Arc<engine::InMemoryEngine>, doma
 }
 
 /// The status [`park_domain_unavailable`] leaves a domain in, and what a case asserting on
-/// such a domain's reported status expects: `DomainStatus`'s `DELETED`
+/// such a domain's reported status expects: `DomainStatus`'s `DELETING`, the status of a
+/// domain whose delete is under way
 /// (`smithy_query(query="shape",shape="DomainStatus")`).
-pub(crate) const UNAVAILABLE_DOMAIN_STATUS: &str = "DELETED";
+pub(crate) const UNAVAILABLE_DOMAIN_STATUS: &str = "DELETING";

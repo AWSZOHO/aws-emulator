@@ -23,8 +23,9 @@
 //! 4. `DeleteDomain` reports the TERMINAL `DomainStatus` the delete reaches
 //!    (`smithy_query(query="shape",shape="DomainStatus")`: AVAILABLE | CREATING |
 //!    CREATION_FAILED | DELETED | DELETING | DELETION_FAILED), whichever of its flags the
-//!    request carries, and the domain's record is then reaped.
-//! 5. An identifier this store serves no domain for is DENIED before any existence is
+//!    request carries; a repeat of the delete is then refused, because the identifier no
+//!    longer names a domain the account holds, and the domain's record is reaped.
+//! 5. An identifier this account holds no domain under is DENIED before any existence is
 //!    reported, and each of the three operations addressed BY a domain identifier words that
 //!    denial as it is recorded: the update names the operation it refused, the read and the
 //!    delete carry no message at all.
@@ -448,7 +449,8 @@ async fn an_identifier_no_domain_is_served_for_is_denied() {
 }
 
 /// RULE 4: the delete reports the terminal status it reaches, whichever flags the request
-/// carries, the deleted domain reads back with that status, and its record is then reaped.
+/// carries, the deleted domain reads back with that status, a repeat of the delete is refused,
+/// and the record is then reaped.
 #[tokio::test]
 async fn a_delete_reports_the_terminal_status_whatever_it_is_asked_to_clean_up() {
     let dz = Emulator::new();
@@ -473,8 +475,9 @@ async fn a_delete_reports_the_terminal_status_whatever_it_is_asked_to_clean_up()
             deleted.status,
             deleted.body
         );
-        // The status the call reported is the status the stored domain holds, so the read
-        // that follows reports the same, and a repeat of the delete answers the same again.
+        // The status the call reported is the status the stored domain holds, so the domain's
+        // own read reports the same; a repeat of the delete, though, is refused: the
+        // identifier no longer names a domain the account holds.
         let read = dz.call("GET", &format!("/v2/domains/{id}"), None).await;
         assert_eq!(
             (read.status, read.s("status").as_str()),
@@ -487,10 +490,15 @@ async fn a_delete_reports_the_terminal_status_whatever_it_is_asked_to_clean_up()
             .call("DELETE", &format!("/v2/domains/{id}{query}"), None)
             .await;
         assert_eq!(
-            (repeat.status, repeat.s("status").as_str()),
-            (202, DELETED),
-            "case {case:?}: a repeated delete must answer the same, got {} {:?}",
+            (repeat.status, repeat.error_code.as_str()),
+            (403, "AccessDeniedException"),
+            "case {case:?}: a repeated delete must be refused, got {} {:?}",
             repeat.status,
+            repeat.body
+        );
+        assert!(
+            repeat.body.get("message").is_none(),
+            "case {case:?}: the denial of a domain-level request carries no text, got {:?}",
             repeat.body
         );
         // And the record is reaped: the identifier then names no domain, so even its own

@@ -187,12 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock(now_ms());
 
-        // Authorization comes FIRST, and the identifier THIS read carries is the domain
-        // scope itself: a permission is held on a domain, so a caller holds none on an
-        // identifier this store serves no domain for, and the request is denied instead
-        // of being answered with an existence report. The denial of a domain-level
-        // request says nothing further — see `DOMAIN_SCOPE_DENIED_MESSAGE`.
-        if !store.authorizes_domain(&input.identifier) {
+        // The identifier THIS read carries is the domain scope itself, and the status of
+        // the domain stored under it is exactly what this read reports: a delete reports
+        // the terminal status it reached, and the caller polls this read for it until the
+        // record is reaped. So the read answers for as long as the store keeps a record
+        // under the identifier, and once it keeps none the caller holds nothing on it and
+        // the request is denied instead of being answered with an existence report. The
+        // denial of a domain-level request says nothing further — see
+        // `DOMAIN_SCOPE_DENIED_MESSAGE`.
+        if !store.records_domain(&input.identifier) {
             return Err(GetDomainErrorModeled::AccessDeniedException(AccessDeniedException {
                 message: crate::state::DOMAIN_SCOPE_DENIED_MESSAGE.to_string(),
             })

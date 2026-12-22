@@ -187,9 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_region, date_time, domain_not_found_message, first_foreign_pass_role,
-            first_unassumable_role, now_ms, single_sign_on_output, unable_to_assume_role_message,
-            not_permitted_message, StoredSingleSignOn, CROSS_ACCOUNT_PASS_ROLE_MESSAGE,
+            caller_region, date_time, first_foreign_pass_role, first_unassumable_role, now_ms,
+            single_sign_on_output, unable_to_assume_role_message, not_permitted_message,
+            StoredSingleSignOn, CROSS_ACCOUNT_PASS_ROLE_MESSAGE, DOMAIN_STATUS_AVAILABLE,
         };
 
         // The roles this update would make the domain run AS, in the order the request
@@ -263,11 +263,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A domain a delete has already taken is no longer a domain to update: the caller
-        // still holds a permission on the identifier, so what is reported is existence.
+        // A domain the account holds but that is not AVAILABLE is not a domain to update: the
+        // request conflicts with the status the domain is in, which is the answer every write
+        // inside a domain gives for the same reason. The gate above read this same store under
+        // this same lock, so the identifier does name a domain the account holds.
+        let held_status = store
+            .held_domain(&input.identifier)
+            .map(|domain| domain.status.clone());
+        if let Some(status) = held_status.filter(|status| status != DOMAIN_STATUS_AVAILABLE) {
+            return Err(UpdateDomainErrorModeled::ConflictException(ConflictException {
+                message: format!(
+                    "Domain {} is {status}, so it cannot be updated",
+                    input.identifier
+                ),
+            })
+            .into());
+        }
         let domain = store.live_domain_mut(&input.identifier).ok_or_else(|| {
-            UpdateDomainErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: domain_not_found_message(&input.identifier),
+            UpdateDomainErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store lost the domain mid-request".to_string(),
             })
         })?;
 

@@ -285,7 +285,8 @@ async fn created_glossaries_are_persisted_scoped_and_reported_by_get() {
         );
     }
 
-    // Deleting the domain takes its glossaries with it.
+    // Deleting the domain takes its glossaries with it: the identifier is then outside every
+    // scope the caller holds a permission on, so a read under it is denied.
     let deleted = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         deleted.status, 202,
@@ -295,7 +296,8 @@ async fn created_glossaries_are_persisted_scoped_and_reported_by_get() {
     for (label, id, _, _) in &created {
         let gone = dz.call("GET", &format!("{glossaries_uri}/{id}"), None).await;
         assert_eq!(
-            gone.status, 404,
+            (gone.status, gone.error_code.as_str()),
+            (403, "AccessDeniedException"),
             "case {label:?}: a glossary must go with its domain, got {} {:?}",
             gone.status,
             gone.body

@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             deletion_prevented_message, form_type_not_disabled_message, graph_object, now_ms,
-            ResourceKind, DOMAIN_STATUS_DELETED, FORM_TYPE_STATUS_DISABLED, GRAPH_TAG_FORM_TYPE,
+            ResourceKind, FORM_TYPE_STATUS_DISABLED, GRAPH_TAG_FORM_TYPE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -200,9 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A domain already being deleted is gone as far as its contents go — the same
         // liveness rule `GetFormType` reads a form type through.
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteFormTypeErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: ResourceKind::Domain.not_found_message(),

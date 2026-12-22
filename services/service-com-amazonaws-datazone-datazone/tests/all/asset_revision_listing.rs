@@ -362,8 +362,9 @@ async fn the_preconditions_the_listing_needs_are_refused_with_the_modelled_error
         listed.body
     );
 
-    // A domain on its way out: deleted, and listed on the very next call, before the
-    // deletion the clock owes has settled, so the domain is still stored and DELETING.
+    // A domain a delete has taken, listed on the very next call: the identifier is already
+    // outside every scope the caller holds a permission on, so the listing is denied rather
+    // than answered with an existence report.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -381,9 +382,8 @@ async fn the_preconditions_the_listing_needs_are_refused_with_the_modelled_error
         .await;
     assert_eq!(
         (too_late.status, too_late.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "case \"a domain that is being deleted\": expected 404 ResourceNotFoundException, got {} \
-         {:?}",
+        (403, "AccessDeniedException"),
+        "case \"a domain a delete has taken\": expected the modelled denial, got {} {:?}",
         too_late.status,
         too_late.body
     );

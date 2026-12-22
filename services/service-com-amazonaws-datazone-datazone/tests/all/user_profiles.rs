@@ -450,7 +450,8 @@ async fn created_user_profiles_are_derived_persisted_and_reported_by_get() {
         );
     }
 
-    // Deleting the domain takes its user profiles with it.
+    // Deleting the domain takes its user profiles with it: the identifier is then outside
+    // every scope the caller holds a permission on, so a read under it is denied.
     let deleted = dz
         .call("DELETE", &format!("/v2/domains/{domain}"), None)
         .await;
@@ -461,13 +462,13 @@ async fn created_user_profiles_are_derived_persisted_and_reported_by_get() {
     );
     for (case, id) in &created {
         let gone = dz.call("GET", &format!("{profiles_uri}/{id}"), None).await;
-        // The delete has started, so the domain is still stored in its DELETING
-        // status: the caller is still permitted on it, and what it no longer holds is
-        // reported as existence.
         assert_eq!(
-            gone.status, 404,
+            (gone.status, gone.error_code.as_str()),
+            (403, "AccessDeniedException"),
             "case {:?}: a profile must go with its domain, got {} {:?}",
-            case.label, gone.status, gone.body
+            case.label,
+            gone.status,
+            gone.body
         );
     }
 }

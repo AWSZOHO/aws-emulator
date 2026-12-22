@@ -173,24 +173,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
+        // Authorization comes FIRST: a DataZone permission is held on a domain a delete has
+        // not taken, so a caller holds none on an identifier this store serves no live
+        // domain for — whether it never named a domain or names one a delete has already
+        // taken — and the request is denied before any resource lookup rather than reported
+        // as a miss, which would disclose that the identifier once named a domain.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(PostLineageEventErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
-        // A domain on its way out takes no new event: it and everything stored in it are
-        // about to go, so a post addressing it is a miss exactly as one addressing an
-        // identifier that never named a domain is.
-        if store.live_domain(&input.domain_identifier).is_none() {
-            return Err(PostLineageEventErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::domain_not_found_message(&input.domain_identifier),
                 },
             )
             .into());

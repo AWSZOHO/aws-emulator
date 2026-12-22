@@ -409,7 +409,8 @@ async fn created_terms_are_persisted_scoped_and_reported_by_get() {
         );
     }
 
-    // Deleting the domain takes its terms with it.
+    // Deleting the domain takes its terms with it: the identifier is then outside every
+    // scope the caller holds a permission on, so a read under it is denied.
     let deleted = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         deleted.status, 202,
@@ -419,9 +420,11 @@ async fn created_terms_are_persisted_scoped_and_reported_by_get() {
     for (label, id, _, _, _) in &created {
         let gone = dz.call("GET", &format!("{terms_uri}/{id}"), None).await;
         assert_eq!(
-            gone.status, 404,
+            (gone.status, gone.error_code.as_str()),
+            (403, "AccessDeniedException"),
             "case {label:?}: a term must go with its domain, got {} {:?}",
-            gone.status, gone.body
+            gone.status,
+            gone.body
         );
     }
 }

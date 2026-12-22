@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             entity_type_scope_message, now_ms, time_series_entity_mut, ResourceKind,
-            DOMAIN_STATUS_DELETED, ENTITY_TYPE_ASSET, TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
+            ENTITY_TYPE_ASSET, TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
         };
         let _ = ctx;
 
@@ -197,9 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A domain already being deleted is gone as far as its contents go — the same
         // liveness rule every other operation reaches an entity through.
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

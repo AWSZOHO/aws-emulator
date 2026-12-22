@@ -33,7 +33,7 @@
 //! The harness (`Emulator`, `Answer`) is the one every suite in this crate drives the
 //! service with.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 
 /// The member a JSON error envelope of the AWS JSON protocol family names its error shape
@@ -169,8 +169,10 @@ async fn create_project_reports_a_deleted_domain_as_a_miss_naming_it() {
         "DeleteDomain: expected the modelled success status, got {} {:?}",
         deleted.status, deleted.body
     );
-    // A domain still on its way out is a domain this store HOLDS, so the create conflicts
-    // with the state it is in rather than missing it.
+    // A domain a delete has TAKEN is a domain the account no longer holds, so the create
+    // misses it exactly as it misses an identifier that never named a domain — from the
+    // instant the delete reports its terminal status, and still once the clock has reaped
+    // the record.
     let during = dz
         .call(
             "POST",
@@ -180,14 +182,22 @@ async fn create_project_reports_a_deleted_domain_as_a_miss_naming_it() {
         .await;
     assert_eq!(
         (during.status, during.error_code.as_str()),
-        (409, "ConflictException"),
-        "a domain being deleted still exists, so expected the conflict, got {} {:?}",
+        (404, "ResourceNotFoundException"),
+        "a deleted domain is an absent domain, so expected the miss, got {} {:?}",
         during.status,
         during.body
     );
+    assert_eq!(
+        during.s("message"),
+        format!("Domain {domain} not found"),
+        "the miss must name the requested domain, got {:?}",
+        during.s("message")
+    );
 
-    // Once the deletion the clock owed has completed, the identifier names no domain.
-    tokio::time::sleep(SETTLED).await;
+    // Once the reaping the clock owed has happened, the identifier names no domain at all,
+    // and the answer is the same. The wait is for the CONDITION — the record gone — looked
+    // for again until a generous deadline passes, never for a fixed time.
+    dz.await_domain_gone(&domain).await;
     let after = dz
         .call(
             "POST",

@@ -252,6 +252,12 @@ pub use managed_asset_types::*;
 mod domain_versions;
 pub use domain_versions::*;
 
+/// Which domain a domain-scoped request is authorized in, and which identifier this store
+/// still holds a record under at all. A concern of its own, so it lives in its own module
+/// beside this one; it declares no name of its own — the two predicates it states are
+/// inherent methods of the store, reached on the store like the rest of it.
+mod domain_scope;
+
 /// The span the emulator takes to finish a lifecycle step it reports as in progress (a
 /// listing being published becoming `ACTIVE`), and the span a domain a delete has reported
 /// `DELETED` is still readable for before its record is reaped.
@@ -3872,28 +3878,17 @@ impl ComAmazonawsDatazoneDatazoneState {
         }
     }
 
-    /// Whether a request scoped to the domain `domain_identifier` is authorized.
+    /// The domain `id`, when it exists and a delete has neither taken it nor started on it.
     ///
-    /// A DataZone permission is held ON a domain, and the service decides a
-    /// domain-scoped request by authorization BEFORE it resolves the domain or any
-    /// resource inside it. So a caller holds nothing on an identifier this store serves
-    /// no domain for, whatever that identifier looks like, and such a request is denied
-    /// rather than answered with an existence report — see [`not_permitted_message`]
-    /// for the refusal every domain-scoped operation builds from this.
-    ///
-    /// The status of a domain the store DOES hold is not part of this question: a
-    /// request scoped to a stored domain is authorized, and what its own resource
-    /// lookups then find (including a domain on its way out, which
-    /// [`Self::live_domain`] excludes) is reported as existence.
-    pub fn authorizes_domain(&self, domain_identifier: &str) -> bool {
-        self.domains.contains_key(domain_identifier)
-    }
-
-    /// The domain `id`, when it exists and a delete has not taken it.
+    /// The ONE liveness rule every handler resolves a domain-scoped resource by: a domain is
+    /// a domain to act in only while it is `AVAILABLE`, so a domain whose delete is under way
+    /// holds nothing a caller still reaches — its contents are going with it — and a domain a
+    /// delete has already taken is outside the caller's scope altogether, which
+    /// [`Self::authorizes_domain`] settles before any handler looks a resource up.
     pub fn live_domain(&self, id: &str) -> Option<&Domain> {
         self.domains
             .get(id)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
+            .filter(|d| d.status == DOMAIN_STATUS_AVAILABLE)
     }
 
     /// [`Self::live_domain`] for an operation that WRITES inside the domain it resolved,
@@ -3901,7 +3896,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_domain_mut(&mut self, id: &str) -> Option<&mut Domain> {
         self.domains
             .get_mut(id)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
+            .filter(|d| d.status == DOMAIN_STATUS_AVAILABLE)
     }
 
     /// The domain unit `unit_id` stored in domain `domain_id`, when both exist.
@@ -3920,11 +3915,7 @@ impl ComAmazonawsDatazoneDatazoneState {
 
     /// [`Self::live_asset`], for a call that writes the asset (adding a filter to it).
     pub fn live_asset_mut(&mut self, domain_id: &str, asset_id: &str) -> Option<&mut Asset> {
-        self.domains
-            .get_mut(domain_id)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)?
-            .assets
-            .get_mut(asset_id)
+        self.live_domain_mut(domain_id)?.assets.get_mut(asset_id)
     }
 
     /// The entity an entity-owner call names, when it is stored.
@@ -3976,7 +3967,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_domain_named(&self, name: &str) -> Option<&Domain> {
         self.domains
             .values()
-            .find(|d| d.name == name && d.status != DOMAIN_STATUS_DELETED)
+            .find(|d| d.name == name && d.status == DOMAIN_STATUS_AVAILABLE)
     }
 
     /// The tag set of the resource `arn` names, when this emulator stores that

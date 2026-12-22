@@ -166,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{now_ms, ResourceKind, DOMAIN_STATUS_DELETED};
+        use crate::state::{now_ms, ResourceKind};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteEnvironmentProfileErrorModeled::InternalServerException(
@@ -191,9 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let domain = store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
+            .live_domain_mut(&input.domain_identifier)
             .ok_or_else(|| {
                 DeleteEnvironmentProfileErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

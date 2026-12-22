@@ -20,7 +20,7 @@
 //!    `ResourceNotFoundException` naming the resource KIND and never the caller's
 //!    identifier — and an asset in a domain that is being deleted is already gone.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 
 /// `AssetIdentifier`'s modelled maximum length, `^[a-zA-Z0-9_-]{1,36}$` (smithy_query
@@ -588,35 +588,30 @@ async fn an_asset_in_a_domain_being_deleted_is_already_gone() {
         domain_deleted.status, domain_deleted.body
     );
 
-    // Straight away, while the domain is still reported DELETING, the asset is already
-    // gone with the domain that held it; once the clock has taken the domain away the
-    // identifier names no domain at all, so authorization denies the call instead.
-    let cases: [(&str, bool, u16, &str, String); 2] = [
-        (
-            "while the domain is DELETING",
-            false,
-            404,
-            "ResourceNotFoundException",
-            DOMAIN_NOT_FOUND.to_string(),
-        ),
-        (
-            "once it is gone",
-            true,
-            403,
-            "AccessDeniedException",
-            "User is not permitted to perform operation: DeleteAsset".to_string(),
-        ),
+    // Straight away, before the clock has reaped the domain's record, and again once it
+    // has: a domain a delete has taken is outside every scope the caller holds a
+    // permission on, so the delete of an asset under it is denied either way, and the
+    // denial says nothing about the asset or the domain.
+    let cases: [(&str, bool); 2] = [
+        ("once the delete has reported", false),
+        ("once the record is reaped", true),
     ];
-    for (label, wait, status, code, message) in cases {
+    for (label, wait) in cases {
         if wait {
-            tokio::time::sleep(SETTLED).await;
+            // The wait is for the CONDITION the clock owes — the record reaped — looked for
+            // again until a generous deadline passes, never for a fixed time.
+            dz.await_domain_gone(&domain).await;
         }
         let answer = dz
             .call("DELETE", &format!("/v2/domains/{domain}/assets/{id}"), None)
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str(), answer.s("message")),
-            (status, code, message),
+            (
+                403,
+                "AccessDeniedException",
+                "User is not permitted to perform operation: DeleteAsset".to_string()
+            ),
             "case {label:?}: expected the domain to be unreachable, got {} {:?}",
             answer.status,
             answer.body

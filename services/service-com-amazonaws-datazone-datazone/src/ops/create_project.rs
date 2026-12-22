@@ -241,13 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let created_by = caller_user_id();
         // The domain a project is created IN is a resource this call RESOLVES: an
-        // identifier that satisfies the modelled pattern but names no domain this store
-        // holds is that resource's own miss, reported as the modelled not-found naming
-        // the identifier the request's path carried. `AccessDeniedException` stays with
-        // the authorization decision, which an absent domain is not.
+        // identifier that satisfies the modelled pattern but names no domain of this
+        // account is that resource's own miss, reported as the modelled not-found naming
+        // the identifier the request's path carried. A domain a delete has TAKEN is one the
+        // account no longer holds, so it is that same miss: the answer cannot tell an
+        // identifier that never named a domain from one whose domain has been deleted.
+        // `AccessDeniedException` stays with the authorization decision, which an absent
+        // domain is not.
         let (domain_status, project_count, root_domain_unit_id) = store
-            .domains
-            .get(&input.domain_identifier)
+            .held_domain(&input.domain_identifier)
             .map(|d| {
                 (
                     d.status.clone(),
