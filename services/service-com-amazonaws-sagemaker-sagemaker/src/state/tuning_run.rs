@@ -287,10 +287,12 @@ pub const TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER: &str = "_tuning_objective_met
 /// one resolution rather than defaulting again:
 ///
 /// * `HyperParameterAlgorithmSpecification$MetricDefinitions` — "the metrics that the
-///   algorithm emits": the definition's own set when it states one, and otherwise the set the
-///   built-in algorithm its training image names publishes
-///   ([`super::builtin_image_metric_definitions`]), which is the same resolution each child
-///   gets ([`child_request`]);
+///   algorithm emits": the definition's own set when it states one, and otherwise the set
+///   published by the algorithm the definition's training CONTAINER runs
+///   ([`super::container_algorithm_metric_definitions`]) — a tuning job has to read its trials'
+///   objective metric out of their logs, so the definition it launches trials from carries that
+///   algorithm's metrics whichever of its containers the definition trains with, and each child
+///   is launched with the same set ([`child_request`]);
 /// * `EnableNetworkIsolation`, `EnableInterContainerTrafficEncryption` and
 ///   `EnableManagedSpotTraining` — each a Boolean the definition either asks for or does not,
 ///   which the service states as `false` rather than by leaving the member unsaid;
@@ -309,7 +311,7 @@ pub fn materialise_tuning_job_definition(
         specification.metric_definitions = specification
             .training_image
             .as_deref()
-            .and_then(super::builtin_image_metric_definitions);
+            .and_then(super::container_algorithm_metric_definitions);
     }
     definition.enable_network_isolation =
         Some(definition.enable_network_isolation.unwrap_or(false));

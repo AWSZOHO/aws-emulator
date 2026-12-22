@@ -30,8 +30,12 @@
 //! ("Docker registry paths and example code"), so the algorithm is read off the repository the
 //! image path names — through the ONE reading of which built-in algorithm a reference names
 //! ([`super::built_in_algorithm_repository`]), the same reading the image's classification
-//! follows from. The metric set is then that ALGORITHM's, keyed by its repository, because the
-//! metrics a container emits are the container's own:
+//! follows from. AWS also publishes a FRAMEWORK container it builds for that same algorithm
+//! beside it (`sagemaker-xgboost` beside `xgboost`); that container runs the same algorithm and
+//! writes the same log lines, so the algorithm a CONTAINER runs is read through
+//! [`super::container_algorithm`] and resolves to the same published set
+//! ([`container_algorithm_metric_definitions`]). The metric set is then that ALGORITHM's, keyed by
+//! its repository, because the metrics a container emits are the container's own:
 //!
 //! * the gradient-boosted tree algorithm ([`super::BOOSTED_TREES_REPOSITORY`], whose artifacts
 //!   this service also models — [`super::boosted_model`]) writes one line per boosting round, so
@@ -460,6 +464,22 @@ fn linear_models_metric_definitions() -> Vec<MetricDefinition> {
         .collect()
 }
 
+/// The metric set the built-in algorithm published as the repository `algorithm` publishes, and
+/// `None` for an algorithm whose published metrics this service does not carry.
+///
+/// The ONE statement of whose metrics are whose, so every reading of an image resolves the same
+/// algorithm to the same set.
+#[must_use]
+fn algorithm_metric_definitions(algorithm: &str) -> Option<Vec<MetricDefinition>> {
+    if algorithm == BOOSTED_TREES_REPOSITORY {
+        return Some(boosted_trees_metric_definitions());
+    }
+    if algorithm == LINEAR_MODELS_REPOSITORY {
+        return Some(linear_models_metric_definitions());
+    }
+    None
+}
+
 /// The metric set the built-in algorithm the image path `image` names publishes, and `None` for
 /// a path naming no built-in algorithm image, and for a built-in algorithm whose published
 /// metrics this service does not carry — a caller's own container included.
@@ -469,14 +489,27 @@ fn linear_models_metric_definitions() -> Vec<MetricDefinition> {
 /// set (`TrainingSpecification$MetricDefinitions`), which is resolved where that reference is.
 #[must_use]
 pub fn builtin_image_metric_definitions(image: &str) -> Option<Vec<MetricDefinition>> {
-    let algorithm = super::built_in_algorithm_repository(image)?;
-    if algorithm == BOOSTED_TREES_REPOSITORY {
-        return Some(boosted_trees_metric_definitions());
-    }
-    if algorithm == LINEAR_MODELS_REPOSITORY {
-        return Some(linear_models_metric_definitions());
-    }
-    None
+    algorithm_metric_definitions(super::built_in_algorithm_repository(image)?)
+}
+
+/// The metric set published by the algorithm the CONTAINER at the image path `image` runs, and
+/// `None` for a path naming no container of an algorithm whose published metrics this service
+/// carries.
+///
+/// The metrics are the ALGORITHM's, so they follow the algorithm a container runs rather than the
+/// family the image belongs to: AWS publishes one algorithm both as that algorithm's own image and
+/// as the framework container SageMaker builds for it, and both write the same log lines
+/// ([`super::container_algorithm`]).
+///
+/// This is the set automatic model tuning resolves for a training-job definition that states none:
+/// a tuning job has to read its trials' objective metric out of their logs
+/// (`HyperParameterTuningJobObjective$MetricName`), so the definition it launches trials from
+/// carries "the metrics that the algorithm emits"
+/// (`HyperParameterAlgorithmSpecification$MetricDefinitions`) whichever of that algorithm's
+/// containers the definition trains with.
+#[must_use]
+pub fn container_algorithm_metric_definitions(image: &str) -> Option<Vec<MetricDefinition>> {
+    algorithm_metric_definitions(super::container_algorithm(image)?)
 }
 
 /// The metric set an `AlgorithmSpecification` is reported with when it states none of its own

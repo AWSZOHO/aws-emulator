@@ -109,6 +109,33 @@ pub fn built_in_algorithm_repository(image: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// The built-in ALGORITHM the container the path `image` names RUNS, and `None` for a path
+/// naming no container of a built-in algorithm.
+///
+/// AWS publishes a built-in algorithm as TWO containers out of the registries it publishes
+/// SageMaker's containers from: the algorithm's own image, under the algorithm's repository
+/// ([`built_in_algorithm_repository`]), and the framework container SageMaker builds for that same
+/// algorithm, published beside it as [`SAGEMAKER_FRAMEWORK_PREFIX`] and the algorithm's repository
+/// (`sagemaker-xgboost` beside `xgboost`). Both run that algorithm, so both write the log lines
+/// its published metrics are read out of — which is what this reading is for
+/// ([`super::builtin_algorithm_metrics`]).
+///
+/// WHICH FAMILY an image belongs to is a different question, and the two containers answer it
+/// differently: the algorithm's own image is a first-party algorithm image and the framework
+/// container SageMaker builds is a framework image ([`training_image_type`]).
+#[must_use]
+pub fn container_algorithm(image: &str) -> Option<&'static str> {
+    let reference = super::aws_published_reference(image)?;
+    let repository = reference.repository_name.as_str();
+    let algorithm = repository
+        .strip_prefix(SAGEMAKER_FRAMEWORK_PREFIX)
+        .unwrap_or(repository);
+    BUILT_IN_ALGORITHM_REPOSITORIES
+        .iter()
+        .find(|published| **published == algorithm)
+        .copied()
+}
+
 /// The `ImageType` a job launched from a FRAMEWORK image AWS publishes is reported with.
 ///
 /// Recorded behaviour, like [`FIRST_PARTY_ALGORITHM_IMAGE_TYPE`] beside it: the value names the
@@ -326,5 +353,85 @@ mod tests {
                  {classified:?}"
             );
         }
+    }
+
+    /// RULE: the ALGORITHM a container runs follows the repository its path names, so both the
+    /// algorithm's own published image and the framework container SageMaker builds for that same
+    /// algorithm name that algorithm — while each is still classified as the family it belongs to,
+    /// and a path naming neither container of a published algorithm names no algorithm at all.
+    #[test]
+    fn both_containers_of_a_published_algorithm_name_that_algorithm() {
+        // Rows differ along which of an algorithm's containers the path names, which published
+        // registry (and so which Region) it names, which algorithm, whose registry the host
+        // addresses, and whether the repository belongs to a published family at all. The last
+        // column is the algorithm the container runs.
+        let rows: [(&str, &str, Option<&str>); 9] = [
+            (
+                "the algorithm's own published image",
+                "433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboost:1",
+                Some("xgboost"),
+            ),
+            (
+                "the framework container SageMaker builds for that algorithm",
+                "246618743249.dkr.ecr.us-west-2.amazonaws.com/sagemaker-xgboost:1.7-1",
+                Some("xgboost"),
+            ),
+            (
+                "that framework container in another Region",
+                "683313688378.dkr.ecr.us-east-1.amazonaws.com/sagemaker-xgboost:1.7-1",
+                Some("xgboost"),
+            ),
+            (
+                "another algorithm's own published image",
+                "811284229777.dkr.ecr.us-east-1.amazonaws.com/linear-learner:1",
+                Some("linear-learner"),
+            ),
+            (
+                "a framework container of no published algorithm",
+                "683313688378.dkr.ecr.us-east-1.amazonaws.com/sagemaker-scikit-learn:1.2-1",
+                None,
+            ),
+            (
+                "a deep-learning container",
+                "763104351884.dkr.ecr.us-west-2.amazonaws.com/pytorch-training:2.1-cpu",
+                None,
+            ),
+            (
+                "the framework spelling in the caller's own registry",
+                "000000000000.dkr.ecr.us-west-2.amazonaws.com/sagemaker-xgboost:1.7-1",
+                None,
+            ),
+            (
+                "a repository whose name merely starts the same",
+                "433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboostish:1",
+                None,
+            ),
+            ("a bare repository naming no registry", "xgboost:1", None),
+        ];
+        for (case, image, algorithm) in rows {
+            let runs = container_algorithm(image);
+            assert_eq!(
+                runs, algorithm,
+                "case {case:?}: expected {image:?} to run the algorithm {algorithm:?}, got \
+                 {runs:?}"
+            );
+        }
+
+        // The two containers of ONE algorithm are still classified as the families they belong
+        // to: the algorithm's own image as a first-party algorithm image, the framework container
+        // SageMaker builds as a framework image.
+        assert_eq!(
+            (
+                training_image_type("433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboost:1"),
+                training_image_type(
+                    "246618743249.dkr.ecr.us-west-2.amazonaws.com/sagemaker-xgboost:1.7-1"
+                ),
+            ),
+            (
+                Some(FIRST_PARTY_ALGORITHM_IMAGE_TYPE),
+                Some(FRAMEWORK_IMAGE_TYPE)
+            ),
+            "the algorithm a container runs does not change which family its image belongs to"
+        );
     }
 }
