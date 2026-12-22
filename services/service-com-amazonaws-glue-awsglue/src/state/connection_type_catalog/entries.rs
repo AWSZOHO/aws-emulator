@@ -1109,6 +1109,107 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         READ_ONLY,
         SPARK,
     ),
+    // The LAKEHOUSE and TABLE-CATALOG connectors, whose names the snapshot's own
+    // `ConnectionType` enum was taken before the service published: each is a connector the
+    // service offers, so a create may name it and this read describes it, and the overlay
+    // restates the enum with these values beside the snapshot's
+    // (`smithy-model/LOCAL-ADDITIONS.md`).
+    //
+    // Source: the sibling `com.amazonaws.datazone` model's `GlueConnectionType` enum — the Glue
+    // connection type a connection of that service is backed by — which names
+    // `DATABRICKSICEBERGRESTCATALOG`, `ICEBERGRESTCATALOG`, `REDSHIFT`, `SNOWFLAKE`,
+    // `SNOWFLAKEICEBERGRESTCATALOG`, `WORKDAYICEBERGRESTCATALOG` and `WORKDAYLDQ`, and whose
+    // `ConnectionType` enum names `DATABRICKS` beside them.
+    //
+    // Each engine and table catalog is published the way the recorded catalog publishes a store
+    // whose connector THIS SERVICE maintains (`BIGQUERY`'s row): under this service's own vendor
+    // id, filed as a DATABASE, and run by the Spark runtime with no federated query and no proxy
+    // of the caller's, because a capability no recorded brief publishes for it is one the
+    // connector may not have. The Workday query API is read through the vendor's own API, so it
+    // is published as the application it is, under the id its connector is published as.
+    entry(
+        // Recorded: reached through the vendor's own authorization server, whose token endpoint
+        // is addressed on the workspace the connection names ([`CONNECTOR_PROFILES`]).
+        "DATABRICKS",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        OAUTH2_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
+    // The table catalogs read over the Iceberg REST protocol: each is reached either through its
+    // vendor's authorization server or with a bearer token that vendor issues, and what a job
+    // does with the catalog is read the tables it publishes.
+    entry(
+        "DATABRICKSICEBERGRESTCATALOG",
+        ConnectionFamily::RestSource,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        OAUTH2_OR_API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "ICEBERGRESTCATALOG",
+        ConnectionFamily::RestSource,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        OAUTH2_OR_API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "SNOWFLAKEICEBERGRESTCATALOG",
+        ConnectionFamily::RestSource,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        OAUTH2_OR_API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "WORKDAYICEBERGRESTCATALOG",
+        ConnectionFamily::RestSource,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        OAUTH2_OR_API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        // The warehouse is reached either with a database account of its own or through the
+        // vendor's authorization server, whichever the caller holds.
+        "SNOWFLAKE",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_OR_OAUTH2,
+        READ_AND_WRITE,
+        SPARK,
+    ),
+    entry(
+        // Amazon Redshift runs a job's SQL either as a database user or as the identity the
+        // caller's credentials speak for, which is the pair the view validation of the same
+        // engine is published with too.
+        "REDSHIFT",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_OR_IAM,
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
+    entry(
+        "WORKDAYLDQ",
+        ConnectionFamily::RestSource,
+        "WORKDAYLDQ",
+        SAAS,
+        OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
 ];
 
 /// One catalog row, written out so the table above reads as data: the published values of the

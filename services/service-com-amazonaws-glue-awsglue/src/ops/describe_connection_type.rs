@@ -43,7 +43,8 @@
 //! What the answer carries BESIDE the modelled members is the rest of the document both
 //! connection-type reads answer: the type's publication — the display name the catalogue
 //! records, the vendor id of its connector, the category tokens the way it is reached puts it
-//! in, and the address this emulator publishes its logo on — and, for a REGISTERED type, the
+//! in, the page this service's own documentation describes its configuration on, and the
+//! address this emulator publishes its logo on — and, for a REGISTERED type, the
 //! authentication its connector declared, which is the declaration the credential descriptors
 //! are composed from. See `smithy-model/LOCAL-ADDITIONS.md` for where each is declared.
 //!
@@ -272,6 +273,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             display_name: details.display_name,
             vendor: details.vendor,
             categories: Some(details.categories),
+            // Where this service's own documentation describes the configuration of the type,
+            // which the catalog publishes for a connector it maintains and documents itself —
+            // the same address the LISTING of the types publishes for it.
+            documentation_url: details.documentation_url,
             // The logo is published on this emulator's own endpoint, which is the only host
             // a URL it answers leads to — the one piece of the document that depends on
             // where this request arrived.

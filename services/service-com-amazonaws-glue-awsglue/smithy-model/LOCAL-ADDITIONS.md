@@ -156,17 +156,19 @@ table of connectors and environments.
 ## The publication of a connection type on a read of ONE type
 
 `DescribeConnectionTypeResponse$DisplayName`, `$Vendor`, `$Categories`, `$LogoUrl`,
-`$ConnectorAuthenticationConfiguration`
+`$DocumentationUrl`, `$ConnectorAuthenticationConfiguration`
 
-- **What AWS does**: the four members the modelled `ConnectionTypeBrief` binds for a LISTING
+- **What AWS does**: the five members the modelled `ConnectionTypeBrief` binds for a LISTING
   of the connection types are answered for a read of ONE type as well, and a read of a type
   an account registered additionally answers the authentication the connector declared,
   which is the declaration the credential descriptors are composed from.
 - **Where they are filled**: the catalog's display-name table
   (`crate::state::connection_type_display_name`) for the name, the type's own catalog row
   (`crate::state::ConnectionTypeEntry`) for the vendor id and the category tokens,
+  `crate::state::connection_type_documentation_url` for the documentation page,
   `crate::state::connection_type_logo_url` for the logo, and the stored registration for the
-  declaration.
+  declaration. Both reads compose them from the one summary
+  (`crate::state::ConnectionTypeSummary`), so neither can publish the type differently.
 
 ## Where the service's documentation describes a connection type
 
@@ -252,26 +254,34 @@ under either of them.
 
 ## The connector types a connection may be created with
 
-`ConnectionType`'s `ADYEN`, `AIRSHIP`, `AMPLITUDE`, `ANTHROPIC` and `APOLLO` members, and the
-`ConnectionInput` restated around them
+`ConnectionType`'s `ADYEN`, `AIRSHIP`, `AMPLITUDE`, `ANTHROPIC` and `APOLLO` members, the
+lakehouse and table-catalog members `DATABRICKS`, `DATABRICKSICEBERGRESTCATALOG`,
+`ICEBERGRESTCATALOG`, `REDSHIFT`, `SNOWFLAKE`, `SNOWFLAKEICEBERGRESTCATALOG`,
+`WORKDAYICEBERGRESTCATALOG` and `WORKDAYLDQ`, and the `ConnectionInput` restated around them
 
 - **What AWS does**: `ConnectionInput$ConnectionType` admits the connector types the service
   currently offers, which is the set its own connection-type catalog publishes — a create naming
-  one of the connectors reached with a key or a token the vendor issues is served, and a read of
-  that type answers its published configuration. The snapshot's enum was taken before those
-  connectors were published, so it declares 91 values and none of these five.
+  one of the connectors reached with a key or a token the vendor issues, or one of the lakehouse
+  and table-catalog connectors, is served, and a read of that type answers its published
+  configuration. The snapshot's enum was taken before those connectors were published, so it
+  declares 91 values and none of these thirteen. The names of the eight lakehouse and
+  table-catalog connectors are the ones the sibling `com.amazonaws.datazone` model's
+  `GlueConnectionType` enum (the Glue connection type a connection of that service is backed by)
+  and its `ConnectionType` enum carry.
 - **Where they are declared**: the overlay restates the enum with the snapshot's own values and
-  adds these five, and restates `ConnectionInput` against the snapshot's own members, targets and
-  constraint traits so the member can target it. `shared_types.rs` names the overlay on
+  adds these thirteen, and restates `ConnectionInput` against the snapshot's own members, targets
+  and constraint traits so the member can target it. `shared_types.rs` names the overlay on
   `ConnectionInput`'s derive for that reason, and `CONNECTION_TYPE_VALUES` carries the same set.
 - **Where they are served**: `crate::state::CONNECTION_TYPE_CATALOG` holds a row per connector and
   `crate::state::CONNECTOR_PROFILES` its own published configuration — the base address its API is
   reached at and the keys its credential map is keyed by — which is what both connection-type reads
   answer and what `crate::state::unpublished_credential_keys` holds a create's inline credentials
   to. The crate's tests keep the catalog and the value set one set
-  (`tests/all/connection_type_catalog.rs`), and
-  `tests/all/connection_type_vendor_keyed_connectors.rs` pins what a read of each of these
-  connectors answers.
+  (`tests/all/connection_type_catalog.rs`),
+  `tests/all/connection_type_vendor_keyed_connectors.rs` pins what a read of each of the
+  key-and-token connectors answers, and
+  `tests/all/connection_type_lakehouse_connectors.rs` what a read of each lakehouse and
+  table-catalog connector answers.
 
 ## After a model refresh
 

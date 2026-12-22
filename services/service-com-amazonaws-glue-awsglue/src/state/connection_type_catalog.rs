@@ -377,6 +377,12 @@ pub struct ConnectionTypeDetails {
     pub vendor: Option<String>,
     /// The categories the type belongs to, which a caller filters the types by.
     pub categories: Vec<String>,
+    /// Where the service's own documentation describes what a connection of this type is
+    /// configured with, or `None` for a connector it neither maintains nor documents — one
+    /// the source's own vendor publishes, or one an account registered. The same address the
+    /// LISTING of the types publishes for it ([`ConnectionTypeSummary::documentation_url`]),
+    /// so the two reads cannot name different pages.
+    pub documentation_url: Option<String>,
 }
 
 /// What a LISTING of the service's connection types reports about ONE of them: the type's
@@ -472,6 +478,7 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         display_name: summary.display_name,
         vendor: summary.vendor,
         categories: summary.categories,
+        documentation_url: summary.documentation_url,
     })
 }
 
@@ -1326,7 +1333,12 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         );
         endpoint.allowed_values = Some(published.iter().map(published_allowed_value).collect());
         endpoint.default_value = Some(default.value.to_string());
-        endpoint
+        // The FORM such an address is written in is published whoever supplies the value: a
+        // client validates the address it is about to send against it whether it stated the
+        // tenant's own or picked one the connector publishes. Where the catalog publishes the
+        // address as a template over the connection's own create properties, the form is what
+        // the address COMPLETED from those properties takes, which is the same form.
+        url_valued(endpoint)
     };
     let token_urls = profile.map_or(&[][..], |profile| profile.token_urls);
     let authorization_code_urls = profile.map_or(&[][..], |profile| profile.authorization_code_urls);

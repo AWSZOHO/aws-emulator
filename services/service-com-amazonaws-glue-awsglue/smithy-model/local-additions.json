@@ -113,6 +113,7 @@
         "Vendor": { "target": "com.amazonaws.glue#Vendor" },
         "Categories": { "target": "com.amazonaws.glue#ListOfString" },
         "LogoUrl": { "target": "com.amazonaws.glue#UrlString" },
+        "DocumentationUrl": { "target": "com.amazonaws.glue#UrlString" },
         "ConnectorAuthenticationConfiguration": {
           "target": "com.amazonaws.glue#ConnectorAuthenticationConfiguration"
         }
@@ -579,7 +580,39 @@
           "target": "smithy.api#Unit",
           "traits": { "smithy.api#enumValue": "ANTHROPIC" }
         },
-        "APOLLO": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "APOLLO" } }
+        "APOLLO": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "APOLLO" } },
+        "DATABRICKS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DATABRICKS" }
+        },
+        "DATABRICKSICEBERGRESTCATALOG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DATABRICKSICEBERGRESTCATALOG" }
+        },
+        "ICEBERGRESTCATALOG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ICEBERGRESTCATALOG" }
+        },
+        "REDSHIFT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "REDSHIFT" }
+        },
+        "SNOWFLAKE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SNOWFLAKE" }
+        },
+        "SNOWFLAKEICEBERGRESTCATALOG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SNOWFLAKEICEBERGRESTCATALOG" }
+        },
+        "WORKDAYICEBERGRESTCATALOG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WORKDAYICEBERGRESTCATALOG" }
+        },
+        "WORKDAYLDQ": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WORKDAYLDQ" }
+        }
       }
     },
     "com.amazonaws.glue#ConnectionInput": {

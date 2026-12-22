@@ -383,6 +383,24 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("AMPLITUDE", "Amplitude"),
     ("ANTHROPIC", "Anthropic"),
     ("APOLLO", "Apollo"),
+    // The lakehouse and TABLE-CATALOG connectors the service publishes, whose names the
+    // snapshot's enum was taken before: each is a type a create may name and a type this read
+    // describes ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their
+    // rows), published under the product it reaches.
+    ("DATABRICKS", "Databricks"),
+    (
+        "DATABRICKSICEBERGRESTCATALOG",
+        "Databricks Iceberg REST Catalog",
+    ),
+    ("ICEBERGRESTCATALOG", "Iceberg REST Catalog"),
+    (
+        "SNOWFLAKEICEBERGRESTCATALOG",
+        "Snowflake Iceberg REST Catalog",
+    ),
+    ("WORKDAYICEBERGRESTCATALOG", "Workday Iceberg REST Catalog"),
+    ("SNOWFLAKE", "Snowflake"),
+    ("REDSHIFT", "Amazon Redshift"),
+    ("WORKDAYLDQ", "Workday Lightweight Data Query"),
 ];
 
 #[cfg(test)]

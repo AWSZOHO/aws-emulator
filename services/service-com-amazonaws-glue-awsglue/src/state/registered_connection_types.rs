@@ -197,6 +197,7 @@ impl RegisteredConnectionTypeEntry {
             display_name: summary.display_name,
             vendor: summary.vendor,
             categories: summary.categories,
+            documentation_url: summary.documentation_url,
         }
     }
 

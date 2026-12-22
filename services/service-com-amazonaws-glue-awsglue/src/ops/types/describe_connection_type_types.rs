@@ -48,6 +48,10 @@ pub struct DescribeConnectionTypeOutput {
     /// The address of the logo of the connection type (`ConnectionTypeBrief$LogoUrl`). See
     /// [`Self::display_name`].
     pub logo_url: Option<String>,
+    /// Where the service's own documentation describes what a connection of the type is
+    /// configured with (`ConnectionTypeBrief$DocumentationUrl`), which a read of ONE type
+    /// carries exactly as the listing of the same types does. See [`Self::display_name`].
+    pub documentation_url: Option<String>,
     /// The authentication the connector itself declares, as a registration stated it — the
     /// declaration a read of a REGISTERED type reports beside the descriptors composed from
     /// it. See [`Self::display_name`].

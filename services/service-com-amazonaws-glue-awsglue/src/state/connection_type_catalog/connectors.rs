@@ -915,6 +915,28 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://{INSTANCE_URL}/oauth_token.do",
             "ServiceNow token URL.",
         )]),
+    // The marketing automation product whose REST API is addressed on the account's own
+    // Munchkin-identified endpoint: the account id is what both the provider's token endpoint
+    // and the API itself are addressed by, so the catalog publishes it as a create property
+    // beside the address of the account's instance.
+    profile("MARKETO")
+        .properties(&[
+            PropertySpec::new(
+                "MUNCHKIN_ID",
+                "Enter the Munchkin ID of your Marketo account.",
+            )
+            .required(),
+            PropertySpec::new(
+                INSTANCE_URL,
+                "Enter the URL of your Marketo instance.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
+        .token_urls(&[described_value(
+            "https://{MUNCHKIN_ID}.mktorest.com/identity/oauth/token",
+            "Marketo token URL.",
+        )]),
     profile("ZOOM")
         .authorization_urls(&[described_value(
             "https://zoom.us/oauth/authorize",
@@ -1237,7 +1259,61 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credentials(&[PropertySpec::new("apiKey", "Your Apollo API key.")
             .required()
             .credential()]),
+    // The LAKEHOUSE and TABLE-CATALOG connectors
+    // ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their rows): each
+    // publishes the port its engine's server listens on or the address of the provider's own
+    // token endpoint, and the table catalogs publish the key their bearer token is supplied
+    // under.
+    profile("DATABRICKS")
+        // The SQL warehouse of a workspace is reached over HTTPS on the workspace's own host,
+        // and the warehouse within it by the path the workspace publishes it on. The token
+        // endpoint is the workspace's own, so the published address is addressed on that host.
+        .listening_on("443")
+        .properties(&[PropertySpec::new(
+            "HTTP_PATH",
+            "Enter the HTTP path of the SQL warehouse a job runs its statements against.",
+        )
+        .required()])
+        .token_urls(&[described_value(
+            "https://{HOST}/oidc/v1/token",
+            "Databricks token URL.",
+        )])
+        .asking_for("all-apis"),
+    profile("DATABRICKSICEBERGRESTCATALOG")
+        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
+        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+    profile("ICEBERGRESTCATALOG")
+        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
+        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+    profile("SNOWFLAKEICEBERGRESTCATALOG")
+        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
+        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+    profile("WORKDAYICEBERGRESTCATALOG")
+        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
+        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+    profile("SNOWFLAKE").listening_on("443"),
+    profile("REDSHIFT").listening_on("5439"),
 ];
+
+/// The create properties a table catalog read over the Iceberg REST protocol publishes beside
+/// the ones every source reached by REST requests carries: the WAREHOUSE the catalog serves,
+/// which is the one thing a client has to name beyond the catalog's own address — the
+/// identifier the protocol's own catalog configuration is addressed with.
+const ICEBERG_REST_CATALOG_PROPERTIES: &[PropertySpec] = &[PropertySpec::new(
+    "WAREHOUSE",
+    "Enter the identifier of the warehouse the REST catalog serves.",
+)
+.required()];
+
+/// The key such a catalog's own credential map is keyed by: the bearer token its REST API is
+/// called with, which is the credential a connection of it carries where the caller holds a
+/// token of the vendor's rather than authorizing through the vendor's authorization server.
+const ICEBERG_REST_CATALOG_CREDENTIALS: &[PropertySpec] = &[PropertySpec::new(
+    "token",
+    "The bearer token the REST catalog's API is called with.",
+)
+.required()
+.credential()];
 
 /// The `URL` descriptor a connector reached over the vendor's own API publishes: the key a
 /// create states the base address under ([`BASE_URL_PROPERTY`](super::BASE_URL_PROPERTY)),
