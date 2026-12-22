@@ -18,14 +18,14 @@
 //! tells them apart and a list naming a type's wildcard beside an event of that type is
 //! refused by itself.
 //!
-//! WHICH sentence it is refused with follows from whether there are TWO key-name rules in the
-//! conflict: where BOTH rules restrict the keys they match, two such rules stand beside each
-//! other and what the caller has to change is those rules, so the document is ambiguous
-//! ([`AMBIGUOUS`]) and the refusal names the `FilterRule`; where one of them restricts
-//! nothing — including two entries of ONE configuration's own list, which stand under its
-//! single filter — there is no second rule to compare with and the two simply share an event
-//! type ([`OVERLAPPING_EVENTS`]), and that refusal names the `Event` argument and the two
-//! values.
+//! WHICH sentence it is refused with follows from whether a key-name rule takes part in the
+//! conflict at all: where EITHER of two configurations restricts the keys it matches, the key
+//! filters are part of the conflict and what the caller has to change is those rules, so the
+//! document is ambiguous ([`AMBIGUOUS`]) and the refusal names the `FilterRule`; where NEITHER
+//! of them restricts a key — and so for two entries of ONE configuration's own list, which
+//! stand under its single filter and are one rule written twice — nothing but the event they
+//! share tells the pair apart ([`OVERLAPPING_EVENTS`]), and that refusal names the `Event`
+//! argument and the two values.
 //!
 //! Where it comes from:
 //!
@@ -71,8 +71,8 @@ const FIRST_QUEUE_ARN: &str = "arn:aws:sqs:us-east-1:123456789012:object-events-
 const SECOND_QUEUE_ARN: &str = "arn:aws:sqs:us-east-1:123456789012:object-events-two";
 
 /// The fixed `<Message>` of each class a conflicting document falls in, and the `<Code>`
-/// both carry: a pair no second key-name rule tells apart, which shares an event TYPE, and a
-/// pair of key-name rules that leaves which rule an object matches undecided.
+/// both carry: a pair neither side of which restricts a key, which shares an event TYPE, and a
+/// pair whose key-name rules leave which rule an object matches undecided.
 const OVERLAPPING_EVENTS: &str = "Configurations overlap. Configurations on the same bucket \
                                   cannot share a common event type.";
 const AMBIGUOUS: &str = "Configuration is ambiguously defined. Cannot have overlapping \
@@ -112,8 +112,8 @@ impl Refused {
         }
     }
 
-    /// BOTH of the two restrict the keys they match, and the filters still admit a common
-    /// key, so two key-name rules stand beside each other and what the caller has to change is
+    /// EITHER of the two restricts the keys it matches, and the filters still admit a common
+    /// key, so the key filters are part of the conflict and what the caller has to change is
     /// those rules.
     fn filters() -> Self {
         Self {
