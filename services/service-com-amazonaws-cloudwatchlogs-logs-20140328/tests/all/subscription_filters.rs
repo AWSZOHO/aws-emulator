@@ -1053,11 +1053,43 @@ async fn a_destination_that_needs_a_role_is_refused_without_one() {
 
     // What needs no role at all: a Lambda function, which is invoked directly, and a
     // logical destination, which was given its own role by `PutDestination` — whichever
-    // account holds it.
+    // account holds it. The one in THIS account is created first and given an access
+    // policy, because a `destination` ARN of this account is resolved against the
+    // destinations the account holds before the role rule is reached.
+    let same_account_destination = "same-account-destination";
+    logs.ok(
+        "PutDestination",
+        &json!({
+            "destinationName": same_account_destination,
+            "targetArn": arn("kinesis", "stream/log-events"),
+            "roleArn": format!("arn:aws:iam::{}:role/CWLtoKinesisRole", engine::emulator_account_id()),
+        }),
+    )
+    .await;
+    logs.ok(
+        "PutDestinationPolicy",
+        &json!({
+            "destinationName": same_account_destination,
+            "accessPolicy": json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
+                    "Action": "logs:PutSubscriptionFilter",
+                    "Resource": own_account_arn(
+                        "logs",
+                        &format!("destination:{same_account_destination}"),
+                    ),
+                }],
+            })
+            .to_string(),
+        }),
+    )
+    .await;
     for destination in [
         arn("lambda", "function:log-consumer"),
         arn("logs", "destination:cross-account-destination"),
-        own_account_arn("logs", "destination:same-account-destination"),
+        own_account_arn("logs", &format!("destination:{same_account_destination}")),
     ] {
         logs.ok("PutSubscriptionFilter", &put(&destination, None))
             .await;

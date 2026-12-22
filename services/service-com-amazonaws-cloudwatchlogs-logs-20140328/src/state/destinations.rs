@@ -382,6 +382,41 @@ pub fn destination_authorizes(destination: &DestinationRecord, action: &str) -> 
     ::service_common::iam_authorization::is_allowed(by_identity, stated)
 }
 
+/// The refusal for a `destinationArn` that names a LOGICAL destination OF THIS ACCOUNT which
+/// does not exist, or `None` when it names one the store holds.
+///
+/// A logical destination is a resource of this service, created by `PutDestination` and
+/// removed by `DeleteDestination`, and every one this account holds is in this store — so a
+/// `destination` ARN of this account the store holds nothing under names a destination that
+/// does not exist, whether no put has ever created it or a delete has since removed it, and a
+/// delivery through it could never be made. The refusal is this service's own missing-resource
+/// sentence for that resource kind ([`resource_not_found_message`]), whose text carries
+/// nothing from the request.
+///
+/// `None` for an ARN that names no `destination` resource at all — a physical resource of
+/// another service, resolved by the service that owns it — and `None` for a destination of
+/// ANOTHER account: that is the resource this store knows nothing about, the same reason its
+/// access policy is not evaluated here ([`subscription_destination_refusal`]), so neither its
+/// existence nor its absence is something this service read.
+///
+/// Asked BEFORE the destination's access policy: there is no document to evaluate until the
+/// destination exists.
+pub fn missing_subscription_destination(
+    store: &ComAmazonawsCloudwatchlogsLogs20140328State,
+    destination_arn: &str,
+) -> Option<String> {
+    let of_this_account = arn_account_id(destination_arn)
+        .is_some_and(|account| account == ::engine::emulator_account_id());
+    let names_a_destination = destination_name_from_arn(destination_arn).is_some();
+    (of_this_account && names_a_destination && store.destination_by_arn(destination_arn).is_none())
+        .then(|| resource_not_found_message(DESTINATION_RESOURCE_KIND))
+}
+
+/// The words this service states a logical destination's resource kind in, as a refusal about
+/// a missing one names it ([`resource_not_found_message`]): stated once, so every operation
+/// that resolves a destination refuses one it cannot resolve with the same sentence.
+pub const DESTINATION_RESOURCE_KIND: &str = "destination";
+
 /// The refusal a request that would register a subscription filter against the destination
 /// `destination_arn` names is answered with, or `None` when the destination authorizes it.
 ///

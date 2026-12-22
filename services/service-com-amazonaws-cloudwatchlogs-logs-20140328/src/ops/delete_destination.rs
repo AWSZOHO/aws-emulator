@@ -208,7 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.destinations.remove(&input.destination_name).is_none() {
             return Err(DeleteDestinationErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message("destination")),
+                    message: Some(crate::state::resource_not_found_message(
+                        crate::state::DESTINATION_RESOURCE_KIND,
+                    )),
                 },
             )
             .into());

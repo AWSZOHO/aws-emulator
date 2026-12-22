@@ -16,8 +16,11 @@
 //! endpoint itself is a host outside this emulator, so nothing is delivered or test-delivered
 //! to it: everything below about validating and writing to a destination is about the
 //! `destinationArn` a filter names.
-//! A put against a logical destination this account holds is first AUTHORIZED against
-//! that destination's access policy — the only thing that authorizes one
+//! A put against a logical destination of this account is first RESOLVED against the
+//! destinations the store holds ([`crate::state::missing_subscription_destination`]) — a
+//! `destination` ARN no `PutDestination` created, or one `DeleteDestination` removed, is
+//! refused with `ResourceNotFoundException` and nothing is stored — and then AUTHORIZED
+//! against that destination's access policy — the only thing that authorizes one
 //! ([`crate::state::subscription_destination_refusal`]) — and refused with
 //! `AccessDeniedException` when it grants this caller nothing.
 //! A put also VALIDATES the delivery it configures the way the service does — by assuming the
@@ -583,6 +586,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
                 crate::state::cross_region_destination_message(region, destination_arn)
             {
                 return Err(invalid(message.to_string()));
+            }
+
+            // A `destinationArn` naming a LOGICAL destination of this account is RESOLVED
+            // before the filter is stored: such a destination is a resource of this service,
+            // created by `PutDestination` and removed by `DeleteDestination`, so an ARN the
+            // store holds nothing under — one no put has ever created, or one a delete has
+            // since removed — names a destination no delivery could reach, and the put is
+            // refused rather than stored, leaving the log group with no filter
+            // ([`crate::state::missing_subscription_destination`]). It is asked before the
+            // access policy below because there is no document to evaluate until the
+            // destination exists.
+            if let Some(message) =
+                crate::state::missing_subscription_destination(&store, destination_arn)
+            {
+                return Err(PutSubscriptionFilterErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+                .into());
             }
 
             // A logical destination is authorized by the ACCESS POLICY attached to it and by

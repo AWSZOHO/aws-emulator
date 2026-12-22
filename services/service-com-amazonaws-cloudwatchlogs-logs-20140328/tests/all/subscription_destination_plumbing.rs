@@ -265,6 +265,33 @@ async fn a_role_is_required_only_where_the_delivery_assumes_one() {
     let name = "one-filter";
     let role = role_arn("CWLtoTargetRole");
 
+    // The logical destination OF THIS ACCOUNT the table names below is created first, and
+    // given an access policy: a `destination` ARN of this account is resolved against the
+    // destinations the account holds before the put is judged at all, so one the account
+    // does not hold would be refused for not existing rather than by the role rule under
+    // test here.
+    let same_account_destination = "same-account-destination";
+    logs.ok(
+        PUT_DESTINATION,
+        &json!({
+            "destinationName": same_account_destination,
+            "targetArn": other_account_arn("kinesis", "stream/log-events"),
+            "roleArn": own_account_role_arn("CWLtoKinesisRole"),
+        }),
+    )
+    .await;
+    logs.ok(
+        PUT_POLICY,
+        &json!({
+            "destinationName": same_account_destination,
+            "accessPolicy": policy(json!([statement(
+                json!({"AWS": format!("arn:aws:iam::{OTHER_ACCOUNT}:root")}),
+                None,
+            )])),
+        }),
+    )
+    .await;
+
     // (case, destinationArn, whether a put without roleArn is refused).
     let rows: Vec<(&str, String, bool)> = vec![
         (
@@ -294,7 +321,7 @@ async fn a_role_is_required_only_where_the_delivery_assumes_one() {
         ),
         (
             "a logical destination in this account",
-            own_account_arn("logs", "destination:same-account-destination"),
+            own_account_arn("logs", &format!("destination:{same_account_destination}")),
             false,
         ),
         (

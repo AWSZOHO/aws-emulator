@@ -462,7 +462,10 @@ async fn a_destination_this_account_holds_no_policy_for_is_not_refused() {
     let role = role_arn();
 
     // (case, destinationArn, roleArn) — a stream of either streaming vendor needs the role
-    // CloudWatch Logs assumes; the other two kinds carry their own authorization.
+    // CloudWatch Logs assumes; the other two kinds carry their own authorization. A logical
+    // destination of THIS account is not among them: one of those is resolved against the
+    // destinations the account holds before any policy is read, so an absent one is refused
+    // for not existing rather than for its policy.
     let rows: Vec<(&str, String, Option<String>)> = vec![
         (
             "a Kinesis stream of this account",
@@ -482,11 +485,6 @@ async fn a_destination_this_account_holds_no_policy_for_is_not_refused() {
         (
             "a logical destination of another account",
             other_account_arn("logs", "destination:cross-account-destination"),
-            None,
-        ),
-        (
-            "a logical destination this account never created",
-            own_account_arn("logs", "destination:never-created"),
             None,
         ),
     ];
