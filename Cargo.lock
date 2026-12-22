@@ -4242,7 +4242,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.2",
  "proptest",
  "serde_core",
 ]
@@ -16204,6 +16204,7 @@ dependencies = [
  "service-com-amazonaws-resourcegroups-ardi",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sqs-amazonsqs",
+ "service-com-amazonaws-ssm-amazonssm",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha1 0.10.7",
@@ -17349,7 +17350,10 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "serde_json",
+ "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
+ "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",

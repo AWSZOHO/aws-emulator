@@ -18,8 +18,8 @@
 //! ("`ERROR` - The asynchronous processes of activating or deleting a game server group has
 //! failed, resulting in an error state"). The successful path — an Auto Scaling group really
 //! created, really holding the launch template the group named, and its ARN reported once the
-//! group is `ACTIVE` — needs three services and is asserted in
-//! `core/router/tests/all/gamelift_game_server_group_builds_its_auto_scaling_group.rs`.
+//! group is `ACTIVE` — needs three services and is asserted by the suite beside this one,
+//! `game_server_group_auto_scaling_group.rs`, which mounts them on one engine.
 //!
 //! The harness (`GameLift`, `error_code`, `error_message`, …) is the one `hosting_loop.rs`
 //! defines and drives the production dispatch path with.
@@ -167,14 +167,9 @@ async fn a_created_game_server_group_round_trips_through_its_describe() {
     for row in ROWS {
         let case = row.case;
         let gamelift = GameLift::new();
-        let mut request = create_request(row.name);
-        for (member, value) in (row.stated)()
-            .as_object()
-            .expect("the stated members are an object")
-        {
-            request[member] = value.clone();
-        }
-        let created = gamelift.ok("CreateGameServerGroup", request).await;
+        let created = gamelift
+            .ok("CreateGameServerGroup", stated_request(row))
+            .await;
         let group = created["GameServerGroup"].clone();
 
         let expected_arn = gamelift_arn(&format!("gameservergroup/{}", row.name));
@@ -290,6 +285,63 @@ async fn a_created_game_server_group_round_trips_through_its_describe() {
                 listed["Tags"].as_array().map(Vec::len).unwrap_or_default(),
                 0,
                 "case {case:?}: expected no tags on an untagged group, got {listed}"
+            );
+        }
+    }
+}
+
+/// A row's whole create request: the base one with the members the row states laid over it.
+fn stated_request(row: &Row) -> Value {
+    let mut request = create_request(row.name);
+    for (member, value) in (row.stated)()
+        .as_object()
+        .expect("the stated members are an object")
+    {
+        request[member] = value.clone();
+    }
+    request
+}
+
+/// The group named `name` once the activation its create owes has settled, so nothing further
+/// is due on it. Waits for the CONDITION, never for a span.
+async fn settled_group(gamelift: &GameLift, case: &str, name: &str) -> Value {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let group = described(gamelift, case, name).await;
+        if group["Status"].as_str() != Some("NEW") {
+            return group;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the group's activation never settled out of NEW, got {group}"
+        );
+        tokio::time::sleep(LOOK_INTERVAL).await;
+    }
+}
+
+/// A read REPORTS the stored group: the only state it settles is the status change the clock
+/// had already made due, so once a group's activation has settled every read of it answers the
+/// SAME group — by either form of `GameServerGroupNameOrArn`, and however often it is read.
+#[tokio::test]
+async fn reading_a_game_server_group_changes_nothing_a_later_read_reports() {
+    for row in ROWS {
+        let case = row.case;
+        let gamelift = GameLift::new();
+        gamelift
+            .ok("CreateGameServerGroup", stated_request(row))
+            .await;
+
+        let settled = settled_group(&gamelift, case, row.name).await;
+        let arn = gamelift_arn(&format!("gameservergroup/{}", row.name));
+        // "To get attributes for a game server group, provide a group name or ARN value": the
+        // two forms select the one group, and reading it leaves the next caller the same group
+        // — including the status the activation settled into and the instant it settled at.
+        for selector in [row.name, arn.as_str(), row.name] {
+            let read = described(&gamelift, case, selector).await;
+            assert_eq!(
+                read, settled,
+                "case {case:?}: DescribeGameServerGroup({selector}) must report the same group a \
+                 later read reports, got {read} after {settled}"
             );
         }
     }

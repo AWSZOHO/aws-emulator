@@ -221,6 +221,11 @@ service-com-amazonaws-resourcegroups-ardi = { workspace = true }
 # exactly as the assembled emulator does.
 # TEST-ONLY — `src/` reaches that service over the in-process callback instead.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
+# The Systems Manager service, so the `resolve:ssm:` image-reference suite can put, label and
+# delete the parameter a launch template's `ImageId` names through the service that OWNS
+# parameters, mounted beside this one on a single engine exactly as the assembled emulator does.
+# TEST-ONLY — `src/` reaches that service over the in-process callback instead.
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # Builds the real certificate, chain and key the Client VPN export suite imports into ACM, so
 # the material the exported configuration file embeds is a certificate something other than the
 # code under test produced. TEST-ONLY.
