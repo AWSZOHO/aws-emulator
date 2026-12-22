@@ -161,6 +161,41 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// and `RSA_2048` is the RSA size ACM issues.
 pub const DEFAULT_KEY_ALGORITHM: &str = "RSA_2048";
 
+/// Every `KeyAlgorithm` this service accepts, in the order it states the set in when it
+/// refuses a value outside it.
+///
+/// The SERVICE's value set, not this model's: ACM takes the post-quantum ML-DSA
+/// parameter sets beside the RSA sizes and the NIST curves, while the on-disk
+/// `KeyAlgorithm` enum (`KEY_ALGORITHM_VALUES` in `ops::types`) declares only those seven
+/// and is behind the wire. Where the model and the values the service really takes
+/// disagree, the service's are the contract — the same reading [`PREVALIDATION_TYPE_DNS`]
+/// and `crate::ops::list_certificates::SORT_KEYS` are carried under — so every member
+/// targeting that enum is held to THIS set and states it when it refuses, which is how a
+/// caller discovers the algorithms there are.
+///
+/// The ORDER is ACM's own, the one its refusals list the set in: neither the model's
+/// declaration order nor a sort of the values, exactly as the orders
+/// `crate::service`'s enum value sets carry for the enums whose values the model does
+/// hold.
+pub const KEY_ALGORITHM_VALUE_SET: [&str; 10] = [
+    "RSA_1024",
+    "RSA_2048",
+    "ML_DSA_87",
+    "ML_DSA_65",
+    "ML_DSA_44",
+    "EC_secp384r1",
+    "EC_prime256v1",
+    "EC_secp521r1",
+    "RSA_3072",
+    "RSA_4096",
+];
+
+/// Whether `key_algorithm` is one of the key algorithms this service accepts
+/// ([`KEY_ALGORITHM_VALUE_SET`]), matched exactly as an enum value set is.
+pub fn names_key_algorithm(key_algorithm: &str) -> bool {
+    KEY_ALGORITHM_VALUE_SET.contains(&key_algorithm)
+}
+
 /// `ValidationMethod=DNS`, the method whose evidence is a published DNS record: it is
 /// the only one for which `DomainValidation` carries a `ResourceRecord`, the CNAME
 /// "you add to your DNS database" (`ResourceRecord` doc).
@@ -4557,30 +4592,51 @@ pub fn issuer_name(certificate_authority_arn: Option<&str>) -> Option<String> {
 
 /// `CertificateDetail$SignatureAlgorithm`: "the algorithm that was used to sign the
 /// certificate", as the `<hash>WITH<key family>` spelling AWS reports it in, or `None`
-/// for a key algorithm of no family this service knows how to sign with — an absent
-/// member rather than a wrong one.
+/// for a key algorithm this service signs nothing with — an absent member rather than a
+/// wrong one.
 ///
-/// ACM signs with SHA-256, so the stored `KeyAlgorithm`'s family picks the rest:
-/// `SHA256WITHRSA` for an RSA key pair and `SHA256WITHECDSA` for an elliptic-curve
-/// one. Both spellings are the sibling Private CA model's `SigningAlgorithm` values
+/// The digest is the one the KEY is paired with, so it tracks the key's own strength
+/// rather than being fixed per family: SHA-256 for an RSA pair, which is the digest ACM
+/// signs every RSA size with, and for an elliptic-curve pair the digest its curve is
+/// paired with ([`ec_curve_digest`]). That is the signature the certificate really
+/// carries — the in-process signer makes exactly that one
+/// (`state::public_issuance::signing_algorithm_for`) — so the record and the certificate
+/// cannot disagree about it. Both spellings are the sibling Private CA model's
+/// `SigningAlgorithm` values
 /// (`smithy_query(query="shape", shape="com.amazonaws.acmpca#SigningAlgorithm")`).
 ///
-/// The family is the part of the `KeyAlgorithm` BEFORE its separator (`EC` of
+/// The family is the part of the `KeyAlgorithm` BEFORE its first separator (`EC` of
 /// `EC_prime256v1`), matched in full, so neither a name that merely begins with those
-/// letters nor a family the model adds later is reported as one of these two.
+/// letters nor a family the service adds later (the ML-DSA parameter sets, which carry no
+/// separate digest) is reported as one of these two.
 pub fn signature_algorithm(key_algorithm: &str) -> Option<String> {
-    // The family is the part before the first separator (`EC` of `EC_prime256v1`),
-    // and a name with no separator is its own family.
-    let family = match key_algorithm
+    // The family is the part before the first separator (`EC` of `EC_prime256v1`), and a
+    // name with no separator is its own family with no parameter.
+    let (family, parameter) = key_algorithm
         .split_once('_')
-        .map(|(family, _)| family)
-        .unwrap_or(key_algorithm)
-    {
-        "RSA" => "RSA",
-        "EC" => "ECDSA",
+        .unwrap_or((key_algorithm, ""));
+    let (digest, family) = match family {
+        "RSA" => ("SHA256", "RSA"),
+        "EC" => (ec_curve_digest(parameter)?, "ECDSA"),
         _ => return None,
     };
-    Some(format!("SHA256WITH{family}"))
+    Some(format!("{digest}WITH{family}"))
+}
+
+/// The digest paired with the elliptic curve a `KeyAlgorithm`'s parameter names, or
+/// `None` for a curve this service signs nothing over.
+///
+/// Each NIST curve is paired with the SHA-2 digest of its own strength — P-256 with
+/// SHA-256, P-384 with SHA-384, P-521 with SHA-512 — which are the three ECDSA-with-SHA2
+/// signature algorithms RFC 5758 section 3.2 names and the pairings the in-process signer
+/// and the key provider both use (`state::leaf_key_material`).
+fn ec_curve_digest(curve: &str) -> Option<&'static str> {
+    match curve {
+        "prime256v1" => Some("SHA256"),
+        "secp384r1" => Some("SHA384"),
+        "secp521r1" => Some("SHA512"),
+        _ => None,
+    }
 }
 
 /// `KeyAlgorithm` as every projection that reports a certificate's algorithm states
@@ -4588,12 +4644,16 @@ pub fn signature_algorithm(key_algorithm: &str) -> Option<String> {
 /// HYPHEN (`RSA-2048`, `EC-prime256v1`), rather than the model enum's underscored name
 /// (`RSA_2048`) that a request and the `Includes.keyTypes` filter are written in.
 ///
+/// EVERY separator becomes a hyphen, so an algorithm whose family name itself carries one
+/// reads as the descriptor its parameter set is published under (`ML_DSA_44` →
+/// `ML-DSA-44`) rather than half converted.
+///
 /// `SearchCertificates` is the one reader that states the underscored name instead, and
 /// deliberately: every member of its result is the value the filter on that member
 /// selects on (see [`certificate_search_result`]), and no filter is written in the
 /// descriptor spelling.
 pub fn reported_key_algorithm(key_algorithm: &str) -> String {
-    key_algorithm.replacen('_', "-", 1)
+    key_algorithm.replace('_', "-")
 }
 
 /// The account's expiry-events configuration as the modelled

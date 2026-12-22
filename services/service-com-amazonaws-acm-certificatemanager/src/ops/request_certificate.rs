@@ -320,6 +320,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested_tags,
         )
         .map_err(RequestCertificateErrorModeled::AccessDeniedException)?;
+        // The key algorithm asked for is held to the set this SERVICE accepts
+        // ([`key_algorithm`]), which is wider than the one this model declares: the member
+        // is validated here rather than by the framework's walk, and a value outside the
+        // set is refused before any certificate exists — nothing is minted, stored or
+        // listed for it.
+        requested_key_algorithm(input.key_algorithm.as_deref())?;
         // Unreachable in the assembled emulator (the engine is the shared store), and
         // this operation models no server fault, so the wrapper's refusal is the one
         // honest answer left.
@@ -727,6 +733,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(RequestCertificateOutput {
             certificate_arn: Some(arn),
         })
+    }
+}
+
+/// The input member a key algorithm arrives on, as the model spells it
+/// (`RequestCertificateRequest$KeyAlgorithm`); a refusal names it in the wire spelling
+/// ([`crate::service::lower_camel`]).
+const KEY_ALGORITHM_MEMBER: &str = "KeyAlgorithm";
+
+/// Hold a requested `KeyAlgorithm` to the set this SERVICE accepts
+/// ([`crate::state::KEY_ALGORITHM_VALUE_SET`]), which is wider than the one this model
+/// declares.
+///
+/// A value outside it is refused by the one builder every value-set refusal of this
+/// surface is built by ([`crate::service::enum_value_refusal`]), so the position that
+/// failed, the envelope and the whole accepted set read the same whichever seam judged the
+/// value — and nothing of the value that arrived there is echoed back. This operation
+/// models no client-input error of its own, so the refusal is the wrapper's 400
+/// `ValidationException`, which is the status and the code ACM answers it with.
+///
+/// A request naming NO algorithm asks for the documented default, which is inside the set
+/// by construction and is resolved where the certificate is built.
+fn requested_key_algorithm(requested: Option<&str>) -> Result<(), RequestCertificateError> {
+    match requested {
+        Some(value) if !crate::state::names_key_algorithm(value) => {
+            Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::enum_value_refusal(
+                    &crate::service::lower_camel(KEY_ALGORITHM_MEMBER),
+                    &crate::state::KEY_ALGORITHM_VALUE_SET,
+                ),
+            ))
+        }
+        _ => Ok(()),
     }
 }
 

@@ -203,11 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         )
         .map_err(ListCertificatesErrorModeled::AccessDeniedException)?;
-        // The sort key comes first: a value outside the set this operation accepts names
-        // no field to order by, so it is refused before anything of the request or the
-        // store is looked at — the same place the framework's validating walk refuses a
-        // value outside a modelled set, and the reason that walk does not refuse this one
-        // is on [`SORT_KEYS`].
+        // The filters come before the store: a value outside the set a filter member
+        // accepts selects nothing nameable, so it is refused before anything of the
+        // request or the store is looked at — the same place the framework's validating
+        // walk refuses a value outside a modelled set, and the reason that walk refuses
+        // neither of these two is that the sets the service accepts are wider than the
+        // model's ([`SORT_KEYS`], [`crate::state::KEY_ALGORITHM_VALUE_SET`]).
+        //
+        // `Includes.keyTypes` is judged first, keeping the order the input presents its
+        // members in.
+        key_types(&input)?;
+        // The sort key comes next: a value outside the set this operation accepts names
+        // no field to order by.
         let requested_key = match input.sort_by.as_deref() {
             None => None,
             Some(name) => Some(sort_key(name)?),
@@ -367,6 +374,48 @@ const SORT_PAIR_REQUIRED: &str = "Request contains either SortBy or SortOrder. B
 /// (`ListCertificatesRequest$SortBy`); a refusal names it in the wire spelling
 /// ([`crate::service::lower_camel`]).
 const SORT_BY_MEMBER: &str = "SortBy";
+
+/// The input position the key-algorithm filter arrives at, as the model spells its steps
+/// (`ListCertificatesRequest$Includes` then `Filters$keyTypes`); a refusal names it in the
+/// wire spelling, dot-joined from the input root ([`crate::service::lower_camel`]).
+const KEY_TYPES_MEMBERS: [&str; 2] = ["Includes", "keyTypes"];
+
+/// Hold every `Includes.keyTypes` value to the key-algorithm set this SERVICE accepts
+/// ([`crate::state::KEY_ALGORITHM_VALUE_SET`]), which is wider than the one this model
+/// declares — so a request filtering for an algorithm the model is behind the wire on is
+/// FILTERED on rather than refused, and matches the certificates carrying it.
+///
+/// A value outside that set is refused with the clause a list ELEMENT's violation is
+/// stated in ([`crate::service::element_enum_value_refusal`]): the position of the filter
+/// itself, and the whole set an element must be drawn from beside the requirement that an
+/// element is never null — the same clause the framework's walk states for a list it
+/// checked itself, so the seam that judged the value cannot be read off the message.
+fn key_types(input: &ListCertificatesInput) -> Result<(), ListCertificatesError> {
+    let wanted = input
+        .includes
+        .as_ref()
+        .and_then(|includes| includes.key_types.as_deref())
+        .unwrap_or_default();
+    if wanted
+        .iter()
+        .all(|value| crate::state::names_key_algorithm(value))
+    {
+        return Ok(());
+    }
+    let path: Vec<String> = KEY_TYPES_MEMBERS
+        .iter()
+        .map(|member| crate::service::lower_camel(member))
+        .collect();
+    Err(
+        ListCertificatesErrorModeled::ValidationException(ValidationException {
+            message: Some(crate::service::element_enum_value_refusal(
+                &path.join("."),
+                &crate::state::KEY_ALGORITHM_VALUE_SET,
+            )),
+        })
+        .into(),
+    )
+}
 
 /// Every `SortBy` value `ListCertificates` accepts, in the order this service states the
 /// set in, each paired with the summary member it orders the listing by.

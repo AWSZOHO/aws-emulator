@@ -31,11 +31,13 @@ use crate::certificate_lifecycle::{
 /// parameter joined by a hyphen. The third is the `<hash>WITH<family>` signature
 /// algorithm, whose spellings are the sibling Private CA model's `SigningAlgorithm`
 /// values (`smithy_query(query="shape", shape="com.amazonaws.acmpca#SigningAlgorithm")`
-/// → `SHA256WITHRSA`, `SHA256WITHECDSA`, …).
+/// → `SHA256WITHRSA`, `SHA256WITHECDSA`, …): SHA-256 with every RSA size, and with an
+/// elliptic-curve key the digest its curve is paired with, so the digest tracks the
+/// curve's own strength (P-256/SHA-256, P-384/SHA-384, P-521/SHA-512).
 const ALGORITHM_FORMS: &[(&str, &str, &str)] = &[
     ("EC_prime256v1", "EC-prime256v1", "SHA256WITHECDSA"),
-    ("EC_secp384r1", "EC-secp384r1", "SHA256WITHECDSA"),
-    ("EC_secp521r1", "EC-secp521r1", "SHA256WITHECDSA"),
+    ("EC_secp384r1", "EC-secp384r1", "SHA384WITHECDSA"),
+    ("EC_secp521r1", "EC-secp521r1", "SHA512WITHECDSA"),
     ("RSA_1024", "RSA-1024", "SHA256WITHRSA"),
     ("RSA_2048", "RSA-2048", "SHA256WITHRSA"),
     ("RSA_3072", "RSA-3072", "SHA256WITHRSA"),
@@ -381,8 +383,9 @@ async fn the_detail_reports_the_metadata_the_record_decides() {
 
 /// RULE: a certificate's detail reports its key algorithm as the X.509 algorithm
 /// descriptor (family and parameter joined by a hyphen) and its signature algorithm as
-/// SHA-256 with that key's family, for every algorithm the model declares — while the
-/// stored value a `ListCertificates` filter selects on keeps the model enum's spelling.
+/// the digest that key is paired with over that key's family, for every algorithm the
+/// model declares — while the stored value a `ListCertificates` filter selects on keeps
+/// the model enum's spelling.
 #[tokio::test]
 async fn every_modelled_key_algorithm_is_described_as_its_x509_descriptor() {
     // The table must cover the model's enum exactly: a value added to the model is a

@@ -22,10 +22,11 @@
 //!    LAST value its enum declares, which is an entry no trace cites.
 //!
 //! The rows span both filter unions of `SearchCertificates` (every enum member of
-//! each), a top-level list member of `ListCertificates`, a list nested inside a
+//! each), a top-level list member of `ListCertificates`, two lists nested inside a
 //! structure, a plain structure member six steps deep, a top-level sort key, both clause
 //! forms (a member's own requirement and a collection element's nested constraint set),
-//! and the three enums whose stated order is published beside eight that have none.
+//! and the four enums whose stated value set this service publishes beside eight stated
+//! as the model hands them over.
 //!
 //! The envelope itself (`N validation error(s) detected: `) and the other requirement
 //! classes have their own suite in [`crate::validation_message_rendering`].
@@ -115,7 +116,12 @@ const KEY_USAGE_NAME: &[&str] = &[
     "CUSTOM",
 ];
 
-/// `com.amazonaws.acm#KeyAlgorithm`, in declaration order.
+/// Every key algorithm a `KeyAlgorithm` member ACCEPTS, sorted for comparison.
+///
+/// Wider than the on-disk `com.amazonaws.acm#KeyAlgorithm` enum, which declares only
+/// `RSA_1024`, `RSA_2048`, `RSA_3072`, `RSA_4096`, `EC_prime256v1`, `EC_secp384r1` and
+/// `EC_secp521r1` and is behind the wire: ACM takes the post-quantum ML-DSA parameter
+/// sets too, which is what its own refusal of a value outside the set lists.
 const KEY_ALGORITHM: &[&str] = &[
     "RSA_1024",
     "RSA_2048",
@@ -124,6 +130,24 @@ const KEY_ALGORITHM: &[&str] = &[
     "EC_prime256v1",
     "EC_secp384r1",
     "EC_secp521r1",
+    "ML_DSA_44",
+    "ML_DSA_65",
+    "ML_DSA_87",
+];
+
+/// The order ACM STATES the key-algorithm value set in, recorded on its own refusal of a
+/// value outside it.
+const STATED_KEY_ALGORITHM: &[&str] = &[
+    "RSA_1024",
+    "RSA_2048",
+    "ML_DSA_87",
+    "ML_DSA_65",
+    "ML_DSA_44",
+    "EC_secp384r1",
+    "EC_prime256v1",
+    "EC_secp521r1",
+    "RSA_3072",
+    "RSA_4096",
 ];
 
 /// `com.amazonaws.acm#ComparisonOperator`, in declaration order.
@@ -196,9 +220,10 @@ enum Form {
 }
 
 /// One row: what it exercises, the operation, a body builder taking the value to put at
-/// the position, the member path a clause names, the clause form, the values the model
-/// declares for the enum, the order ACM states them in (`None` where it publishes none)
-/// and the out-of-set value the row submits.
+/// the position, the member path a clause names, the clause form, the value set the
+/// member accepts (the enum's modelled values, or the wider set the service accepts where
+/// the model is behind the wire), the order ACM states them in (`None` where it publishes
+/// none) and the out-of-set value the row submits.
 struct Row {
     what: &'static str,
     operation: &'static str,
@@ -339,7 +364,7 @@ fn rows() -> Vec<Row> {
             path: "filterStatement.filter.x509AttributeFilter.keyAlgorithm",
             form: Form::Member,
             modelled: KEY_ALGORITHM,
-            stated: None,
+            stated: Some(STATED_KEY_ALGORITHM),
             submitted: "RSA_8192",
         },
         // A plain STRUCTURE member six steps in, refused by the boundary validator
@@ -381,17 +406,30 @@ fn rows() -> Vec<Row> {
             stated: Some(STATED_CERTIFICATE_STATUS),
             submitted: "NOT_A_STATUS",
         },
-        // A list NESTED inside a structure, whose element constraint set this service
-        // cannot resolve from an input schema: the one violated requirement, nested.
+        // A list NESTED inside a structure whose value set the SERVICE owns, held to it
+        // by the operation: the element clause states that whole set and the requirement
+        // that an element is never null, exactly as a top-level list's does.
         Row {
-            what: "a keyTypes element outside KeyAlgorithm, on a nested list",
+            what: "a keyTypes element outside the accepted key algorithms, on a nested list",
             operation: "ListCertificates",
             body: |value| json!({ "Includes": { "keyTypes": [value] } }),
             path: "includes.keyTypes",
-            form: Form::ElementAlone,
+            form: Form::ElementSet,
             modelled: KEY_ALGORITHM,
-            stated: None,
+            stated: Some(STATED_KEY_ALGORITHM),
             submitted: "RSA_0",
+        },
+        // A list NESTED inside a structure whose element constraint set this service
+        // cannot resolve from an input schema: the one violated requirement, nested.
+        Row {
+            what: "a keyUsage element outside KeyUsageName, on a nested list",
+            operation: "ListCertificates",
+            body: |value| json!({ "Includes": { "keyUsage": [value] } }),
+            path: "includes.keyUsage",
+            form: Form::ElementAlone,
+            modelled: KEY_USAGE_NAME,
+            stated: None,
+            submitted: "KEY_SHARING",
         },
         // An enum member of that same structure, which is not a collection at all.
         Row {
@@ -583,13 +621,13 @@ async fn a_value_inside_the_set_is_served() {
     }
 }
 
-/// RULE: a published order is a RE-ORDERING of the enum's modelled values — it holds
-/// exactly them, once each — and it is the order the service states rather than one the
-/// model or a sort would give.
+/// RULE: a published order is a RE-ORDERING of the value set the member accepts — it
+/// holds exactly those values, once each — and it is the order the service states rather
+/// than one the model or a sort would give.
 #[tokio::test]
 async fn a_published_order_re_orders_the_modelled_values() {
-    // (the enum, the values the model declares, the order ACM states them in)
-    let rows: [(&str, &[&str], &[&str]); 3] = [
+    // (the enum, the value set the member accepts, the order ACM states them in)
+    let rows: [(&str, &[&str], &[&str]); 4] = [
         ("CertificateStatus", CERTIFICATE_STATUS, STATED_CERTIFICATE_STATUS),
         ("CertificateType", CERTIFICATE_TYPE, STATED_CERTIFICATE_TYPE),
         (
@@ -597,6 +635,7 @@ async fn a_published_order_re_orders_the_modelled_values() {
             SEARCH_CERTIFICATES_SORT_BY,
             STATED_SEARCH_CERTIFICATES_SORT_BY,
         ),
+        ("KeyAlgorithm", KEY_ALGORITHM, STATED_KEY_ALGORITHM),
     ];
 
     for (name, modelled, stated) in rows {
@@ -606,7 +645,7 @@ async fn a_published_order_re_orders_the_modelled_values() {
         sorted_modelled.sort_unstable();
         assert_eq!(
             sorted_stated, sorted_modelled,
-            "case {name}: the stated order must hold exactly the modelled values, got {stated:?}"
+            "case {name}: the stated order must hold exactly the accepted values, got {stated:?}"
         );
         assert_eq!(
             stated.len(),

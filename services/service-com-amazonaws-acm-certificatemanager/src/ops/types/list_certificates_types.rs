@@ -35,7 +35,18 @@ pub struct ListCertificatesInput {
     pub sort_order: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acm#Filters")]
+/// `keyTypes` is left out of the framework's validating walk for the same reason `SortBy`
+/// is: the value set the service accepts for a `KeyAlgorithm` member is WIDER than the one
+/// this model declares (`crate::state::KEY_ALGORITHM_VALUE_SET`). `ListCertificates` holds
+/// the member to that set itself and states it when it refuses a value outside it
+/// (`crate::ops::list_certificates::key_types`), in the same envelope, against the same
+/// position and through the same message builder as a refusal the walk raises — the
+/// element clause a list violation is reported with
+/// (`crate::service::element_enum_value_refusal`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.acm#Filters",
+    skip_validation = ["keyTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Filters {
     pub extended_key_usage: Option<Vec<String>>,

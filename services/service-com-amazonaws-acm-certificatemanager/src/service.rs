@@ -331,6 +331,33 @@ pub(crate) fn enum_value_refusal(path: &str, allowed: &[&str]) -> String {
     ))
 }
 
+/// The whole `ValidationException` message for a value outside an enum's value set that
+/// arrived as an ELEMENT of a list, found by a HANDLER at a member the framework's
+/// validating walk does not check — a list whose own value set this service owns rather
+/// than reads off the model.
+///
+/// An element's violation is reported against the COLLECTION, with the element shape's
+/// whole constraint set nested, exactly as the walk reports one for a list it checked
+/// itself ([`constraint_clause`], [`element_constraint_set`]): the position a caller fixes
+/// is the list it sent, and the requirement stated is everything an element has to satisfy
+/// — the value set it must be drawn from, and that an element is never null, which every
+/// element shape requires and no trait records.
+///
+/// Built from the same subject, the same requirement wording and the same envelope as a
+/// refusal the framework raised, so one violation class reads as one message whichever of
+/// the two refused the request.
+pub(crate) fn element_enum_value_refusal(path: &str, allowed: &[&str]) -> String {
+    let element_set = [
+        enum_value_set(allowed),
+        requirement(&ViolationKind::MissingRequiredMember).unwrap_or_default(),
+    ];
+    one_error_envelope(&format!(
+        "{} failed to satisfy constraint: Member must satisfy constraint: [{}]",
+        withheld_subject(path),
+        element_set.join(", ")
+    ))
+}
+
 /// The whole `ValidationException` message for a collection outside a `@length` bound the
 /// model declares, found by a HANDLER at a member the framework's validating walk does not
 /// reach — a list sitting directly on a union member, which that walk does not descend into.

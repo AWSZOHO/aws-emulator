@@ -582,9 +582,15 @@ fn validate_filter(filter: &CertificateFilter) -> Result<(), SearchCertificatesE
             X509AttributeFilter::KeyUsage(name) => {
                 validate_enum(&x509_path("KeyUsage"), name, KEY_USAGE_NAME_VALUES)
             }
-            X509AttributeFilter::KeyAlgorithm(algorithm) => {
-                validate_enum(&x509_path("KeyAlgorithm"), algorithm, KEY_ALGORITHM_VALUES)
-            }
+            X509AttributeFilter::KeyAlgorithm(algorithm) => validate_enum(
+                &x509_path("KeyAlgorithm"),
+                algorithm,
+                // The set this SERVICE accepts for a `KeyAlgorithm` member, which is
+                // wider than the model's own enum: one filter surface cannot admit
+                // fewer algorithms than the requests that create the certificates it
+                // selects.
+                &crate::state::KEY_ALGORITHM_VALUE_SET,
+            ),
             X509AttributeFilter::SerialNumber(_) => Ok(()),
             X509AttributeFilter::NotAfter(range) => validate_range("NotAfter", range),
             X509AttributeFilter::NotBefore(range) => validate_range("NotBefore", range),
