@@ -968,7 +968,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(crate::state::group_defaults::availability_zone_distribution(Some(value)));
         }
         if let Some(value) = input.availability_zone_impairment_policy {
-            group.availability_zone_impairment_policy = Some(value);
+            // A group holds such a policy only while zonal shift is enabled for it
+            // ([`crate::state::held_impairment_policy`]): an update that turns zonal shift off
+            // leaves the group with no policy at all rather than one that enables nothing.
+            group.availability_zone_impairment_policy =
+                crate::state::held_impairment_policy(Some(value));
         }
         if let Some(value) = input.capacity_reservation_specification {
             group.capacity_reservation_specification = Some(
@@ -1000,11 +1004,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         crate::state::audit(ctx.parts(), "UpdateAutoScalingGroup", &name, "updated");
+        // An update that turned zonal shift on or off, or moved the group to other
+        // Availability Zones, changed what the group is to Amazon Application Recovery
+        // Controller: that service reports the resources it manages and cannot see this store,
+        // so what the store now holds is read here and recorded below in the shared registry
+        // it reads.
+        let registration = state.zonal_shift_registration(&name);
         // Whatever this update's capacity change set in motion settles on the clock, and
         // the lifecycle events that report it are published as they fall due, with no
         // further call from anybody. The store's lock is released first: the pump takes it
         // itself.
         drop(state);
+        crate::state::record_zonal_shift_registration(&*self.engine, &registration);
         // The instances this update launched or scaled in are targets of the target groups
         // the group is attached to, so the registrations follow its capacity.
         crate::state::settle_group_load_balancers(&*self.engine, &name);

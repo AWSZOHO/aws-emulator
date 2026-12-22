@@ -351,6 +351,15 @@ pub mod managed_resources;
 
 pub use managed_resources::{includes_managed, DEFAULT_INCLUDE_MANAGED_RESOURCES};
 
+/// Whether a group with zonal shift enabled is a MANAGED RESOURCE of Amazon Application
+/// Recovery Controller, written where the service that reports managed resources can read it.
+pub mod zonal_shift_registration;
+
+pub use zonal_shift_registration::{
+    held_impairment_policy, managed_resource_registry, record_zonal_shift_registration,
+    ZonalShiftRegistration,
+};
+
 /// The group a forced delete is taking down: the state it is reported in while the instances
 /// it terminated end, and the instant its record goes away.
 pub mod group_deletion;

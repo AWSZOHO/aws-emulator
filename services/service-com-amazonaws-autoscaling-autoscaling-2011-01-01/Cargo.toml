@@ -147,6 +147,11 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # The deployment package that suite uploads is a .zip archive it writes in memory.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# ARC Zonal Shift is mounted beside this service on one engine by the suite whose subject is
+# the group that enabling zonal shift makes a MANAGED RESOURCE of that service: ARC models no
+# operation that registers one, so the registration this service writes is asserted where a
+# client reads it — through ARC's own `GetManagedResource` and `ListManagedResources`.
+service-com-amazonaws-arczonalshift-percdataplane = { workspace = true }
 
 [lints]
 workspace = true

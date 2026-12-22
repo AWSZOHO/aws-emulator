@@ -21,8 +21,9 @@
 //! This suite drives that rule the way a CDK app does — through a CloudFormation stack
 //! declaring an `AWS::EC2::LaunchTemplate` and `AWS::AutoScaling::AutoScalingGroup` resources
 //! — so it needs CloudFormation, Amazon EC2 Auto Scaling and Amazon EC2 to agree over one
-//! engine, which is why it lives here. The sibling suite
-//! `asg_launch_template_instance_tags.rs` drives the same rule through the two services' own
+//! engine, which is why it lives here. The suite in the crate that owns the pair,
+//! `services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/tests/all/launched_instance_launch_template_tag_specifications.rs`,
+//! drives the same rule through the two services' own
 //! APIs; what is new here is the stack: the id the instance's tag must carry is the one the
 //! stack published for the template it created, which is how a rollout asks "did this instance
 //! come from the template version my stack declares?".

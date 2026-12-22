@@ -28,8 +28,10 @@
 //!
 //! The rest of the ARC surface reached THROUGH such a registration — the listing, the
 //! practice run configuration and the zonal autoshift status ARC holds for the load
-//! balancer — is `elbv2_zonal_shift_managed_resource_control_plane.rs`, which reuses the
-//! helpers below.
+//! balancer — is asserted in the crate that owns it,
+//! `services/service-com-amazonaws-arczonalshift-percdataplane/tests/all/zonal_autoshift_configuration.rs`
+//! and `.../tests/all/registered_managed_resources.rs`, over a registry written exactly as
+//! an owning service writes it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -216,17 +218,6 @@ pub(crate) async fn assert_no_managed_resource(
         (403, Some(TARGET_UNAVAILABLE)),
         "case {case:?}: {situation}, got {status} {body}"
     );
-}
-
-/// The wire error code of a restJson1 error envelope, with any `shapeId#` prefix dropped.
-pub(crate) fn error_code(body: &Value) -> String {
-    body["__type"]
-        .as_str()
-        .unwrap_or_default()
-        .rsplit('#')
-        .next()
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// The `appliedWeights` of a resource view, as a sorted map.

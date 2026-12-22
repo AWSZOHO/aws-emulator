@@ -390,6 +390,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is released whether or not anybody calls again. A group held in this state
         // maintains no capacity and keeps no warm pool, so it launches nothing further while
         // it waits.
+        //
+        // The managed-resource registration is read BEFORE the record goes, so the only
+        // identifier that can reach the shared Amazon Application Recovery Controller registry
+        // is a group ARN this store itself holds: a group that is gone, or on its way out, is
+        // a managed resource of nothing, whatever its zonal shift policy stated.
+        let registration = state.zonal_shift_registration(&name).withdrawn();
         if member_ids.is_empty() {
             state.groups.remove(&name);
         } else {
@@ -476,6 +482,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The terminations above are already due, so the pump publishes them on its first
         // wake-up. The store's lock is released first: the pump takes it itself.
         drop(state);
+        crate::state::record_zonal_shift_registration(&*self.engine, &registration);
         crate::state::scaling_policies::remove_policy_alarms(&*self.engine, &retired_policies);
         // The group holds no instance any more, so the targets its instances occupied in the
         // target groups it was attached to are deregistered — the reconcile claims them by

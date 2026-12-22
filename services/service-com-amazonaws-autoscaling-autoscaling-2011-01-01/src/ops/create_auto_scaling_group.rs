@@ -1132,7 +1132,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.availability_zone_distribution,
                 ),
             ),
-            availability_zone_impairment_policy: input.availability_zone_impairment_policy,
+            // A group holds an Availability Zone impairment policy only while zonal shift is
+            // enabled for it ([`crate::state::held_impairment_policy`]), so a create that
+            // enables nothing leaves the group with none.
+            availability_zone_impairment_policy: crate::state::held_impairment_policy(
+                input.availability_zone_impairment_policy,
+            ),
             capacity_reservation_specification: Some(
                 crate::state::group_defaults::capacity_reservation_specification(
                     input.capacity_reservation_specification,
@@ -1193,11 +1198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         state.apply_capacity(&*self.engine, &name, desired_capacity, &cause, now);
 
+        // A group created with zonal shift enabled is one of the resources Amazon Application
+        // Recovery Controller manages, which is a fact about ARC: that service reports the
+        // resources it manages and cannot see this store, so what the store now holds is read
+        // here and recorded below in the shared registry it reads.
+        let registration = state.zonal_shift_registration(&name);
+
         crate::state::audit(ctx.parts(), "CreateAutoScalingGroup", &name, "created");
         // The instances this create launched settle on the clock, and the lifecycle events
         // that report them are published as they fall due, with no further call from
         // anybody. The store's lock is released first: the pump takes it itself.
         drop(state);
+        crate::state::record_zonal_shift_registration(&*self.engine, &registration);
         // Those instances are targets of the target groups the group was created attached
         // to: "instances are registered as targets in a target group, and traffic is routed
         // to the target group".
