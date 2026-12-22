@@ -1331,6 +1331,26 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
         effective
     }
 
+    /// The member-account enrollment flag an enrollment read reports to
+    /// `account_id`, or `None` where that account has no organization view for
+    /// the flag to be about.
+    ///
+    /// The flag answers for the enrollment of the ORGANIZATION's member
+    /// accounts rather than for the reading account's own, so — like the
+    /// organization-wide preference above — it is reported to an account that
+    /// HAS the organization's view of its member accounts alone
+    /// ([`Self::is_management_account`]), the same fact an organization-scoped
+    /// read of this service is admitted or refused on
+    /// ([`Self::addressed_accounts_for_read`]). Every other account is reported
+    /// the response without the member: what a caller may not read, a read does
+    /// not answer it.
+    pub fn reported_include_member_accounts(&self, account_id: &str) -> Option<bool> {
+        if !self.is_management_account(account_id) {
+            return None;
+        }
+        self.enrollments.get(account_id)?.include_member_accounts
+    }
+
     /// The accounts one read of this service's data addresses.
     ///
     /// A request that NAMES accounts (`ListEnrollmentStatuses`' `accountId`,

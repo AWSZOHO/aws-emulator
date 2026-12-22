@@ -11,6 +11,10 @@
 //! organization's management account may read, so either from any other caller
 //! is refused with the modelled `AccessDeniedException`.
 //!
+//! `includeMemberAccounts` answers for the enrollment of those same member
+//! accounts, so it too is reported to a caller that has the organization's view
+//! of them alone; the response to every other caller leaves the member out.
+//!
 //! The records the answer carries are the ones the request ADDRESSES — the
 //! account `accountId` names, else the caller's own, widened by
 //! `includeOrganizationInfo` to every account of the organization
@@ -195,10 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 };
 
-            let include_member_accounts = store
-                .enrollments
-                .get(caller)
-                .and_then(|enrollment| enrollment.include_member_accounts);
+            // `includeMemberAccounts` answers for the enrollment of the
+            // ORGANIZATION's member accounts, so it is reported to a caller
+            // that has the organization's view of them alone — the same fact
+            // the refusal above is decided from — and left out of the response
+            // to every other caller
+            // (`crate::state::...::reported_include_member_accounts`).
+            let include_member_accounts = store.reported_include_member_accounts(caller);
             // An addressed account Cost Optimization Hub holds no record for
             // contributes nothing.
             let scoped: Vec<crate::state::Enrollment> = addressed

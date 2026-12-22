@@ -616,9 +616,17 @@ pub(crate) fn monthly_period(months_back: u32, months: u32) -> (String, String) 
 /// reports it: the status, the `includeMemberAccounts` preference, one
 /// `createdTimestamp` set when the account's record was created, and a
 /// `lastUpdatedTimestamp` refreshed by every call.
+///
+/// The caller is the management account of the organization the store records,
+/// because `includeMemberAccounts` answers for the organization's member
+/// accounts and so is reported to a caller that has their view alone
+/// (`smithy_query(query="doc", shape="ListEnrollmentStatusesResponse",
+/// member="includeMemberAccounts")`: "if the account is the management account
+/// or delegated administrator"). Which callers are reported the member at all
+/// is `member_account_flag_visibility`'s rule.
 #[tokio::test]
 async fn enrollment_status_is_stored_and_listed_back() {
-    let router = router();
+    let router = management_account_router();
     let account = engine::emulator_account_id();
 
     // Before any call the account already has a record — Cost Optimization Hub
