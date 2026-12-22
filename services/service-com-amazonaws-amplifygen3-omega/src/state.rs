@@ -999,9 +999,10 @@ pub fn access_control_already_enabled_message(app_name: &str, environment_name: 
     )
 }
 
-/// The `ConflictException` message for a `CreateApp` naming an app that already exists.
+/// The `ConflictException` message for a `CreateApp` naming an app that already exists: the
+/// member's own value, quoted, and the fixed text AWS words that conflict with.
 pub fn app_exists_message(app_name: &str) -> String {
-    format!("There is already an app named {app_name} in this account.")
+    format!("App with name '{app_name}' already exists")
 }
 
 /// The `ConflictException` message for a `CreateEnvironment` naming an environment the

@@ -40,16 +40,24 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! This file also owns the ONE thing this service words differently from the framework
-//! when a modelled input constraint refuses a request: how a `@pattern` requirement
-//! QUOTES its expression. Everything else about such a refusal — the envelope, the
-//! clause, the member path, every other requirement — stays the framework's, so a
-//! refusal cannot drift from it.
+//! How this service words a request a modelled input constraint refused is
+//! [`stated_refusals`]'s — the value a clause quotes, the collection it quotes at a
+//! collection member, where a constraint broken by a collection's elements is stated, and
+//! how a `@pattern` requirement quotes its expression. Everything else about such a refusal —
+//! the envelope, the clause, the member paths, every requirement sentence — stays the
+//! framework's and the fleet's, so a refusal cannot drift from them.
 //!
-//! `override_operation` is taken for ONE class of request: the one the generated routing
-//! table resolves no operation for although this model binds its method and path to one,
-//! because a `@required` query-bound member of that route is absent
-//! ([`required_query_route`]).
+//! `override_operation` is taken for three classes of request:
+//!
+//! - every modelled operation, served behind the layer that still holds the REQUEST
+//!   ([`refused_requests`]) so a clause can state the values the caller submitted rather
+//!   than the framework's elision or count summary of them. It is not a re-route: the key is
+//!   the one the generated table's own protocol reads, and the operation served is the one
+//!   that table names for it, built from the same shared engine;
+//! - the request the generated routing table resolves no operation for although this model
+//!   binds its method and path to one, because a `@required` query-bound member of that
+//!   route is absent ([`required_query_route`]);
+//! - the presigned source-upload destination below.
 //!
 //! ## The source-upload plane
 //!
@@ -88,8 +96,10 @@
 //! document with the code and the status that error class carries — not this service's own
 //! restJson1 envelope, which belongs to its modelled operations.
 
+pub mod refused_requests;
 pub mod required_query_route;
 pub(crate) mod source_upload_zip;
+pub mod stated_refusals;
 
 /// This service's hand-authored type modules — the shapes the scaffold op-stub generator
 /// cannot render, which its own note (`src/ops/SKIPPED_STUBS.md`) lists and explains.
@@ -101,57 +111,8 @@ pub(crate) mod source_upload_zip;
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
-};
+use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service};
 use std::sync::Arc;
-
-/// The error code this service answers a request refused for a modelled input constraint
-/// with: the `ValidationException` (`@httpError 400`) every operation of this service
-/// declares (`smithy_query(query="service_info")` -> `common_errors`), which is also the
-/// code the framework's own default picks there. Restated here because a reworded refusal
-/// replaces the code and the message together.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// `violation` with its `@pattern` requirement quoted the way this service quotes one:
-/// the expression WITHOUT the whole-value `^` / `$` pair the model writes around it, which
-/// is what the shared rendering [`service_common::validation::unanchored`] drops. Every
-/// other violation is left exactly as the framework's validating walk reported it.
-///
-/// Only the RENDERING drops the pair: the check the walk ran used the model's pattern as
-/// written, so a value that merely contains a match is still refused.
-fn requoting_pattern(violation: &Violation) -> Violation {
-    let ViolationKind::Pattern(pattern) = &violation.kind else {
-        return violation.clone();
-    };
-    Violation {
-        kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
-        ..violation.clone()
-    }
-}
-
-/// State a request the framework refused before any handler ran the way this service
-/// states it, or `None` to keep the framework's own wording.
-///
-/// The envelope (`N validation error(s) detected: `), the clause
-/// `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>`, the
-/// member paths and every requirement stay the framework's
-/// ([`aws_smithy_schema_server::envelope`], handed the violations back), so this service
-/// cannot drift from them; the one thing restated is how a `@pattern` requirement quotes
-/// its expression.
-///
-/// An authentication refusal keeps the framework's wording: it is not an input-constraint
-/// failure.
-fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
-    let restated: Vec<Violation> = violations.iter().map(requoting_pattern).collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: ::aws_smithy_schema_server::envelope(&restated)?,
-    })
-}
 
 /// The `com-amazonaws-amplifygen3-omega` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -166,6 +127,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// one store `CreateSourceUpload` wrote to and `GetSourceUpload` reads, not a second
     /// copy (see [`source_upload_zip`]).
     source_upload_zip: source_upload_zip::SourceUploadZipRoute<Eng>,
+    /// The same modelled operations the generated table holds, each served so that a
+    /// constraint clause can state the values the request carried ([`refused_requests`]).
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a served operation reads and writes the one
+    /// store.
+    stating_refusals: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -175,6 +142,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            stating_refusals: refused_requests::operations(&engine),
             source_upload_zip: source_upload_zip::SourceUploadZipRoute::new(engine),
         }
     }
@@ -243,6 +211,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if self.source_upload_zip.claims(req).is_some() {
             return Some(&self.source_upload_zip as &dyn ErasedOperation);
         }
+        // Every modelled operation is served behind the layer that still holds the request,
+        // so a constraint clause can state the values the caller submitted
+        // ([`refused_requests`]). The key is the generated table's own, so a request this
+        // resolves is the request that table would have resolved, and a key the model does
+        // not name resolves to `None` here exactly as it does there.
+        if let Ok(key) = self.entry.protocol().routing_key(req) {
+            if let Some(operation) = self.stating_refusals.get(key) {
+                return Some(operation);
+            }
+        }
         required_query_route::addressed_route(&self.entry, req)
     }
 
@@ -251,12 +229,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // This service restates exactly one thing: a `@pattern` requirement quotes the
-        // expression the service publishes for the member's shape, which is the model's
-        // expression without the whole-value `^` / `$` pair written around it. The code
-        // stays the modelled `ValidationException` (HTTP 400), which is what the framework
-        // would have answered — only that one token of the wording changes.
-        stated_refusal(refusal)
+        // The words are [`stated_refusals`]'s. The layer that serves every modelled
+        // operation ([`refused_requests`]) words its refusals through the same module — it
+        // re-reads the request so a clause can state the values the caller submitted — so a
+        // refusal reads the same whichever of the two answered it, and the one thing only the
+        // request can supply is left out here rather than guessed. The code stays the
+        // modelled `ValidationException` (HTTP 400), which is what the framework would have
+        // answered.
+        stated_refusals::stated_without_the_request(refusal)
     }
 
     fn override_routing_error(

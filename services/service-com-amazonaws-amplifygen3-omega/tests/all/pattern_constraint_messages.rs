@@ -20,9 +20,14 @@
 //!
 //! The rows differ along everything the rule generalises over: which operation carried the
 //! value, which binding it arrived in (a path label, a query parameter, a body member, a
-//! member nested inside a union, a member inside a list element, an element of a
-//! query-bound list), and which modelled expression the member's shape declares — an ARN, a
-//! domain label, a URL prefix, a name, an identifier charset and a tag charset.
+//! member nested inside a union, a member inside a list element), and which modelled
+//! expression the member's shape declares — an ARN, a domain label, a URL prefix, a name and
+//! an identifier charset.
+//!
+//! An ELEMENT of a list is not among them: a constraint a collection's elements broke is
+//! reported at the COLLECTION member, with the element shape's whole constraint set nested
+//! inside it, so that class is driven by `collection_constraint_messages` — which asserts the
+//! same rendering of the same expression inside that set.
 //!
 //! Only the RENDERING drops the pair: every value below CONTAINS a match for the
 //! unanchored expression and is refused anyway, which is the check still running the
@@ -53,15 +58,6 @@ const DOMAIN_CONNECT_CALLBACK_URL_EXPRESSION: &str = r"https://[^\s\p{C}]+";
 /// `smithy_query(query="shape", shape="SourceUploadId,NetworkConnectorName")`.
 const SOURCE_UPLOAD_ID_EXPRESSION: &str = "[a-zA-Z0-9-]+";
 const NETWORK_CONNECTOR_NAME_EXPRESSION: &str = "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?";
-/// The charset the tag key list declares (`smithy_query(query="shape",
-/// shape="TagKeyList")`): the member of the key list `UntagResource` binds to the query
-/// string.
-const TAG_KEY_EXPRESSION: &str = r"[\p{L}\p{Z}\p{N}_.:/=+\-@]*";
-
-/// A resource ARN this service's `ResourceArn` accepts (`@length` 20..512, no `@pattern`),
-/// so an untagging request below carries exactly ONE violated constraint — the tag key
-/// under test. It carries no `/`, which a non-greedy `@httpLabel` could not.
-const TAGGED_RESOURCE_ARN: &str = "arn:aws:amplifygen3:us-east-1:000000000000:app";
 
 /// An emulator holding only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -295,18 +291,6 @@ fn cases() -> Vec<Case> {
             value: "connector.one",
             at: "networkConnectorName",
             expression: NETWORK_CONNECTOR_NAME_EXPRESSION,
-        },
-        Case {
-            case: "UntagResource: a key inside a query-bound list",
-            method: "DELETE",
-            path: format!(
-                "/tags/{TAGGED_RESOURCE_ARN}?tagKeys={}",
-                percent_encoded("theme#one")
-            ),
-            body: None,
-            value: "theme#one",
-            at: "tagKeys.1.member",
-            expression: TAG_KEY_EXPRESSION,
         },
         Case {
             case: "GetDomainConnectUrl: a URL in a query parameter",
