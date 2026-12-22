@@ -696,15 +696,32 @@ impl PolicyKind<'_> {
     /// the policy it creates ("Creates a MultiAvailabilityZone policy"), so one
     /// kind of policy is called one thing by every refusal this service words.
     pub fn kind_name(&self) -> &'static str {
-        match *self {
-            PolicyKind::Default { .. } => DEFAULT_POLICY_KIND,
+        let (default_policy, multi_availability_zone) = match *self {
+            PolicyKind::Default { .. } => (true, false),
             PolicyKind::Custom {
-                multi_availability_zone: true,
-            } => MULTI_AVAILABILITY_ZONE_POLICY_KIND,
-            PolicyKind::Custom {
-                multi_availability_zone: false,
-            } => CUSTOM_POLICY_KIND,
-        }
+                multi_availability_zone,
+            } => (false, multi_availability_zone),
+        };
+        policy_kind_name(default_policy, multi_availability_zone)
+    }
+}
+
+/// How a refusal names the kind of policy fixed by the two facts that decide it —
+/// whether the policy IS a default policy, and whether it carries the
+/// MultiAvailabilityZone class — for a refusal that holds those two facts rather
+/// than a whole [`PolicyKind`].
+///
+/// This is the ONE derivation of that name ([`PolicyKind::kind_name`] reads it
+/// too), so one kind of policy is called one thing by every refusal this service
+/// words: a policy of the class is named [`MULTI_AVAILABILITY_ZONE_POLICY_KIND`]
+/// by all of them and never "default", which it is not
+/// (`LifecyclePolicy$DefaultPolicy`: "`false` - the policy is a custom policy or a
+/// MultiAvailabilityZone policy").
+pub const fn policy_kind_name(default_policy: bool, multi_availability_zone: bool) -> &'static str {
+    match (default_policy, multi_availability_zone) {
+        (true, _) => DEFAULT_POLICY_KIND,
+        (false, true) => MULTI_AVAILABILITY_ZONE_POLICY_KIND,
+        (false, false) => CUSTOM_POLICY_KIND,
     }
 }
 
@@ -2377,7 +2394,12 @@ impl DefaultPolicyOnlyRequest<'_> {
             }
         }
         let duplicated = self.duplicated_body_names();
-        (!duplicated.is_empty()).then(|| configuration_stated_twice(&duplicated))
+        (!duplicated.is_empty()).then(|| {
+            configuration_stated_twice(
+                policy_kind_name(self.default_policy, self.multi_availability_zone),
+                &duplicated,
+            )
+        })
     }
 
     /// Everywhere this request states a parameter of the set that the policy it
@@ -2448,8 +2470,8 @@ impl DefaultPolicyOnlyRequest<'_> {
     }
 }
 
-/// The `InvalidRequestException` for a DEFAULT policy request that states its
-/// configuration in the request body AND as a `PolicyDetails` structure.
+/// The `InvalidRequestException` for a request that states its configuration in
+/// the request body AND as a `PolicyDetails` structure.
 ///
 /// `CreateLifecyclePolicy` documents the two as alternatives: "If you create a
 /// default policy, you can specify the request parameters either in the request
@@ -2458,12 +2480,23 @@ impl DefaultPolicyOnlyRequest<'_> {
 /// them — the message is built from the request, naming the body parameters it
 /// duplicated, and `MutuallyExclusiveParameters` lists them beside the structure
 /// they cannot be combined with.
-pub fn configuration_stated_twice(body_parameters: &[String]) -> InvalidRequestException {
+///
+/// `policy_kind` is how a refusal names the kind of policy the request describes
+/// ([`policy_kind_name`]), which the caller holds: the parameters stated in two
+/// places belong to a default policy on some paths and to a policy of the
+/// MultiAvailabilityZone class on others
+/// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`],
+/// [`MultiAvailabilityZoneOnlyRequest`]), and a refusal names the kind the
+/// request is about rather than calling every such policy a default one.
+pub fn configuration_stated_twice(
+    policy_kind: &str,
+    body_parameters: &[String],
+) -> InvalidRequestException {
     let mut parameters = vec![POLICY_DETAILS_MEMBER.to_string()];
     parameters.extend(body_parameters.iter().cloned());
     parameters_cannot_be_combined(
         format!(
-            "a default policy specifies {} either in the request body or in \
+            "a {policy_kind} policy specifies {} either in the request body or in \
              {POLICY_DETAILS_MEMBER}, but not both",
             body_parameters.join(", ")
         ),

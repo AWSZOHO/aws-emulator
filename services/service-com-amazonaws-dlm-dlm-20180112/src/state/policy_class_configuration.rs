@@ -40,7 +40,12 @@ pub const CROSS_REGION_COPY_CONFIGURATION_MEMBER: &str = "CrossRegionCopyConfigu
 /// How a refusal names the kind of policy this parameter belongs to:
 /// `PolicyClassValues`' one class "Creates a MultiAvailabilityZone policy", so
 /// that is what such a policy is called.
-const MULTI_AVAILABILITY_ZONE_POLICY_KIND: &str = "MultiAvailabilityZone";
+///
+/// Read from the ONE derivation of that name ([`super::policy_kind_name`]), so a
+/// policy of the class is called the same thing by this module's refusals and by
+/// every other refusal this service words: a policy of the class is not a default
+/// policy and is named for its class rather than as a classless custom one.
+const MULTI_AVAILABILITY_ZONE_POLICY_KIND: &str = super::policy_kind_name(false, true);
 
 /// Why Amazon Data Lifecycle Manager refuses the configuration STRUCTURE a
 /// create carries for a policy of this class, or `None` when the request states
@@ -121,7 +126,10 @@ impl MultiAvailabilityZoneOnlyRequest<'_> {
         // member the caller used, exactly as the `[Default policies only]`
         // parameters state it.
         (self.body && in_details).then(|| {
-            configuration_stated_twice(&[CROSS_REGION_COPY_CONFIGURATION_MEMBER.to_string()])
+            configuration_stated_twice(
+                MULTI_AVAILABILITY_ZONE_POLICY_KIND,
+                &[CROSS_REGION_COPY_CONFIGURATION_MEMBER.to_string()],
+            )
         })
     }
 }
