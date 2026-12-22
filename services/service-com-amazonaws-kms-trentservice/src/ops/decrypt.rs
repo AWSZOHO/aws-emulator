@@ -438,6 +438,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the modifier that drops ciphertext validation, read by the one reading of it
         // this service makes (`crate::state::waives_ciphertext_validation`).
         let dry_run = input.dry_run == Some(true);
+        // The modifiers apply only to a dry run, so naming them without the switch is
+        // refused before anything they would have changed is read
+        // (`crate::state::modifiers_without_the_switch`).
+        if let Some(refusal) = crate::state::modifiers_without_the_switch(
+            dry_run,
+            input.dry_run_modifiers.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let ignore_ciphertext = crate::state::waives_ciphertext_validation(
             dry_run,
             input.dry_run_modifiers.as_deref(),
@@ -452,8 +461,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         } else {
             let Some(blob) = input.ciphertext_blob.as_deref() else {
+                // An omitted member this service enforces is refused in the same validation
+                // envelope every other constraint of this service is stated in
+                // (`crate::service::enforced_non_null_members`), never in prose of its own.
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    "CiphertextBlob is required and was not provided",
+                    crate::service::enforced_non_null_members::stated_as_null("CiphertextBlob"),
                 ));
             };
             Some(blob)

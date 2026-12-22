@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The character classes the front door holds a custom key store's NAME and a custom key
-//! store's ID to, which this service's model does not declare.
+//! The character classes the front door holds a custom key store's NAME, a custom key
+//! store's ID and a KEY IDENTIFIER to, which this service's model does not declare.
 //!
 //! # The rule
 //!
@@ -11,8 +11,8 @@
 //! `@pattern` requirement of the refusal envelope quoting the class as the front door
 //! PUBLISHES it, counted together with every other clause the same request earns — a value
 //! that breaks the class AND the member's declared `@length` is ONE refusal of two clauses —
-//! and the clause about the class is stated before that member's bound clauses
-//! ([`super::stated_clause_order`]).
+//! and the clause about the class is stated behind that member's bound clauses, exactly as a
+//! clause about a `@pattern` the model DOES declare is ([`super::stated_clause_order`]).
 //!
 //! A class belongs to the SHAPE a member targets, so it holds for every member of every
 //! operation that names a value of that shape, and the CHECK is a linear read of the value
@@ -32,20 +32,29 @@
 //!   every member that targets `com.amazonaws.kms#CustomKeyStoreIdType`
 //!   (`smithy_query(query="operation",operation="ConnectCustomKeyStore,DisconnectCustomKeyStore,\
 //!   DeleteCustomKeyStore,DescribeCustomKeyStores,UpdateCustomKeyStore,CreateKey")`: all six
-//!   spell the member `CustomKeyStoreId`, `@length(1..64)` and no `@pattern`).
+//!   spell the member `CustomKeyStoreId`, `@length(1..64)` and no `@pattern`);
+//! * a KEY IDENTIFIER must be a non-empty run of ASCII, quoted `^\p{ASCII}+$` as well, at
+//!   every member that targets `com.amazonaws.kms#KeyIdType` — which this model declares
+//!   `@length(1..2048)` and no `@pattern`
+//!   (`smithy_query(query="shape",shape="KeyIdType")`). Those members are spelled `KeyId` in
+//!   every operation that names a key, `TargetKeyId` on the two alias operations and
+//!   `SourceKeyId` / `DestinationKeyId` on a re-encryption
+//!   (`smithy_query(query="operation",operation="CreateAlias,UpdateAlias,ReEncrypt,DescribeKey")`).
 //!
 //! Each member path is spelled as the validating walk spells one.
 //!
 //! # Evidence
 //!
-//! The recorded refusal of an EMPTY new name for a custom key store
-//! (`kms-update-custom-key-store-name-length-bound#task#3` of the `simparity-wire-aws-v1`
-//! corpus) carries two clauses about that one member: the class first, quoted `[ -~]+`, then
-//! the declared minimum length. The recorded refusal of an EMPTY custom key store id carries
-//! the same pair, with the id's class quoted `^\p{ASCII}+$`. The model declares only the
-//! second clause of each, so without the class a caller is told its value broke one rule
-//! where AWS says it broke two — and a value that is long enough but outside the class is not
-//! refused at all.
+//! The recorded refusal of an alias created against an EMPTY `TargetKeyId`
+//! (`create-alias-target-key-id-length-limit#task#6` of the `simparity-wire-aws-v1` corpus)
+//! carries two clauses about that one member: the declared minimum length, then the class a
+//! key identifier is held to, quoted `^\p{ASCII}+$`. The recorded refusal of an update
+//! carrying an EMPTY new name for a custom key store
+//! (`update-custom-key-store-cluster-id-length-limit#task#1`) carries the same pair about
+//! that member, with the name's class quoted `[ -~]+`. The model declares only the length
+//! clause of each, so without the class a caller is told its value broke one rule where AWS
+//! says it broke two — and a value that is long enough but outside the class is not refused
+//! at all.
 //!
 //! # Where it is applied
 //!
@@ -72,7 +81,7 @@ struct PublishedClass {
 }
 
 /// The classes this front door applies, and the members each holds at (see the module docs).
-const CLASSES: [PublishedClass; 2] = [
+const CLASSES: [PublishedClass; 3] = [
     PublishedClass {
         // Printable ASCII, one character or more — the text the recorded refusal of a store
         // NAME carries, which is not anchored.
@@ -85,6 +94,19 @@ const CLASSES: [PublishedClass; 2] = [
         // carries, which keeps the whole-value pair the front door publishes it with.
         expression: r"^\p{ASCII}+$",
         members: &["customKeyStoreId"],
+        admits: any_ascii,
+    },
+    PublishedClass {
+        // The same class, published the same way, at the members that name a KEY: a key
+        // identifier is held to ASCII too, and the recorded refusal of an empty one carries
+        // that expression beside the member's declared minimum.
+        expression: r"^\p{ASCII}+$",
+        members: &[
+            "keyId",
+            "targetKeyId",
+            "sourceKeyId",
+            "destinationKeyId",
+        ],
         admits: any_ascii,
     },
 ];
@@ -163,7 +185,7 @@ mod tests {
     #[test]
     fn a_value_outside_a_class_earns_one_clause_quoting_the_expression() {
         // (case, the member the value was submitted at, the value, whether it is admitted)
-        let cases: [(&str, &str, &str, bool); 16] = [
+        let cases: [(&str, &str, &str, bool); 24] = [
             // The name class: printable ASCII only.
             (
                 "the empty name the recording carries",
@@ -247,6 +269,50 @@ mod tests {
                 "cks-\u{1f600}",
                 false,
             ),
+            // The key-identifier class: any ASCII, at every member that names a key.
+            (
+                "the empty target key id the recording carries",
+                "targetKeyId",
+                "",
+                false,
+            ),
+            (
+                "a key id of the form this service mints",
+                "keyId",
+                "1234abcd-12ab-34cd-56ef-1234567890ab",
+                true,
+            ),
+            (
+                "a key named by its ARN",
+                "keyId",
+                "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+                true,
+            ),
+            ("a key named by an alias", "targetKeyId", "alias/a-key", true),
+            (
+                "a re-encryption's source key past ASCII",
+                "sourceKeyId",
+                "k\u{e9}y",
+                false,
+            ),
+            (
+                "a re-encryption's destination key holding an emoji",
+                "destinationKeyId",
+                "key-\u{1f600}",
+                false,
+            ),
+            (
+                "an empty key id at the member every operation names a key by",
+                "keyId",
+                "",
+                false,
+            ),
+            (
+                "a key id holding a tab, which ASCII admits",
+                "keyId",
+                "a\tkey",
+                true,
+            ),
         ];
 
         for (case, member, value, admitted) in cases {
@@ -285,7 +351,7 @@ mod tests {
             }
         }
 
-        for member in ["cloudHsmClusterId", "keyId", "description", "aliasName"] {
+        for member in ["cloudHsmClusterId", "policyName", "description", "aliasName"] {
             let found = violations_in(&[(member.to_string(), "\u{1f600}".to_string())]);
             assert!(
                 found.is_empty(),
@@ -335,8 +401,16 @@ mod tests {
             "a key create may name the store it is created in by id"
         );
         assert!(
-            !declared_by(crate::ops::types::DECRYPT_INPUT_SCHEMA),
-            "a decrypt declares neither member"
+            declared_by(crate::ops::types::DECRYPT_INPUT_SCHEMA),
+            "a decrypt may name the key by identifier"
+        );
+        assert!(
+            declared_by(crate::ops::types::CREATE_ALIAS_INPUT_SCHEMA),
+            "an alias names the key it points at by identifier"
+        );
+        assert!(
+            !declared_by(crate::ops::types::LIST_KEYS_INPUT_SCHEMA),
+            "a key listing names no key and no store, so it declares none of these members"
         );
     }
 }

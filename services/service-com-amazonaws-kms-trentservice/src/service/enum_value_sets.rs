@@ -24,10 +24,10 @@
 //!   value's text alone, so the order belongs to the enumerated TYPE: one type is listed
 //!   alike under every member targeting it, in any operation and at any depth, and a type
 //!   this model gains needs no row anywhere.
-//! * the MEMBERSHIP, for the three types whose published set is not the one this model
-//!   declares on them ([`BUILT_ENUM_VALUE_SETS`], [`PUBLISHED_ENUM_VALUE_SETS`]): a member
-//!   the front door validates against a WIDER set than its target shape, and one whose
-//!   published set LAGS the shape by a value the shape has gained. Which values a member
+//! * the MEMBERSHIP, for the types whose published set is not the one this model declares on
+//!   them ([`BUILT_ENUM_VALUE_SETS`], [`PUBLISHED_ENUM_VALUE_SETS`]): a member the front door
+//!   validates against a WIDER set than its target shape, and the ones whose published set
+//!   LAGS the shape by a value the shape has gained. Which values a member
 //!   ADMITS is never decided here — that is still the enum the model points the member at,
 //!   checked by the framework's own walk — so this decides only what the refusal SAYS the
 //!   service accepts.
@@ -45,11 +45,12 @@
 //! `MacAlgorithmSpec` (`kms-generate-mac-algorithm-outside-enum-refused#task#4`),
 //! `ExpirationModelType` (`kms-import-key-material-import-token-length-bound#task#3`) and
 //! `XksProxyConnectivityType` (`kms-update-custom-key-store-name-length-bound#task#1`) —
-//! and four need a published membership or listing beside it: `DataKeyPairSpec`
+//! and five need a published membership or listing beside it: `DataKeyPairSpec`
 //! (`kms-generate-data-key-pair-key-pair-spec-values#task#3`), `DataKeySpec`
 //! (`kms-generate-data-key-key-spec-enum#task#4`), `AlgorithmSpec`
-//! (`kms-import-parameters-wrapping-algorithm-enum#task#2`) and `MessageType`
-//! (`kms-sign-message-type-enum#task#2`). Each of those listings is
+//! (`kms-import-parameters-wrapping-algorithm-enum#task#2`), `MessageType`
+//! (`kms-sign-message-type-enum#task#2`) and `WrappingKeySpec`
+//! (`kms-get-parameters-for-import-wrapping-key-spec-enum#task#3`). Each of those listings is
 //! pinned by `tests/all/enum_value_set_listing.rs`, which drives them through the wire.
 //!
 //! A constraint broken by the ELEMENTS of a collection is stated at the collection member
@@ -160,6 +161,16 @@ const WRAPPING_ALGORITHM_PUBLISHED_LISTING: &[&str] = &[
 /// from.
 const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
 
+/// The wrapping key specs as the front door publishes them for an import's
+/// `WrappingKeySpec`: the order the model declares `WrappingKeySpec` in
+/// (`smithy_query(query="shape", shape="WrappingKeySpec")`) without `SM2`, the value the
+/// published set lags the shape by — so a client that retries with the spec the clause
+/// offered is not refused a second time for a spec this endpoint never advertised.
+///
+/// Published outright for the same reason as the listings above: this member's set is listed
+/// as it was written rather than through the table the other types are walked from.
+const WRAPPING_KEY_SPEC_PUBLISHED_LISTING: &[&str] = &["RSA_2048", "RSA_3072", "RSA_4096"];
+
 /// Every enumerated type whose stated listing this service PUBLISHES rather than derives:
 /// the values as the model declares them, and the listing a refusal states.
 ///
@@ -177,6 +188,10 @@ const PUBLISHED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
     (
         shared_types::MESSAGE_TYPE_VALUES,
         MESSAGE_TYPE_PUBLISHED_LISTING,
+    ),
+    (
+        shared_types::WRAPPING_KEY_SPEC_VALUES,
+        WRAPPING_KEY_SPEC_PUBLISHED_LISTING,
     ),
 ];
 
@@ -376,6 +391,13 @@ mod tests {
                 listing: MESSAGE_TYPE_PUBLISHED_LISTING.to_vec(),
                 modelled_membership: true,
             },
+            Recorded {
+                case: "a wrapping key spec, whose published set lags the shape",
+                member: "wrappingKeySpec",
+                declared: shared_types::WRAPPING_KEY_SPEC_VALUES.to_vec(),
+                listing: WRAPPING_KEY_SPEC_PUBLISHED_LISTING.to_vec(),
+                modelled_membership: false,
+            },
         ]
     }
 
@@ -495,6 +517,20 @@ mod tests {
             "the wrapping algorithm listing must hold exactly the modelled algorithms it \
              advertises, got {WRAPPING_ALGORITHM_PUBLISHED_LISTING:?}"
         );
+
+        // The wrapping key spec listing is `WrappingKeySpec` without the one value it lags
+        // by, which is the spec the recorded refusal of an out-of-set value does not offer.
+        let unadvertised = ["SM2"];
+        let offered: Vec<String> = as_a_set(shared_types::WRAPPING_KEY_SPEC_VALUES)
+            .into_iter()
+            .filter(|value| !unadvertised.contains(&value.as_str()))
+            .collect();
+        assert_eq!(
+            as_a_set(WRAPPING_KEY_SPEC_PUBLISHED_LISTING),
+            offered,
+            "the wrapping key spec listing must hold exactly the modelled specs it offers, \
+             got {WRAPPING_KEY_SPEC_PUBLISHED_LISTING:?}"
+        );
     }
 
     /// A type whose published set is the model's own is listed from the modelled membership
@@ -583,8 +619,8 @@ mod tests {
     ];
 
     /// The values a refusal of a member targeting the type named `name` states: the type's own
-    /// declared membership, except for the three types the front door is recorded publishing
-    /// another set for.
+    /// declared membership, except for the types the front door is recorded publishing another
+    /// set for.
     fn published_membership(
         name: &str,
         declared: &'static [&'static str],
@@ -593,6 +629,7 @@ mod tests {
             "DataKeyPairSpec" => ASYMMETRIC_KEY_SPEC_SET_ORDER,
             "DataKeySpec" => DATA_KEY_SPEC_PUBLISHED_LISTING,
             "AlgorithmSpec" => WRAPPING_ALGORITHM_PUBLISHED_LISTING,
+            "WrappingKeySpec" => WRAPPING_KEY_SPEC_PUBLISHED_LISTING,
             _ => declared,
         }
     }

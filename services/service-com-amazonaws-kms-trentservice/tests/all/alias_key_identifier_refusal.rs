@@ -15,6 +15,10 @@
 //! echoed exactly as the request sent it, however long — while an alias name an alias COULD
 //! be held under is reported as the missing alias it is, by the alias ARN of this endpoint.
 //!
+//! A value outside the character class the front door holds a key identifier to
+//! (`crate::service::published_character_classes`) reaches no lookup at all: it is refused as
+//! a constraint violation before any handler runs, which is the last case below.
+//!
 //! The rows differ along what the rule generalises over: how long the name is (each bound of
 //! the modelled length and one past it), which characters it is written with, which form the
 //! identifier takes (a bare `alias/<name>` and an alias ARN), and which operation resolved
@@ -108,11 +112,6 @@ async fn an_alias_identifier_is_refused_by_what_an_alias_can_be_named() {
             format!("Invalid keyId '{dotted}'"),
         ),
         (
-            "a name carrying an accent, which the pattern excludes".to_string(),
-            accented.clone(),
-            format!("Invalid keyId '{accented}'"),
-        ),
-        (
             "an alias ARN whose name no alias could carry".to_string(),
             alias_arn(REGION, &past_the_longest),
             format!("Invalid keyId '{}'", alias_arn(REGION, &past_the_longest)),
@@ -142,6 +141,29 @@ async fn an_alias_identifier_is_refused_by_what_an_alias_can_be_named() {
                 "case {case}: expected {expected:?}, got {payload}"
             );
         }
+    }
+
+    // An identifier carrying a character outside ASCII is refused by the class the front
+    // door holds a key identifier to, before any lookup: a constraint refusal naming the
+    // member, not a report about what the value names.
+    let refused_by_the_class = format!(
+        "1 validation error detected: Value '{accented}' at 'keyId' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: ^\\p{{ASCII}}+$"
+    );
+    for (operation, request) in resolvers(&accented) {
+        let (status, payload) = call(&router, REGION, operation, &request).await;
+        assert_eq!(
+            (status, error_code(&payload).as_str()),
+            (400, "ValidationException"),
+            "case a name carrying an accent, resolved by {operation}: expected the class's own \
+             refusal, got {status} with {payload}"
+        );
+        assert_eq!(
+            error_message(&payload),
+            refused_by_the_class,
+            "case a name carrying an accent, resolved by {operation}: expected \
+             {refused_by_the_class:?}, got {payload}"
+        );
     }
 }
 

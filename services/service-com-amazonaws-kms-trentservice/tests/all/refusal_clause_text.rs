@@ -12,8 +12,8 @@
 //!   (`crate::service::published_character_classes`);
 //! * the clauses about DIFFERENT members are stated as the front door's own table of them is
 //!   walked, which is neither the input shape's member order nor the paths sorted, and the
-//!   clauses about ONE member state its expression before every bound on it
-//!   (`crate::service::stated_clause_order`);
+//!   clauses about ONE member state the BOUND the value broke before the expression that
+//!   bound measures it for (`crate::service::stated_clause_order`);
 //! * the value half of a clause is the value the request carried, quoted WHOLE however long
 //!   it was, and a value with no text rendering — a blob's bytes — is stated as no value at
 //!   all (`crate::service::stated_value_half`);
@@ -117,7 +117,7 @@ fn rows(key_id: &str) -> Vec<Row> {
         },
         Row {
             // ONE member breaking two requirements: the class the front door holds the name
-            // to, and the minimum the model declares. The expression comes first.
+            // to, and the minimum the model declares. The minimum comes first at this member.
             case: "an empty name, outside the published class and the declared minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
@@ -125,12 +125,12 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must satisfy regular expression pattern: [ -~]+",
+                    "Member must have length greater than or equal to 1",
                 ),
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must have length greater than or equal to 1",
+                    "Member must satisfy regular expression pattern: [ -~]+",
                 ),
             ],
         },
@@ -158,8 +158,8 @@ fn rows(key_id: &str) -> Vec<Row> {
         },
         Row {
             // ONE member breaking two requirements again, at the OTHER published class: the
-            // class the front door holds a store's ID to, quoted with the whole-value pair
-            // it publishes, and the minimum the model declares behind it.
+            // minimum the model declares, and the class the front door holds a store's ID to
+            // behind it, quoted with the whole-value pair it publishes.
             case: "an empty store id, outside the published class and the declared minimum",
             operation: "ConnectCustomKeyStore",
             request: json!({"CustomKeyStoreId": ""}),
@@ -167,12 +167,12 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(""),
                     "customKeyStoreId",
-                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+                    "Member must have length greater than or equal to 1",
                 ),
                 clause(
                     Some(""),
                     "customKeyStoreId",
-                    "Member must have length greater than or equal to 1",
+                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
                 ),
             ],
         },
@@ -201,8 +201,8 @@ fn rows(key_id: &str) -> Vec<Row> {
             )],
         },
         Row {
-            // The class and the member's MAXIMUM, so the expression is shown ahead of a
-            // ceiling as well as a floor.
+            // The class and the member's MAXIMUM, so a ceiling is shown ahead of the
+            // expression as well as a floor.
             case: "a store id past its maximum and outside the published class",
             operation: "DescribeCustomKeyStores",
             request: json!({"CustomKeyStoreId": &long_non_ascii_id}),
@@ -210,12 +210,12 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(&long_non_ascii_id),
                     "customKeyStoreId",
-                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+                    "Member must have length less than or equal to 64",
                 ),
                 clause(
                     Some(&long_non_ascii_id),
                     "customKeyStoreId",
-                    "Member must have length less than or equal to 64",
+                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
                 ),
             ],
         },
@@ -232,8 +232,8 @@ fn rows(key_id: &str) -> Vec<Row> {
             )],
         },
         Row {
-            // An expression published WITHOUT the whole-value pair, and the member's own
-            // minimum behind it.
+            // An expression published WITHOUT the whole-value pair, with the member's own
+            // minimum ahead of it.
             case: "a cluster id outside its expression and below its minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": "cluster-0189"}),
@@ -241,13 +241,13 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length greater than or equal to 19",
                 ),
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must have length greater than or equal to 19",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
             ],
         },

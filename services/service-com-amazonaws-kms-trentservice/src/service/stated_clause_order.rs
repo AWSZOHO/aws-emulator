@@ -18,11 +18,14 @@
 //! the member path alone, so the order belongs to the PATHS a refusal names: it needs no row
 //! per operation, and a member the model gains needs nothing added here.
 //!
-//! Within ONE member the clauses run the other way round from the walk: the requirement
-//! about the SHAPE of the value — the expression it must match — is stated before every
-//! bound on it ([`::service_common::validation_message::in_pattern_first_order`]), where the
-//! walk reports the bound it checked first. A value outside both is one refusal of two
-//! clauses either way; only their order moves.
+//! Within ONE member the clauses run bounds first: the length FLOOR, then the length
+//! CEILING, then the requirement about the SHAPE of the value — the expression it must match
+//! — and then every other requirement
+//! ([`::service_common::validation_message::in_length_bounds_first_order`]). A bound is a
+//! measure of the value the expression is then read over, so whichever bound a value broke is
+//! stated ahead of it; the framework's own walk reports the expression it checked last. A
+//! value outside both a bound and the expression is one refusal of two clauses either way;
+//! only their order moves.
 //!
 //! The order is STABLE, so two clauses neither key separates keep the order the framework's
 //! walk collected them in. Nothing else moves either: each clause, its member path, its
@@ -38,22 +41,38 @@
 //! whose new name is longer than the member admits AND whose connectivity is outside its
 //! value set states `xksProxyConnectivity` first
 //! (`kms-update-custom-key-store-name-length-bound#task#2`) — neither the model's member
-//! order nor the paths sorted, and both the order this table is walked in — and an update
-//! whose new name is EMPTY states that one member's expression clause before its minimum
-//! length (`#task#3`).
+//! order nor the paths sorted, and both the order this table is walked in.
+//!
+//! The clauses about ONE member, every one of them a bound ahead of the expression: an EMPTY
+//! policy name is stated as too short and then as outside its expression
+//! (`kms-get-key-policy-policy-name-length-bounds#task#5`), an alias created against an EMPTY
+//! key identifier is stated the same way (`create-alias-target-key-id-length-limit#task#6`,
+//! whose second clause is the character class the front door holds a key identifier to,
+//! [`super::published_character_classes`]), an update carrying an EMPTY new name for a key
+//! store likewise (`update-custom-key-store-cluster-id-length-limit#task#1`), and an update
+//! whose CloudHSM cluster id is one character PAST its maximum is stated as too long and
+//! then as outside its expression (`#task#3` of the same fixture, whose four clauses also
+//! show the cluster id's member stated before the name's).
 
-use ::service_common::validation_message::{in_hashed_member_path_order, in_pattern_first_order};
+use ::service_common::validation_message::{
+    in_hashed_member_path_order, in_length_bounds_first_order,
+};
 use smithy_server_runtime::{Refusal, Violation};
 
 /// `violations` in the order this service states their clauses (see the module docs): the
-/// members as the table holding them is walked, and within one member its expression clause
-/// before every bound on it.
+/// members as the table holding them is walked, and within one member its bounds before the
+/// expression they measure the value for.
+///
+/// Both orders are the shared derivations', called rather than restated, and neither is
+/// keyed to a member or an operation: the member order is over the PATHS a refusal names and
+/// the order inside one member is over the CLASS of each requirement, so a member the model
+/// gains needs nothing added here.
 pub(super) fn as_this_service_orders(violations: &[Violation]) -> Vec<Violation> {
     let by_member: Vec<Violation> = in_hashed_member_path_order(violations)
         .into_iter()
         .cloned()
         .collect();
-    in_pattern_first_order(&by_member)
+    in_length_bounds_first_order(&by_member)
         .into_iter()
         .cloned()
         .collect()
@@ -130,30 +149,68 @@ mod tests {
         }
     }
 
-    /// Two requirements of ONE member are stated with its expression clause first, where the
-    /// walk reports the bound it checked first: only that pair moves, and the members stay
-    /// where the table holds them.
+    /// Two requirements of ONE member are stated with the BOUND the value broke ahead of the
+    /// expression it was measured for, whichever bound that was and whichever order the walk
+    /// reached the two in — at every member, which is what shows the order is over the class
+    /// of the requirement and not over the member.
     #[test]
-    fn one_members_expression_clause_is_stated_before_its_bounds() {
-        let reported = [
-            broke("cloudHsmClusterId", ViolationKind::MinLength(19)),
-            broke(
+    fn one_members_bound_is_stated_before_its_expression() {
+        // (case, the member, the expression its clause quotes)
+        let members: [(&str, &str, &str); 8] = [
+            (
+                "a cluster id",
                 "cloudHsmClusterId",
-                ViolationKind::Pattern("cluster-[2-7a-zA-Z]{11,16}".to_string()),
+                "cluster-[2-7a-zA-Z]{11,16}",
             ),
+            ("a policy name", "policyName", r"[\w]+"),
+            ("an alias's target key", "targetKeyId", r"^\p{ASCII}+$"),
+            ("the key every operation names", "keyId", r"^\p{ASCII}+$"),
+            (
+                "a re-encryption's source key",
+                "sourceKeyId",
+                r"^\p{ASCII}+$",
+            ),
+            (
+                "a key store's new name",
+                "newCustomKeyStoreName",
+                "[ -~]+",
+            ),
+            (
+                "the name a key store is created under",
+                "customKeyStoreName",
+                "[ -~]+",
+            ),
+            ("a key store's id", "customKeyStoreId", r"^\p{ASCII}+$"),
         ];
-        let stated = as_this_service_orders(&reported);
-        assert_eq!(
-            stated
-                .iter()
-                .map(|violation| violation.message())
-                .collect::<Vec<String>>(),
-            vec![reported[1].message(), reported[0].message()],
-            "expected the expression clause first, got {stated:?}"
-        );
 
-        // Two bounds of one member, which no key separates, keep the order they were
-        // collected in.
+        for (case, member, expression) in members {
+            let pattern = broke(member, ViolationKind::Pattern(expression.to_string()));
+            // Each bound the value may have broken: the floor and the ceiling, each stated
+            // ahead of the expression.
+            for (bound, broken) in [
+                ("the floor", broke(member, ViolationKind::MinLength(1))),
+                ("the ceiling", broke(member, ViolationKind::MaxLength(24))),
+            ] {
+                for reported in [
+                    [broken.clone(), pattern.clone()],
+                    [pattern.clone(), broken.clone()],
+                ] {
+                    let stated = as_this_service_orders(&reported);
+                    assert_eq!(
+                        stated
+                            .iter()
+                            .map(|violation| violation.message())
+                            .collect::<Vec<String>>(),
+                        vec![broken.message(), pattern.message()],
+                        "case {case:?} breaking {bound:?}: expected the bound first, got \
+                         {stated:?}"
+                    );
+                }
+            }
+        }
+
+        // Two bounds of one member are stated floor then ceiling, which is the order the
+        // walk collected them in.
         let bounds = [
             broke("newCustomKeyStoreName", ViolationKind::MinLength(1)),
             broke("newCustomKeyStoreName", ViolationKind::MaxLength(256)),
@@ -167,7 +224,64 @@ mod tests {
                 .iter()
                 .map(|violation| violation.message())
                 .collect::<Vec<String>>(),
-            "two bounds of one member must keep the order the walk collected them in"
+            "two bounds of one member must be stated floor first"
+        );
+    }
+
+    /// Every other requirement stays BEHIND the expression, and the members themselves stay
+    /// where the table holds them — so taking this order changes nothing else about a refusal
+    /// naming several members.
+    #[test]
+    fn only_a_bound_moves_ahead_of_the_expression() {
+        let pattern = broke(
+            "keyId",
+            ViolationKind::Pattern(r"^\p{ASCII}+$".to_string()),
+        );
+        let valued = broke(
+            "keyId",
+            ViolationKind::EnumValue(vec!["A".to_string(), "B".to_string()]),
+        );
+        let stated = as_this_service_orders(&[valued.clone(), pattern.clone()]);
+        assert_eq!(
+            stated
+                .iter()
+                .map(|violation| violation.message())
+                .collect::<Vec<String>>(),
+            vec![pattern.message(), valued.message()],
+            "expected a value set to stay behind the expression, got {stated:?}"
+        );
+
+        // Two members, each breaking a bound and its expression: every clause is stated
+        // once, each member's bound ahead of its expression, and the members keep the places
+        // the table gives them.
+        let reported = [
+            broke("policyName", ViolationKind::MinLength(1)),
+            broke("policyName", ViolationKind::Pattern(r"[\w]+".to_string())),
+            broke("cloudHsmClusterId", ViolationKind::MaxLength(24)),
+            broke(
+                "cloudHsmClusterId",
+                ViolationKind::Pattern("cluster-[2-7a-zA-Z]{11,16}".to_string()),
+            ),
+        ];
+        let stated = as_this_service_orders(&reported);
+        for member in ["policyName", "cloudHsmClusterId"] {
+            let of_member: Vec<&Violation> = stated
+                .iter()
+                .filter(|violation| violation.path == member)
+                .collect();
+            assert!(
+                !matches!(of_member[0].kind, ViolationKind::Pattern(_)),
+                "case {member:?}: expected the bound clause first, got {stated:?}"
+            );
+            assert!(
+                matches!(of_member[1].kind, ViolationKind::Pattern(_)),
+                "case {member:?}: expected the expression clause second, got {stated:?}"
+            );
+        }
+        assert_eq!(
+            stated.len(),
+            reported.len(),
+            "every clause must be stated exactly once, got {stated:?}"
         );
     }
 

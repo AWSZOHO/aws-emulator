@@ -99,6 +99,8 @@ use std::sync::Arc;
 /// Which values a constraint clause of this service states for a member of an enumerated
 /// type, and in which order it lists them.
 pub mod enum_value_sets;
+/// How a request that omitted a member this service enforces the presence of is refused.
+pub mod enforced_non_null_members;
 /// Which KMS resources a served call acted on, as this service's audit records name them.
 pub mod acted_on_keys;
 /// Every call this service serves, recorded as a management event of `kms.amazonaws.com`
@@ -113,8 +115,8 @@ pub mod stated_clause_order;
 /// Which value a constraint clause of this service quotes back, and which clause quotes
 /// none at all.
 pub mod stated_value_half;
-/// The character classes the front door holds a custom key store's name and its id to,
-/// which this service's model does not declare.
+/// The character classes the front door holds a custom key store's name, its id and a key
+/// identifier to, which this service's model does not declare.
 pub mod published_character_classes;
 /// The collection a constraint clause about a collection member of this service quotes.
 pub mod submitted_collections;

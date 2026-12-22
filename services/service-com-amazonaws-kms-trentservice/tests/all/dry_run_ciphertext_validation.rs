@@ -14,7 +14,10 @@
 //! resolved or opened and the key it is judged on is the one the REQUEST names — "this
 //! parameter is required … when `DryRun` is `true` and `DryRunModifiers` is set to
 //! `IGNORE_CIPHERTEXT`"
-//! (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`).
+//! (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`). The waiver applies
+//! only to a dry run, so a request naming the modifiers WITHOUT the switch is refused for
+//! that before anything they would have changed is read
+//! (`crate::state::modifiers_without_the_switch`).
 //!
 //! The tables differ along what the rule generalises over: whether the waiver is asked for,
 //! the FORM of the ciphertext the request carries (none at all, bytes that are no ciphertext
@@ -114,12 +117,13 @@ async fn the_waiver_decides_whether_a_dry_run_examines_the_ciphertext() {
             "IncorrectKeyException",
         ),
         (
-            // The modifier "only applies when DryRun is set to true", so it waives nothing
-            // for a real call.
+            // The modifier "only applies when DryRun is set to true", and a parameter that
+            // does not apply is refused rather than ignored, before the ciphertext it would
+            // have waived the validation of is read at all.
             "the modifier without the switch",
             json!({"KeyId": key_id, "CiphertextBlob": b64(&opaque(96)),
                    "DryRunModifiers": [IGNORE_CIPHERTEXT]}),
-            "InvalidCiphertextException",
+            "ValidationException",
         ),
     ];
 
@@ -137,6 +141,31 @@ async fn the_waiver_decides_whether_a_dry_run_examines_the_ciphertext() {
                 "case {case}: expected {DRY_RUN_MESSAGE:?}, got {answered:?}"
             );
         }
+    }
+
+    // The refusal of the modifier without the switch says what is wrong with the request,
+    // and is answered alike by the two operations that take the modifiers.
+    for operation in ["Decrypt", "ReEncrypt"] {
+        let (status, body) = call(
+            &router,
+            REGION,
+            operation,
+            &json!({"KeyId": key_id, "DestinationKeyId": key_id,
+                    "CiphertextBlob": b64(&opaque(96)),
+                    "DryRunModifiers": [IGNORE_CIPHERTEXT]}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case the modifier without the switch at {operation}: expected the refusal, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            "DryRunModifiers can only be specified when DryRun is true",
+            "case the modifier without the switch at {operation}: got {body}"
+        );
     }
 
     // Nothing any of those requests touched was produced or consumed: the ciphertext still

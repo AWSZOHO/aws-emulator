@@ -92,7 +92,7 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
 /// the SHAPE and so holds for every member targeting it, in any operation and at any depth.
 ///
-/// Three expressions of this model are published that way:
+/// Six expressions of this model are published that way:
 ///
 /// * `AliasNameType`'s (`smithy_query(query="shape",shape="AliasNameType")`), which is what
 ///   this service's recorded refusal of an alias name outside it carries;
@@ -103,18 +103,34 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// * `KeyMaterialDescriptionType`'s
 ///   (`smithy_query(query="shape",shape="KeyMaterialDescriptionType")`), which is what the
 ///   recorded refusal of an `ImportKeyMaterial` whose `KeyMaterialDescription` sits outside
-///   it carries.
+///   it carries;
+/// * `BackingKeyIdType`'s (`smithy_query(query="shape",shape="BackingKeyIdType")`), which is
+///   what the recorded refusal of an import naming a `KeyMaterialId` outside it carries
+///   (`import-key-material-description-and-material-id-patterns#task#3`);
+/// * `RegionType`'s (`smithy_query(query="shape",shape="RegionType")`), which is what the
+///   recorded refusals of a `ReplicaRegion` and of a `PrimaryRegion` outside it carry
+///   (`kms-replicate-key-replica-region-and-policy-patterns#task#1`,
+///   `kms-update-primary-region-region-pattern-edge#task#1`);
+/// * `XksProxyUriEndpointType`'s
+///   (`smithy_query(query="shape",shape="XksProxyUriEndpointType")`), which is what the
+///   recorded refusal of an `XksProxyUriEndpoint` outside it carries
+///   (`kms-update-custom-key-store-xks-uri-endpoint-pattern#task#1`).
 ///
 /// Every other expression is published without the whole-value pair Smithy wraps an
 /// expression in to turn a find into a whole-value match — the rendering this service's
-/// recorded refusal of a `CloudHsmClusterId` outside `CloudHsmClusterIdType` carries
-/// (`update-custom-key-store-cluster-id-bounds#task#1` of the same corpus) — and an
-/// expression that anchors its own BRANCHES keeps the model's text, since the pair around
-/// such an expression is not that wrapping.
+/// recorded refusals of a `CloudHsmClusterId` outside `CloudHsmClusterIdType`
+/// (`update-custom-key-store-cluster-id-bounds#task#1` of the same corpus) and of a
+/// `PolicyName` outside `PolicyNameType`
+/// (`kms-get-key-policy-policy-name-length-bounds#task#5`) carry — and an expression that
+/// anchors its own BRANCHES keeps the model's text, since the pair around such an expression
+/// is not that wrapping.
 const PUBLISHED_AS_DECLARED: &[&str] = &[
     "^[a-zA-Z0-9:/_-]+$",
     r"^[\w+=,.@:/-]+$",
     r"^[a-zA-Z0-9:/_\s.-]+$",
+    "^[a-f0-9]+$",
+    r"^([a-z]+-){2,3}\d+$",
+    "^https://[a-zA-Z0-9.-]+$",
 ];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service
