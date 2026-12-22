@@ -339,6 +339,11 @@ async fn carry_frames<S>(
     // A connection is CONNECTED once the client's `connection_init` has been acked, which
     // is what `ConnectSuccess` counts and what a `DisconnectSuccess` is then owed for.
     let mut acked = false;
+    // What the CLIENT's Close frame stated, once it has sent one: the closing handshake it is
+    // owed is written after the loop ([`event_api::realtime::conclude_close`]), where this
+    // end has the socket back.
+    let mut client_close: Option<Option<::tokio_tungstenite::tungstenite::protocol::CloseFrame>> =
+        None;
     let mut keep_alive = ::tokio::time::interval(KEEP_ALIVE_INTERVAL);
     // The first tick of an interval is immediate; a keep-alive is owed after a span of it,
     // not at once.
@@ -365,7 +370,16 @@ async fn carry_frames<S>(
                 let body = match frame {
                     Message::Text(text) => text.as_str().to_string(),
                     Message::Binary(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                    Message::Close(_) => break,
+                    // A client that CLOSED is answered the closing handshake RFC 6455
+                    // A client that CLOSED is owed the closing handshake RFC 6455 §5.5.1
+                    // asks for, which is written once this loop is over — by the same
+                    // conclusion the Event API's real-time endpoint writes
+                    // ([`event_api::realtime::conclude_close`]), so a client closes one way
+                    // on either socket.
+                    Message::Close(stated) => {
+                        client_close = Some(stated);
+                        break;
+                    }
                     // Ping, Pong and Frame are the protocol's own: the implementation
                     // answers a ping itself and nothing of this endpoint serves them.
                     _ => continue,
@@ -395,6 +409,11 @@ async fn carry_frames<S>(
                 }
             }
         }
+    }
+    // The CLOSING HANDSHAKE a client that closed is owed, written before the connection's
+    // record goes.
+    if let Some(stated) = client_close {
+        event_api::realtime::conclude_close(outgoing, incoming, stated.as_ref()).await;
     }
     // The connection has ended: its record goes, and with it every subscription it held.
     let subscriptions = context
@@ -640,12 +659,31 @@ async fn started(
     if subscription_id.is_empty() {
         return error_frame(subscription_id, BAD_REQUEST_ERROR_TYPE, MESSAGE_NAMES_AN_ID);
     }
-    let Some(selected) = subscription_selection(message) else {
-        return error_frame(
-            subscription_id,
-            BAD_REQUEST_ERROR_TYPE,
-            START_CARRIES_A_SUBSCRIPTION,
-        );
+    let selected = match start_operation(message) {
+        super::execution::RealtimeOperation::Subscription(selected) => selected,
+        // An operation of ANOTHER root operation type is one this channel does not serve: a
+        // `query` or a `mutation` is executed at the API's HTTPS endpoint, so the start is
+        // refused as the unsupported OPERATION it is, named by the keyword the document wrote
+        // it with — never as a malformed message, which it is not.
+        super::execution::RealtimeOperation::OtherOperation(keyword) => {
+            ::tracing::debug!(
+                api_id = %context.api_id,
+                %keyword,
+                "refusing a start whose document is not a subscription operation"
+            );
+            return error_frame(
+                subscription_id,
+                UNSUPPORTED_OPERATION_ERROR_TYPE,
+                &operation_not_supported_message(keyword),
+            );
+        }
+        super::execution::RealtimeOperation::NoOperation => {
+            return error_frame(
+                subscription_id,
+                BAD_REQUEST_ERROR_TYPE,
+                START_CARRIES_A_SUBSCRIPTION,
+            );
+        }
     };
     let field = selected.name.clone();
     // A start is authorized by the material IT carries, falling back to the material the
@@ -837,11 +875,7 @@ async fn started(
                 .subscribe_success(context.connection_counts());
             json!({"id": subscription_id, MESSAGE_TYPE_MEMBER: START_ACK}).to_string()
         }
-        Err(refusal) => error_frame(
-            subscription_id,
-            BAD_REQUEST_ERROR_TYPE,
-            &start_refusal_message(refusal),
-        ),
+        Err(refusal) => start_refusal_frame(subscription_id, refusal),
     }
 }
 
@@ -893,41 +927,84 @@ fn token_decision(context: &PlaneContext, auth: &PresentedAuth) -> super::TokenD
     )
 }
 
-/// The subscription a `start` asks for — the field and the arguments it carries — or `None`
-/// for a message that carries no subscription document at all.
+/// The subscription a `start` asks for — the field and the arguments it carries — or what the
+/// document carries INSTEAD of a subscription, for a start this channel will not serve.
 ///
 /// A `start` carries its GraphQL request in `payload.data`, as the document a client would
 /// POST to the API's HTTPS endpoint: a JSON object with a `query` and, where the document is
 /// parameterised, its `variables`. That document is read by the SAME reading an executed
-/// request's document goes through ([`super::execution::subscription_selection`]) — the
+/// request's document goes through ([`super::execution::realtime_operation`]) — the
 /// maintained GraphQL parser, under the same bounds — so the field and the arguments a
 /// subscription is recorded with are the ones a query of the same document would address.
 /// What makes it a subscription is the operation GraphQL itself defines: a `subscription`
 /// operation, whose one selected field is the field subscribed to ("subscription operations
 /// must have exactly one root field").
-fn subscription_selection(message: &Json) -> Option<super::execution::SelectedField> {
-    let data = message.pointer("/payload/data").and_then(Json::as_str)?;
-    let request: Json = ::serde_json::from_str(data).ok()?;
-    let query = request.get("query").and_then(Json::as_str)?;
+///
+/// A message carrying no document at all — no `payload.data`, one that is not a JSON object,
+/// or an object naming no `query` — asks for no operation of any kind.
+fn start_operation(message: &Json) -> super::execution::RealtimeOperation {
+    use super::execution::RealtimeOperation;
+
+    let Some(data) = message.pointer("/payload/data").and_then(Json::as_str) else {
+        return RealtimeOperation::NoOperation;
+    };
+    let Ok(request) = ::serde_json::from_str::<Json>(data) else {
+        return RealtimeOperation::NoOperation;
+    };
+    let Some(query) = request.get("query").and_then(Json::as_str) else {
+        return RealtimeOperation::NoOperation;
+    };
     let variables = request
         .get("variables")
         .and_then(Json::as_object)
         .cloned()
         .unwrap_or_default();
     let operation_name = request.get("operationName").and_then(Json::as_str);
-    super::execution::subscription_selection(query, operation_name, &variables)
+    super::execution::realtime_operation(query, operation_name, &variables)
 }
 
-/// What a start this plane cannot record is stated with.
-fn start_refusal_message(refusal: SubscribeRefusal) -> String {
+/// What a start this plane cannot RECORD is refused with: the class and the sentence of that
+/// refusal.
+///
+/// A refusal of the OPERATION the client asked for is worded in the real-time protocol's own
+/// vocabulary — the class a client of this channel dispatches on — rather than in the
+/// exception classes an HTTP call to the API earns: an id the connection already holds a
+/// subscription under is a DUPLICATED operation, naming the id from the request, and a
+/// connection holding as many subscriptions as one may is refused under the class that bound
+/// is reached in, as the Event API's channel words the same two refusals
+/// ([`crate::service::event_api::realtime`]). A connection that is no longer open is no
+/// refusal of the operation at all: there is nothing to record it on.
+fn start_refusal_frame(subscription_id: &str, refusal: SubscribeRefusal) -> String {
     match refusal {
-        SubscribeRefusal::NoConnection => NO_CONNECTION.to_string(),
-        SubscribeRefusal::DuplicateId => SUBSCRIPTION_ID_IN_USE.to_string(),
-        SubscribeRefusal::TooMany => format!(
-            "A connection holds at most {} subscriptions.",
-            crate::state::event_data_plane::SUBSCRIPTIONS_PER_CONNECTION
+        SubscribeRefusal::NoConnection => {
+            error_frame(subscription_id, BAD_REQUEST_ERROR_TYPE, NO_CONNECTION)
+        }
+        SubscribeRefusal::DuplicateId => error_frame(
+            subscription_id,
+            DUPLICATED_OPERATION_ERROR_TYPE,
+            &duplicated_operation_message(subscription_id),
+        ),
+        SubscribeRefusal::TooMany => error_frame(
+            subscription_id,
+            MAX_SUBSCRIPTIONS_ERROR_TYPE,
+            &format!(
+                "Max number of {} subscriptions reached",
+                crate::state::event_data_plane::SUBSCRIPTIONS_PER_CONNECTION
+            ),
         ),
     }
+}
+
+/// How an operation id this connection already holds a subscription under is stated: the
+/// fixed text, and the id taken from the request.
+fn duplicated_operation_message(subscription_id: &str) -> String {
+    format!("Duplicated operation with id {subscription_id}")
+}
+
+/// How an operation this channel does not serve is stated: the GraphQL keyword the document
+/// wrote the operation with, and the fixed text saying the channel does not serve it.
+fn operation_not_supported_message(keyword: &str) -> String {
+    format!("{keyword} not supported through the realtime channel")
 }
 
 /// How a subscription on a field the API's schema does not declare is stated: GraphQL's own
@@ -987,34 +1064,41 @@ fn connection_error_frame(error_type: &str, message: &str) -> String {
 }
 
 /// One error of a frame this endpoint writes: what went wrong, the STATUS that error
-/// carries, and the sentence it is stated in.
+/// carries where it carries one, and the sentence it is stated in.
 ///
 /// The status is the error's own modelled `httpError` ([`error_status`]): a frame of this
 /// protocol carries no HTTP response of its own, so the status is reported in the error
-/// object — which is what a real-time client of this API reads it from.
+/// object — which is what a real-time client of this API reads it from. A refusal the
+/// real-time protocol words in its OWN vocabulary is no modelled exception of this service
+/// and carries no status at all, so the object states no `errorCode` member rather than a
+/// made-up one.
 fn error_object(error_type: &str, message: &str) -> Json {
-    json!({
-        "errorType": error_type,
-        "errorCode": error_status(error_type),
-        "message": message,
-    })
+    match error_status(error_type) {
+        Some(status) => json!({
+            "errorType": error_type,
+            "errorCode": status,
+            "message": message,
+        }),
+        None => json!({"errorType": error_type, "message": message}),
+    }
 }
 
 /// The HTTP status the error `error_type` carries, as this service's model declares it:
 /// `BadRequestException` 400, `UnauthorizedException` 401, `NotFoundException` 404
 /// (`smithy_query(query="shape",shape="BadRequestException,UnauthorizedException,\
 /// NotFoundException")`), beside the `403` AWS answers a credential it could not resolve with
-/// (`crate::service::presented_material::Unauthorized`). Anything else is a failure of this
-/// emulator's own, which is the 500 `InternalFailureException` carries.
-fn error_status(error_type: &str) -> u16 {
+/// (`crate::service::presented_material::Unauthorized`). `None` for a class the real-time
+/// protocol states itself — the vocabulary a refusal of one OPERATION on the socket carries —
+/// which this service models no exception, and so no status, for.
+fn error_status(error_type: &str) -> Option<u16> {
     match error_type {
-        BAD_REQUEST_ERROR_TYPE => 400,
-        event_api::UNAUTHORIZED_ERROR_TYPE => 401,
-        NOT_FOUND_ERROR_TYPE => 404,
+        BAD_REQUEST_ERROR_TYPE => Some(400),
+        event_api::UNAUTHORIZED_ERROR_TYPE => Some(401),
+        NOT_FOUND_ERROR_TYPE => Some(404),
         crate::service::presented_material::UNRESOLVED_CREDENTIAL_CLASS => {
-            crate::service::presented_material::Unauthorized::Credential.status()
+            Some(crate::service::presented_material::Unauthorized::Credential.status())
         }
-        _ => 500,
+        _ => None,
     }
 }
 
@@ -1047,9 +1131,15 @@ const KEEP_ALIVE: &str = "ka";
 const ERROR: &str = "error";
 
 /// The `errorType` values this endpoint's refusals carry, as AppSync's own errors name
-/// them.
+/// them: the exception classes a malformed or absent thing earns, and the real-time
+/// protocol's OWN vocabulary for a refusal of one OPERATION on the socket, which is the
+/// value a real-time client dispatches on and which carries no status of its own
+/// ([`error_status`]).
 const BAD_REQUEST_ERROR_TYPE: &str = "BadRequestException";
 const NOT_FOUND_ERROR_TYPE: &str = "NotFoundException";
+const DUPLICATED_OPERATION_ERROR_TYPE: &str = "DuplicatedOperationError";
+const MAX_SUBSCRIPTIONS_ERROR_TYPE: &str = "MaxSubscriptionsReachedError";
+const UNSUPPORTED_OPERATION_ERROR_TYPE: &str = "UnsupportedOperation";
 
 /// The sentences this endpoint's own refusals state.
 const NO_SUCH_ROUTE: &str = "This endpoint serves a WebSocket at /graphql.";
@@ -1058,5 +1148,4 @@ const MESSAGE_NAMES_AN_ID: &str = "A message must name the id it is made under."
 const START_CARRIES_A_SUBSCRIPTION: &str =
     "A start must carry a GraphQL subscription document in payload.data.";
 const NO_SUCH_SUBSCRIPTION: &str = "This connection holds no subscription under that id.";
-const SUBSCRIPTION_ID_IN_USE: &str = "This connection already holds a subscription under that id.";
 const NO_CONNECTION: &str = "This connection is no longer open.";

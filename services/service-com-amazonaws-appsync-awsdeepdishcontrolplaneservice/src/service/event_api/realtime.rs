@@ -15,26 +15,35 @@
 //! > `subscribe_success` (or `subscribe_error`); `unsubscribe` is answered
 //! > `unsubscribe_success`; a `publish` takes the same publish path the HTTP endpoint takes
 //! > ([`super::publish`]) and is answered `publish_success`; and every event published to a
-//! > channel a subscription of this connection covers arrives on it as a `data` frame.
+//! > channel a subscription of this connection covers arrives on it as a `data` frame. An
+//! > operation id past [`MAX_OPERATION_ID_CHARACTERS`] names no operation this channel
+//! > serves, so the message carrying it is refused rather than acted on; and a client that
+//! > closes is answered this endpoint's own Close frame ([`conclude_close`]).
 //!
 //! The handshake is read and written by the maintained RFC 6455 implementation
-//! (`tokio-tungstenite`): nothing about the protocol itself is hand-written here. What this
-//! module decides is which handshakes are completed and what each frame is answered with,
-//! both from this service's own records.
+//! (`tokio-tungstenite`): nothing about the protocol itself is hand-written here — every
+//! frame this endpoint writes, the closing one included, is built and formatted by that
+//! implementation. What this module decides is which handshakes are completed and what each
+//! frame is answered with, both from this service's own records.
 
 use ::std::future::Future;
 use ::std::pin::Pin;
 use ::std::sync::{Arc, Mutex};
 
 use ::emulator_server::{listener_caps, ListenerConn, NativeHandler, TlsUpgrader};
+use ::futures_util::stream::{SplitSink, SplitStream};
 use ::futures_util::{SinkExt, StreamExt};
 use ::serde_json::{json, Value as Json};
-use ::tokio::io::{AsyncRead, AsyncWrite};
+use ::tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use ::tokio::sync::mpsc::{channel, Receiver, Sender};
 use ::tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
 };
+use ::tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use ::tokio_tungstenite::tungstenite::protocol::frame::Frame;
+use ::tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use ::tokio_tungstenite::tungstenite::Message;
+use ::tokio_tungstenite::WebSocketStream;
 
 use super::{handlers, PlaneContext, PresentedAuth};
 use crate::state::event_data_plane as plane;
@@ -303,6 +312,10 @@ async fn carry_frames<S>(
     // A connection is CONNECTED once the client's `connection_init` has been acked, which
     // is what `ConnectSuccess` counts and what a `DisconnectSuccess` is then owed for.
     let mut acked = false;
+    // What the CLIENT's Close frame stated, once it has sent one: the closing handshake it is
+    // owed is written after the loop ([`conclude_close`]), where this end has the socket
+    // back.
+    let mut client_close: Option<Option<CloseFrame>> = None;
     loop {
         ::tokio::select! {
             event = delivered.recv() => {
@@ -316,7 +329,13 @@ async fn carry_frames<S>(
                 let body = match frame {
                     Message::Text(text) => text.as_str().to_string(),
                     Message::Binary(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                    Message::Close(_) => break,
+                    // A client that CLOSED is owed the closing handshake RFC 6455 §5.5.1
+                    // asks for, which is written once this loop is over
+                    // ([`conclude_close`]).
+                    Message::Close(stated) => {
+                        client_close = Some(stated);
+                        break;
+                    }
                     // Ping, Pong and Frame are the protocol's own: the implementation
                     // answers a ping itself and nothing of this endpoint serves them.
                     _ => continue,
@@ -353,6 +372,11 @@ async fn carry_frames<S>(
                 }
             }
         }
+    }
+    // The CLOSING HANDSHAKE a client that closed is owed, written before the connection's
+    // record goes: a client waiting for it reads it rather than a socket that merely stopped.
+    if let Some(stated) = client_close {
+        conclude_close(outgoing, incoming, stated.as_ref()).await;
     }
     // The connection has ended: its record goes, and with it every subscription it held,
     // which is what makes the subscription count fall back.
@@ -421,12 +445,66 @@ async fn contained_message(
 /// The close this endpoint ends a connection it refused with: the normal closure of RFC
 /// 6455 §7.4.1 (1000), with no reason phrase — an unauthorized connection is ended by the
 /// endpoint rather than failed as a protocol error.
-fn normal_closure() -> ::tokio_tungstenite::tungstenite::protocol::CloseFrame {
-    ::tokio_tungstenite::tungstenite::protocol::CloseFrame {
-        code: ::tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+fn normal_closure() -> CloseFrame {
+    CloseFrame {
+        code: CloseCode::Normal,
         reason: String::new().into(),
     }
 }
+
+/// Answer the Close frame a CLIENT sent with this endpoint's own, which is the closing
+/// handshake RFC 6455 §5.5.1 asks for: "an endpoint MUST send a Close frame in response",
+/// and that reply is what a client waits for before it reports the connection ENDED rather
+/// than failed — a socket that merely stops is an abnormal close it cannot tell from a
+/// network fault.
+///
+/// A status the protocol carries on the wire is ECHOED: the implementation queued that reply
+/// as it read the client's frame, so closing the write half is what writes it and nothing of
+/// the protocol is stated here.
+///
+/// A status RFC 6455 §7.4.1 keeps off the wire — one it reserves, or one no status range
+/// holds — is not a close an endpoint may accept: it reaches this endpoint as the PROTOCOL
+/// ERROR (1002) the implementation substitutes for it, and the connection is failed with that
+/// status and the sentence AppSync states for a close code it will not take
+/// ([`INVALID_CLOSE_CODE`]). The frame is built and formatted by that same implementation and
+/// written to the socket it is already speaking on, and the queued reply — which words the
+/// same refusal as the library words it — is left unwritten, so the client reads exactly one
+/// close. A client that states the protocol error ITSELF reads that same refusal, the two
+/// being one status on the wire.
+///
+/// Shared with the GraphQL API's real-time endpoint
+/// ([`crate::service::graphql_api::realtime`]): a client closes one way on either socket.
+pub(crate) async fn conclude_close<S>(
+    mut outgoing: SplitSink<WebSocketStream<S>, Message>,
+    incoming: SplitStream<WebSocketStream<S>>,
+    stated: Option<&CloseFrame>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if stated.is_none_or(|frame| frame.code != CloseCode::Protocol) {
+        let _ = outgoing.close().await;
+        return;
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let refusal = Frame::close(Some(CloseFrame {
+        code: CloseCode::Protocol,
+        reason: INVALID_CLOSE_CODE.into(),
+    }));
+    if refusal.format(&mut bytes).is_err() {
+        return;
+    }
+    let Ok(mut socket) = incoming.reunite(outgoing) else {
+        return;
+    };
+    let stream = socket.get_mut();
+    if stream.write_all(&bytes).await.is_ok() {
+        let _ = stream.flush().await;
+    }
+}
+
+/// The sentence a close this endpoint will not take is refused with: fixed text, carrying
+/// nothing of the status the client stated.
+const INVALID_CLOSE_CODE: &str = "invalid close code";
 
 /// The facts one message is contained under: the path this endpoint serves and the message
 /// TYPE, which is what names the handler a contained panic happened in. Nothing of the
@@ -532,6 +610,28 @@ async fn served_message(
         .and_then(Json::as_str)
         .unwrap_or_default()
         .to_string();
+    // The id an OPERATION is made under is bounded ([`MAX_OPERATION_ID_CHARACTERS`]): a
+    // message carrying a longer one names no operation this channel can serve, so the
+    // MESSAGE is refused — the conversation's own error frame, naming no operation because
+    // the message addressed none — rather than acted on under an id the channel would not
+    // hold. Read before the message's own handler, as the bound on the connection's
+    // subscriptions is, so no handler runs for a message the channel will not take.
+    if matches!(kind, SUBSCRIBE | UNSUBSCRIBE | PUBLISH)
+        && id.chars().count() > MAX_OPERATION_ID_CHARACTERS
+    {
+        ::tracing::debug!(
+            api_id = %context.api_id,
+            %connection_id,
+            %kind,
+            characters = id.chars().count(),
+            "refusing a real-time message whose operation id is past the channel's bound"
+        );
+        return vec![error_frame(
+            None,
+            UNSUPPORTED_OPERATION_ERROR_TYPE,
+            Some(OPERATION_NOT_SUPPORTED),
+        )];
+    }
     match kind {
         CONNECTION_INIT => {
             // The material the connection carries is judged HERE rather than on the opening
@@ -1048,6 +1148,13 @@ fn publish_message_refusal(
         // A publish whose authorizer could not be asked carries the class alone, as the
         // publish route answers it ([`PublishRefusal::Undecided`]).
         PublishRefusal::Undecided => (BAD_REQUEST_ERROR_TYPE, None),
+        // And a publish whose namespace handler returned an event of its own invention
+        // carries the dependency failure the publish route answers for it, in the same
+        // words: the handler broke its contract on either endpoint.
+        PublishRefusal::HandlerReturnedUnknownEvent => (
+            super::publish::DEPENDENCY_FAILED_ERROR_TYPE,
+            Some(super::publish::DEPENDENCY_FAILED_MESSAGE.to_string()),
+        ),
     }
 }
 
@@ -1099,6 +1206,18 @@ const UNKNOWN_OPERATION_ERROR_TYPE: &str = "UnknownOperationError";
 const DUPLICATED_OPERATION_ERROR_TYPE: &str = "DuplicatedOperationError";
 const MAX_SUBSCRIPTIONS_ERROR_TYPE: &str = "MaxSubscriptionsReachedError";
 const INVALID_INPUT_ERROR_TYPE: &str = "InvalidInputError";
+
+/// The class a message this channel will not take an OPERATION under at all carries, and the
+/// fixed sentence it states: a message whose operation id is past
+/// [`MAX_OPERATION_ID_CHARACTERS`] addresses no operation of the channel, which is what this
+/// pair words. Fixed text — nothing of the message travels into it.
+const UNSUPPORTED_OPERATION_ERROR_TYPE: &str = "UnsupportedOperation";
+const OPERATION_NOT_SUPPORTED: &str = "Operation not supported through the realtime channel";
+
+/// The longest operation id this channel carries, in characters: the id a client makes a
+/// `subscribe`, an `unsubscribe` or a `publish` under, which every answer and every delivery
+/// is then addressed by. A longer one is refused with [`OPERATION_NOT_SUPPORTED`].
+const MAX_OPERATION_ID_CHARACTERS: usize = 128;
 
 /// The `errorType` a channel namespace's handler DENIAL carries (`util.unauthorized`): the
 /// refusal the handler itself decided, as against the plane's own refusal of material it

@@ -29,6 +29,17 @@ impl OperationKind {
             Self::Subscription => "Subscription",
         }
     }
+
+    /// The KEYWORD a document writes this operation with, which is how an operation is named
+    /// where the operation itself is what a refusal is about — as against the root type its
+    /// fields belong to ([`Self::root_operation_type`]).
+    pub(super) fn keyword(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Mutation => "mutation",
+            Self::Subscription => "subscription",
+        }
+    }
 }
 
 /// One operation of a document: which kind it is, the variables it is parameterised by, and
@@ -236,6 +247,46 @@ impl Expansion<'_> {
             return Err(format!("{TOO_MANY_FIELDS} {MAX_SELECTED_FIELDS}."));
         }
         Ok(())
+    }
+}
+
+/// What a REAL-TIME `start`'s document asks the channel for: the subscription it opens, or
+/// the root operation type it carries instead.
+///
+/// The real-time channel serves `subscription` operations and nothing else, so what a start's
+/// document is read for is which of GraphQL's three root operation types it carries: a
+/// `subscription` of one root field is the subscription to open
+/// ([`super::subscription_selection`] reads the same document the same way), and a `query` or
+/// a `mutation` is an operation the channel does not serve, named by the keyword GraphQL
+/// writes it with.
+#[derive(Debug, Clone)]
+pub enum RealtimeOperation {
+    /// The one root field a `subscription` operation selects.
+    Subscription(SelectedField),
+    /// The document carries an operation of another root operation type, named by its own
+    /// GraphQL keyword ([`OperationKind::keyword`]).
+    OtherOperation(&'static str),
+    /// The document is not one operation of one root field at all: it does not parse, it
+    /// names no operation, or its subscription selects other than exactly one root field
+    /// ("subscription operations must have exactly one root field").
+    NoOperation,
+}
+
+/// Read one real-time `start` document into what it asks for.
+pub fn realtime_operation(
+    query: &str,
+    operation_name: Option<&str>,
+    variables: &JsonMap<String, Json>,
+) -> RealtimeOperation {
+    let Ok(read) = super::read_operation(query, operation_name, variables) else {
+        return RealtimeOperation::NoOperation;
+    };
+    if read.kind != OperationKind::Subscription {
+        return RealtimeOperation::OtherOperation(read.kind.keyword());
+    }
+    match read.fields.as_slice() {
+        [selected] => RealtimeOperation::Subscription(selected.clone()),
+        _ => RealtimeOperation::NoOperation,
     }
 }
 

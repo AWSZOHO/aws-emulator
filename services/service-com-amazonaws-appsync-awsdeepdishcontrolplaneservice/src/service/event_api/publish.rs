@@ -321,6 +321,13 @@ pub enum PublishRefusal {
     /// protocol words a message it will not take in
     /// ([`super::realtime`]).
     BadRequest(BadPublish),
+    /// The namespace's `onPublish` handler returned an event AppSync did not give it: an
+    /// entry naming an `id` that is none of the batch's, which no handler keeping to the
+    /// contract can return ("a handler must return the events that should be published", each
+    /// carrying the `id` it was given). The handler broke that contract, so nothing of the
+    /// batch is published and the call is answered as a failure of the DEPENDENCY the API
+    /// configured rather than as anything the caller stated.
+    HandlerReturnedUnknownEvent,
     /// The API's Lambda authorizer could not be INVOKED, so nothing decided the publish: its
     /// function's resource policy admits AppSync nothing, Lambda refused the invocation,
     /// nothing served it, or it answered nothing ([`super::authorizer::Decided::Undecided`]).
@@ -353,6 +360,10 @@ impl PublishRefusal {
             // and understood, and the namespace's handler refused it all the same.
             Self::Vetoed(_) => 403,
             Self::BadRequest(_) => 400,
+            // A handler that answered with an event of its own invention is a DEPENDENCY of
+            // this API that failed: the call was good, and what the API is configured to run
+            // over it broke its contract, which is a bad gateway rather than a bad request.
+            Self::HandlerReturnedUnknownEvent => 502,
             // An authorizer AppSync could not invoke is a bad request: nothing of the call was
             // judged, so it is neither served nor refused as unauthorized.
             Self::Undecided => 400,
@@ -369,6 +380,7 @@ impl PublishRefusal {
             // which is what tells it apart from a call this plane itself refused.
             Self::Vetoed(_) => HANDLER_VETO_ERROR_TYPE,
             Self::BadRequest(_) => BAD_REQUEST_ERROR_TYPE,
+            Self::HandlerReturnedUnknownEvent => DEPENDENCY_FAILED_ERROR_TYPE,
             Self::Undecided => BAD_REQUEST_ERROR_TYPE,
         }
     }
@@ -394,6 +406,10 @@ impl PublishRefusal {
                 Some(INVALID_CHANNEL_FORMAT.to_string())
             }
             Self::BadRequest(BadPublish::TooManyEvents) => Some(events_limit_message()),
+            // A dependency that failed states the fixed sentence AppSync words that class
+            // with: nothing of the handler's own answer is reported to the caller, which
+            // could not have caused it and cannot act on it.
+            Self::HandlerReturnedUnknownEvent => Some(DEPENDENCY_FAILED_MESSAGE.to_string()),
             // A publish whose authorizer could not be asked is worded with its class alone,
             // for the reason an unauthorized one is: the answer discloses nothing of the API's
             // own configuration to a client that cannot act on it.
@@ -570,7 +586,31 @@ pub async fn publish(
     let (delivered, refused) = match &run {
         // A namespace with no `onPublish` handler publishes what it was given.
         handlers::HandlerRun::NotDeclared => (accepted.clone(), Vec::new()),
-        handlers::HandlerRun::Returned(returned) => returned_events(returned, &accepted),
+        handlers::HandlerRun::Returned(returned) => match returned_events(returned, &accepted) {
+            Some(split) => split,
+            // The handler answered with an event of its OWN: it named an id that is none of
+            // the ones AppSync gave it, so its answer says nothing about the batch this call
+            // carried. Nothing of the batch is published and nothing is delivered.
+            None => {
+                ::tracing::info!(
+                    api_id = %context.api_id,
+                    namespace = %namespace_name,
+                    channel = %path,
+                    "a channel namespace's onPublish handler returned an event id it was not \
+                     given"
+                );
+                context.metrics.published(
+                    &namespace_name,
+                    PublishCounts {
+                        handler_invocations: invocations,
+                        successful: 0,
+                        dropped: 0,
+                        failed: u32::try_from(events.len()).unwrap_or(u32::MAX),
+                    },
+                );
+                return Err(PublishRefusal::HandlerReturnedUnknownEvent);
+            }
+        },
         // A handler that did not return, and one that refused the publish outright,
         // publish nothing at all. A vetoed publish is answered before this
         // ([`PublishRefusal::Vetoed`]).
@@ -706,8 +746,16 @@ fn handler_context(
 /// handler stated for it.
 type RefusedEvent = (usize, String, String);
 
+/// One event this publish ACCEPTED: its position in the request, the identifier minted for
+/// it, and the payload it carries.
+type AcceptedEvent = (usize, String, Json);
+
+/// What a handler's answer came to: the events to publish, and the ones it refused.
+type HandledEvents = (Vec<AcceptedEvent>, Vec<RefusedEvent>);
+
 /// What a handler's answer says to do with the events it was given: the ones to publish and
-/// the ones it refused, each matched back onto the event it is of.
+/// the ones it refused, each matched back onto the event it is of — or `None` for an answer
+/// that named an event the handler was NOT given.
 ///
 /// A handler "must return the events that should be published", each carrying the `id` it
 /// was given, so the answer is read as a list of events: an entry whose `id` names one of
@@ -716,24 +764,29 @@ type RefusedEvent = (usize, String, String);
 /// is one the handler filtered out. A handler that returned nothing published nothing, and
 /// an answer that is not a list of events publishes nothing either — there is no list of
 /// events in it to publish.
+///
+/// An entry naming an id of NO given event is the one answer that is not about this batch at
+/// all: the handler returned an event AppSync never gave it, which no handler keeping to the
+/// contract can do, so the whole publish is refused
+/// ([`PublishRefusal::HandlerReturnedUnknownEvent`]) rather than served from the part of the
+/// answer that happened to line up. An entry naming no `id` at all names no given event
+/// either and is simply not one of them.
 fn returned_events(
     returned: &Json,
-    accepted: &[(usize, String, Json)],
-) -> (Vec<(usize, String, Json)>, Vec<RefusedEvent>) {
+    accepted: &[AcceptedEvent],
+) -> Option<HandledEvents> {
     let Some(entries) = returned.as_array() else {
-        return (Vec::new(), Vec::new());
+        return Some((Vec::new(), Vec::new()));
     };
-    let mut published: Vec<(usize, String, Json)> = Vec::new();
+    let mut published: Vec<AcceptedEvent> = Vec::new();
     let mut refused: Vec<RefusedEvent> = Vec::new();
     for entry in entries {
         let Some(id) = entry.get("id").and_then(Json::as_str) else {
             continue;
         };
-        let Some((index, identifier, given)) =
-            accepted.iter().find(|(_, identifier, _)| identifier == id)
-        else {
-            continue;
-        };
+        let (index, identifier, given) = accepted
+            .iter()
+            .find(|(_, identifier, _)| identifier == id)?;
         if let Some(error) = entry.get("error").filter(|error| !error.is_null()) {
             refused.push((*index, identifier.clone(), error_sentence(error)));
             continue;
@@ -741,7 +794,7 @@ fn returned_events(
         let payload = entry.get("payload").cloned().unwrap_or_else(|| given.clone());
         published.push((*index, identifier.clone(), payload));
     }
-    (published, refused)
+    Some((published, refused))
 }
 
 /// The sentence an `error` a handler returned states: the string it carries, or the value as
@@ -871,6 +924,12 @@ const BAD_REQUEST_ERROR_TYPE: &str = "BadRequestException";
 
 /// The `errorType` a request for something this endpoint does not hold carries.
 const NOT_FOUND_ERROR_TYPE: &str = "NotFoundException";
+
+/// The `errorType` and the sentence a publish whose namespace handler broke its contract is
+/// refused with: the class AppSync answers when a dependency of the API failed, and the fixed
+/// sentence it states ([`PublishRefusal::HandlerReturnedUnknownEvent`]).
+pub const DEPENDENCY_FAILED_ERROR_TYPE: &str = "DependencyFailedException";
+pub const DEPENDENCY_FAILED_MESSAGE: &str = "Unable to process request";
 
 /// The `errorType` and the sentence a CONTAINED PANIC is answered with: AppSync's own
 /// server error, whose documentation words it "An internal AppSync error occurred. Try your

@@ -15,16 +15,20 @@
 //! > established socket `connection_init` is answered `connection_ack` when the material
 //! > the connection carries authorizes a connection to the API and `connection_error`
 //! > otherwise — which ends the connection — a `start` on a subscription field of the
-//! > API's own schema `start_ack`, and the `stop` that ends one `complete`. Each connect is
-//! > reported in CloudWatch's `AWS/AppSync` namespace under `[GraphQLAPIId]`:
+//! > API's own schema `start_ack`, and the `stop` that ends one `complete`. A `start` the
+//! > channel will not serve is refused in the real-time protocol's OWN vocabulary, which
+//! > carries no status: an operation of another root operation type is an unsupported
+//! > operation naming that operation's keyword, and an id the connection already holds a
+//! > subscription under is a duplicated operation naming the id from the request. Each
+//! > connect is reported in CloudWatch's `AWS/AppSync` namespace under `[GraphQLAPIId]`:
 //! > `ConnectSuccess` for one this endpoint established, `ConnectClientError` for one it
 //! > refused.
 //!
 //! The rows span what the rule generalises over: the material a handshake presents (a live
 //! key, none, an unknown key, a key of another API), what it addresses (the endpoint's path
 //! and another, its subprotocol and none), where a browser made it from, and what a `start`
-//! names (a declared subscription field, an undeclared one, no document, no id, an id
-//! already in use).
+//! names (a declared subscription field, an undeclared one, a query, a mutation, no
+//! document, no id, an id already in use).
 
 use std::time::Duration;
 
@@ -74,6 +78,13 @@ const SCHEMA: &str = "type Post {\n  id: ID!\n  title: String\n}\n\
 /// a GraphQL validation failure of the document, which the suite that drives that rule asserts
 /// ([`crate::graphql_api_js_runtime_library`]).
 const DECLARED_FIELDS: [&str; 2] = ["onAddPost", "onDeletePost"];
+
+/// The classes the real-time protocol words a refusal of one OPERATION in — the service's own
+/// copies are `service::graphql_api::realtime`'s `UNSUPPORTED_OPERATION_ERROR_TYPE` and
+/// `DUPLICATED_OPERATION_ERROR_TYPE`. Neither is an exception this service models, so neither
+/// carries an `errorCode`.
+const UNSUPPORTED_OPERATION: &str = "UnsupportedOperation";
+const DUPLICATED_OPERATION: &str = "DuplicatedOperationError";
 
 /// One created GraphQL API: its id, the address its real-time endpoint is served on, and a
 /// live API key.
@@ -329,63 +340,65 @@ async fn a_start_is_recorded_only_for_a_subscription_the_api_declares() {
 
     // The rows span what a start can get wrong, and the frame each is answered with. The
     // status beside each error type is that error's own modelled `httpError`:
-    // `BadRequestException` 400, `NotFoundException` 404.
-    let cases: &[(&str, Value, &str, &str, i64)] = &[
+    // `BadRequestException` 400, `NotFoundException` 404 — and NO status at all for a
+    // refusal the real-time protocol words in its own vocabulary, which this service models
+    // no exception for.
+    let cases: &[(&str, Value, &str, &str, Option<i64>)] = &[
         (
             "a start naming no id",
             start_message("", DECLARED_FIELDS[0]),
             "error",
             "BadRequestException",
-            400,
+            Some(400),
         ),
         (
             "a start carrying no subscription document",
             json!({"id": "no-document", "type": "start", "payload": {}}),
             "error",
             "BadRequestException",
-            400,
+            Some(400),
         ),
         (
-            "a start whose document is not a subscription",
+            "a start whose document is a query",
             query_message("a-query", "query Posts { post(id: \"1\") { id } }"),
             "error",
-            "BadRequestException",
-            400,
+            "UnsupportedOperation",
+            None,
         ),
         (
             "a start whose document does not parse",
             query_message("not-graphql", "subscription { onAddPost"),
             "error",
             "BadRequestException",
-            400,
+            Some(400),
         ),
         (
             "a start under an id this connection already holds",
             start_message("in-use", DECLARED_FIELDS[1]),
             "error",
-            "BadRequestException",
-            400,
+            "DuplicatedOperationError",
+            None,
         ),
         (
             "a stop for a subscription this connection does not hold",
             json!({"id": "never-started", "type": "stop"}),
             "error",
             "NotFoundException",
-            404,
+            Some(404),
         ),
         (
             "a message of a type this endpoint does not serve",
             json!({"type": "whatever"}),
             "connection_error",
             "BadRequestException",
-            400,
+            Some(400),
         ),
         (
             "a message that is not a document at all",
             Value::String("not a document".to_string()),
             "connection_error",
             "BadRequestException",
-            400,
+            Some(400),
         ),
     ];
     for (case, message, kind, error_type, status) in cases {
@@ -401,9 +414,204 @@ async fn a_start_is_recorded_only_for_a_subscription_the_api_declares() {
                 frame.pointer("/payload/errors/0/errorType").and_then(Value::as_str),
                 frame.pointer("/payload/errors/0/errorCode").and_then(Value::as_i64),
             ),
-            (Some(*kind), Some(*error_type), Some(*status)),
-            "case {case:?}: expected a {kind} frame carrying {error_type} and {status}, got \
+            (Some(*kind), Some(*error_type), *status),
+            "case {case:?}: expected a {kind} frame carrying {error_type} and {status:?}, got \
              {frame}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_start_carrying_an_operation_this_channel_does_not_serve_names_that_operation() {
+    // The real-time channel serves `subscription` operations: a document carrying another of
+    // GraphQL's root operation types asks for an operation the channel does not serve, and is
+    // refused under that class — naming the operation by the keyword the document wrote it
+    // with — rather than as a message this endpoint could not read.
+    //
+    // The rows span the kinds a document can carry and both ways it can name one: GraphQL's
+    // own default for an operation written without a keyword at all is a query ("if document
+    // contains only one operation ... written in a shorthand form"), so the anonymous
+    // selection set is one of the rows.
+    let router = emulator();
+    let api = create_api(&router, "operations").await;
+    let case = "operations the realtime channel does not serve";
+    let mut socket = connected(case, &api).await;
+
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "a query written in the shorthand form",
+            "{ post(id: \"1\") { id } }",
+            "query",
+        ),
+        (
+            "a named query",
+            "query Posts { post(id: \"1\") { id title } }",
+            "query",
+        ),
+        (
+            "an anonymous mutation",
+            "mutation { addPost(title: \"t\") { id } }",
+            "mutation",
+        ),
+        (
+            "a named mutation",
+            "mutation Add { addPost(title: \"t\") { id } }",
+            "mutation",
+        ),
+    ];
+    for (row, document, keyword) in rows {
+        let frame = exchange(row, &mut socket, &query_message(row, document))
+            .await
+            .unwrap_or_else(|| panic!("case {row:?}: the start must be answered"));
+        let errors = frame
+            .pointer("/payload/errors")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            (
+                frame["type"].as_str(),
+                frame["id"].as_str(),
+                errors.len(),
+                errors
+                    .first()
+                    .and_then(|entry| entry["errorType"].as_str()),
+                errors.first().and_then(|entry| entry["message"].as_str()),
+                errors.first().and_then(|entry| entry.get("errorCode")),
+            ),
+            (
+                Some("error"),
+                Some(*row),
+                1,
+                Some(UNSUPPORTED_OPERATION),
+                Some(format!("{keyword} not supported through the realtime channel").as_str()),
+                None,
+            ),
+            "case {row:?}: expected the channel's refusal of a {keyword}, got {frame}"
+        );
+        assert_eq!(
+            next_frame(&mut socket).await,
+            None,
+            "case {row:?}: the refusal is the only frame the start is answered with"
+        );
+    }
+
+    // And a `subscription` on a field the schema declares is served on the same connection:
+    // what the channel refuses is the operation, not the connection.
+    let served = exchange(case, &mut socket, &start_message("served", DECLARED_FIELDS[0])).await;
+    assert_eq!(
+        served.as_ref().map(|frame| frame["type"].clone()),
+        Some(json!("start_ack")),
+        "case {case:?}: a subscription operation must still be served, got {served:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_start_under_an_id_the_connection_already_holds_is_a_duplicated_operation() {
+    // An id already in use on the connection is a refusal of the OPERATION, worded in the
+    // real-time protocol's own vocabulary and naming the id the REQUEST carried — whatever
+    // that id is, and whatever the second start subscribes to.
+    //
+    // The rows span the shape of the id a client chooses and what the second start names: the
+    // same field as the first, and another field of the schema.
+    let router = emulator();
+    let api = create_api(&router, "duplicates").await;
+    let rows: &[(&str, &str, &str)] = &[
+        ("a plain id", "watch", DECLARED_FIELDS[1]),
+        (
+            "an id a client generated",
+            "3f1b0c9e-7b3a-4a1f-9f0c-2d1b7a8e5c44",
+            DECLARED_FIELDS[0],
+        ),
+        ("an id carrying punctuation", "watch:posts/1", DECLARED_FIELDS[1]),
+        ("an id of one character", "x", DECLARED_FIELDS[0]),
+    ];
+    for (case, id, repeated_field) in rows {
+        let mut socket = connected(case, &api).await;
+        let taken = exchange(case, &mut socket, &start_message(id, DECLARED_FIELDS[0])).await;
+        assert_eq!(
+            taken.as_ref().map(|frame| frame["type"].clone()),
+            Some(json!("start_ack")),
+            "case {case:?}: the start that takes the id must be answered start_ack, got {taken:?}"
+        );
+        let second = exchange(case, &mut socket, &start_message(id, repeated_field))
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: the repeated start must be answered"));
+        assert_eq!(
+            (
+                second["type"].as_str(),
+                second["id"].as_str(),
+                second
+                    .pointer("/payload/errors/0/errorType")
+                    .and_then(Value::as_str),
+                second
+                    .pointer("/payload/errors/0/message")
+                    .and_then(Value::as_str),
+                second.pointer("/payload/errors/0/errorCode"),
+            ),
+            (
+                Some("error"),
+                Some(*id),
+                Some(DUPLICATED_OPERATION),
+                Some(format!("Duplicated operation with id {id}").as_str()),
+                None,
+            ),
+            "case {case:?}: expected the duplicated-operation refusal naming the id, got {second}"
+        );
+        // The subscription the first start made is untouched: the id it holds is the one the
+        // second start was refused for.
+        let stopped = exchange(case, &mut socket, &json!({"id": id, "type": "stop"})).await;
+        assert_eq!(
+            stopped.as_ref().map(|frame| frame["type"].clone()),
+            Some(json!("complete")),
+            "case {case:?}: the subscription under that id must still be the first start's, \
+             got {stopped:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_close_is_answered_with_this_endpoints_own_close() {
+    // The closing handshake of RFC 6455 §5.5.1, on this channel as on the Event API's
+    // ([`crate::event_api_realtime_operations_and_close`], which drives the same conclusion
+    // over the other socket): a status the protocol carries on the wire is echoed, and one it
+    // keeps off the wire is refused with the protocol error and the sentence AppSync states
+    // for a close code it will not take.
+    let router = emulator();
+    let api = create_api(&router, "closes").await;
+    let rows: &[(&str, u16, u16, &str)] = &[
+        ("the normal closure", 1000, 1000, ""),
+        ("going away", 1001, 1001, ""),
+        (
+            "a status the protocol keeps off the wire",
+            1005,
+            1002,
+            "invalid close code",
+        ),
+    ];
+    for (case, stated, answered, reason) in rows {
+        let mut socket = connected(case, &api).await;
+        socket
+            .send(Message::Close(Some(
+                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                    code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(
+                        *stated,
+                    ),
+                    reason: String::new().into(),
+                },
+            )))
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: the close must be sent, got {error}"));
+        let closed = match tokio::time::timeout(FRAME_DEADLINE, socket.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => {
+                (u16::from(frame.code), frame.reason.as_str().to_string())
+            }
+            other => panic!("case {case:?}: expected a close frame, got {other:?}"),
+        };
+        assert_eq!(
+            (closed.0, closed.1.as_str()),
+            (*answered, *reason),
+            "case {case:?}: expected this endpoint's own close, got {closed:?}"
         );
     }
 }
