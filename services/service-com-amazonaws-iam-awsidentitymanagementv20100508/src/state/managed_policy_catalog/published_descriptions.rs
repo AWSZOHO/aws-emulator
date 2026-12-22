@@ -90,6 +90,21 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
         "Provides read only access to Amazon EC2 via the AWS Management Console.",
     ),
     (
+        "AmazonECSTaskExecutionRolePolicy",
+        "Provides access to other AWS service resources that are required to run Amazon ECS tasks",
+    ),
+    (
+        "AmazonEKSClusterPolicy",
+        "This policy provides Kubernetes the permissions it requires to manage resources on your \
+         behalf. Kubernetes requires Ec2:CreateTags permissions to place identifying information \
+         on EC2 resources including but not limited to Instances, Security Groups, and Elastic \
+         Network Interfaces.",
+    ),
+    (
+        "AmazonEKSWorkerNodePolicy",
+        "This policy allows Amazon EKS worker nodes to connect to Amazon EKS Clusters.",
+    ),
+    (
         "AmazonRDSFullAccess",
         "Provides full access to Amazon RDS via the AWS Management Console.",
     ),
@@ -124,6 +139,15 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "AmazonSSMManagedInstanceCore",
         "The policy for Amazon EC2 Role to enable AWS Systems Manager service core functionality.",
+    ),
+    (
+        "AmazonSageMakerFullAccess",
+        "Provides full access to Amazon SageMaker via the AWS Management Console and SDK. Also \
+         provides select access to related services (e.g., S3, ECR, CloudWatch Logs).",
+    ),
+    (
+        "CloudWatchAgentServerPolicy",
+        "Permissions required to use AmazonCloudWatchAgent on servers",
     ),
     (
         "CloudWatchLambdaInsightsExecutionRolePolicy",

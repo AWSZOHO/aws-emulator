@@ -1126,7 +1126,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonEKSClusterPolicy",
-        policy_id: "ANPAHQ5WJZMPT2KVNLYRD",
+        policy_id: "ANPAIBTLDQMIC6UOIGFWA",
         default_version_id: "v10",
         published: "2018-05-27T21:06:14Z",
         revised: "2026-02-12T17:58:15Z",
@@ -1229,7 +1229,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonEKSWorkerNodePolicy",
-        policy_id: "ANPAVKZ4TJWQM7PNHLRBD",
+        policy_id: "ANPAIBVMOY52IPQ6HD3PO",
         default_version_id: "v3",
         published: "2018-05-27T21:09:01Z",
         revised: "2023-11-27T00:06:13Z",
@@ -1518,7 +1518,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonS3ReadOnlyAccess",
-        policy_id: "ANPACR6MZQWJT4KVPLNHY",
+        policy_id: "ANPAIZTJ4DXE7G6AGAE6M",
         default_version_id: "v3",
         published: "2015-02-06T18:40:59Z",
         revised: "2023-08-10T21:31:39Z",
@@ -1595,7 +1595,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonSQSFullAccess",
-        policy_id: "ANPAFM5QZTKWJ2PVNHRLD",
+        policy_id: "ANPAI65L554VRJ33ECQS6",
         default_version_id: "v1",
         published: "2015-02-06T18:41:07Z",
         revised: "2015-02-06T18:41:07Z",
@@ -1698,7 +1698,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonSageMakerFullAccess",
-        policy_id: "ANPA6TQZJWMKV3PNHLRYD",
+        policy_id: "ANPAJZ5IWYMXO5QDB4QOG",
         default_version_id: "v29",
         published: "2017-11-29T13:07:59Z",
         revised: "2026-02-12T17:58:32Z",
@@ -1842,7 +1842,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "CloudWatchAgentServerPolicy",
-        policy_id: "ANPAGN2WJQZMT6KVPLHYR",
+        policy_id: "ANPAIGOPKN7KRDAKTLG4I",
         default_version_id: "v4",
         published: "2018-03-07T01:06:44Z",
         revised: "2026-11-03T13:57:08Z",
@@ -1891,7 +1891,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "CloudWatchLogsFullAccess",
-        policy_id: "ANPAHP4ZQJMWT3KVNLYRB",
+        policy_id: "ANPAJ3ZGNWK2R5HW5BQFO",
         default_version_id: "v8",
         published: "2015-02-06T18:40:02Z",
         revised: "2026-02-12T18:00:33Z",
@@ -2038,7 +2038,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "PowerUserAccess",
-        policy_id: "ANPALS5MQZWKT2JVPNHRD",
+        policy_id: "ANPAJYRXTHIB4FOVS3ZXS",
         default_version_id: "v12",
         published: "2015-02-06T18:39:47Z",
         revised: "2026-02-12T17:59:14Z",
@@ -4479,7 +4479,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AmazonECSTaskExecutionRolePolicy",
-        policy_id: "ANPABL4QJZMWT3KVPNHLY",
+        policy_id: "ANPAJG4T4G4PV56DE72PY",
         default_version_id: "v1",
         published: "2017-11-16T18:48:22Z",
         revised: "2017-11-16T18:48:22Z",
