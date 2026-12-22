@@ -4642,3 +4642,192 @@ async fn a_campaign_whose_deployment_is_not_complete_yet_is_not_deleted() {
         "case {case:?}: expected the absent-campaign wording, got {body}"
     );
 }
+
+/// The columns an interactions schema of these cases declares.
+const INTERACTION_COLUMNS: &[&str] = &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"];
+
+/// RULE: an accepted `DeleteCampaign` removes EXACTLY the deployment its `campaignArn`
+/// names — "removes a campaign by deleting the solution deployment", singular — so every
+/// other campaign of the same solution version keeps resolving in the control plane and
+/// keeps serving in the inference plane, and the solution underneath stays undeletable
+/// until the LAST campaign deploying one of its versions is gone.
+///
+/// The rows vary which member of a set of deployments the delete names (the first, a
+/// middle one, the last), which is what the rule generalises over: a handler that cleared
+/// the campaign map, or withdrew more than the named registration, answers the recorded
+/// single-campaign teardown correctly and fails every row here.
+#[tokio::test]
+async fn deleting_one_campaign_of_a_solution_leaves_every_other_deployment_standing() {
+    // Three deployments of ONE solution version, named so each row can delete a different
+    // member of the set.
+    const DEPLOYMENTS: [&str; 3] = ["first", "middle", "last"];
+    let (member, id_member) = list_of(PERSONALIZE_RANKING);
+    let known: Vec<String> = (1..=CATALOG_ITEMS).map(item_id).collect();
+
+    for (removed, name) in DEPLOYMENTS.iter().enumerate() {
+        let case = format!("deleting the {name} deployment of a solution");
+        let case = case.as_str();
+        let suffix = format!("fanout-{removed}");
+        let emulator = Pipeline::new();
+        let group = emulator.active_group(case, &suffix).await;
+        emulator
+            .import_dataset(
+                case,
+                &suffix,
+                &group,
+                "Interactions",
+                INTERACTION_COLUMNS,
+                &interactions_csv(CATALOG_ITEMS),
+            )
+            .await;
+        let (solution, version, _) = emulator.train(case, &suffix, &group, RANKING_RECIPE).await;
+
+        let mut campaigns = Vec::new();
+        for deployment in DEPLOYMENTS {
+            let arn = emulator
+                .control_ok(
+                    "CreateCampaign",
+                    &json!({
+                        "name": format!("campaign-{suffix}-{deployment}"),
+                        "solutionVersionArn": version,
+                    }),
+                    case,
+                )
+                .await["campaignArn"]
+                .as_str()
+                .expect("a campaignArn")
+                .to_string();
+            emulator
+                .await_active("DescribeCampaign", "campaignArn", "campaign", &arn, case)
+                .await;
+            campaigns.push(arn);
+        }
+
+        // Every deployment serves before the delete, so what the delete withdraws is one
+        // entry of a registry that really holds all three.
+        for arn in &campaigns {
+            let served = emulator
+                .inference_ok(
+                    PERSONALIZE_RANKING,
+                    &request_for(PERSONALIZE_RANKING, arn, &known),
+                    case,
+                )
+                .await;
+            assert!(
+                !ids(&served, member, id_member).is_empty(),
+                "case {case:?}: expected {arn} to serve before the delete, got {served}"
+            );
+        }
+
+        let deleted = campaigns[removed].clone();
+        let standing: Vec<String> = campaigns
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != removed)
+            .map(|(_, arn)| arn.clone())
+            .collect();
+
+        let (status, body) = emulator
+            .control("DeleteCampaign", &json!({"campaignArn": deleted}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteCampaign to answer 200, got {status} {body}"
+        );
+        assert!(
+            body.as_object().is_none_or(|members| members.is_empty()),
+            "case {case:?}: expected DeleteCampaign to answer an empty body, got {body}"
+        );
+
+        // The named deployment is gone from both planes.
+        let (status, body) = emulator
+            .control("DescribeCampaign", &json!({"campaignArn": deleted}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected the deleted campaign to stop resolving, got {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_campaign_message(&deleted),
+            "case {case:?}: expected the absent-campaign wording, got {body}"
+        );
+        let (status, body) = emulator
+            .inference(
+                PERSONALIZE_RANKING,
+                &request_for(PERSONALIZE_RANKING, &deleted, &known),
+            )
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected the inference plane to stop serving {deleted}, got {status} \
+             {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            undeployed_campaign_message(&deleted),
+            "case {case:?}: expected the unresolved-campaign wording, got {body}"
+        );
+
+        // Its siblings are untouched: each still reports ACTIVE and still serves the very
+        // request the deleted one no longer answers.
+        for arn in &standing {
+            let described = emulator
+                .describe_once("DescribeCampaign", "campaignArn", "campaign", arn, case)
+                .await;
+            assert_eq!(
+                described["status"].as_str().unwrap_or(""),
+                "ACTIVE",
+                "case {case:?}: expected {arn} to be untouched, got {described}"
+            );
+            let served = emulator
+                .inference_ok(
+                    PERSONALIZE_RANKING,
+                    &request_for(PERSONALIZE_RANKING, arn, &known),
+                    case,
+                )
+                .await;
+            assert!(
+                !ids(&served, member, id_member).is_empty(),
+                "case {case:?}: expected {arn} to keep serving, got {served}"
+            );
+        }
+
+        // "Before deleting a solution, you must delete all campaigns based on the
+        // solution": the delete of one of three leaves two, so the solution is still
+        // refused, and it is accepted only once the last of them is gone.
+        let (status, body) = emulator
+            .control("DeleteSolution", &json!({"solutionArn": solution}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected the solution of two standing campaigns to be refused, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            SOLUTION_IN_USE_MESSAGE,
+            "case {case:?}: expected the in-use wording, got {body}"
+        );
+        for arn in &standing {
+            emulator
+                .control_ok("DeleteCampaign", &json!({"campaignArn": arn}), case)
+                .await;
+        }
+        emulator
+            .control_ok("DeleteSolution", &json!({"solutionArn": solution}), case)
+            .await;
+        let (status, body) = emulator
+            .control("DescribeSolution", &json!({"solutionArn": solution}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected the deleted solution to stop resolving, got {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_solution_message(&solution),
+            "case {case:?}: expected the absent-solution wording, got {body}"
+        );
+    }
+}
