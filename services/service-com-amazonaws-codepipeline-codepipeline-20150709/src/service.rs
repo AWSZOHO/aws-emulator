@@ -241,16 +241,13 @@ pub(crate) fn constraint_clause(violation: &Violation) -> Option<String> {
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
         _ => return None,
     };
-    // An absent member has no submitted value at all, so it is reported as the null it
-    // was: that is a fact of the request's shape, not a rendering of a value the caller
-    // sent. Every other violation names the member only — the rejected value is the
-    // caller's own content and AWS does not echo it back.
-    let subject = match &violation.kind {
-        ViolationKind::MissingRequiredMember => "Value null",
-        _ => "Value",
-    };
+    // Every clause carries the SAME frame, whichever constraint it states: the member path
+    // and the requirement, and nothing of the value — neither the caller's own content nor
+    // a `null` for a member that carried none. A missing required member is a failure of
+    // that member like any other, so it is stated in the frame the member's other failures
+    // are stated in.
     Some(format!(
-        "{subject} at '{}' failed to satisfy constraint: {requirement}",
+        "Value at '{}' failed to satisfy constraint: {requirement}",
         violation.path
     ))
 }
@@ -300,13 +297,15 @@ fn length_floor(path: &str) -> Option<&'static LengthFloor> {
 /// Two rules, each applied over every member rather than to one operation's:
 ///
 /// * a value below a length floor the model leaves unstated ([`LENGTH_FLOORS`]) is
-///   reported for that too, after the clause for the constraint the model does declare,
-///   so the clauses stay in the order the model states them in;
-/// * a `@pattern` is not evaluated against an EMPTY value that already violated a
-///   `@length` minimum the MODEL declares: the floor is the violation such a value has,
-///   and the expression it would have had to match is not a second one. Keyed on the
-///   model's own constraint, so a member whose floor only this file states keeps both
-///   clauses — nothing says the service drops one there.
+///   reported for that too, so a value that breaks both the expression and that floor is
+///   reported against both;
+/// * EVERY constraint one member's value breaks is reported, and within that member the
+///   expression it must match is stated before any bound on it
+///   ([`::service_common::validation_message::in_pattern_first_order`], the tree's one home
+///   for that order): the expression is the shape of the value and a bound is a measure of
+///   it, so a value too short for a member whose target carries both is reported as outside
+///   the expression and then as under the bound. Only the ORDER is this rule's: the member
+///   paths stay the walk's and each clause stays [`constraint_clause`]'s.
 fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
     let mut stated: Vec<Violation> = Vec::with_capacity(violations.len());
     let mut floored: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -339,20 +338,8 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
             });
         }
     }
-    let floored_empty: std::collections::BTreeSet<&str> = violations
-        .iter()
-        .filter(|violation| {
-            matches!(violation.kind, ViolationKind::MinLength(_))
-                && violation.value.as_deref() == Some("")
-        })
-        .map(|violation| violation.path.as_str())
-        .collect();
-    stated
-        .iter()
-        .filter(|violation| {
-            !matches!(violation.kind, ViolationKind::Pattern(_))
-                || !floored_empty.contains(violation.path.as_str())
-        })
+    ::service_common::validation_message::in_pattern_first_order(&stated)
+        .into_iter()
         .cloned()
         .collect()
 }

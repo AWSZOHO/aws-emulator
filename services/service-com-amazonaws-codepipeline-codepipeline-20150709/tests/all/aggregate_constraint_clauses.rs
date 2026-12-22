@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! How ONE refused request states the constraints its members broke, end to end over the
+//! wire this service speaks (`awsJson1_1`, `POST /` with
+//! `X-Amz-Target: CodePipeline_20150709.<Operation>`).
+//!
+//! The rule under test, asserted over a table that spans the members and the operations it
+//! reaches rather than one request: a refusal aggregates EVERY constraint each member's
+//! value broke, counts them in its envelope, and states each one in the same frame — the
+//! member path and the requirement, with no value half at all, not even for a member the
+//! request carried no value for. Within one member the `@pattern` clause comes first,
+//! because the expression is the shape of the value and a `@length` bound is a measure of
+//! it; so an empty value for a member whose target declares both is reported TWICE.
+//!
+//! The rows differ along what the rule generalises over: the operation, the member and its
+//! depth in the input (a top-level member, a member of a nested structure), which
+//! constraints the value breaks (the expression alone, a bound alone, both, or none), how
+//! the member fails (a value the constraints refuse, a required member nothing was carried
+//! for) and how MANY members one request gets wrong.
+//!
+//! The harness comes from `tests/all/pipeline_lifecycle.rs`, so every assertion goes
+//! through the same router the production emulator builds.
+
+use serde_json::{json, Value};
+
+use crate::pipeline_lifecycle::{declaration, Emulator};
+
+/// The pipeline each row addresses, created first so a refusal cannot be a lookup failing.
+const FIXTURE: &str = "aggregate-clauses";
+
+/// The `@pattern` `PipelineName`, `StageName` and `ActionName` share, as a refusal quotes
+/// it: the expression without the `^`/`$` anchors the model spells it with
+/// (`smithy_query(query="shape", shape="PipelineName,StageName,ActionName")`, each
+/// `length 1..100` with this pattern).
+const NAME_PATTERN: &str = r"[A-Za-z0-9.@\-_]+";
+
+/// The `@pattern` `Version` and `ActionProvider` share, quoted the same way
+/// (`smithy_query(query="shape", shape="Version")`: `length 1..9`, pattern
+/// `^[0-9A-Za-z_-]+$`; `ActionTypeId$provider` reports `length 1..35` with the same
+/// expression).
+const VERSION_PATTERN: &str = r"[0-9A-Za-z_-]+";
+
+/// The longest `PipelineName` the model takes
+/// (`smithy_query(query="shape", shape="PipelineName")`).
+const NAME_MAX_LENGTH: usize = 100;
+
+/// A `PipelineExecutionId` the modelled pattern admits, so a row about ANOTHER member of
+/// the retry input is not also reported against this one.
+const EXECUTION_ID: &str = "00000000-0000-4000-8000-00000000000a";
+
+/// The requirement clause for a value outside its member's `@pattern`.
+fn pattern_requirement(pattern: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// The requirement clause for a value under its member's `@length` minimum.
+fn min_length_requirement(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
+}
+
+/// The requirement clause for a value over its member's `@length` maximum.
+fn max_length_requirement(max: usize) -> String {
+    format!("Member must have length less than or equal to {max}")
+}
+
+/// One failure as the refusal frames it: the member path and the requirement, and nothing
+/// of the value.
+fn clause(member: &str, requirement: &str) -> String {
+    format!("Value at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The whole message for `clauses`: AWS's counted envelope over them, joined by `"; "`.
+fn envelope(clauses: &[String]) -> String {
+    match clauses.len() {
+        1 => format!("1 validation error detected: {}", clauses[0]),
+        count => format!(
+            "{count} validation errors detected: {}",
+            clauses.join("; ")
+        ),
+    }
+}
+
+/// Both clauses an EMPTY value for `member` breaks, in the order a refusal states them.
+fn empty_value_clauses(member: &str, pattern: &str) -> Vec<String> {
+    vec![
+        clause(member, &pattern_requirement(pattern)),
+        clause(member, &min_length_requirement(1)),
+    ]
+}
+
+/// An `ActionRevision` every constraint admits, so a row about `actionName` is reported
+/// against that member alone (`smithy_query(query="shape", shape="ActionRevision")`:
+/// `revisionId`, `revisionChangeId` and `created`, all `@required`).
+fn action_revision() -> Value {
+    json!({
+        "revisionId": "rev-1",
+        "revisionChangeId": "change-1",
+        "created": 1_700_000_000,
+    })
+}
+
+/// An emulator holding the fixture pipeline.
+async fn emulator_with_fixture() -> Emulator {
+    let emulator = Emulator::new();
+    emulator
+        .ok(
+            "CreatePipeline",
+            &json!({ "pipeline": declaration(FIXTURE) }),
+        )
+        .await;
+    emulator
+}
+
+#[tokio::test]
+async fn one_refusal_states_every_constraint_each_member_broke() {
+    let emulator = emulator_with_fixture().await;
+
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "an empty name, whose target declares both an expression and a floor",
+            "DeletePipeline",
+            json!({"name": ""}),
+            empty_value_clauses("name", NAME_PATTERN),
+        ),
+        (
+            "an empty version on another operation",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "S3", "version": ""}),
+            empty_value_clauses("version", VERSION_PATTERN),
+        ),
+        (
+            "an empty provider, another member of that same operation",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "", "version": "1"}),
+            empty_value_clauses("provider", VERSION_PATTERN),
+        ),
+        (
+            "an empty stage name reached through a nested structure",
+            "ListPipelineExecutions",
+            json!({
+                "pipelineName": FIXTURE,
+                "filter": {"succeededInStage": {"stageName": ""}},
+            }),
+            empty_value_clauses("filter.succeededInStage.stageName", NAME_PATTERN),
+        ),
+        (
+            "an empty action name",
+            "PutActionRevision",
+            json!({
+                "pipelineName": FIXTURE,
+                "stageName": "Source",
+                "actionName": "",
+                "actionRevision": action_revision(),
+            }),
+            empty_value_clauses("actionName", NAME_PATTERN),
+        ),
+        (
+            "a value only the expression refuses",
+            "DeletePipeline",
+            json!({"name": "no spaces allowed"}),
+            vec![clause("name", &pattern_requirement(NAME_PATTERN))],
+        ),
+        (
+            "a value only the ceiling refuses",
+            "DeletePipeline",
+            json!({"name": "n".repeat(NAME_MAX_LENGTH + 1)}),
+            vec![clause("name", &max_length_requirement(NAME_MAX_LENGTH))],
+        ),
+        (
+            "a value past its ceiling that the expression refuses too",
+            "DeletePipeline",
+            json!({"name": "n n".repeat(NAME_MAX_LENGTH)}),
+            vec![
+                clause("name", &pattern_requirement(NAME_PATTERN)),
+                clause("name", &max_length_requirement(NAME_MAX_LENGTH)),
+            ],
+        ),
+        (
+            "a required member the request carried no value for",
+            "RetryStageExecution",
+            json!({
+                "pipelineName": FIXTURE,
+                "stageName": "Source",
+                "pipelineExecutionId": EXECUTION_ID,
+            }),
+            vec![clause("retryMode", "Member must not be null")],
+        ),
+        (
+            "another operation's required member, also carried for",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "S3"}),
+            vec![clause("version", "Member must not be null")],
+        ),
+        (
+            "two empty members in a single request",
+            "RetryStageExecution",
+            json!({
+                "pipelineName": "",
+                "stageName": "",
+                "pipelineExecutionId": EXECUTION_ID,
+                "retryMode": "FAILED_ACTIONS",
+            }),
+            [
+                empty_value_clauses("pipelineName", NAME_PATTERN),
+                empty_value_clauses("stageName", NAME_PATTERN),
+            ]
+            .concat(),
+        ),
+    ];
+
+    for (case, operation, body, clauses) in rows {
+        let expected = envelope(&clauses);
+        let (status, code, message) = emulator.refusal(operation, &body).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?} on {operation}: expected the aggregate refusal, got {status} \
+             {code} {message:?}"
+        );
+        assert!(
+            !message.contains("Value null at"),
+            "case {case:?} on {operation}: every clause carries the same frame, got \
+             {message:?}"
+        );
+    }
+
+    // The control: a request every constraint admits is past validation entirely, so the
+    // fixture is deleted rather than refused.
+    emulator
+        .ok("DeletePipeline", &json!({"name": FIXTURE}))
+        .await;
+}

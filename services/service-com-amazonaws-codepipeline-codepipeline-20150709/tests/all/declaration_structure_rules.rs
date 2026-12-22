@@ -22,9 +22,9 @@
 //!   version and the next accepted one steps it by exactly one;
 //! * a declaration that names no artifact store at all is refused over the INPUT, with
 //!   the fixed sentence that requirement carries, rather than as a structure defect;
-//! * a `@pattern` is not evaluated against an EMPTY value that already violated a
-//!   `@length` minimum the model declares: the floor is the one violation such a value
-//!   has;
+//! * every constraint one member's value breaks is reported in the same aggregate and
+//!   counted in its envelope, the member's `@pattern` clause ahead of the clause for its
+//!   bound, so an empty value for a member whose target declares both is reported twice;
 //! * a `resourceArn` and an approval `token` are held to the length floor their own
 //!   `@pattern` implies and the model leaves unstated, reported after the clause for the
 //!   constraint the model does declare.
@@ -57,6 +57,11 @@ const REASON_BOUNDS: (usize, usize) = (1, 300);
 /// `DisabledReason`'s modelled `@pattern`, as a refusal quotes it: the expression
 /// without the `^`/`$` anchors the model spells it with.
 const REASON_PATTERN: &str = r"[a-zA-Z0-9!@ \(\)\.\*\?\-]+";
+
+/// `PipelineName`'s modelled `@pattern`, quoted the same way
+/// (`smithy_query(query="shape", shape="PipelineName")`: `length 1..100`, pattern
+/// `^[A-Za-z0-9.@\-_]+$`).
+const NAME_PATTERN: &str = r"[A-Za-z0-9.@\-_]+";
 
 /// `ResourceArn`'s modelled pattern, as a refusal quotes it: the expression without the
 /// `^`/`$` anchors the model spells it with
@@ -879,12 +884,13 @@ async fn a_declaration_naming_no_artifact_store_is_refused_as_an_input_requireme
     }
 }
 
-/// RULE: a `@pattern` is not evaluated against an EMPTY value that already violated a
-/// `@length` minimum the MODEL declares — the floor is the one violation such a value
-/// has — while a non-empty value is reported against every constraint it does violate,
-/// and a member whose floor only the service states keeps both clauses.
+/// RULE: every constraint a member's value breaks is reported in one aggregate, counted
+/// in the envelope, with that member's `@pattern` clause ahead of the clause for the bound
+/// it also broke — so an EMPTY value for a member whose target declares both is reported
+/// twice, whether the floor is the model's or one only the service states, while a value
+/// breaking one constraint is reported once.
 #[tokio::test]
-async fn an_empty_value_is_reported_against_its_modelled_length_floor_only() {
+async fn a_value_is_reported_against_every_constraint_it_breaks() {
     let emulator = emulator_with_fixture().await;
     let (min, max) = REASON_BOUNDS;
 
@@ -903,17 +909,22 @@ async fn an_empty_value_is_reported_against_its_modelled_length_floor_only() {
                 "reason": "",
             }),
             format!(
-                "1 validation error detected: Value at 'reason' failed to satisfy \
-                 constraint: Member must have length greater than or equal to {min}"
+                "2 validation errors detected: Value at 'reason' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 {REASON_PATTERN}; Value at 'reason' failed to satisfy constraint: Member \
+                 must have length greater than or equal to {min}"
             ),
         ),
         (
             "an empty pipeline name",
             "GetPipeline",
             json!({"name": ""}),
-            "1 validation error detected: Value at 'name' failed to satisfy constraint: \
-             Member must have length greater than or equal to 1"
-                .to_string(),
+            format!(
+                "2 validation errors detected: Value at 'name' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 {NAME_PATTERN}; Value at 'name' failed to satisfy constraint: Member must \
+                 have length greater than or equal to 1"
+            ),
         ),
         (
             "an empty resourceArn, whose floor the model does not declare",

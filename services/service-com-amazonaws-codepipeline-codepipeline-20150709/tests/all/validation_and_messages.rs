@@ -747,7 +747,8 @@ async fn a_constraint_violation_names_the_member_and_the_constraint_only() {
         "the message states the bound and no value"
     );
 
-    // An absent required member is reported as the null it was.
+    // An absent required member is reported in the frame every other failure carries: the
+    // member path and the requirement, with no value half at all.
     let (status, code, message) = emulator
         .refusal("GetPipeline", &json!({}))
         .await;
@@ -758,9 +759,9 @@ async fn a_constraint_violation_names_the_member_and_the_constraint_only() {
     );
     assert_eq!(
         message,
-        "1 validation error detected: Value null at 'name' failed to satisfy constraint: \
+        "1 validation error detected: Value at 'name' failed to satisfy constraint: \
          Member must not be null",
-        "an absent member is reported as null"
+        "an absent member states the member and the requirement only"
     );
 
     // An ENUM violation states the value set the member accepts, still without the
