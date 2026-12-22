@@ -194,6 +194,29 @@ pub fn denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     decided(engine, ctx, action, resource, &[], NO_PUBLISHED_KEYS)
 }
 
+/// [`denial`] for a decision the REQUEST ITSELF answers condition keys for: `context`
+/// carries the values it supplies and `published` the keys it models, so a grant written
+/// over one of them is decided here exactly as IAM decides it rather than left undecided.
+///
+/// Which keys those are is the asking operation's own statement, for the reason the module
+/// docs give: nothing here can read what a resource of another service carries, so the only
+/// values that can travel are the ones the request already knows — the service a role is
+/// handed to ([`super::pass_role`]) being the one such key this service answers for.
+///
+/// Asked with NO store guard of this service held, and BEFORE the resource the request names
+/// is resolved, like every other decision this module takes.
+#[must_use]
+pub fn denial_in_context<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    published: &'static [&'static str],
+) -> Option<String> {
+    decided(engine, ctx, action, resource, context, published)
+}
+
 /// The one decision every caller of this module is answered from: who the request speaks
 /// for, what that principal may do, and what IAM makes of `(action, resource, context)`.
 fn decided<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(

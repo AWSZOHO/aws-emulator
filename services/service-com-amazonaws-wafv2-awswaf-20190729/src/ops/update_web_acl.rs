@@ -348,6 +348,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A rule that configures the AI security rule group with an Amazon Bedrock
+        // Guardrails role asks WAF to ACT AS that role, which is the IAM action
+        // `iam:PassRole` on the ROLE rather than any action WAF publishes — and holding
+        // WAF's own action for this operation is not that permission. The same judgement
+        // the create path makes, because a save is a save however the rules got there: a
+        // caller that may rewrite the web ACL but holds no such grant is refused with the
+        // AWS-common `AccessDeniedException` BEFORE any member of this update is applied,
+        // so the stored rules, the default action and the lock token are left exactly as
+        // they were (`crate::service::pass_role`).
+        if let Some(refusal) = crate::service::pass_role::handed_roles_denial(
+            &*self.engine,
+            ctx,
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         // A regular expression a rule carries has to BE a regular expression, by the
         // same judgement the pattern-set path makes: an expression that does not parse
         // is refused here, so nothing is stored and the lock token does not rotate.

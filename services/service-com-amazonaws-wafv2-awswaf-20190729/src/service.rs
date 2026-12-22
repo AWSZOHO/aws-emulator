@@ -123,6 +123,9 @@ pub mod management_events;
 /// The `AWS/WAFV2` series the data plane publishes: the per-dimension counters a
 /// `VisibilityConfig$CloudWatchMetricsEnabled` asks WAF to send to CloudWatch.
 pub mod metrics;
+/// Whether IAM lets the caller hand WAF a role of the account: the permission for that is
+/// IAM's own `iam:PassRole`, on the ROLE a save names rather than on the web ACL.
+pub mod pass_role;
 /// The resource of ANOTHER service a web ACL is put in front of, resolved with the
 /// service that owns it — which is the only place its existence is known.
 pub mod protected_resources;

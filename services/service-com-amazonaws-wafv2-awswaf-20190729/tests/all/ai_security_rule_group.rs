@@ -45,7 +45,7 @@ fn vendor() -> &'static str {
 /// The ARN of this account's role `name`, in the form
 /// `BedrockGuardrailsRequestOnly$RoleArn`'s `@pattern` fixes — "the role must be in the
 /// same Amazon Web Services account as the web ACL" (that member's own doc).
-fn role_arn(name: &str) -> String {
+pub(crate) fn role_arn(name: &str) -> String {
     format!(
         "arn:aws:iam::{}:role/{name}",
         ::engine::emulator_account_id()
@@ -59,7 +59,7 @@ fn role_arn(name: &str) -> String {
 /// only use this for rule statements that reference a rule group", `OverrideAction`'s own
 /// doc), and a `ManagedRuleGroupStatement` is well placed only as a rule's own top-level
 /// statement.
-fn ai_security_rule(name: &str, guardrails: Value) -> Value {
+pub(crate) fn ai_security_rule(name: &str, guardrails: Value) -> Value {
     json!({
         "Name": name,
         "Priority": 0,
@@ -78,7 +78,7 @@ fn ai_security_rule(name: &str, guardrails: Value) -> Value {
 }
 
 /// The `CreateWebACL` body carrying `rules`, in `scope`.
-fn create_body(scope: &str, name: &str, rules: Value) -> Value {
+pub(crate) fn create_body(scope: &str, name: &str, rules: Value) -> Value {
     json!({
         "Name": name,
         "Scope": scope,

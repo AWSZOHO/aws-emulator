@@ -303,6 +303,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A rule that configures the AI security rule group with an Amazon Bedrock
+        // Guardrails role asks WAF to ACT AS that role, which is the IAM action
+        // `iam:PassRole` on the ROLE rather than any action WAF publishes: a caller that
+        // may create a web ACL but holds no such grant is refused with the AWS-common
+        // `AccessDeniedException` and nothing is stored, so no listing shows the name the
+        // refused request asked for (`crate::service::pass_role`). Taken before anything
+        // is resolved or written, over a rule tree whose depth is already bounded.
+        if let Some(refusal) = crate::service::pass_role::handed_roles_denial(
+            &*self.engine,
+            ctx,
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         // A regular expression a rule carries has to BE a regular expression, by the
         // same judgement the pattern-set path makes: the modelled constraints on a
         // `RegexString` bound its length only, so an expression that does not parse is
