@@ -328,15 +328,26 @@ impl AutoScalingState {
                 // ([`StoredInstanceRefresh::checkpoint_hold`]); a rollback replaces the
                 // refresh's own replacements back rather than making progress through it, so
                 // it passes no checkpoint.
+                let mut progressed_to = None;
                 if let Some(refresh) = self.instance_refreshes.get_mut(index) {
                     let warmup = refresh.instance_warmup();
                     let checkpoint_hold = if rolling_back {
                         std::time::Duration::ZERO
                     } else {
+                        progressed_to = Some(refresh.percentage_complete);
                         refresh.checkpoint_hold(percentage_before, refresh.percentage_complete)
                     };
                     refresh.next_step_due =
                         Some(due + INSTANCE_REFRESH_REPLACEMENT + warmup + checkpoint_hold);
+                }
+                // A checkpoint the refresh HELD at is also one it ANNOUNCES: the delay exists
+                // for work outside this service to be done in, so the step that reached the
+                // threshold goes onto the account's default event bus at the instant it
+                // reached it ([`super::refresh_checkpoint_events`]). The hold above and the
+                // announcement read the same threshold, so a refresh cannot wait at a
+                // checkpoint it never announced.
+                if let Some(progressed_to) = progressed_to {
+                    self.announce_refresh_checkpoint(index, percentage_before, progressed_to, due);
                 }
                 true
             }

@@ -164,7 +164,8 @@ pub use addressed_groups::{addressed_group, INVALID_ARN_MESSAGE, MAX_GROUP_NAME}
 
 pub use lifecycle_actions::{
     abandoned_launch_cause, abandoned_lifecycle_action_message, no_active_action_by_instance_message,
-    no_active_action_by_token_message, no_active_action_under_hook_message, not_addressed_message,
+    no_action_for_token_under_hook_message, no_active_action_by_token_message,
+    no_active_action_under_hook_message, not_addressed_message,
     HeldStep, HeldTransition,
     LifecycleActionEnding, LifecycleActionKey, LifecycleActionRefusal, LifecycleActionResolution,
     PendingLifecycleActionEvent, StoredLifecycleAction, LAUNCH_LIFECYCLE_ACTION,
@@ -423,6 +424,15 @@ pub mod refresh_plan;
 
 pub use refresh_plan::{
     RefreshReplacement, RefreshStop, ReplacementPhase, ReplacementWindow, STEPS_PER_REPLACEMENT,
+};
+
+/// The CHECKPOINTS an instance refresh reaches as it replaces a group's instances, and the
+/// events that announce them.
+pub mod refresh_checkpoint_events;
+
+pub use refresh_checkpoint_events::{
+    PendingRefreshCheckpointEvent, INSTANCE_REFRESH_CHECKPOINT_REACHED,
+    MAX_PENDING_REFRESH_CHECKPOINT_EVENTS,
 };
 
 /// WHICH members of a group an instance refresh replaces: the behaviour it runs under for a
@@ -2066,20 +2076,33 @@ impl StoredInstanceRefresh {
     /// before continuing. A step that reached no threshold, and every step of a refresh
     /// that states none, waits nothing beyond the replacement itself.
     pub fn checkpoint_hold(&self, from: i32, to: i32) -> Duration {
-        let reached = self
-            .preferences
-            .as_ref()
-            .and_then(|preferences| preferences.checkpoint_percentages.as_ref())
-            .is_some_and(|thresholds| {
-                thresholds
-                    .iter()
-                    .any(|threshold| from < *threshold && *threshold <= to)
-            });
-        if reached {
+        if self.checkpoint_reached(from, to).is_some() {
             self.checkpoint_delay()
         } else {
             Duration::ZERO
         }
+    }
+
+    /// WHICH checkpoint a step carrying this refresh's progress from `from` percent complete
+    /// to `to` reached, if it reached one.
+    ///
+    /// A threshold is reached by the step whose replacement carried the progress up to or
+    /// past it, and a threshold the progress had already passed is not reached again — so a
+    /// step that crossed several at once reached the HIGHEST of them and skipped the lower
+    /// ones. The same reading decides how long the refresh then holds
+    /// ([`Self::checkpoint_hold`]) and which checkpoint it announces
+    /// ([`refresh_checkpoint_events`]), so the wait and the announcement cannot disagree.
+    pub fn checkpoint_reached(&self, from: i32, to: i32) -> Option<i32> {
+        self.preferences
+            .as_ref()
+            .and_then(|preferences| preferences.checkpoint_percentages.as_ref())
+            .and_then(|thresholds| {
+                thresholds
+                    .iter()
+                    .filter(|threshold| from < **threshold && **threshold <= to)
+                    .max()
+                    .copied()
+            })
     }
 }
 
@@ -2123,6 +2146,11 @@ pub struct ComAmazonawsAutoscalingAutoscaling20110101State {
     /// ([`lifecycle_actions`]). At most [`MAX_PENDING_LIFECYCLE_ACTION_EVENTS`] entries, the
     /// oldest dropped first.
     pending_lifecycle_action_events: VecDeque<PendingLifecycleActionEvent>,
+    /// The instance-refresh checkpoint events this store has not published to EventBridge
+    /// yet, oldest first, each due at the instant the checkpoint it announces was reached
+    /// ([`refresh_checkpoint_events`]). At most
+    /// [`MAX_PENDING_REFRESH_CHECKPOINT_EVENTS`] entries, the oldest dropped first.
+    pending_refresh_checkpoint_events: VecDeque<PendingRefreshCheckpointEvent>,
     /// Whether a clock pump ([`drive_lifecycle_clock`]) is already waiting on this store's
     /// due instants, so at most one runs per store.
     lifecycle_clock_pump_running: bool,

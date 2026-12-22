@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The CHECKPOINTS an instance refresh reaches, as this service announces them.
+//!
+//! A refresh running under checkpoint thresholds does not merely pause at each of them: it
+//! ANNOUNCES the checkpoint it has reached. "Threshold values for each checkpoint in
+//! ascending order. Each number must be unique"
+//! (`smithy_query(query="doc",shape="RefreshPreferences",member="CheckpointPercentages")`)
+//! and the refresh then waits "the amount of time, in seconds, to wait after a checkpoint
+//! before continuing" (`…member="CheckpointDelay"`) — a wait that exists for work OUTSIDE
+//! this service to be done in (a validation step between batches), so the step that reached
+//! the threshold is published on the account's default event bus for a rule to deliver.
+//! Without it the delay is a pause nobody can observe the start of, and a pipeline waiting
+//! for the checkpoint never proceeds.
+//!
+//! What follows from that:
+//!
+//! * the event is owed when the threshold is REACHED — the instant the replacement that
+//!   carried the refresh's progress up to it completed — not when the delay that follows it
+//!   runs out, because the delay is what the announcement starts;
+//! * ONE event per step, for the HIGHEST threshold that step crossed: one replacement of a
+//!   small group carries the progress past several thresholds at once, and a threshold the
+//!   progress has already passed is not reached again, so the lower one is skipped;
+//! * a ROLLBACK passes no checkpoint ([`super::refresh_plan`]): it replaces the refresh's
+//!   own replacements back rather than making progress through the group, so it announces
+//!   nothing.
+//!
+//! The events are queued and published by the SAME drain and the SAME clock pump as the
+//! group's instance lifecycle events ([`super::lifecycle_events`]), for the same reason: a
+//! client that waits for a checkpoint makes no further Auto Scaling call, so an event
+//! published only by the next reader would never be published at all. The queue is bounded
+//! ([`MAX_PENDING_REFRESH_CHECKPOINT_EVENTS`], oldest dropped first).
+
+use std::collections::VecDeque;
+use std::time::SystemTime;
+
+use super::lifecycle_events::{publish_events, OutboundEvent};
+use super::sns_notifications::insert_text;
+use super::AutoScalingState;
+
+/// The `detail-type` of the event published when an instance refresh has reached one of the
+/// checkpoints it runs under.
+pub const INSTANCE_REFRESH_CHECKPOINT_REACHED: &str =
+    "EC2 Auto Scaling Instance Refresh Checkpoint Reached";
+
+/// How many checkpoint events the queue holds at once.
+///
+/// This module's OWN ceiling, not an AWS quota: the queue lives in memory and every
+/// checkpoint a refresh reaches appends to it, so without a bound a client refreshing
+/// without end could grow it without end. The oldest event is dropped first. It is far above
+/// what any refresh produces (a refresh reaches at most one checkpoint per replacement, and
+/// a group holds a bounded number of instances).
+pub const MAX_PENDING_REFRESH_CHECKPOINT_EVENTS: usize = 1_000;
+
+/// One checkpoint a refresh has reached, waiting to be published.
+///
+/// Every member is read off the refresh and its group when the threshold is reached, so the
+/// event reports the refresh a reader can see rather than a second, invented copy of it.
+#[derive(Debug, Clone)]
+pub struct PendingRefreshCheckpointEvent {
+    /// The Region the event is published in, which is the Region the group lives in.
+    pub region: String,
+    /// The ARN of the group being refreshed, which is the resource the event is about.
+    pub group_arn: String,
+    /// `AutoScalingGroupName` of that group.
+    pub group_name: String,
+    /// `InstanceRefreshId` of the refresh that reached the checkpoint.
+    pub instance_refresh_id: String,
+    /// The threshold reached, one of the refresh's own `CheckpointPercentages`.
+    pub checkpoint_percentage: i32,
+    /// The `CheckpointDelay` the refresh then holds for, in the seconds it runs under.
+    pub checkpoint_delay_seconds: i64,
+    /// When the checkpoint was reached, which is the event's own `time`.
+    pub due: SystemTime,
+}
+
+impl AutoScalingState {
+    /// Queue one checkpoint event for publication, keeping the queue bounded.
+    pub(crate) fn queue_refresh_checkpoint_event(
+        &mut self,
+        event: PendingRefreshCheckpointEvent,
+    ) {
+        while self.pending_refresh_checkpoint_events.len() >= MAX_PENDING_REFRESH_CHECKPOINT_EVENTS
+        {
+            self.pending_refresh_checkpoint_events.pop_front();
+            ::tracing::warn!(
+                "the queue of Auto Scaling instance-refresh checkpoint events waiting to be \
+                 published to EventBridge is full at \
+                 {MAX_PENDING_REFRESH_CHECKPOINT_EVENTS}; the oldest event was dropped"
+            );
+        }
+        self.pending_refresh_checkpoint_events.push_back(event);
+    }
+
+    /// Queue the checkpoint the refresh at `index` reached by moving from `from` percent
+    /// complete to `to`, if it reached one.
+    ///
+    /// THE ONE place a checkpoint is announced, called by the step that completes a
+    /// replacement ([`super::refresh_plan`]) with the progress that step made. The group's
+    /// own Region and ARN are read off the group being refreshed, so the event is published
+    /// where that group lives and names the resource a rule filters on.
+    pub(crate) fn announce_refresh_checkpoint(
+        &mut self,
+        index: usize,
+        from: i32,
+        to: i32,
+        at: SystemTime,
+    ) {
+        let Some(refresh) = self.instance_refreshes.get(index) else {
+            return;
+        };
+        let Some(percentage) = refresh.checkpoint_reached(from, to) else {
+            return;
+        };
+        let delay = i64::try_from(refresh.checkpoint_delay().as_secs()).unwrap_or(i64::MAX);
+        let group_name = refresh.auto_scaling_group_name.clone();
+        let instance_refresh_id = refresh.instance_refresh_id.clone();
+        let Some(group) = self.groups.get(&group_name) else {
+            return;
+        };
+        let event = PendingRefreshCheckpointEvent {
+            region: group.region.clone(),
+            group_arn: group.arn.clone(),
+            group_name,
+            instance_refresh_id,
+            checkpoint_percentage: percentage,
+            checkpoint_delay_seconds: delay,
+            due: at,
+        };
+        self.queue_refresh_checkpoint_event(event);
+    }
+
+    /// Take at most `limit` of the queued checkpoint events the clock has made due at `now`,
+    /// oldest first.
+    ///
+    /// Taking them out under the lock is what stops two concurrent drains from publishing one
+    /// event twice, exactly as the events beside them are taken.
+    pub(crate) fn take_due_refresh_checkpoint_events(
+        &mut self,
+        now: SystemTime,
+        limit: usize,
+    ) -> Vec<PendingRefreshCheckpointEvent> {
+        let mut taken = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.pending_refresh_checkpoint_events.len());
+        while let Some(event) = self.pending_refresh_checkpoint_events.pop_front() {
+            if taken.len() < limit && event.due <= now {
+                taken.push(event);
+            } else {
+                kept.push_back(event);
+            }
+        }
+        self.pending_refresh_checkpoint_events = kept;
+        taken
+    }
+
+    /// Whether any queued checkpoint event is already due at `now`.
+    pub(crate) fn owes_refresh_checkpoint_event(&self, now: SystemTime) -> bool {
+        self.pending_refresh_checkpoint_events
+            .iter()
+            .any(|event| event.due <= now)
+    }
+
+    /// Every instant a queued checkpoint event is owed at, for the pump that waits on the
+    /// earliest instant this store owes anything at.
+    pub(crate) fn refresh_checkpoint_event_due_instants(&self) -> Vec<SystemTime> {
+        self.pending_refresh_checkpoint_events
+            .iter()
+            .map(|event| event.due)
+            .collect()
+    }
+}
+
+/// The `detail` of a checkpoint event: the refresh, the group, the threshold reached and the
+/// delay the refresh holds at it.
+///
+/// Every member is read off the queued checkpoint, and each is written as text — the form the
+/// Amazon EC2 Auto Scaling User Guide's own checkpoint-event example carries them in, where
+/// the two numbers appear quoted beside the refresh id and the group name.
+fn checkpoint_detail(event: &PendingRefreshCheckpointEvent) -> ::serde_json::Value {
+    let mut detail = ::serde_json::Map::new();
+    insert_text(&mut detail, "InstanceRefreshId", &event.instance_refresh_id);
+    insert_text(&mut detail, "AutoScalingGroupName", &event.group_name);
+    insert_text(
+        &mut detail,
+        "CheckpointPercentage",
+        &event.checkpoint_percentage.to_string(),
+    );
+    insert_text(
+        &mut detail,
+        "CheckpointDelay",
+        &event.checkpoint_delay_seconds.to_string(),
+    );
+    ::serde_json::Value::Object(detail)
+}
+
+/// Publish `events` onto the account's default event bus, through the one request loop every
+/// event of this service goes out by ([`publish_events`]).
+///
+/// Called with NO store lock held, by the same drain that publishes the group's instance
+/// lifecycle events and over the same in-process callback. A publication that could not be
+/// made is not re-queued here: the refresh carries on through its own delay either way, and
+/// the progress a reader sees comes from `DescribeInstanceRefreshes` rather than from the
+/// bus.
+pub(crate) async fn publish(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    events: &[PendingRefreshCheckpointEvent],
+) {
+    let outbound: Vec<OutboundEvent> = events
+        .iter()
+        .map(|event| OutboundEvent {
+            region: event.region.clone(),
+            detail_type: INSTANCE_REFRESH_CHECKPOINT_REACHED,
+            // The event's `time` is when the checkpoint was reached, not when the queue was
+            // drained.
+            time: event.due,
+            // The event names the Auto Scaling GROUP being refreshed: the refresh itself is
+            // reported in the detail (`InstanceRefreshId`) rather than as a resource of the
+            // envelope.
+            resources: vec![event.group_arn.clone()],
+            detail: checkpoint_detail(event).to_string(),
+            subject: event.instance_refresh_id.clone(),
+        })
+        .collect();
+    let _unpublished = publish_events(callback, &outbound).await;
+}

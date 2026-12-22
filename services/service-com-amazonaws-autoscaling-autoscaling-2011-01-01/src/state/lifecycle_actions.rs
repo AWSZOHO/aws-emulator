@@ -476,10 +476,11 @@ pub enum LifecycleActionRefusal {
     /// was already consumed, the hook the call named holds nothing for that instance, or
     /// neither the group nor the instance exists.
     NoActiveAction,
-    /// The INSTANCE the request named is still held by an outstanding action, but not by one
-    /// belonging to the hook the request named — that hook's own action was already
-    /// consumed, or the request names a hook the group does not carry at all. The hook is
-    /// then the half of the address that matched nothing, so the refusal names it.
+    /// The IDENTIFIER the request named — its instance, or its token — still names an
+    /// outstanding action of the group, but not one belonging to the hook the request named:
+    /// that hook's own action was already consumed, the request names a hook the group does
+    /// not carry at all, or the token it sent belongs to another of the group's hooks. The
+    /// hook is then the half of the address that matched nothing, so the refusal names it.
     NoActiveActionUnderHook,
 }
 
@@ -497,13 +498,15 @@ impl LifecycleActionRefusal {
                 (None, Some(instance_id)) => no_active_action_by_instance_message(instance_id),
                 (None, None) => not_addressed_message(),
             },
-            // Only an instance-addressed lookup can tell a hook that holds nothing from an
-            // instance that is held by nothing, so this is the one spelling it reaches.
-            Self::NoActiveActionUnderHook => match key.instance_id {
-                Some(instance_id) => {
+            // The identifier the call addressed is quoted beside the hook it looked under,
+            // and WHICH identifier that is follows the lookup: a call carrying a token is
+            // answered on the token ([`AutoScalingState::locate_lifecycle_action`]).
+            Self::NoActiveActionUnderHook => match (key.token, key.instance_id) {
+                (Some(token), _) => no_action_for_token_under_hook_message(token, key.hook_name),
+                (None, Some(instance_id)) => {
                     no_active_action_under_hook_message(instance_id, key.hook_name)
                 }
-                None => not_addressed_message(),
+                (None, None) => not_addressed_message(),
             },
         }
     }
@@ -522,6 +525,11 @@ pub fn not_addressed_message() -> String {
 
 /// The message a call naming a token no action of the group is held under is refused with:
 /// fixed text and the one variable part the caller has to correct, the token it sent.
+///
+/// The sentence for a token that names NOTHING the group holds — the action it named was
+/// already consumed, the clock resolved it, or no action of this service was ever minted
+/// under it. A token that still names an action of another of the group's hooks is the other
+/// answer, and quotes that hook too ([`no_action_for_token_under_hook_message`]).
 #[must_use]
 pub fn no_active_action_by_token_message(token: &str) -> String {
     format!("No active Lifecycle Action found with token {token}")
@@ -543,6 +551,22 @@ pub fn no_active_action_by_token_message(token: &str) -> String {
 #[must_use]
 pub fn no_active_action_by_instance_message(instance_id: &str) -> String {
     format!("No active Lifecycle Action found with instance ID {instance_id}")
+}
+
+/// The message a call whose TOKEN names an action the group is still holding at another of
+/// its hooks is refused with: both halves of the address — the token the call sent and the
+/// hook it presented that token under — around the fixed text of an action that was not
+/// found for that pair.
+///
+/// A token names exactly one action of exactly one hook, so a token presented under a
+/// DIFFERENT hook is a call whose hook is the half that matched nothing, and the refusal
+/// states which hook rejected the token rather than leaving the caller to guess. A token the
+/// group holds no action under at all is the other answer, and names only the token
+/// ([`no_active_action_by_token_message`]) — the same division the instance-addressed
+/// sentences make.
+#[must_use]
+pub fn no_action_for_token_under_hook_message(token: &str, hook_name: &str) -> String {
+    format!("No Lifecycle Action found with token {token} for hook {hook_name}")
 }
 
 /// The same, QUALIFIED by the hook, for an instance that IS still held by an outstanding
@@ -914,19 +938,31 @@ impl AutoScalingState {
         // of that instance the named hook is holding. A request carrying both is answered on
         // the token, which names exactly one action.
         let found = match (key.token, key.instance_id) {
-            (Some(token), _) => group
-                .instances
-                .iter()
-                .filter(|instance| {
-                    key.instance_id
-                        .is_none_or(|named| named == instance.instance_id)
-                })
-                .find_map(|instance| {
-                    instance
-                        .action_by_token(token)
-                        .filter(|action| action.hook_name == key.hook_name)
-                        .map(|action| (instance.instance_id.clone(), action.token.clone()))
-                }),
+            (Some(token), _) => {
+                let of_token = group
+                    .instances
+                    .iter()
+                    .filter(|instance| {
+                        key.instance_id
+                            .is_none_or(|named| named == instance.instance_id)
+                    })
+                    .find_map(|instance| {
+                        instance
+                            .action_by_token(token)
+                            .map(|action| (instance.instance_id.clone(), action))
+                    });
+                match of_token {
+                    Some((instance_id, action)) if action.hook_name == key.hook_name => {
+                        Some((instance_id, action.token.clone()))
+                    }
+                    // The token names an action the group IS still holding, at another of its
+                    // hooks: the hook the call named is the half of the address that matched
+                    // nothing, so the refusal names it beside the token
+                    // ([`LifecycleActionRefusal::message`]).
+                    Some(_) => return Err(LifecycleActionRefusal::NoActiveActionUnderHook),
+                    None => None,
+                }
+            }
             (None, Some(instance_id)) => {
                 let held = group
                     .instances

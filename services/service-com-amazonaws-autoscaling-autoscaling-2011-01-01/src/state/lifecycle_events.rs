@@ -953,6 +953,9 @@ impl AutoScalingState {
             // one resolves itself at, and the publication of each announcement
             // ([`super::lifecycle_actions`]).
             .chain(self.lifecycle_action_timeouts())
+            // And the publication of each checkpoint a running instance refresh has reached
+            // ([`super::refresh_checkpoint_events`]).
+            .chain(self.refresh_checkpoint_event_due_instants())
             // And the next minute each collecting group owes CloudWatch
             // ([`super::group_metrics`]): a client watching a group through those series makes
             // no further Auto Scaling call, so a datapoint published only by the next reader
@@ -989,6 +992,7 @@ impl AutoScalingState {
             .iter()
             .any(|event| publication_owed_at(event, now))
             || self.owes_lifecycle_action_event(now)
+            || self.owes_refresh_checkpoint_event(now)
             // A group that has just begun collecting owes its first datapoints at once, and
             // has no schedule for the chain above to report yet.
             || self.owes_group_metrics(now)
@@ -1309,15 +1313,16 @@ pub(super) async fn publish_pending<Eng: Send + Sync + 'static>(
         return;
     };
     loop {
-        let (due, due_actions) = {
+        let (due, due_actions, due_checkpoints) = {
             let mut guard = state.lock();
             let now = SystemTime::now();
             (
                 guard.take_due_lifecycle_events(now, MAX_PUBLISHED_PER_DRAIN),
                 guard.take_due_lifecycle_action_events(now, MAX_PUBLISHED_PER_DRAIN),
+                guard.take_due_refresh_checkpoint_events(now, MAX_PUBLISHED_PER_DRAIN),
             )
         };
-        if due.is_empty() && due_actions.is_empty() {
+        if due.is_empty() && due_actions.is_empty() && due_checkpoints.is_empty() {
             return;
         }
         if !due_actions.is_empty() {
@@ -1325,6 +1330,12 @@ pub(super) async fn publish_pending<Eng: Send + Sync + 'static>(
             // the same drain: a client waiting for a hook's event makes no further call
             // either ([`super::lifecycle_actions`]).
             super::lifecycle_actions::publish(callback, &due_actions).await;
+        }
+        if !due_checkpoints.is_empty() {
+            // And the checkpoints a running instance refresh has reached, for the same
+            // reason: a client waiting for a checkpoint makes no further call of its own
+            // ([`super::refresh_checkpoint_events`]).
+            super::refresh_checkpoint_events::publish(callback, &due_checkpoints).await;
         }
         if due.is_empty() {
             continue;
