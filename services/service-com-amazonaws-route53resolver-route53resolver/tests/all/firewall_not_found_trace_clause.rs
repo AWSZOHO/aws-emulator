@@ -324,11 +324,14 @@ const REFUSALS: &[Refusal] = &[
         body: |held| {
             json!({
                 "FirewallRuleGroupId": held.group.clone(),
-                "FirewallDomainListId": UNKNOWN_DOMAIN_LIST,
+                // A domain list the account HOLDS and no rule of the group
+                // matches: an id naming no list at all is the missing list
+                // above, which is a different fault.
+                "FirewallDomainListId": held.domain_list.clone(),
                 "Priority": 500,
             })
         },
-        sentence: |held| cannot_locate_rule(&held.group, UNKNOWN_DOMAIN_LIST),
+        sentence: |held| cannot_locate_rule(&held.group, &held.domain_list),
         resource_type: RESOURCE_TYPE_FIREWALL_RULE,
     },
 ];
@@ -559,6 +562,21 @@ async fn a_batch_entry_error_states_the_sentence_alone() {
     );
     stored_rule(&router, &held.group, &held.domain_list, "traced-held-rule", 500).await;
     stored_rule(&router, &held.group, &second_list, "traced-other-rule", 600).await;
+    // A third list the account HOLDS and no rule of the group matches, so the
+    // update row below names a RULE the group holds none of rather than a domain
+    // list the store holds nothing under — two different faults.
+    let unmatched_list = ok(
+        &router,
+        "CreateFirewallDomainList",
+        json!({ "CreatorRequestId": "traced-held-list-3", "Name": "traced-held-list-3" }),
+    )
+    .await;
+    let unmatched_list = string_member(
+        unmatched_list
+            .get("FirewallDomainList")
+            .expect("the create answers a FirewallDomainList"),
+        "Id",
+    );
 
     let rows = [
         Embedded {
@@ -682,12 +700,12 @@ async fn a_batch_entry_error_states_the_sentence_alone() {
         Embedded {
             case: "a batch update naming a rule the group holds none of",
             code: "ResourceNotFoundException",
-            stated: Stated::Clause(cannot_locate_rule(&held.group, UNKNOWN_DOMAIN_LIST)),
+            stated: Stated::Clause(cannot_locate_rule(&held.group, &unmatched_list)),
             single: (
                 "UpdateFirewallRule",
                 json!({
                     "FirewallRuleGroupId": held.group.clone(),
-                    "FirewallDomainListId": UNKNOWN_DOMAIN_LIST,
+                    "FirewallDomainListId": unmatched_list.clone(),
                     "Priority": 707,
                 }),
             ),
@@ -698,7 +716,7 @@ async fn a_batch_entry_error_states_the_sentence_alone() {
             ),
             entry: json!({
                 "FirewallRuleGroupId": held.group.clone(),
-                "FirewallDomainListId": UNKNOWN_DOMAIN_LIST,
+                "FirewallDomainListId": unmatched_list.clone(),
                 "Priority": 708,
             }),
         },

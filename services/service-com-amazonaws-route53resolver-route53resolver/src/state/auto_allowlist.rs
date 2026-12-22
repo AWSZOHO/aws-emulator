@@ -718,7 +718,7 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 (
                     order,
                     FirewallRuleDomain {
-                        domain_name: Some(record.domain.clone()),
+                        domain_name: Some(firewall_rule_domain_name(&record.domain, by_list)),
                         domain_status: Some(
                             auto_allowlist_domain_status(record, &allowed).to_string(),
                         ),
@@ -784,16 +784,45 @@ fn sort_domains<K: Ord>(
     }
 }
 
+/// How one of a rule's domains is NAMED in the view the request asked for.
+///
+/// `ListFirewallRuleDomains` answers two views of one stored name. The managed
+/// LIST view — the one a `FirewallDomainListId` selects — reports the domains
+/// the list HOLDS, so it names them the way a domain list names every domain on
+/// it: the canonical rooted form, with the trailing period
+/// ([`firewall_domain_canonical`]). The rule REVIEW view — the one a
+/// `FirewallThreatProtectionId` selects — reports the domains DNS Firewall
+/// observed for the rule, as the review of them names each: without the root
+/// dot, which is the spelling a caller that denied or allowed a name wrote, so
+/// the name it reads back is the name it sent.
+fn firewall_rule_domain_name(stored: &str, by_list: bool) -> String {
+    if by_list {
+        return stored.to_string();
+    }
+    firewall_domain_unrooted(stored).to_string()
+}
+
+/// `name` with the root label — the trailing dot a fully qualified DNS name is
+/// written with (RFC 1035 §3.1) — taken off it, and `name` itself where there is
+/// none or where the root is all there is.
+///
+/// One reduction, so the view that names a domain unrooted
+/// ([`firewall_rule_domain_name`]) and the filter that matches a name a caller
+/// spelled either way ([`firewall_domain_substring`]) cannot drift apart.
+fn firewall_domain_unrooted(name: &str) -> &str {
+    match name.strip_suffix('.') {
+        Some(unrooted) if !unrooted.is_empty() => unrooted,
+        _ => name,
+    }
+}
+
 /// The substring a `DomainNameFilter` names, read the way the stored domains are
 /// spelled: case folded, since DNS labels are compared without regard to case,
 /// and without the root dot a fully qualified filter may carry — so a filter
 /// matches the names a caller sees whichever way it spells them.
 pub fn firewall_domain_substring(filter: &str) -> String {
     let folded = filter.trim().to_ascii_lowercase();
-    match folded.strip_suffix('.') {
-        Some(unrooted) if !unrooted.is_empty() => unrooted.to_string(),
-        _ => folded,
-    }
+    firewall_domain_unrooted(&folded).to_string()
 }
 
 /// One `ListFirewallRuleDomains` request, as the store reads it.

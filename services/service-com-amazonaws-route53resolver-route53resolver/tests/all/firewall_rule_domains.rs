@@ -220,12 +220,33 @@ fn domain_names(domains: &[Value]) -> Vec<String> {
 
 /// The `DomainStatus` one query reports for `domain`, and `None` when the query
 /// reports no such domain.
-fn status_of(domains: &[Value], domain: &str) -> Option<String> {
-    let wanted = firewall_domain_canonical(domain);
+///
+/// The two views name one stored domain differently — the managed-LIST view
+/// reports the canonical rooted name, the rule REVIEW view the same name without
+/// the root dot (see [`super::firewall_rule_domain_name_forms`]) — so each
+/// caller states which view it read, and the name is matched in that view's form
+/// exactly.
+fn status_of(domains: &[Value], domain: &str, view: View) -> Option<String> {
+    let canonical = firewall_domain_canonical(domain);
+    let wanted = match view {
+        View::ManagedList => canonical.clone(),
+        View::RuleReview => canonical.trim_end_matches('.').to_string(),
+    };
     domains
         .iter()
         .find(|reported| string_member(reported, "DomainName") == wanted)
         .map(|reported| string_member(reported, "DomainStatus"))
+}
+
+/// Which of the two views of a rule's domains a case read.
+#[derive(Debug, Clone, Copy)]
+enum View {
+    /// The domains the rule's managed list HOLDS, selected by its
+    /// `FirewallDomainListId`.
+    ManagedList,
+    /// The domains DNS Firewall observed for the rule, selected by its
+    /// `FirewallThreatProtectionId`.
+    RuleReview,
 }
 
 /// Look at the managed domain list `id` again until the copy in flight has
@@ -502,7 +523,7 @@ async fn the_review_status_of_a_domain_follows_the_managed_list() {
         )
         .await;
         assert_eq!(
-            status_of(&on_record, case.domain).as_deref(),
+            status_of(&on_record, case.domain, View::RuleReview).as_deref(),
             Some(case.status),
             "case {:?}: the rule reports {} for {}, got {on_record:?}",
             case.case,
@@ -521,7 +542,7 @@ async fn the_review_status_of_a_domain_follows_the_managed_list() {
         )
         .await;
         assert_eq!(
-            status_of(&allowed, case.domain).is_some(),
+            status_of(&allowed, case.domain, View::ManagedList).is_some(),
             case.on_list,
             "case {:?}: the managed list holding {} must be {}, got {allowed:?}",
             case.case,
@@ -551,7 +572,7 @@ async fn the_review_status_of_a_domain_follows_the_managed_list() {
             )
             .await;
             assert_eq!(
-                status_of(&reported, case.domain),
+                status_of(&reported, case.domain, View::RuleReview),
                 None,
                 "case {:?}: {} is in {}, so {other} must not report it, got {reported:?}",
                 case.case,
@@ -583,7 +604,7 @@ async fn the_review_status_of_a_domain_follows_the_managed_list() {
         )
         .await;
         assert_eq!(
-            status_of(&reported, unseen),
+            status_of(&reported, unseen, View::RuleReview),
             None,
             "case {:?}: {status} must not report {unseen}, got {reported:?}",
             "a denial of a domain the rule never had on record"
@@ -1170,7 +1191,7 @@ async fn a_domain_an_entry_still_covers_stays_allowed_after_it_leaves_the_list()
         )
         .await;
         assert_eq!(
-            status_of(&on_record, case.domain).as_deref(),
+            status_of(&on_record, case.domain, View::RuleReview).as_deref(),
             Some(case.status),
             "case {:?}: the rule must report {} for {}, got {on_record:?}",
             case.case,
@@ -1200,7 +1221,7 @@ async fn a_domain_an_entry_still_covers_stays_allowed_after_it_leaves_the_list()
             )
             .await;
             assert_eq!(
-                status_of(&reported, case.domain),
+                status_of(&reported, case.domain, View::RuleReview),
                 None,
                 "case {:?}: {} is in {}, so {other} must not report it, got {reported:?}",
                 case.case,
@@ -1222,7 +1243,7 @@ async fn a_domain_an_entry_still_covers_stays_allowed_after_it_leaves_the_list()
         )
         .await;
         assert_eq!(
-            status_of(&allowed, case.domain).is_some(),
+            status_of(&allowed, case.domain, View::ManagedList).is_some(),
             case.status == FIREWALL_DOMAIN_STATUS_ALLOWED,
             "case {:?}: the domains the rule allows must {} {}, got {allowed:?}",
             case.case,

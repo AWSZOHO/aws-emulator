@@ -591,14 +591,21 @@ async fn a_delete_naming_no_single_rule_is_refused_and_removes_nothing() {
             )),
         ),
         (
+            // The query type is matched as the rule stores it, so a request
+            // naming one no rule of them evaluates names no rule of the group at
+            // all — not an ambiguity for the caller to resolve.
             "a source several rules match, with a Qtype none of them evaluates",
             json!({
                 "FirewallRuleGroupId": group,
                 "FirewallDomainListId": shared,
                 "Qtype": "SOA",
             }),
-            "ValidationException",
-            Some(shared.clone()),
+            "ResourceNotFoundException",
+            Some(rule_not_found_message(
+                &group,
+                FIREWALL_RULE_DOMAIN_LIST_MEMBER,
+                &shared,
+            )),
         ),
         (
             "both match-source ids at once",

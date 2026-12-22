@@ -340,13 +340,16 @@ async fn batch_update_decides_every_entry_on_its_own() {
             updates: Some("rule-five"),
         },
         EntryCase {
+            // The query type tells the rules matching one source apart, and it is
+            // matched as each rule stores it: an entry naming none of theirs names
+            // no rule of the group at all.
             case: "a match source more than one rule of the group matches",
             members: json!({
                 "FirewallRuleGroupId": group,
                 "FirewallDomainListId": shared_list,
                 "Priority": 560,
             }),
-            code: Some("ValidationException"),
+            code: Some("ResourceNotFoundException"),
             updates: None,
         },
     ];

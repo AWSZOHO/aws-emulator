@@ -257,6 +257,8 @@ async fn batch_delete_decides_every_entry_on_its_own() {
             code: Some("ResourceNotFoundException"),
         },
         EntryCase {
+            // The query type is matched as the rule stores it, so an entry naming
+            // one no rule of them evaluates names no rule of the group at all.
             case: "a source several rules match, with a Qtype none of them evaluates",
             members: json!({
                 "FirewallRuleGroupId": group,
@@ -264,7 +266,7 @@ async fn batch_delete_decides_every_entry_on_its_own() {
                 "Qtype": "TXT",
             }),
             deletes: None,
-            code: Some("ValidationException"),
+            code: Some("ResourceNotFoundException"),
         },
         EntryCase {
             case: "the rule of that source evaluating the Qtype the entry names",

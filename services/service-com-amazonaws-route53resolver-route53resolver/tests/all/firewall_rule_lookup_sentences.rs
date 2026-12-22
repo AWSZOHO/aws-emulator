@@ -32,10 +32,10 @@ use service_com_amazonaws_route53resolver_route53resolver::state::{
 
 use super::harness::{call, emulator, error_type, ok, string_member, traced_message};
 
-/// Ids of the shape this service mints for a domain list and for a DNS Firewall
-/// Advanced rule that the store holds nothing under, so a request naming either
-/// matches no rule of any group.
-const UNHELD_DOMAIN_LIST_ID: &str = "rslvr-fdl-eeeeeeeeeeeeeeee";
+/// An id of the shape this service mints for a DNS Firewall Advanced rule that
+/// the store holds nothing under, so a request naming it matches no rule of any
+/// group. A threat-protection id names a RULE and no resource of its own, so an
+/// id no rule carries is exactly a rule the group holds none of.
 const UNHELD_THREAT_PROTECTION_ID: &str = "rslvr-ftp-eeeeeeeeeeeeeeee";
 
 /// Create one rule group and answer the id Route 53 Resolver minted for it.
@@ -50,6 +50,27 @@ async fn rule_group(router: &MultiServiceRouter, name: &str) -> String {
         created
             .get("FirewallRuleGroup")
             .expect("the create answers with the FirewallRuleGroup"),
+        "Id",
+    )
+}
+
+/// Create one domain list and answer the id Route 53 Resolver minted for it.
+///
+/// A `FirewallDomainListId` names a RESOURCE of the account as well as the rule
+/// that matches against it, so the rows that name a rule by one name a list the
+/// account HOLDS and no rule of the group matches: an id naming no list at all
+/// is a missing list, which is a different fault.
+async fn domain_list(router: &MultiServiceRouter, name: &str) -> String {
+    let created = ok(
+        router,
+        "CreateFirewallDomainList",
+        json!({ "CreatorRequestId": format!("list-{name}"), "Name": name }),
+    )
+    .await;
+    string_member(
+        created
+            .get("FirewallDomainList")
+            .expect("the create answers with the FirewallDomainList"),
         "Id",
     )
 }
@@ -114,12 +135,13 @@ fn only_batch_error(case: &str, body: &Value, member: &str) -> (String, String) 
 async fn every_operation_naming_a_rule_reports_the_same_not_found_sentence() {
     let router = emulator();
     let group = rule_group(&router, "lookup-sentence-group").await;
+    let unmatched_list = domain_list(&router, "lookup-sentence-list").await;
 
     for (source_case, member, match_source) in [
         (
             "a domain list no rule of the group matches",
             FIREWALL_RULE_DOMAIN_LIST_MEMBER,
-            json!({ "FirewallDomainListId": UNHELD_DOMAIN_LIST_ID }),
+            json!({ "FirewallDomainListId": unmatched_list }),
         ),
         (
             "a DNS Firewall Advanced rule id no rule of the group carries",
@@ -223,6 +245,7 @@ async fn the_sentence_names_the_group_the_request_named() {
     let router = emulator();
     let first = rule_group(&router, "lookup-sentence-first-group").await;
     let second = rule_group(&router, "lookup-sentence-second-group").await;
+    let unmatched_list = domain_list(&router, "lookup-sentence-shared-list").await;
 
     for (case, group) in [("the first group", &first), ("the second group", &second)] {
         let (status, refusal) = call(
@@ -230,7 +253,7 @@ async fn the_sentence_names_the_group_the_request_named() {
             "DeleteFirewallRule",
             json!({
                 "FirewallRuleGroupId": group,
-                "FirewallDomainListId": UNHELD_DOMAIN_LIST_ID,
+                "FirewallDomainListId": unmatched_list,
             }),
         )
         .await;
@@ -240,7 +263,7 @@ async fn the_sentence_names_the_group_the_request_named() {
         );
         assert_eq!(
             stated_sentence(case, &refusal_message(&refusal)),
-            rule_not_found_message(group, FIREWALL_RULE_DOMAIN_LIST_MEMBER, UNHELD_DOMAIN_LIST_ID),
+            rule_not_found_message(group, FIREWALL_RULE_DOMAIN_LIST_MEMBER, &unmatched_list),
             "case {case:?}: the refusal must name the group the request named, got {refusal}"
         );
     }

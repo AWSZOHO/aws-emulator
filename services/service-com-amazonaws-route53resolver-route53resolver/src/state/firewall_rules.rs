@@ -311,15 +311,98 @@ impl FirewallRuleSettings<'_> {
     }
 }
 
+/// The Route 53 Resolver service error code for a rule CREATE that names a
+/// domain list beside the DNS Firewall Advanced settings of a threat detector.
+///
+/// Carried for the same reason as [`RSLVR_CODE_RULE_DOMAIN_LIST_IN_USE`]: the
+/// HTTP status (400) and the `ValidationException` shape name together do not
+/// say which requirement of a rule write was broken, and the model states no
+/// message text. It is what tells this combination apart from the rule-type
+/// union named beside a domain list
+/// ([`RSLVR_CODE_RULE_TYPE_WITH_DOMAIN_LIST`]), which is a different refusal.
+pub const RSLVR_CODE_DOMAIN_LIST_WITH_THREAT_SETTINGS: &str = "RSLVR-02045";
+
+/// The Route 53 Resolver service error code for a rule CREATE that names a
+/// domain list beside the rule-type union, carried for the reason
+/// [`RSLVR_CODE_DOMAIN_LIST_WITH_THREAT_SETTINGS`] states.
+pub const RSLVR_CODE_RULE_TYPE_WITH_DOMAIN_LIST: &str = "RSLVR-02601";
+
+/// The `ValidationException` the match source these settings DECLARE is refused
+/// with, or `None` when the service admits it.
+///
+/// "The rule can use any one of the following match sources, and the chosen
+/// source must be supplied through the matching request field — they are
+/// mutually exclusive": `FirewallDomainListId`, the flat `DnsThreatProtection`
+/// (with the `ConfidenceThreshold` that belongs to it) and `FirewallRuleType`.
+/// A rule declares its source when it is CREATED, so this is asked of a create
+/// alone — an update NAMES an existing rule by the source that rule already
+/// matches and declares nothing.
+///
+/// The service words the two combinations a domain list is named in under codes
+/// of their own, so a caller learns WHICH field combination was wrong: the flat
+/// threat settings beside a domain list, and the rule-type union beside one.
+/// Both sentences are entirely fixed text. Any other combination that does not
+/// name exactly one source — none at all, or the flat detector beside the union
+/// — is refused with the sentence that states the requirement itself.
+pub fn firewall_rule_match_source_fault(
+    settings: &FirewallRuleSettings<'_>,
+) -> Option<ValidationException> {
+    let names_domain_list = settings.firewall_domain_list_id.is_some();
+    // `ConfidenceThreshold` is the threshold the flat detector reads at, so the
+    // two are one declaration: either of them beside a domain list is the same
+    // refusal.
+    let names_threat_settings =
+        settings.dns_threat_protection.is_some() || settings.confidence_threshold.is_some();
+    if names_domain_list && names_threat_settings {
+        return Some(ValidationException {
+            // Stated here rather than through [`rslvr_message`]: the service
+            // words this one WITHOUT a terminating period, so the sentence is
+            // written as the service states it instead of being shaped by the
+            // formatter every other coded sentence goes through.
+            message: Some(format!(
+                "[{RSLVR_CODE_DOMAIN_LIST_WITH_THREAT_SETTINGS}] Firewall DomainListId is \
+                 mutually exclusive with (DnsThreatProtection and ConfidenceThreshold)"
+            )),
+        });
+    }
+    if names_domain_list && settings.firewall_rule_type.is_some() {
+        return Some(ValidationException {
+            message: Some(rslvr_message(
+                RSLVR_CODE_RULE_TYPE_WITH_DOMAIN_LIST,
+                "FirewallRuleType is mutually exclusive with FirewallDomainListId",
+            )),
+        });
+    }
+
+    let sources = [
+        names_domain_list,
+        settings.dns_threat_protection.is_some(),
+        settings.firewall_rule_type.is_some(),
+    ]
+    .into_iter()
+    .filter(|named| *named)
+    .count();
+    (sources != 1).then(|| ValidationException {
+        message: Some(
+            "Exactly one of FirewallDomainListId, DnsThreatProtection and \
+             FirewallRuleType identifies the rule's match source"
+                .to_string(),
+        ),
+    })
+}
+
 /// The `ValidationException` these rule settings are refused with, or `None`
 /// when the service admits them.
 ///
 /// This is the whole of what the service requires of one rule's settings: the
-/// modelled constraints the boundary validator cannot express, the match
-/// sources that exclude one another, and the settings one `Action` and one
-/// `BlockResponse` require. Deciding it HERE is what makes a rule the create
-/// admits and the same rule an update arrives at the same rule, refused on the
-/// same grounds.
+/// modelled constraints the boundary validator cannot express, and the settings
+/// one `Action` and one `BlockResponse` require. Deciding it HERE is what makes
+/// a rule the create admits and the same rule an update arrives at the same
+/// rule, refused on the same grounds.
+///
+/// What a rule DECLARES as its match source is not part of it: declaring one is
+/// something only a create does ([`firewall_rule_match_source_fault`]), while an
+/// update NAMES the rule it changes by the source that rule already matches.
 pub fn firewall_rule_settings_fault(
     settings: &FirewallRuleSettings<'_>,
 ) -> Option<ValidationException> {
@@ -369,28 +452,6 @@ pub fn firewall_rule_settings_fault(
                 });
             }
         }
-    }
-
-    // "The rule can use any one of the following match sources, and the chosen
-    // source must be supplied through the matching request field — they are
-    // mutually exclusive": `FirewallDomainListId`, `DnsThreatProtection` and
-    // `FirewallRuleType`.
-    let sources = [
-        settings.firewall_domain_list_id.is_some(),
-        settings.dns_threat_protection.is_some(),
-        settings.firewall_rule_type.is_some(),
-    ]
-    .into_iter()
-    .filter(|named| *named)
-    .count();
-    if sources != 1 {
-        return Some(ValidationException {
-            message: Some(
-                "Exactly one of FirewallDomainListId, DnsThreatProtection and \
-                 FirewallRuleType identifies the rule's match source"
-                    .to_string(),
-            ),
-        });
     }
 
     // "`FirewallRuleType` is a tagged union — exactly one member must be set
@@ -965,12 +1026,16 @@ pub fn locate_firewall_rule<'a>(
         // Among rules of one group that match the same source, the `Qtype` the
         // request names is what tells them apart — a rule that evaluates every
         // query type stores none, so a request that names none names that rule.
-        // Where SEVERAL rules answer to the query type the request named, the
-        // first of them in the group's order is the one addressed: a request has
-        // no other member to name a rule by, so refusing would leave such rules
-        // impossible to update or delete at all, while a teardown that deletes
-        // them one at a time reaches each of them in turn. Where NONE answers to
-        // it, the request has not said which rule it means.
+        // The query type is matched as it was WRITTEN: `TYPE28` and `AAAA` are
+        // two spellings a rule may be created under and the one a rule stores is
+        // the one that answers, so a request naming the other names no rule of
+        // this group. Where SEVERAL rules answer to the query type the request
+        // named, the first of them in the group's order is the one addressed: a
+        // request has no other member to name a rule by, so refusing would leave
+        // such rules impossible to update or delete at all, while a teardown that
+        // deletes them one at a time reaches each of them in turn. Where NONE
+        // answers to it, no rule of the group answers to what the request named
+        // at all, which is the one refusal that states exactly that.
         several => {
             let mut evaluating_the_qtype = several.iter().copied().filter(|index| {
                 group
@@ -981,13 +1046,14 @@ pub fn locate_firewall_rule<'a>(
             });
             match evaluating_the_qtype.next() {
                 Some(first) => Ok((first, (match_source_member, match_source_id))),
-                None => Err(FirewallRuleLookupFault::Validation(ValidationException {
-                    message: Some(format!(
-                        "More than one rule of firewall rule group {} matches \
-                         {match_source_id}; name the Qtype of the rule to {}",
-                        named.firewall_rule_group_id, named.action
-                    )),
-                })),
+                None => Err(FirewallRuleLookupFault::ResourceNotFound(
+                    firewall_rule_not_found(
+                        named.firewall_rule_group_id,
+                        match_source_member,
+                        match_source_id,
+                        named.trace_root,
+                    ),
+                )),
             }
         }
     }
@@ -1106,6 +1172,17 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             qtype: request.qtype,
             firewall_rule_type: request.firewall_rule_type,
         };
+        // A create DECLARES the source the rule matches on, and the three ways
+        // of declaring one exclude each other
+        // ([`firewall_rule_match_source_fault`]). It is asked FIRST, because
+        // every other requirement of a rule's settings is a requirement of the
+        // source it declared: an entry that declares two of them has not stated
+        // one rule for those requirements to be read against. An update names a
+        // rule by the source it already matches, so it is asked nothing of the
+        // kind.
+        if let Some(fault) = firewall_rule_match_source_fault(&settings) {
+            return Err(FirewallRuleCreateRefusal::Validation(fault));
+        }
         if let Some(fault) = firewall_rule_settings_fault(&settings) {
             return Err(FirewallRuleCreateRefusal::Validation(fault));
         }
@@ -1408,11 +1485,15 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
     /// it as the operations report it as of `now`.
     ///
     /// This is the whole of what updating one rule means: the rule the request
-    /// NAMES (its group and its match source), the members it leaves alone, the
-    /// match source and rule type that "cannot be changed after creation", the
-    /// settings the rule has to satisfy once the change is applied, the priority
-    /// that has to stay unique in the group, and the lifecycle states a rule
-    /// cannot be updated in. Deciding it HERE is what makes a rule updated one
+    /// NAMES (its group and the source that rule matches, which SELECTS it and
+    /// declares nothing), the domain list such a selector names as a resource,
+    /// the members it leaves alone, the match source a rule that already matches
+    /// one cannot be moved off, the DNS Firewall Advanced source a rule matching
+    /// a domain list acquires — with the threat-protection id and the
+    /// provisioning the create would have given it — the settings the rule has to
+    /// satisfy once the change is applied, the priority that has to stay unique
+    /// in the group, and the lifecycle states a rule cannot be updated in.
+    /// Deciding it HERE is what makes a rule updated one
     /// at a time and a rule updated as one entry of a batch the same rule,
     /// admitted and refused on the same grounds — the relation
     /// [`Self::create_firewall_rule`] has to the two creates. A refusal writes
@@ -1427,6 +1508,26 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 firewall_rule_group_not_found(request.firewall_rule_group_id, request.trace_root),
             ));
         };
+
+        // "`FirewallDomainListId` — The ID of the domain list to use in the
+        // rule": the member names a RESOURCE of the account, so an id the store
+        // holds no domain list under — nor one DNS Firewall publishes itself —
+        // is reported as the missing resource it is, before any rule of the
+        // group is looked for. A rule-lookup failure is the answer for an id
+        // that names a list no rule of this group matches, which is a different
+        // fault, and a caller told the rule is missing would look for the wrong
+        // resource.
+        if let Some(firewall_domain_list_id) = request.firewall_domain_list_id {
+            if !self
+                .firewall_domain_lists
+                .contains_key(firewall_domain_list_id)
+                && managed_firewall_domain_list(firewall_domain_list_id).is_none()
+            {
+                return Err(FirewallRuleUpdateRefusal::ResourceNotFound(
+                    firewall_domain_list_not_found(firewall_domain_list_id, request.trace_root),
+                ));
+            }
+        }
 
         // The rule the entry NAMES, by the one rule every operation that
         // addresses a stored rule follows ([`locate_firewall_rule`]).
@@ -1533,14 +1634,72 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             }
         }
         if let Some(requested) = request.firewall_rule_type {
+            // The threat source the rule ALREADY matches, in whichever of the two
+            // spellings it was created under: the union member and its value, or
+            // the flat detector read as that same member
+            // ([`firewall_rule_type_match_source`]).
             let stored_source = stored
                 .firewall_rule_type
                 .as_ref()
-                .and_then(firewall_rule_type_match_source);
-            if firewall_rule_type_match_source(requested) != stored_source {
-                return Err(FirewallRuleUpdateRefusal::Validation(
-                    firewall_rule_match_source_is_immutable("FirewallRuleType"),
-                ));
+                .and_then(firewall_rule_type_match_source)
+                .or_else(|| {
+                    stored.dns_threat_protection.as_deref().map(|detector| {
+                        format!("{FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION}={detector}")
+                    })
+                });
+            match &stored_source {
+                // A rule that already matches a threat source cannot be moved
+                // onto another one: an entry may restate the source it
+                // addressed the rule by, and a restatement naming another
+                // source is refused. The confidence threshold a detector
+                // carries is a setting and not part of what the rule matches,
+                // so restating a rule type with another threshold is an update
+                // of that setting.
+                Some(stored_source) => {
+                    if firewall_rule_type_match_source(requested).as_ref() != Some(stored_source) {
+                        return Err(FirewallRuleUpdateRefusal::Validation(
+                            firewall_rule_match_source_is_immutable("FirewallRuleType"),
+                        ));
+                    }
+                }
+                // A rule that matches no threat source — a rule matching a
+                // domain list — has none for a restatement to contradict, so
+                // the DNS Firewall Advanced source the entry states is applied
+                // to it, with the threat-protection id such a rule is addressed
+                // by minted below exactly as the create mints one.
+                //
+                // AutoAllowlist is NOT such a source: DNS Firewall "creates and
+                // maintains" a managed domain list FOR the rule and reads the
+                // look-back window of each VPC that uses the rule group when
+                // the rule is created — provisioning only the create performs,
+                // and "a rule group can contain one AutoAllowlist rule" — so a
+                // rule not created as one cannot become one, and an entry that
+                // asks for it is refused as the change of match source it is.
+                None => {
+                    if requested.auto_allowlist.is_some() {
+                        return Err(FirewallRuleUpdateRefusal::Validation(
+                            firewall_rule_match_source_is_immutable("FirewallRuleType"),
+                        ));
+                    }
+                }
+            }
+            // The detector's threshold and the flat `ConfidenceThreshold` are
+            // ONE setting of the rule in two spellings, so an entry stating both
+            // with different values states no one threshold and is refused
+            // rather than having one spelling silently win.
+            if let (Some(stated), Some(detector)) =
+                (request.confidence_threshold, &requested.dns_threat_protection)
+            {
+                if stated != detector.confidence_threshold {
+                    return Err(FirewallRuleUpdateRefusal::Validation(ValidationException {
+                        message: Some(
+                            "ConfidenceThreshold and \
+                             FirewallRuleType.DnsThreatProtection.ConfidenceThreshold are the \
+                             same setting and must state the same value"
+                                .to_string(),
+                        ),
+                    }));
+                }
             }
             // "`InitialDataTimeframeHours` … You can't change this value after you
             // create the rule": an entry restating an AutoAllowlist rule's
@@ -1587,6 +1746,38 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         // selected is the one ALREADY evaluating that query type, and where one
         // rule matches there is no other rule to collide with.
         let timestamp = now_rfc3339();
+
+        // A DNS Firewall Advanced rule carries an id of its own, which
+        // `FirewallRule$FirewallThreatProtectionId` reports and
+        // `ListFirewallRuleDomains` addresses the rule by. A rule that ACQUIRES
+        // such a source through this update — one that matched a domain list
+        // and now matches a detector or a managed category — is minted one here,
+        // exactly as the create mints one
+        // ([`mint_firewall_threat_protection_id`]), so an advanced rule is
+        // addressable however it became one; a rule that already carries one
+        // keeps it.
+        let acquired_rule_type = request.firewall_rule_type.filter(|_| {
+            stored.firewall_threat_protection_id.is_none()
+                && stored
+                    .firewall_rule_type
+                    .as_ref()
+                    .and_then(|rule_type| rule_type.auto_allowlist.as_ref())
+                    .is_none()
+        });
+        let minted_threat_protection_id = acquired_rule_type.map(|_| {
+            let seq = self.next_seq();
+            mint_firewall_threat_protection_id(seq)
+        });
+        // "Rules created with the PartnerThreatProtection rule type begin in
+        // [CREATING] while DNS Firewall verifies the calling account's Amazon
+        // Web Services Marketplace entitlement": a rule that acquires that
+        // source has the same verification owed to it, whether the source came
+        // from the create or from this update, and it settles on the documented
+        // failure for an account holding no subscription.
+        let acquired_partner = acquired_rule_type
+            .and_then(|rule_type| rule_type.partner_threat_protection.as_ref())
+            .map(|config| config.partner.clone());
+
         let Some(group) = self
             .firewall_rule_groups
             .get_mut(request.firewall_rule_group_id)
@@ -1643,11 +1834,13 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         if let Some(value) = request.confidence_threshold {
             rule.confidence_threshold = Some(value.to_string());
         }
-        // The source it matches is the one it already matched — checked above —
-        // so what this carries over is the threshold the detector reads at. An
-        // AutoAllowlist rule's configuration is DNS Firewall's own — the managed
-        // list it created and the window it read — so a restatement of it leaves
-        // the stored configuration exactly as it is.
+        // The source it matches is the one it already matched, or the DNS
+        // Firewall Advanced source a rule matching a domain list acquires here —
+        // both checked above — so what this carries over beside the rule type is
+        // the threshold the detector reads at. An AutoAllowlist rule's
+        // configuration is DNS Firewall's own — the managed list it created and
+        // the window it read — so a restatement of it leaves the stored
+        // configuration exactly as it is.
         if let Some(value) = request.firewall_rule_type {
             if rule
                 .firewall_rule_type
@@ -1656,9 +1849,34 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 .is_none()
             {
                 rule.firewall_rule_type = Some(value.clone());
+                if let Some(id) = &minted_threat_protection_id {
+                    rule.firewall_threat_protection_id = Some(id.clone());
+                }
+                // The built-in detector a rule type configures, and the
+                // threshold it reads at, are that rule's detector and
+                // threshold: `FirewallRule$DnsThreatProtection` and
+                // `FirewallRule$ConfidenceThreshold` are the flat spelling of
+                // the members `FirewallRuleType.DnsThreatProtection` carries, so
+                // an entry that writes the rule type writes them with it and a
+                // reader of the rule finds the two spellings agreeing.
+                if let Some(detector) = &value.dns_threat_protection {
+                    rule.dns_threat_protection = Some(detector.value.clone());
+                    rule.confidence_threshold = Some(detector.confidence_threshold.clone());
+                }
             }
         }
         rule.modification_time = Some(timestamp.clone());
+
+        // The entitlement verification the acquired partner feed is owed, held
+        // on the record the way the create holds it: the rule reports CREATING
+        // until the verification falls due and the failure that states the
+        // missing subscription from then on.
+        if let Some(partner) = &acquired_partner {
+            record.status = Some(FIREWALL_RULE_STATUS_CREATING.to_string());
+            record.settled_status = Some(FIREWALL_RULE_STATUS_CREATION_FAILED.to_string());
+            record.settled_status_message = Some(partner_subscription_missing(partner));
+            record.settled_at = Some(now + PROVISIONING_DELAY);
+        }
 
         let reported = record.to_rule(now);
         // The group's own `ModificationTime` and the step it reports move with
@@ -1708,6 +1926,12 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 firewall_rule_group_not_found(named.firewall_rule_group_id, named.trace_root),
             ));
         };
+        // A delete names its rule and resolves nothing else: a
+        // `FirewallDomainListId` naming no domain list of the account is
+        // reported, like one naming a list no rule of the group matches, as the
+        // rule the group holds none of — which is what the service answers for
+        // the delete. The UPDATE resolves that member as a resource first
+        // ([`Self::update_firewall_rule`]); the two differ deliberately.
         let (index, _) = locate_firewall_rule(group, &named)?;
         let record = group.rules.remove(index);
         // The group's own `ModificationTime` and the step it reports move with
