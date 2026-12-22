@@ -1253,7 +1253,16 @@ class LambdaContext:
         self._deadline_epoch_ms = deadline_epoch_ms
 
     def get_remaining_time_in_millis(self):
-        return max(0, int(self._deadline_epoch_ms - time.time() * 1000.0))
+        # The instant the run is up at is the HOST's, and it MOVES while the handler runs: a
+        # wait the handler asked for is charged to the function's `Timeout` in full, and the
+        # host states what is left of that `Timeout` as the instant it ends at, so the live
+        # value is read on every call rather than the one this context was handed. A host that
+        # answers nothing — no invoke phase has begun — leaves the bound value, which is what
+        # the context was told when it was built.
+        told = _host.deadline_epoch_ms()
+        if not told:
+            told = self._deadline_epoch_ms
+        return max(0, int(told - time.time() * 1000.0))
 
     def log(self, message):
         sys.stdout.write(message)

@@ -265,24 +265,27 @@ impl Clock {
 
     /// The span of THIS HOST's own time a run whose own span is `run_span` may be held for.
     ///
-    /// On this host's own clock it is the most of this host one run may take
-    /// ([`super::run_host_span`]), whatever the run asks for: what the run's own span is SPENT
-    /// by is the handler's own doing ([`Self::charges_processor_time`]) rather than a span of
-    /// this clock, so this holds only how long this emulator runs caller-supplied code at all —
-    /// and a run still going here is stopped under the bound that really ended it rather than
-    /// under its own `Timeout`. A clock the host DRIVES spends none of this host's time, so
-    /// there is nothing for the ceiling to withhold: the caller that hands a run such a clock
-    /// states what it may take of this host on the clock itself ([`Self::within`]), so there the
-    /// run's own span stands — unless that caller states the span to hold the run to
-    /// ([`Self::holding_a_run_to`]), which is how a run is driven to the bound this clamp
-    /// decides.
+    /// On this host's own clock it is the span its function's `Timeout` allows the run, never
+    /// shorter than the span this emulator gives every run ([`super::run_host_span`]): "the
+    /// amount of time (in seconds) that Lambda allows a function to run before stopping it" is
+    /// what a handler has, so a handler that waits, polls or calls for longer than this emulator
+    /// would like is stopped where its configuration says and not sooner — while a function
+    /// configured for LESS than this emulator's own floor still gets that floor, because what
+    /// the run's own span is SPENT by is the handler's own doing
+    /// ([`Self::charges_processor_time`]) rather than a span of this clock.
+    ///
+    /// A clock the host DRIVES spends none of this host's time, so there is nothing to give such
+    /// a run beyond its own span: the caller that hands a run one states what it may take of
+    /// this host on the clock itself ([`Self::within`]), so there the run's own span stands —
+    /// unless that caller states the span to hold the run to ([`Self::holding_a_run_to`]), which
+    /// is how a run is driven to the bound this clamp decides.
     #[must_use]
     pub fn host_span(&self, run_span: Duration) -> Duration {
         if let Some(ceiling) = self.run_ceiling {
             return run_span.min(ceiling);
         }
         if self.base.is_none() {
-            super::run_host_span()
+            super::run_host_span(run_span)
         } else {
             run_span
         }
@@ -562,10 +565,11 @@ mod tests {
         /// What a row expects of the span its clock gives.
         #[derive(Debug)]
         enum Gives {
-            /// The run's own span and nothing besides: a clock the host drives.
+            /// The run's own span and nothing besides: a clock the host drives, and this
+            /// host's own clock for a run whose span is already past the span below.
             ExactlyItsOwn,
-            /// The most of this host one run may take, which is what this host's own clock gives
-            /// every run.
+            /// The span this host gives every run, which is what this host's own clock gives a
+            /// run configured for less than it.
             TheWholeHostCeiling,
             /// The span the caller holds the run to, whatever its function asks for.
             TheSpanItIsHeldTo(Duration),
@@ -593,7 +597,7 @@ mod tests {
                 "this host's own clock, a span past the ceiling",
                 Clock::host(),
                 past_the_ceiling,
-                Gives::TheWholeHostCeiling,
+                Gives::ExactlyItsOwn,
             ),
             (
                 "a clock that stands still",

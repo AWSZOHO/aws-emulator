@@ -260,6 +260,11 @@ mod guest_interpreter_child;
 /// the function's execution role.
 pub mod guest_aws_cli;
 
+/// The utilities that report the MACHINE the sandbox runs on, as programs of that environment:
+/// the `uname` and the `arch` a child of the handler reads the function's own instruction set
+/// off.
+mod guest_machine;
+
 /// The THREADS an invocation's own code starts, run on the invocation's own thread inside a
 /// slice of its own budget.
 mod guest_thread;
@@ -473,18 +478,18 @@ pub mod environment_resolver;
 /// function's `MemorySize` is stated in.
 ///
 /// This is the AGGREGATE bound on what the handlers of this process can take of the host: one
-/// run holds at most the memory its own configuration asks for, clamped to this module's
-/// per-run ceiling ([`run_heap_bytes`], at most [`MAX_RUN_MEMORY_BYTES`]), and the runs in
-/// flight hold at most this between them — so what the engines hold does not grow with the
-/// number of callers, however many invocations arrive.
+/// run holds at most the memory its own configuration asks for ([`run_heap_bytes`]), each run in
+/// flight is charged exactly that of this envelope ([`run_memory_claim_mb`]), and an invocation
+/// that finds the envelope full waits for a share rather than being admitted — so what the
+/// engines may be ALLOWED to take between them is this figure, whatever the functions in flight
+/// are configured for and however many callers arrive.
 ///
 /// It is the SHARE OF THE HOST this emulator may claim for the handlers it has in flight,
 /// stated here as one figure rather than derived from anything a caller sends, and it is what
 /// the concurrency of the substrate follows from ([`MAX_CONCURRENT_RUNS`], this envelope over
-/// the per-run ceiling). Sixteen GiB of CLAIMS, not of allocation: a run holds the `MemorySize`
-/// its own function asked for whether or not its handler ever allocates it, and each run is
-/// stopped at that figure of its own ([`run_budget`]), so this bounds how much the engines may
-/// be ALLOWED to take between them.
+/// the per-run CLAIM). Sixteen GiB of CLAIMS, not of allocation: a run is stopped at the
+/// `MemorySize` its own function asked for ([`run_budget`]) whether or not its handler ever
+/// allocates it, so this bounds how much the engines may be ALLOWED to take between them.
 ///
 /// It is stated at a figure that holds a client's fan-out of the LARGEST runs, because a
 /// function's `MemorySize` is "the amount of memory available to the function at runtime" — the
@@ -499,8 +504,26 @@ pub mod environment_resolver;
 /// released.
 pub const MAX_CONCURRENT_RUN_MEMORY_MB: u32 = 16 * 1024;
 
-/// The per-run ceiling [`MAX_RUN_MEMORY_BYTES`] states, in those same MB.
-const PER_RUN_MEMORY_CEILING_MB: u32 = (MAX_RUN_MEMORY_BYTES / BYTES_PER_MB) as u32;
+/// How much of that envelope ONE run of the size this substrate is SIZED for holds, which is
+/// what the pools beside the envelope are counted in ([`MAX_CONCURRENT_RUNS`]).
+///
+/// It is not a bound on anything: what one run may hold is the memory its own function asked for
+/// ([`run_heap_bytes`]) and what it holds OF THE ENVELOPE is that same figure
+/// ([`run_memory_claim_mb`]), so the envelope alone decides how many runs of a given size are
+/// admitted at once. This is the size the pools that stand beside the envelope — the archives
+/// inflated at once, the environments kept warm — are counted for, which has to be ONE number
+/// rather than a reading of whatever the functions in flight happen to be configured for.
+///
+/// Stated at the per-run ceiling this emulator used to hold EVERY run to, so those pools are
+/// exactly as large as they were when that ceiling decided the concurrency.
+const PER_RUN_MEMORY_CLAIM_MB: u32 = 512;
+
+/// See [`PER_RUN_MEMORY_CLAIM_MB`]: the memory of a run this substrate is SIZED for, which is
+/// what a caller that needs a function whose own memory bound is out of its way configures.
+#[must_use]
+pub fn run_memory_sizing_mb() -> u32 {
+    PER_RUN_MEMORY_CLAIM_MB
+}
 
 /// How long an invocation waits for its share of that envelope before it is throttled.
 ///
@@ -518,19 +541,25 @@ pub const PERMIT_WAIT: Duration = ENVIRONMENT_BUILD_SPAN
     .saturating_add(HOST_WAIT_CEILING)
     .saturating_add(ABANDON_GRACE);
 
-/// How many handlers this process runs AT ONCE, whatever the functions are configured for: the
-/// memory envelope above over the per-run ceiling, so the figure follows from the share of the
-/// host this emulator claims and from nothing a caller sends.
+/// How many handlers this process runs AT ONCE when each is a run of the size this substrate is
+/// SIZED for: the memory envelope above over that size ([`PER_RUN_MEMORY_CLAIM_MB`]), so the
+/// figure follows from the share of the host this emulator claims and from nothing a caller
+/// sends.
 ///
-/// It is the one figure the concurrency of this substrate is stated at, and every pool a run has
-/// to pass is held to it — the archives inflated at once ([`MAX_CONCURRENT_MOUNT_READS`]), the
-/// run threads and their stacks ([`RUN_STACK_BYTES`]) and the environments kept for the next
-/// invocation ([`warm_pool`]) — because a pool stated BELOW it would decide the concurrency
-/// instead of the envelope: a fan-out would be admitted a pool's worth at a time, the rest of it
-/// waiting, and an invocation that waited is served by the execution environment a run ahead of
-/// it released. A caller that counts the environments its simultaneous invocations were served
-/// in, or that needs them in flight together at all, would then see a pool's worth rather than
-/// its own fan-out.
+/// It is the count every pool a run has to pass is sized by — the archives inflated at once
+/// ([`MAX_CONCURRENT_MOUNT_READS`]), the run threads and their stacks ([`RUN_STACK_BYTES`]) and
+/// the environments kept for the next invocation ([`warm_pool`]) — because a pool stated BELOW
+/// the runs the envelope admits would decide the concurrency instead of the envelope: a fan-out
+/// would be admitted a pool's worth at a time, the rest of it waiting, and an invocation that
+/// waited is served by the execution environment a run ahead of it released. A caller that
+/// counts the environments its simultaneous invocations were served in, or that needs them in
+/// flight together at all, would then see a pool's worth rather than its own fan-out.
+///
+/// How many runs are really admitted at one instant is the ENVELOPE's to decide and not this
+/// count's: each run is charged the memory its own function asked for
+/// ([`run_memory_claim_mb`]), so a fan-out of functions configured for less than this size has
+/// more of them in flight and one of functions configured for more has fewer — which is the same
+/// arithmetic AWS applies to concurrency × memory.
 ///
 /// A HOST bound, not an API one: no emulator runs the thousand simultaneous executions an
 /// account's limit allows ([`crate::state::CONCURRENT_EXECUTIONS_LIMIT`]), and an invocation
@@ -551,7 +580,7 @@ pub const PERMIT_WAIT: Duration = ENVIRONMENT_BUILD_SPAN
 /// the same fan-out: simultaneous executions of a function configured for 512 MB are
 /// environments of 512 MB there too, and a run that really allocates that much is a handler the
 /// developer wrote and configured for it.
-pub const MAX_CONCURRENT_RUNS: u32 = MAX_CONCURRENT_RUN_MEMORY_MB / PER_RUN_MEMORY_CEILING_MB;
+pub const MAX_CONCURRENT_RUNS: u32 = MAX_CONCURRENT_RUN_MEMORY_MB / PER_RUN_MEMORY_CLAIM_MB;
 
 /// How many invocations may hold their mounts INFLATED at once.
 ///
@@ -584,12 +613,13 @@ pub fn max_concurrent_mount_reads() -> usize {
 }
 
 /// How much of that envelope one invocation of a function configured for `memory_size` MB
-/// holds while it runs: the memory its engine is really given ([`run_heap_bytes`]), in MB, and
-/// never more than the whole envelope.
+/// holds while it runs: the memory the sandbox ENFORCES on it ([`run_heap_bytes`]), in MB.
 ///
-/// So every function, whatever it asks for, leaves room for [`MAX_CONCURRENT_RUNS`] runs beside
-/// it: the concurrency the substrate serves is a count of runs and never a reading of the
-/// memory they were configured for.
+/// It is the SAME quantity the run is stopped at, so the envelope above dominates the per-run
+/// ceiling: the runs in flight cannot be allowed more of this host between them than the share
+/// this emulator claims in all, whatever each of them is configured for. A function configured
+/// for more memory than the envelope holds is admitted alone, which is what a function
+/// configured for the whole of this emulator's share comes to.
 #[must_use]
 pub fn run_memory_claim_mb(memory_size: i32) -> u32 {
     let bytes = u64::try_from(run_heap_bytes(memory_size)).unwrap_or(u64::MAX);
@@ -661,27 +691,38 @@ pub const GUEST_WAIT_HOST_SPAN: Duration = Duration::from_secs(20);
 /// EMULATOR-CHOSEN and generous for the same reason [`INIT_PHASE_HOST_SPAN`] and
 /// [`ENVIRONMENT_BUILD_SPAN`] are: what it allows for is this process's own interpreting. A span
 /// of its own ABOVE this allowance is already room for that work, so it stands exactly as it is
-/// and this allows nothing further ([`run_clock::Clock::interpretation_allowance`]); and the
-/// most of this host one run may take still bounds the whole ([`HOST_WAIT_CEILING`]).
+/// and this allows nothing further ([`run_clock::Clock::interpretation_allowance`]).
 pub const INTERPRETATION_HOST_FLOOR: Duration = Duration::from_secs(12);
 
-/// The span of THIS HOST's own time a run may really take: the most of this host one run may
-/// take ([`HOST_WAIT_CEILING`]), whatever the run's own span is.
+/// The span of THIS HOST's own time a run may really take: the span its own function's
+/// `Timeout` allows it, and never less than the span this emulator gives every run
+/// ([`HOST_WAIT_CEILING`]).
 ///
-/// ONE span for every run, because the span a run is JUDGED against is spent by the handler's
-/// own doing — the waits it asks for, the invocations it waits on and the processor time its own
-/// code takes past the allowance above — and not by this host's clock. So what this states is
-/// only how long this emulator holds one run of caller-supplied code at all: a run still going
-/// here is given up on under the bound that really ended it
-/// ([`stop_at_a_fallen_deadline`]), and never under a `Timeout` it never reached. A run whose
-/// own span is longer than this is held for this and no longer, which is what a `Timeout`
-/// reaching the hours the member admits comes to on this host.
+/// "The amount of time (in seconds) that Lambda allows a function to run before stopping it" is
+/// the one span a handler has, and a handler spends it on its own doings: the waits it asks for,
+/// the long polls and the invocations it waits on, and the work it does. So the deadline a run
+/// is held to is never SHORTER than that span — a run that polls an empty queue for the "20"
+/// seconds a receive may wait for, three times over, is a handler inside a `Timeout` that allows
+/// it and finishes rather than being given up on.
+///
+/// And never shorter than this emulator's own floor either, for a function configured for less:
+/// what the run's own span is SPENT by is the handler's own doing
+/// ([`run_clock::Clock::charges_processor_time`]) rather than a span of this host's clock, so a
+/// function configured for a second or two still gets this emulator's own room to interpret its
+/// handler in — a run inside that room is judged on what it DID, and a run still going at the
+/// end of it is given up on under the bound that really ended it
+/// ([`stop_at_a_fallen_deadline`]).
+///
+/// How long the CALLER waits for such a run is a separate bound of this module's own
+/// ([`HOST_WAIT_CEILING`], which [`PERMIT_WAIT`] and the wait in [`run_invocation`] are built
+/// from): a run still going when that wait is out is reported as the run this emulator gave up
+/// on ([`RUN_GIVEN_UP_ON`]) and never as a `Timeout` the handler never reached.
 ///
 /// The ONE reading of that span, so the deadline a run is held to and the wait a caller outside
 /// this crate makes on a run of its own cannot come to read it differently.
 #[must_use]
-pub const fn run_host_span() -> Duration {
-    HOST_WAIT_CEILING
+pub fn run_host_span(timeout: Duration) -> Duration {
+    timeout.max(HOST_WAIT_CEILING)
 }
 
 /// How long the EXECUTION ENVIRONMENT one invocation runs in may take to be initialized,
@@ -830,8 +871,14 @@ fn account_of(invoked_function_arn: &str) -> String {
 /// client runs, small enough that a loop with no exit ends inside the caller's wait.
 const MAX_RUN_STEPS: u64 = 20_000_000;
 
-/// How much memory one run may add to this process.
-const MAX_RUN_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+/// How much memory one run may hold, which is the ceiling the sandbox stops it at.
+///
+/// It is the largest `MemorySize` this service ADMITS (`crate::state::MAX_MEMORY_SIZE_MB`,
+/// "Member must have value less than or equal to 10240", which every create and update is
+/// refused against), and not a figure of its own: what a run is held to is the memory its own
+/// function asked for ([`run_heap_bytes`]), so this is only the point past which no function
+/// can be configured at all.
+const MAX_RUN_MEMORY_BYTES: u64 = crate::state::MAX_MEMORY_SIZE_MB.unsigned_abs() as u64 * BYTES_PER_MB;
 
 /// How many bytes of a function's EPHEMERAL STORAGE one execution environment really holds.
 ///
@@ -912,6 +959,54 @@ pub enum Engine {
     Python,
     /// The JavaScript engine ([`node`]).
     Node,
+}
+
+impl Engine {
+    /// The suffixes of an entry this engine can LOAD as a module, which is what tells a module
+    /// of a mount from a file the code only reads ([`package::mounted_entries_within`]).
+    fn module_suffixes(self) -> &'static [&'static str] {
+        match self {
+            Self::Python => package::PYTHON_MODULE_SUFFIXES,
+            Self::Node => package::JAVASCRIPT_MODULE_SUFFIXES,
+        }
+    }
+
+    /// The key prefix the entries of a LAYER are mounted under in this engine's runtime, which
+    /// is what the runtime mounts at the layer root.
+    fn layer_id_prefix(self) -> &'static str {
+        match self {
+            Self::Python => python::LAYER_ID_PREFIX,
+            Self::Node => node::LAYER_ID_PREFIX,
+        }
+    }
+
+    /// The key prefix a DATA entry is mounted under: one the runtime's own resource reading
+    /// answers from for Python, and the entry's own path for the node runtime, whose filesystem
+    /// is the one reader of such a file.
+    fn resource_id_prefix(self) -> &'static str {
+        match self {
+            Self::Python => python::RESOURCE_ID_PREFIX,
+            Self::Node => "",
+        }
+    }
+
+    /// The key prefix an entry whose bytes are NO text is mounted under.
+    fn binary_id_prefix(self) -> &'static str {
+        match self {
+            Self::Python => python::BINARY_ID_PREFIX,
+            Self::Node => node::BINARY_ID_PREFIX,
+        }
+    }
+
+    /// The key prefix an entry that is a SYMBOLIC LINK is mounted under.
+    fn link_id_prefix(self) -> &'static str {
+        match self {
+            Self::Python => python::LINK_ID_PREFIX,
+            // The node runtime's filesystem resolves no link of a mount yet, so a link of one
+            // is keyed where nothing resolves it rather than as a file it is not.
+            Self::Node => node::LINK_ID_PREFIX,
+        }
+    }
 }
 
 /// The engine that runs a package for `runtime`, or `None` when this emulator embeds none
@@ -1893,128 +1988,36 @@ fn mounted_modules(
     layer_zips: &[Arc<Vec<u8>>],
 ) -> Result<Vec<package::PackageModule>, String> {
     let mut read_budget = package::ReadBudget::default();
-    let read = match engine {
-        Engine::Python => package::python_modules_within(zip_bytes, &mut read_budget),
-        Engine::Node => package::javascript_modules_within(zip_bytes, &mut read_budget),
-    };
-    let mut modules = match read {
-        Ok(modules) => modules,
-        Err(package::PackageFault::NotHeld) => Vec::new(),
+    // The deployment package, read in ONE pass over its archive
+    // ([`package::mounted_entries_within`]): every entry of it is a file of the task root,
+    // whether the engine can LOAD it (a module), only READ it (a data file), or neither
+    // (an entry whose bytes are no text at all) — and a .zip entry stored as a SYMBOLIC LINK is
+    // a link rather than a file. A read that answers a FAULT because this emulator holds no
+    // bytes for the package mounts nothing, which is what a package with no module to import is
+    // to the runtime; one that answers bytes that are no readable archive is reported.
+    let own = match package::mounted_entries_within(zip_bytes, engine.module_suffixes(), &mut read_budget)
+    {
+        Ok(held) => held,
+        Err(package::PackageFault::NotHeld) => package::MountedEntries::default(),
         Err(package::PackageFault::Unreadable(why)) => return Err(why),
     };
-    // The package's own DATA entries, under the prefix a resource is keyed by: the files a
-    // package ships beside its modules and reads back rather than imports, which the
-    // standard library's own resource reading answers from ([`python::RESOURCE_ID_PREFIX`]).
-    // Read out of what is LEFT of the same budget, after the modules, so the modules of a
-    // package whose data is large are read in full. A read that answers a FAULT contributes
-    // nothing and is not the invocation's: the modules above are what decide whether this
-    // package can run at all, so a package whose data the budget had no room for still runs
-    // its handler, exactly as one that ships no data does.
-    if engine == Engine::Python {
-        if let Ok(entries) = package::python_resources_within(zip_bytes, &mut read_budget) {
-            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                path: format!("{}{}", python::RESOURCE_ID_PREFIX, entry.path),
-                source: entry.source,
-            }));
-        }
-        // And the entries whose bytes are NO text at all — an archive, an image, a packed
-        // table: files of the package exactly as the ones above are, held as the bytes they
-        // are ([`python::BINARY_ID_PREFIX`]) so the mount carries the file the archive really
-        // carried rather than leaving it out of the environment.
-        if let Ok(entries) = package::python_binaries_within(zip_bytes, &mut read_budget) {
-            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                path: format!("{}{}", python::BINARY_ID_PREFIX, entry.path),
-                source: entry.source,
-            }));
-        }
-        // And the entries that are SYMBOLIC LINKS, which the extraction of a package makes
-        // links of rather than files ([`python::LINK_ID_PREFIX`]): what travels is the path
-        // each points to, so the environment's own filesystem resolves it the way a filesystem
-        // resolves one.
-        if let Ok(entries) = package::symbolic_links_within(zip_bytes, &mut read_budget) {
-            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                path: format!("{}{}", python::LINK_ID_PREFIX, entry.path),
-                source: entry.source,
-            }));
-        }
-    }
+    let mut modules = mounted_under(engine, "", own);
     // The layers' own entries, under the prefix the runtime keys the layer root by, read
     // out of the SAME budget the deployment package was: what one invocation holds is
     // bounded across its mounts rather than per archive. A layer this emulator holds no
     // readable archive for mounts nothing, exactly as a deployment package it holds no
-    // bytes for imports nothing. Each engine mounts the entries IT can read, as the
-    // deployment package's were: a layer's content is the caller's files, whichever
-    // language the function is written in.
+    // bytes for imports nothing. "Lambda extracts the layer contents into the `/opt`
+    // directory", so every file a layer carries is a file under that root whichever language
+    // the function is written in and whatever the bytes of that file are.
     for archive in layer_zips {
-        match engine {
-            Engine::Node => {
-                if let Ok(entries) =
-                    package::javascript_modules_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!("{}{}", node::LAYER_ID_PREFIX, entry.path),
-                        source: entry.source,
-                    }));
-                }
-            }
-            // A Python layer mounts both halves of its content for the same reason the
-            // deployment package does: the modules its import roots put on the path, and
-            // the files its packages ship beside them, which the standard library's own
-            // resource reading answers from.
-            Engine::Python => {
-                if let Ok(entries) =
-                    package::python_modules_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!("{}{}", python::LAYER_ID_PREFIX, entry.path),
-                        source: entry.source,
-                    }));
-                }
-                if let Ok(entries) =
-                    package::python_resources_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!(
-                            "{}{}{}",
-                            python::LAYER_ID_PREFIX,
-                            python::RESOURCE_ID_PREFIX,
-                            entry.path
-                        ),
-                        source: entry.source,
-                    }));
-                }
-                // And the layer's own entries whose bytes are no text at all, which a layer
-                // shipping a packed asset or an executable is made of.
-                if let Ok(entries) =
-                    package::python_binaries_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!(
-                            "{}{}{}",
-                            python::LAYER_ID_PREFIX,
-                            python::BINARY_ID_PREFIX,
-                            entry.path
-                        ),
-                        source: entry.source,
-                    }));
-                }
-                // And the layer's own SYMBOLIC LINKS, for the reason the deployment package's
-                // are read: extracting a layer makes links of them rather than files.
-                if let Ok(entries) =
-                    package::symbolic_links_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!(
-                            "{}{}{}",
-                            python::LAYER_ID_PREFIX,
-                            python::LINK_ID_PREFIX,
-                            entry.path
-                        ),
-                        source: entry.source,
-                    }));
-                }
-            }
-        }
+        let Ok(held) = package::mounted_entries_within(
+            Some(archive.as_slice()),
+            engine.module_suffixes(),
+            &mut read_budget,
+        ) else {
+            continue;
+        };
+        modules.extend(mounted_under(engine, engine.layer_id_prefix(), held));
     }
     // The modules the runtime itself supplies on the search path, which is where the AWS
     // SDK a managed node runtime ships is found.
@@ -2022,6 +2025,45 @@ fn mounted_modules(
         modules.extend(node_sdk_guest::runtime_modules());
     }
     Ok(modules)
+}
+
+/// The entries of ONE archive as the run is handed them: each under the key the engine's own
+/// mount resolves it by, with `root` the prefix that mount is keyed under — nothing for the
+/// deployment package, which is mounted at the task root, and the layer prefix for a layer.
+///
+/// WHICH key each kind of entry carries is the engine's, because it is that engine's runtime
+/// that resolves it: a module is keyed by its own path, so an import of it resolves, and
+/// everything else is keyed APART from the module names — a data file under the resource prefix
+/// for the runtime whose resource reading answers from it, an entry whose bytes are no text
+/// under the binary prefix, and a symbolic link under the link prefix — so no module name ever
+/// resolves to a file nothing can load.
+fn mounted_under(
+    engine: Engine,
+    root: &str,
+    held: package::MountedEntries,
+) -> Vec<package::PackageModule> {
+    let package::MountedEntries {
+        modules,
+        resources,
+        binaries,
+        links,
+    } = held;
+    let keyed = |kind: &str, entries: Vec<package::PackageModule>| {
+        // The root the mount is keyed under comes FIRST and the kind of the entry after it, so
+        // one key says which mount the entry is of and then what it is.
+        let prefix = format!("{root}{kind}");
+        entries
+            .into_iter()
+            .map(move |entry| package::PackageModule {
+                path: format!("{prefix}{}", entry.path),
+                source: entry.source,
+            })
+    };
+    let mut mounted: Vec<package::PackageModule> = keyed("", modules).collect();
+    mounted.extend(keyed(engine.resource_id_prefix(), resources));
+    mounted.extend(keyed(engine.binary_id_prefix(), binaries));
+    mounted.extend(keyed(engine.link_id_prefix(), links));
+    mounted
 }
 
 /// Meter `invocation` as one request the service THROTTLED: the one `Throttles` datapoint a
@@ -2437,6 +2479,41 @@ fn raised_during_initialization(error_type: &str) -> bool {
     INITIALIZATION_ERROR_TYPES.contains(&error_type)
 }
 
+/// The prefixes the PLATFORM's own error classes carry: the runtime's own failures
+/// (`Runtime.ImportModuleError`, `Runtime.ExitError`) and an extension's.
+///
+/// They are what tells a class the platform itself reported from the exception class a
+/// deployment package's own code raised under, which is the distinction
+/// [`platform_error_class`] turns on.
+const PLATFORM_ERROR_PREFIXES: &[&str] = &["Runtime.", "Extension."];
+
+/// The class a failure the platform cannot read is reported under.
+const UNKNOWN_ERROR_CLASS: &str = "Runtime.Unknown";
+
+/// The class the platform reports a failure of the INIT phase under, which is what the record of
+/// that phase names after its status ([`log_records::init_report`]).
+///
+/// A failure the RUNTIME itself reported is named by its own class — the handler name it could
+/// not split, the module it could not import, the entry point it could not find
+/// ([`INITIALIZATION_ERROR_TYPES`], every one of which carries one of the prefixes above) —
+/// because that class IS the platform's reading of what went wrong. A failure the deployment
+/// package's own top-level code raised is named [`UNKNOWN_ERROR_CLASS`] instead: the class is the
+/// package's own exception, which says nothing to the platform about why the environment did not
+/// initialize, and the exception itself is already in the log as the record the runtime wrote for
+/// it.
+fn init_failure_class(completion: &Completion) -> &str {
+    let Completion::Raised { error_type, .. } = completion else {
+        return UNKNOWN_ERROR_CLASS;
+    };
+    if PLATFORM_ERROR_PREFIXES
+        .iter()
+        .any(|prefix| error_type.starts_with(prefix))
+    {
+        return error_type;
+    }
+    UNKNOWN_ERROR_CLASS
+}
+
 /// The member the error document carries the handler's stack under, which is the one the
 /// function's own runtime reports it under: `stackTrace` for a Python handler, `trace` for
 /// a node one.
@@ -2656,14 +2733,20 @@ fn run_log(
 ) -> RunLog {
     let version = &invocation.executed_version;
     let memory_size = invocation.memory_size;
-    let duration_ms = finished.elapsed.as_secs_f64() * 1_000.0;
+    // How long the run TOOK, which is the span of the handler's own run and not of this host's
+    // clock: a WAIT the handler asked for is part of what its `Timeout` allows it and is charged
+    // to the run in full, so a span this host did not wait out ([`outcome::Finished::unwaited`])
+    // is part of the duration the run is reported and billed for exactly as the span it did wait
+    // out is. That is what AWS reports for a handler that waited: "Duration" is the span the
+    // invocation took, and a handler that slept for it slept for all of it.
+    let ran_for = finished.elapsed.saturating_add(finished.unwaited);
+    let duration_ms = ran_for.as_secs_f64() * 1_000.0;
     // What the run is BILLED for, in whole milliseconds: the duration rounded up, and never
     // less than the unit it is stated in. Taken from the measured elapsed time rather than
     // from the figure above, so the two formats state one whole number.
-    let billed_ms =
-        i64::try_from(finished.elapsed.as_micros().div_ceil(1_000).max(1)).unwrap_or(i64::MAX);
+    let billed_ms = i64::try_from(ran_for.as_micros().div_ceil(1_000).max(1)).unwrap_or(i64::MAX);
     let used_mb = max_memory_used_mb(finished.max_memory_bytes, memory_size);
-    let ended = started.checked_add(finished.elapsed).unwrap_or(started);
+    let ended = started.checked_add(ran_for).unwrap_or(started);
     // WHOSE the INIT phase of the execution environment serving this invocation was. An
     // environment an allocation of provisioned concurrency keeps initialised is initialised for
     // the ALLOCATION — "initializes a requested number of execution environments so that they
@@ -2721,15 +2804,39 @@ fn run_log(
         // ([`log_records::init_report`]).
         if let Some(took) = finished.init_duration {
             let done = started.checked_add(took).unwrap_or(started);
+            // WHETHER the phase failed is the phase the engine driving it reported the failure
+            // in (`Completion::Raised { initialization }`) and not a reading of the error's
+            // class: a package whose own top-level code raised fails under that package's own
+            // exception class, which no list of names can enumerate. The fallback reading is
+            // for an engine that reports no phase of its own ([`raised_during_initialization`]).
+            let failed = matches!(
+                &finished.completion,
+                Completion::Raised {
+                    error_type,
+                    initialization,
+                    ..
+                } if *initialization || raised_during_initialization(error_type)
+            );
             let phase = log_records::InitDone {
                 initialization_type: invocation.initialization_type,
                 took,
-                failed: matches!(&finished.completion, Completion::Raised { error_type, .. }
-                    if raised_during_initialization(error_type)),
+                failed,
+                error_type: if failed {
+                    init_failure_class(&finished.completion)
+                } else {
+                    ""
+                },
             };
             if json {
                 records.extend(log_records::init_done(done, &phase).into_iter().map(framed));
-            } else if environments_own_init {
+            } else if environments_own_init || failed {
+                // Under the plain-text format the span of an initialization an invocation PAID
+                // is stated on that invocation's own `REPORT` line, so there is nothing to write
+                // here — except for a phase that FAILED, whose own record is what says the
+                // initialization did not complete and under which class: an invocation whose
+                // environment never stood reports no `Init Duration` of a phase that produced
+                // none, so the phase reports itself, exactly as a phase that was no
+                // invocation's own does.
                 records.push(framed(log_records::init_report(&phase)));
             }
         }
@@ -2863,7 +2970,8 @@ pub(crate) fn epoch_millis(at: SystemTime) -> i64 {
 /// The memory bound is the SAME quantity the run's share of the process envelope is charged
 /// in ([`run_memory_claim_mb`]), so what a run may allocate and what it holds of the
 /// envelope cannot diverge: a function configured for the smallest `MemorySize` the model
-/// allows is bounded at that, not at the per-run ceiling.
+/// allows is bounded at that, and one configured for more holds more of the envelope while it
+/// runs.
 ///
 /// The function's EPHEMERAL STORAGE travels beside the memory and is not part of it: `/tmp`
 /// is a disk the function's `EphemeralStorage.Size` sizes, so what a run writes there is
@@ -2902,10 +3010,14 @@ pub fn run_budget(
 }
 
 /// The memory one run may HOLD: the function's own `MemorySize`, clamped to the range the
-/// model allows for it and to this module's own per-run ceiling.
+/// model allows for it and to the largest value this service admits ([`MAX_RUN_MEMORY_BYTES`]).
 ///
-/// This is what an engine with an allocation ceiling of its own is given ([`node`]), so
-/// that a function's configured memory is the memory its handler really has.
+/// This is what the sandbox ENFORCES on a run, and what an engine with an allocation ceiling of
+/// its own is given ([`node`]): "the amount of memory available to the function at runtime" is
+/// the memory its handler really has, so an allocation inside the configured size succeeds and
+/// only one past it is killed as the out-of-memory it is. It is read again when a function's
+/// configuration CHANGES, because the budget is built per invocation ([`run_budget`]) out of the
+/// `MemorySize` the function carries at that instant.
 #[must_use]
 pub fn run_heap_bytes(memory_size: i32) -> usize {
     let clamped = i64::from(memory_size).clamp(MIN_MEMORY_SIZE_MB, MAX_MEMORY_SIZE_MB);
@@ -3425,19 +3537,26 @@ mod tests {
     }
 
     /// A stored `MemorySize` is clamped into the range the model allows before it bounds a
-    /// run, and never past this module's own per-run ceiling — one row per bound and one
-    /// past each.
+    /// run, and held to the largest value this service admits — one row per bound of that
+    /// range and one past each, plus the sizes between them a function really configures,
+    /// because the memory the sandbox enforces IS the configured one.
     #[test]
     fn a_stored_memory_size_is_clamped_before_it_bounds_a_run() {
+        let admitted = MAX_RUN_MEMORY_BYTES / BYTES_PER_MB;
         let cases: &[(i32, u64)] = &[
             (0, 128),
             (-7, 128),
             (128, 128),
             (256, 256),
             (512, 512),
-            (10_240, MAX_RUN_MEMORY_BYTES / BYTES_PER_MB),
-            (32_768, MAX_RUN_MEMORY_BYTES / BYTES_PER_MB),
-            (100_000, MAX_RUN_MEMORY_BYTES / BYTES_PER_MB),
+            // A function configured for more memory than one run of this process used to be
+            // allowed is held to the memory it asked for, which is what `MemorySize` means.
+            (1_024, 1_024),
+            (2_048, 2_048),
+            (10_240, 10_240),
+            // ... and only a size past what this service admits at all is held to that.
+            (32_768, admitted),
+            (100_000, admitted),
         ];
         for (configured, expected_mb) in cases {
             let actual = run_heap_bytes(*configured) as u64 / BYTES_PER_MB;

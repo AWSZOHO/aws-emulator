@@ -168,14 +168,17 @@ pub(super) struct InitDone<'a> {
     pub initialization_type: &'a str,
     /// How long the phase took, as its own report states it.
     pub took: Duration,
-    /// Whether the phase FAILED — the runtime could not resolve the handler it was
-    /// configured with — which is the status its records state.
+    /// Whether the phase FAILED — the runtime could not resolve the handler it was configured
+    /// with, or the deployment package's own top-level code raised — which is the status its
+    /// records state.
     ///
-    /// No engine of this emulator reports such a phase to be framed yet: both report the
-    /// span of a phase only once the runtime has begun the handler's own, which a phase that
-    /// failed never reaches, so the records of one are written from the unit table alone
-    /// until an engine latches the span where the resolution failure is detected.
+    /// It is the PHASE the failure happened in as the engine driving it reported it
+    /// (`Completion::Raised { initialization }`), and not a reading of the error's class: an
+    /// initialization fails under whatever class the package's own code raised.
     pub failed: bool,
+    /// The PLATFORM class of that failure, which the record of a failed phase names after its
+    /// status (`Error Type:`) — empty for a phase that did not fail, which names none.
+    pub error_type: &'a str,
 }
 
 /// The frames that CLOSE the INIT phase an execution environment was built in, after the
@@ -197,6 +200,23 @@ pub(super) fn init_done(at: SystemTime, phase: &InitDone<'_>) -> Vec<String> {
     };
     let kind = phase.initialization_type;
     let duration_ms = round_hundredths(phase.took.as_secs_f64() * 1_000.0);
+    // The record of a phase that FAILED names the class of the failure beside its status, which
+    // is the same field the plain-text record states ([`init_report`]); one that succeeded names
+    // none, because there is none.
+    let mut reported = ::serde_json::json!({
+        INITIALIZATION_TYPE_MEMBER: kind,
+        PHASE_MEMBER: INIT_PHASE,
+        "status": status,
+        "metrics": { "durationMs": duration_ms },
+    });
+    if phase.failed && !phase.error_type.is_empty() {
+        if let Some(members) = reported.as_object_mut() {
+            members.insert(
+                "errorType".to_string(),
+                ::serde_json::json!(phase.error_type),
+            );
+        }
+    }
     vec![
         platform(
             at,
@@ -207,16 +227,7 @@ pub(super) fn init_done(at: SystemTime, phase: &InitDone<'_>) -> Vec<String> {
                 "status": status,
             }),
         ),
-        platform(
-            at,
-            "initReport",
-            ::serde_json::json!({
-                INITIALIZATION_TYPE_MEMBER: kind,
-                PHASE_MEMBER: INIT_PHASE,
-                "status": status,
-                "metrics": { "durationMs": duration_ms },
-            }),
-        ),
+        platform(at, "initReport", reported),
     ]
 }
 
@@ -237,7 +248,15 @@ pub(super) fn init_report(phase: &InitDone<'_>) -> String {
     } else {
         STATUS_SUCCESS
     };
-    format!("INIT_REPORT Init Duration: {spent:.2} ms\tPhase: {INIT_PHASE}\tStatus: {status}")
+    let line =
+        format!("INIT_REPORT Init Duration: {spent:.2} ms\tPhase: {INIT_PHASE}\tStatus: {status}");
+    // A phase that FAILED names the class of the failure after its status, which is the field a
+    // client reads to tell WHY an initialization did not complete; a phase that succeeded names
+    // none, because there is none.
+    if phase.failed && !phase.error_type.is_empty() {
+        return format!("{line}\tError Type: {}", phase.error_type);
+    }
+    line
 }
 
 /// What the record that closes the handler's run states it produced: the figures that
@@ -1206,6 +1225,7 @@ mod tests {
                         initialization_type: "on-demand",
                         took: Duration::from_millis(12),
                         failed: true,
+                        error_type: "Runtime.Unknown",
                     },
                 )
                 .remove(1),
@@ -1221,6 +1241,7 @@ mod tests {
                         initialization_type: "on-demand",
                         took: Duration::from_millis(12),
                         failed: false,
+                        error_type: "",
                     },
                 )
                 .remove(1),
@@ -1235,6 +1256,7 @@ mod tests {
                         initialization_type: "on-demand",
                         took: Duration::from_millis(12),
                         failed: false,
+                        error_type: "",
                     },
                 )
                 .remove(1),
@@ -1250,6 +1272,7 @@ mod tests {
                         initialization_type: "on-demand",
                         took: Duration::from_millis(12),
                         failed: false,
+                        error_type: "",
                     },
                 )
                 .remove(0),
@@ -1554,6 +1577,7 @@ mod tests {
                     initialization_type: "provisioned-concurrency",
                     took: Duration::from_micros(123_450),
                     failed: *failed,
+                    error_type: if *failed { "Runtime.Unknown" } else { "" },
                 },
             );
             let kinds: Vec<String> = written

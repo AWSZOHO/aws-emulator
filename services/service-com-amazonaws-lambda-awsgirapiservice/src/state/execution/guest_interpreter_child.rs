@@ -163,11 +163,19 @@ fn answered(vm: &VirtualMachine, session: &Arc<Session>, call: &InterpreterCall)
     // The streams and the arguments of the PARENT, put back whatever the program did: the
     // handler goes on writing to its own log and reading its own arguments afterwards.
     let held = Held::take(vm, system)?;
+    // And the ENVIRONMENT this child inherits, which is this process's: the variables
+    // `os.environ` holds together with the ones written straight to the process environment
+    // ([`super::host_posix::PROCESS_ENVIRONMENT`], which `os.putenv` writes and `os.environ`
+    // does not hold). A child really inherits the process environment, and this child runs in
+    // this very interpreter, so those variables are in place for as long as its program runs and
+    // gone again afterwards — the parent's own `os.environ` is what it was before.
+    let inherited = InheritedEnvironment::installed(vm)?;
     let installed = install(vm, system, call, (&out, &err, &fed));
     let status = match installed {
         Ok(()) => performed(vm, call, &err),
         Err(error) => Err(error),
     };
+    inherited.put_back(vm)?;
     held.put_back(vm, system)?;
     let status = status?;
     // A stop the host latched is the invocation's end: it is reported as that rather than as a
@@ -185,9 +193,79 @@ fn answered(vm: &VirtualMachine, session: &Arc<Session>, call: &InterpreterCall)
     .to_string())
 }
 
+/// The variables a CHILD of this run INHERITS that its parent's `os.environ` does not hold: the
+/// ones written straight to the process environment with `os.putenv`
+/// ([`super::host_posix::PROCESS_ENVIRONMENT`]).
+///
+/// A child process inherits the PROCESS environment, which is what `os.environ` was built from
+/// together with every variable written to it since — and `os.putenv` "doesn't update
+/// `os.environ`", so a variable written that way is one only a child sees. This child runs in
+/// this very interpreter, so the way to hand it that environment is to put those variables in
+/// place for its program's run and take them back afterwards, leaving the parent reading exactly
+/// what it read before.
+///
+/// Both the writing and the taking back go through the mapping `os` BUILT `os.environ` from
+/// rather than through `os.environ` itself: writing through the mapping class calls `putenv` and
+/// deleting through it calls `unsetenv`, so a restore made that way would take the variable out
+/// of the process environment as well and the NEXT child would not inherit it.
+struct InheritedEnvironment {
+    /// The mapping `os.environ` is built from, held so the restore reaches the same object the
+    /// install did.
+    environ: PyObjectRef,
+    /// Each variable installed, as the key it was written under and what that key held before —
+    /// `None` for a key the mapping held nothing at.
+    restored: Vec<(PyObjectRef, Option<PyObjectRef>)>,
+}
+
+impl InheritedEnvironment {
+    /// Put the process environment's own variables in place of the parent's reading of them.
+    fn installed(vm: &VirtualMachine) -> PyResult<Self> {
+        let system = vm.import("posix", 0)?;
+        let environ = system.get_attr("environ", vm)?;
+        let held = system.get_attr(super::host_posix::PROCESS_ENVIRONMENT, vm)?;
+        let mut restored = Vec::new();
+        // The variables are read as the pairs the mapping holds, which the host wrote as text
+        // ([`super::host_posix`]'s reading of one), and are written as the BYTES the POSIX
+        // mapping carries — which is the form `os` decodes a POSIX environment from, and the
+        // form the host writes an invocation's own variables in.
+        let pairs: Vec<(PyObjectRef, PyObjectRef)> =
+            match held.downcast::<::rustpython_vm::builtins::PyDict>() {
+                Ok(dict) => dict.into_iter().collect(),
+                Err(_) => Vec::new(),
+            };
+        for (name, value) in pairs {
+            let (Ok(name), Ok(value)) = (
+                name.try_into_value::<String>(vm),
+                value.try_into_value::<String>(vm),
+            ) else {
+                continue;
+            };
+            let key: PyObjectRef = vm.ctx.new_bytes(name.into_bytes()).into();
+            let previous = environ.get_item(&*key, vm).ok();
+            let written: PyObjectRef = vm.ctx.new_bytes(value.into_bytes()).into();
+            environ.set_item(&*key, written, vm)?;
+            restored.push((key, previous));
+        }
+        Ok(Self { environ, restored })
+    }
+
+    /// Take them back, on every path out of the child's run: a key that held a value holds it
+    /// again, and one the mapping held nothing at holds nothing again.
+    fn put_back(self, vm: &VirtualMachine) -> PyResult<()> {
+        for (key, previous) in self.restored {
+            match previous {
+                Some(value) => self.environ.set_item(&*key, value, vm)?,
+                None => {
+                    let _ = self.environ.del_item(&*key, vm);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What the PARENT's own interpreter state was, for the child's run to be undone from.
-struct Held {
-    stdout: PyObjectRef,
+struct Held {    stdout: PyObjectRef,
     stderr: PyObjectRef,
     stdin: PyObjectRef,
     argv: PyObjectRef,

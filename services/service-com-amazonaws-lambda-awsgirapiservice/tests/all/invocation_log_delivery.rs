@@ -38,7 +38,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    run_budget, run_heap_bytes, ABANDON_GRACE, HOST_WAIT_CEILING,
+    run_budget, run_heap_bytes, run_memory_sizing_mb, ABANDON_GRACE, HOST_WAIT_CEILING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -368,20 +368,20 @@ pub(crate) fn function_timeout_seconds() -> i32 {
 }
 
 /// The `MemorySize` every function this fixture creates carries, in the MB the member is
-/// stated in: the smallest value that gives a run the whole per-run ceiling this emulator
-/// allows (`state::execution::run_heap_bytes`, which clamps every larger `MemorySize` to it).
+/// stated in: the memory of a run this substrate is sized for
+/// (`state::execution::run_memory_sizing_mb`), which is the most a function can be given
+/// without taking more of the run envelope than one run of that size.
 ///
 /// For the reason [`function_timeout_seconds`] is generous, and against a bound that is read
 /// from the whole PROCESS as well as from the run: a run is stopped for memory once this
 /// process is past its own resident ceiling AND has grown, since the run began, by more than
 /// the run's own ceiling allows it to add — and in a test binary running many suites at once
-/// that growth is the other suites' and none of the run's own. A function given the per-run
-/// ceiling is the furthest such growth can be put out of reach of a run that allocates
-/// almost nothing, as every row of these suites does.
+/// that growth is the other suites' and none of the run's own. A function given that size is
+/// the furthest such growth can be put out of reach of a run that allocates almost nothing, as
+/// every row of these suites does, while still leaving the envelope room for the runs the other
+/// suites have in flight beside it.
 pub(crate) fn function_memory_size_mb() -> i32 {
-    const BYTES_PER_MB: usize = 1024 * 1024;
-    let megabytes = run_heap_bytes(i32::MAX) / BYTES_PER_MB;
-    i32::try_from(megabytes).unwrap_or(i32::MAX).max(1)
+    i32::try_from(run_memory_sizing_mb()).unwrap_or(i32::MAX).max(1)
 }
 
 /// Create `function` and wait until it reports `Active`.
@@ -1231,16 +1231,15 @@ async fn every_function_of_these_suites_is_created_with_room_for_the_hosts_own_l
             read.text()
         );
 
-        // The memory bound: the run holds the whole per-run ceiling, which is what no larger
-        // `MemorySize` can add to.
+        // The memory bound: the run holds the memory this substrate is sized for, which is what
+        // its own configuration asks for and what a run of it is stopped at.
         assert_eq!(
-            run_heap_bytes(memory_size),
-            run_heap_bytes(i32::MAX),
-            "case {case:?}: a run of {name:?} must hold the per-run ceiling, so this process's \
-             own growth cannot reach it; MemorySize {memory_size} gives it {} bytes against the \
-             ceiling's {}",
-            run_heap_bytes(memory_size),
-            run_heap_bytes(i32::MAX)
+            run_heap_bytes(memory_size) as u64,
+            u64::from(run_memory_sizing_mb()) * 1024 * 1024,
+            "case {case:?}: a run of {name:?} must hold the memory this substrate is sized for, \
+             so this process's own growth cannot reach it; MemorySize {memory_size} gives it {} \
+             bytes",
+            run_heap_bytes(memory_size)
         );
 
         // And the wall clock: every second the host waits for a run but the grace it gives one

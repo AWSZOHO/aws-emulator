@@ -156,6 +156,9 @@ impl Blank {
         // WHICH entropy this environment's initialization reads ([`super::Session`]), set
         // before the document below is built because the seed travels in it.
         session.read_entropy_through(snapshot);
+        // What a CHILD PROCESS of this environment reports the machine it runs on to be, written
+        // before any of the function's own code is read ([`super::Session::stands_on`]).
+        session.stands_on(request);
         // The host's own watch over the initialization, sampling the clock from OUTSIDE the
         // guest for as long as it lasts ([`super::watch_run`]).
         watch_run(&bounds);

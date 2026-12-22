@@ -399,10 +399,10 @@ async fn an_invocation_is_run_while_other_handlers_hold_every_share() {
 }
 
 /// What a run holds of the substrate's memory envelope is the `MemorySize` its own function
-/// asks for, clamped to the range the model allows and to the per-run heap a run is given —
-/// so what this process can hold is bounded in AGGREGATE, how many runs fit in it at once
-/// follows from the smallest `MemorySize` there is, and a caller waits for a share at least
-/// as long as a run ahead of it can hold one.
+/// asks for, clamped to the range the model allows and to the largest value this service
+/// admits — so what this process can hold is bounded in AGGREGATE, how many runs fit in it at
+/// once follows from the sizes those runs were configured for, and a caller waits for a share at
+/// least as long as a run ahead of it can hold one.
 ///
 /// The rows are one per class of configured value, including both published bounds of
 /// `MemorySize` (`smithy_query(query="shape", shape="MemorySize")`: `@range(min: 128, max:
@@ -415,8 +415,11 @@ fn a_run_holds_the_memory_its_function_asks_for() {
         ("one below it, which is clamped up", 127, 128),
         ("a negative value, which is clamped up", -512, 128),
         ("a value between the bounds", 256, 256),
-        ("the per-run heap ceiling itself", 512, 512),
-        ("a value above that ceiling", 1_024, ceiling),
+        ("the memory of a run this substrate is sized for", 512, 512),
+        // A function configured for more holds more of the envelope, because the claim is the
+        // memory the sandbox really enforces on the run.
+        ("a value above that size", 1_024, 1_024),
+        ("the largest value the service admits", 10_240, 10_240),
         ("the model's largest MemorySize", 32_768, ceiling),
         ("one above it, which is clamped down", 32_769, ceiling),
     ];
@@ -433,17 +436,11 @@ fn a_run_holds_the_memory_its_function_asks_for() {
              {MAX_CONCURRENT_RUN_MEMORY_MB} MB, got {claimed}"
         );
     }
-    // The runs in flight are bounded by a COUNT and not by a reading of the memory they were
-    // configured for: the envelope holds that many runs of the LARGEST claim there is, so it
-    // holds that many runs of any claim at all.
+    // The runs in flight are bounded by the ENVELOPE and not by a count: it holds as many runs
+    // of a given size as that size divides into it, so the pools counted for the size this
+    // substrate is sized for ([`MAX_CONCURRENT_RUNS`]) never decide the concurrency instead of
+    // the envelope, and the smallest `MemorySize` there is fits that many times over.
     let smallest = run_memory_claim_mb(i32::MIN);
-    assert_eq!(
-        MAX_CONCURRENT_RUNS * ceiling,
-        MAX_CONCURRENT_RUN_MEMORY_MB,
-        "case the runs the envelope holds: {MAX_CONCURRENT_RUNS} runs of the largest claim \
-         ({ceiling} MB) must be exactly the {MAX_CONCURRENT_RUN_MEMORY_MB} MB envelope, got {}",
-        MAX_CONCURRENT_RUNS * ceiling
-    );
     assert!(
         MAX_CONCURRENT_RUNS * smallest <= MAX_CONCURRENT_RUN_MEMORY_MB,
         "case the runs the envelope holds: {MAX_CONCURRENT_RUNS} runs of the smallest claim \
@@ -451,9 +448,10 @@ fn a_run_holds_the_memory_its_function_asks_for() {
         MAX_CONCURRENT_RUNS * smallest
     );
     assert!(
-        ceiling <= MAX_CONCURRENT_RUN_MEMORY_MB / 2,
-        "case room beside the largest run: a run holding the per-run ceiling of {ceiling} MB \
-         must leave room for another in the {MAX_CONCURRENT_RUN_MEMORY_MB} MB envelope"
+        ceiling + smallest <= MAX_CONCURRENT_RUN_MEMORY_MB,
+        "case room beside the largest run: a run claiming the largest share there is \
+         ({ceiling} MB) must leave room for another in the {MAX_CONCURRENT_RUN_MEMORY_MB} MB \
+         envelope"
     );
     assert!(
         PERMIT_WAIT >= HOST_WAIT_CEILING,

@@ -157,11 +157,11 @@ pub(super) fn sandbox_programs(
     access: &AwsAccess,
     mounts: &Arc<MountedFiles>,
     bounds: &Arc<Bounds>,
-) -> Option<Arc<dyn EnvironmentPrograms>> {
+) -> Option<Box<dyn EnvironmentPrograms>> {
     if !mounts.holds_a_file_named(CLI_PROGRAM) {
         return None;
     }
-    Some(Arc::new(SandboxAwsCli {
+    Some(Box::new(SandboxAwsCli {
         access: access.clone(),
         mounts: Arc::clone(mounts),
         bounds: Arc::clone(bounds),

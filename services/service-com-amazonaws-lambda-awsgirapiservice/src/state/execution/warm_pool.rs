@@ -680,9 +680,12 @@ fn serve_node_jobs(jobs: Receiver<Job>, key: &EnvironmentKey) {
         Ok(standing) => standing,
         Err(failed) => {
             // An environment that could not be stood up is answered to the invocation that
-            // asked for one, and none is kept.
+            // asked for one, and none is kept. The phase still RAN and still spent that span,
+            // so it is reported as the phase's own, exactly as the interpreter environments'
+            // is ([`serve_in`]).
             let mut finished = *failed;
             finished.elapsed = building.elapsed();
+            finished.init_duration = Some(finished.elapsed);
             finished.log_stream = log_stream.clone();
             let _ = first.answer.send(Answered {
                 finished,
@@ -814,9 +817,13 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
         Ok(prepared) => prepared,
         Err(failed) => {
             // An initialization that failed is answered to the invocation that asked for it,
-            // and no environment is kept.
+            // and no environment is kept. The phase still RAN and still spent that span, so it
+            // is reported as the phase's own — which is what the record of a failed
+            // initialization states ([`super::log_records::init_report`]) — and the invocation
+            // that paid it waited for exactly that long.
             let mut finished = *failed;
             finished.elapsed = initializing.elapsed();
+            finished.init_duration = Some(finished.elapsed);
             finished.log_stream = log_stream.clone();
             let _ = first.answer.send(Answered {
                 finished,

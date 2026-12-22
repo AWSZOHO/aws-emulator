@@ -615,6 +615,38 @@ def _not_started(failure):
     return OSError(number, message, path) if path else OSError(number, message)
 
 
+def _child_environment(env):
+    """The environment one child runs with.
+
+    A caller that named one (`env=`) hands the child exactly that mapping, which is what naming
+    one means. A caller that named none hands it THIS process's environment, which a child
+    INHERITS: the variables `os.environ` holds together with the ones written straight to the
+    process environment — `os.putenv` does not update `os.environ`, so a variable written that
+    way is read back by a child and not off the mapping.
+
+    Every name and every value travels as the TEXT it is, whichever form it was set in, so a
+    mapping holding the bytes `os` encodes a variable to is still the variable the child reads.
+    """
+    if env is not None:
+        return {_as_text(name): _as_text(value) for name, value in dict(env).items()}
+    held = {_as_text(name): _as_text(value) for name, value in os.environ.items()}
+    held.update(_process_environment())
+    return held
+
+
+def _process_environment():
+    """The variables written straight to this process's environment (`os.putenv`), which
+    `os.environ` does not hold."""
+    try:
+        system = __import__("posix")
+    except ImportError:
+        return {}
+    held = getattr(system, "_process_environment", None)
+    if not isinstance(held, dict):
+        return {}
+    return {_as_text(name): _as_text(value) for name, value in held.items()}
+
+
 def _performed(argv, line, executable, cwd, env, fed):
     """Perform one program of this execution environment and answer what it came to.
 
@@ -624,7 +656,7 @@ def _performed(argv, line, executable, cwd, env, fed):
     files, directories = _environment_tree()
     asked = {
         "cwd": _as_text(cwd) if cwd else os.getcwd(),
-        "environment": dict(os.environ if env is None else env),
+        "environment": _child_environment(env),
         "files": files,
         # The files travel as the BYTES they are, which is what a file of this environment holds.
         "bytes": True,

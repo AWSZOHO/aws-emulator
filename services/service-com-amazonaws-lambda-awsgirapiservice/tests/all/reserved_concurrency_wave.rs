@@ -343,10 +343,10 @@ struct Row {
 ///
 /// The last row's wave is WIDER than the runs a function of that memory used to be allowed —
 /// twice that count — which is what the rule is about: that the configured memory does not
-/// decide the number. It is deliberately NOT as wide as the whole process admits
-/// ([`runs_of_the_largest_heap`], asserted below to cover the row): one test of this target
-/// must not take every run slot of the host while the other suites of the workspace are
-/// running beside it.
+/// decide the number a caller's reservation gets. It is deliberately NOT as wide as the whole
+/// process admits of a function of that memory ([`runs_of_this_memory`], asserted below to cover
+/// the row): one test of this target must not take every run slot of the host while the other
+/// suites of the workspace are running beside it.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -367,14 +367,15 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// How many runs of the largest per-run heap this emulator serves at once, read from the
-/// substrate itself rather than restated here: the envelope it holds together, divided by what
-/// one run of a function configured past the per-run heap ceiling claims of it.
+/// How many runs of a function configured for `memory_size` MB this emulator serves at once,
+/// read from the substrate itself rather than restated here: the envelope it holds together,
+/// divided by what one run of such a function claims of it.
 ///
-/// That is the concurrency the rule above promises a function of ANY configured memory, so
-/// every row's wave has to fit inside it for the row to be about the rule at all.
-fn runs_of_the_largest_heap() -> u32 {
-    MAX_CONCURRENT_RUN_MEMORY_MB / run_memory_claim_mb(i32::MAX)
+/// Every row's wave has to fit inside that count for the row to be about the rule at all,
+/// rather than about the host's own ceiling.
+fn runs_of_this_memory(memory_size: u32) -> u32 {
+    let claimed = run_memory_claim_mb(i32::try_from(memory_size).unwrap_or(i32::MAX));
+    MAX_CONCURRENT_RUN_MEMORY_MB / claimed.max(1)
 }
 
 /// RULE: every invocation Lambda admits inside the function's reserved concurrency runs beside
@@ -384,13 +385,14 @@ fn runs_of_the_largest_heap() -> u32 {
 async fn a_reserved_wave_of_invocations_runs_at_the_same_time() {
     for row in rows() {
         let case = row.case;
-        let serves = runs_of_the_largest_heap();
+        let serves = runs_of_this_memory(row.memory_size);
         assert!(
             row.callers <= serves,
-            "case {case:?}: the row's wave of {} must fit the {serves} runs of the largest \
-             per-run heap this emulator serves at once, or the row is about the host's own \
+            "case {case:?}: the row's wave of {} must fit the {serves} runs of a function of \
+             {} MB this emulator serves at once, or the row is about the host's own \
              ceiling rather than the rule",
-            row.callers
+            row.callers,
+            row.memory_size
         );
         let router = emulator();
         let label = format!("barrier-{}", row.memory_size);

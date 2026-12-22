@@ -176,6 +176,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var CORE_PREFIX = 'core:';
     var LAYER_PREFIX = 'layer:';
     var RUNTIME_PREFIX = 'runtime:';
+    // The prefix an entry whose bytes are NOT TEXT is keyed under, after the root of its own
+    // mount, carrying the base64 of those bytes
+    // ([`super::super::node::BINARY_ID_PREFIX`]): such an entry is a FILE of this filesystem and
+    // no module specifier ever resolves to it, which is why it is keyed apart.
+    var BINARY_PREFIX = 'binary:';
+    // And the prefix an entry that is a SYMBOLIC LINK is keyed under, which nothing resolves.
+    var LINK_PREFIX = 'link:';
     var LAYER_ROOT = '/opt';
     var RUNTIME_ROOT = '/var/runtime';
     // The runtime's OWN entry module, which is what requires the handler's module: the
@@ -217,6 +224,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             mount = RUNTIME_ROOT;
         }
         var tail = tailOf(id);
+        // An entry held as BYTES, or as the target of a LINK, is keyed under its own mount and
+        // then under the kind it is: the kind says nothing about WHERE the entry is.
+        if (tail.indexOf(BINARY_PREFIX) === 0) {
+            tail = tail.slice(BINARY_PREFIX.length);
+        } else if (tail.indexOf(LINK_PREFIX) === 0) {
+            tail = tail.slice(LINK_PREFIX.length);
+        }
         return tail === '' ? mount : mount + '/' + tail;
     }
 
@@ -3196,6 +3210,18 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         fileSource: function (path) {
             var id = typeof path === 'string' ? idOfPath(path) : null;
             return id === null ? null : sourceOf(id);
+        },
+        // The BYTES of a file this environment holds that is no text at all, as the base64 the
+        // mount carries them in ([`BINARY_PREFIX`]) — `null` for every path that names no such
+        // entry. A file holds bytes, and a handler that reads a packed asset, an archive or a
+        // digest its layer ships reads exactly those.
+        fileBase64: function (path) {
+            var id = typeof path === 'string' ? idOfPath(path) : null;
+            if (id === null) {
+                return null;
+            }
+            var root = rootOf(id);
+            return sourceOf(root + BINARY_PREFIX + id.slice(root.length));
         },
         filePaths: function () {
             var held = hostModulePaths();

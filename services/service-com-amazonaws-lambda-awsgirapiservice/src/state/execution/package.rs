@@ -66,7 +66,15 @@ pub enum PackageFault {
 
 /// How many entries of one archive one read EXAMINES, and how many entries the mounts of one
 /// invocation HOLD ([`ReadBudget`]).
-pub const MAX_PACKAGE_ENTRIES: usize = 4_096;
+///
+/// The SERVICE publishes no ceiling on how many FILES a deployment package or a layer holds —
+/// what it publishes is the bytes ([`MAX_UNZIPPED_BYTES`]) — and a layer that ships a dependency
+/// tree, an icon set or a per-locale table is thousands of small entries, every one of which
+/// "Lambda extracts … into the `/opt` directory". So this is the HOST's figure alone: the paths
+/// and the held bytes of that many entries are what this process keeps per environment, far
+/// above the entries a real package and its layers come to and far below what a declared
+/// directory of an archive inside the published zipped limit could name.
+pub const MAX_PACKAGE_ENTRIES: usize = 16_384;
 
 /// How many INFLATED bytes are read across the mounts of ONE invocation.
 ///
@@ -123,6 +131,12 @@ impl Default for ReadBudget {
         }
     }
 }
+
+/// The suffixes of an entry the Python interpreter can import.
+pub const PYTHON_MODULE_SUFFIXES: &[&str] = PYTHON_SUFFIXES;
+
+/// The suffixes of an entry the JavaScript engine can load.
+pub const JAVASCRIPT_MODULE_SUFFIXES: &[&str] = JAVASCRIPT_SUFFIXES;
 
 /// The suffixes of an entry the Python interpreter can import.
 const PYTHON_SUFFIXES: &[&str] = &[".py"];
@@ -182,8 +196,7 @@ pub fn python_binaries_within(
 
 /// Every entry of `zip_bytes` that is a SYMBOLIC LINK, carried as the path it points to.
 ///
-/// A .zip archive stores a link as an entry whose stored file mode names the link TYPE and
-/// whose content is the target path — which is how `zip -y` and every build that preserves
+/// A .zip archive stores a link as an entry whose stored file mode names the link TYPE and/// whose content is the target path — which is how `zip -y` and every build that preserves
 /// links writes one. Such an entry is not the file it names: extracting it makes a link, so
 /// reading it back reads the TARGET, a listing of its directory names it and a reading of the
 /// link itself answers the path it holds.
@@ -213,6 +226,34 @@ pub fn javascript_modules_within(
     budget: &mut ReadBudget,
 ) -> Result<Vec<PackageModule>, PackageFault> {
     source_modules(zip_bytes, JAVASCRIPT_SUFFIXES, budget)
+}
+
+/// Every DATA entry of a JavaScript deployment package: the files it ships that are not
+/// modules the engine loads but files the package READS — the certificate bundle, the schema,
+/// the template, the table a client library looks up.
+///
+/// The same read as a Python package's ([`python_resources_within`]) over the suffixes THIS
+/// engine imports, for the same reason: "Lambda extracts the layer contents into the `/opt`
+/// directory" and a deployment package is extracted into the task root, so every file either
+/// archive carries is a file of the execution environment's filesystem whether or not the
+/// engine can load it. Read out of what is LEFT of `budget` after the modules, so the modules
+/// of a package whose data is large are read in full.
+pub fn javascript_resources_within(
+    zip_bytes: Option<&[u8]>,
+    budget: &mut ReadBudget,
+) -> Result<Vec<PackageModule>, PackageFault> {
+    data_entries(zip_bytes, JAVASCRIPT_SUFFIXES, budget)
+}
+
+/// Every entry of a JavaScript deployment package whose bytes are NOT text, each carried as
+/// the BASE64 of its bytes — the same read as a Python package's
+/// ([`python_binaries_within`]), and a file of the environment's filesystem for the same
+/// reason.
+pub fn javascript_binaries_within(
+    zip_bytes: Option<&[u8]>,
+    budget: &mut ReadBudget,
+) -> Result<Vec<PackageModule>, PackageFault> {
+    binary_entries(zip_bytes, budget)
 }
 
 /// Every entry of `zip_bytes` whose path ends in one of `suffixes` and whose bytes are
@@ -278,10 +319,92 @@ fn binary_entries(
     entries_within(zip_bytes, &|_path| true, Form::Bytes, budget)
 }
 
+/// What ONE archive of an execution environment's mounts holds, as the four kinds of entry an
+/// extraction of it makes ([`mounted_entries_within`]).
+#[derive(Debug, Default)]
+pub struct MountedEntries {
+    /// The entries an engine can LOAD, as the source text each carries: the modules of the
+    /// archive, named by the suffixes that engine imports.
+    pub modules: Vec<PackageModule>,
+    /// The entries whose bytes are text and that are no module of that engine: the files the
+    /// package or the layer ships and READS rather than imports.
+    pub resources: Vec<PackageModule>,
+    /// The entries whose bytes are NO text at all, each as the base64 of those bytes.
+    pub binaries: Vec<PackageModule>,
+    /// The entries that are SYMBOLIC LINKS, each as the path it points to.
+    pub links: Vec<PackageModule>,
+}
+
+/// Every entry of `zip_bytes` an execution environment's mount holds, read in ONE pass over the
+/// archive and sorted into the four kinds an extraction of it makes.
+///
+/// `suffixes` are the ones the engine reading this mount can LOAD, which is what tells a module
+/// of the archive from a file it only reads.
+///
+/// ONE pass because an entry's bytes are one thing: a read per kind would INFLATE every entry
+/// once per kind — an archive is read whole by each of them, since whether an entry's bytes are
+/// text is a property of those bytes and not of its name — so a mount of a few hundred megabytes
+/// would be inflated several times over, and the shared byte budget ([`ReadBudget`]) would be
+/// charged several times for one file. Here each entry is inflated once, charged once and kept
+/// once, which is what extracting an archive does.
+pub fn mounted_entries_within(
+    zip_bytes: Option<&[u8]>,
+    suffixes: &[&str],
+    budget: &mut ReadBudget,
+) -> Result<MountedEntries, PackageFault> {
+    let Some(zip_bytes) = zip_bytes else {
+        return Err(PackageFault::NotHeld);
+    };
+    let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(zip_bytes))
+        .map_err(|error| PackageFault::Unreadable(error.to_string()))?;
+    let mut held = MountedEntries::default();
+    let examined = archive.len().min(MAX_PACKAGE_ENTRIES);
+    for index in 0..examined {
+        if budget.entries == 0 || budget.bytes == 0 {
+            break;
+        }
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| PackageFault::Unreadable(error.to_string()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let path = normalized_path(name.as_ref());
+        let link = is_symbolic_link(entry.unix_mode());
+        let room = budget.bytes;
+        let mut bytes = Vec::new();
+        ::std::io::Read::read_to_end(&mut ::std::io::Read::take(&mut entry, room), &mut bytes)
+            .map_err(|error| PackageFault::Unreadable(error.to_string()))?;
+        budget.bytes = budget.bytes.saturating_sub(bytes.len() as u64);
+        budget.entries = budget.entries.saturating_sub(1);
+        match String::from_utf8(bytes) {
+            Ok(source) => {
+                let entry = PackageModule { path, source };
+                if link {
+                    held.links.push(entry);
+                } else if named_by(&entry.path, suffixes) {
+                    held.modules.push(entry);
+                } else {
+                    held.resources.push(entry);
+                }
+            }
+            // A LINK whose target is no text is no link this environment can resolve, and an
+            // entry whose bytes are no text is the file those bytes are.
+            Err(bytes) => held.binaries.push(PackageModule {
+                path,
+                source: ::base64::engine::general_purpose::STANDARD.encode(bytes.as_bytes()),
+            }),
+        }
+    }
+    Ok(held)
+}
+
 /// WHICH of the entries a read's predicate names it keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Form {
-    /// The ones whose bytes are text, kept as that text — a module, and a data file a program
+enum Form {    /// The ones whose bytes are text, kept as that text — a module, and a data file a program
     /// reads as text.
     Text,
     /// The ones whose bytes are NOT text, kept as the base64 of those bytes.

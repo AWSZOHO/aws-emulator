@@ -853,6 +853,9 @@ impl Prepared {
         // this host's own generator for every other environment
         // ([`super::snapshot_entropy`]).
         session.read_entropy_through(snapshot);
+        // What a CHILD PROCESS of this environment reports the machine it runs on to be, written
+        // before any of the function's own code is read ([`Session::stands_on`]).
+        session.stands_on(request);
         let input = match runtime_input(request, &session, storage_root) {            Ok(input) => input,
             Err(error) => {
                 return Err(Box::new(settled(
@@ -1114,6 +1117,9 @@ impl Prepared {
     /// Bind one invocation onto this environment and run it.
     fn ran(&self, request: &Run<'_>, clock: &Clock) -> Ran {
         let started = Instant::now();
+        // What a CHILD PROCESS this invocation starts reports the machine it runs on to be: this
+        // invocation's own function and its own environment ([`Session::stands_on`]).
+        self.session.stands_on(request);
         // The invocation the environment was BUILT for keeps the log and the bounds the
         // initialization was spent against; every later invocation brings its own, so what
         // one run wrote and what it spent are never another run's.
@@ -1334,6 +1340,14 @@ pub(super) struct Session {
     /// down. `None` for every managed runtime's environment, whose own catalog is read off its
     /// MOUNTS instead ([`Self::programs`]): the programs a function's layers ship.
     programs: Option<Arc<dyn EnvironmentPrograms>>,
+    /// What a CHILD PROCESS of this environment reports the MACHINE it runs on to be
+    /// ([`super::guest_machine`]), written by the host per invocation ([`Self::stands_on`]).
+    ///
+    /// It is the ENVIRONMENT's rather than one invocation's — every invocation served in one
+    /// environment is of the same function, configured for the same instruction set, and writes
+    /// to the same stream — and it is re-asserted per invocation all the same, so a child of a
+    /// run reads that run's own function and never the one before it.
+    machine: Mutex<super::guest_machine::MachineFacts>,
     /// The NETWORK the requests the runs of this environment send travel on
     /// ([`GuestNetwork`]), for a caller whose run is a workload of its own network.
     ///
@@ -1402,6 +1416,7 @@ impl Session {
             )),
             mounts: Mutex::new(Arc::new(MountedFiles::default())),
             programs: environment.programs.clone(),
+            machine: Mutex::new(super::guest_machine::MachineFacts::default()),
             console: environment.console.clone(),
             network: environment.network.clone(),
             snapshot: Mutex::new(None),
@@ -1476,13 +1491,42 @@ impl Session {
     /// the function's LAYERS ship: the AWS CLI a layer carries, performed against this
     /// emulator's own object store ([`super::guest_aws_cli`]) — provided only where the
     /// environment's mounts really hold such a program, and only for an invocation that was
-    /// given a seam to make its calls on.
+    /// given a seam to make its calls on — and, BEHIND them, the utilities that report the
+    /// MACHINE the sandbox runs on ([`super::guest_machine`]), which every execution
+    /// environment of a managed runtime has. They are asked last, so a program a layer of the
+    /// function ships under one of those names is still the program that runs.
     fn programs(&self) -> Option<Arc<dyn EnvironmentPrograms>> {
         if let Some(programs) = self.programs.as_ref() {
             return Some(Arc::clone(programs));
         }
+        let machine = self
+            .machine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let identity = machine.programs();
         let mounts = Arc::clone(&self.mounts.lock().unwrap_or_else(PoisonError::into_inner));
-        super::guest_aws_cli::sandbox_programs(&self.aws()?, &mounts, &self.bounds())
+        let layers = self.aws().and_then(|access| {
+            super::guest_aws_cli::sandbox_programs(&access, &mounts, &self.bounds())
+        });
+        Some(Arc::from(match layers {
+            Some(layers) => ::service_common::posix_shell_session::layered(layers, identity),
+            None => identity,
+        }))
+    }
+
+    /// Hold what a child process of this environment reports the MACHINE it runs on to be: the
+    /// instruction set the function being served is configured for and the name its execution
+    /// environment answers to ([`super::guest_machine::MachineFacts`]).
+    ///
+    /// Written by the HOST, from the invocation's own request, before a line of that
+    /// invocation's code is read — exactly as the same two readings are written onto the run's
+    /// own operating-system module ([`super::host_posix::install_environment_identity`]) — so a
+    /// handler and a child it starts cannot be told two different things about the environment
+    /// they are both in.
+    fn stands_on(&self, request: &Run<'_>) {
+        *self.machine.lock().unwrap_or_else(PoisonError::into_inner) =
+            super::guest_machine::MachineFacts::of(request.architecture, request.environment);
     }
 
     /// The NETWORK the requests of the run being served travel on, for a caller whose run is a
@@ -2148,6 +2192,11 @@ struct EnvironmentSinks {
     /// The copy `os` keeps once it has been imported. Writing through it reaches the mapping
     /// above ([`super::host_posix`]'s `putenv`) and nothing of this process's own environment.
     system: PyObjectRef,
+    /// The PROCESS environment beside them ([`super::host_posix::PROCESS_ENVIRONMENT`]): the
+    /// variables guest code wrote with `os.putenv`, which `os.environ` does not hold and a CHILD
+    /// of the run inherits. It is a sink of the invocation's exactly as the two above are, so it
+    /// is emptied with them and nothing one invocation wrote that way reaches the next.
+    process: PyObjectRef,
 }
 
 impl EnvironmentSinks {
@@ -2160,6 +2209,9 @@ impl EnvironmentSinks {
         Ok(Self {
             posix: vm.import("posix", 0)?.get_attr("environ", vm)?,
             system: vm.import("os", 0)?.get_attr("environ", vm)?,
+            process: vm
+                .import("posix", 0)?
+                .get_attr(super::host_posix::PROCESS_ENVIRONMENT, vm)?,
         })
     }
 
@@ -2190,11 +2242,18 @@ impl EnvironmentSinks {
         variables: &BTreeMap<String, String>,
         replacing: bool,
     ) -> PyResult<()> {
-        self.held(vm, "posix", &self.posix)?;
-        self.held(vm, "os", &self.system)?;
+        self.held(vm, "posix", "environ", &self.posix)?;
+        self.held(vm, "os", "environ", &self.system)?;
+        self.held(
+            vm,
+            "posix",
+            super::host_posix::PROCESS_ENVIRONMENT,
+            &self.process,
+        )?;
         if replacing {
-            self.emptied(vm, "posix", &self.posix)?;
-            self.emptied(vm, "os", &self.system)?;
+            self.emptied(vm, "posix.environ", &self.posix)?;
+            self.emptied(vm, "os.environ", &self.system)?;
+            self.emptied(vm, "the process environment", &self.process)?;
         }
         for (name, value) in variables {
             let key: PyObjectRef = vm.ctx.new_bytes(name.as_bytes().to_vec()).into();
@@ -2223,12 +2282,12 @@ impl EnvironmentSinks {
     fn emptied(
         &self,
         vm: &VirtualMachine,
-        module: &'static str,
+        named: &'static str,
         mapping: &PyObjectRef,
     ) -> PyResult<()> {
         let refused = |vm: &VirtualMachine, why: String| {
             vm.new_runtime_error(format!(
-                "the environment mapping this emulator holds for {module}.environ could not be \
+                "the environment mapping this emulator holds for {named} could not be \
                  emptied ({why}), so no further invocation is served in this execution \
                  environment"
             ))
@@ -2254,16 +2313,17 @@ impl EnvironmentSinks {
         &self,
         vm: &VirtualMachine,
         module: &'static str,
+        attribute: &'static str,
         mapping: &PyObjectRef,
     ) -> PyResult<()> {
         let holder = vm.import(module, 0)?;
-        holder.set_attr("environ", mapping.clone(), vm)?;
-        if holder.get_attr("environ", vm)?.is(mapping) {
+        holder.set_attr(attribute, mapping.clone(), vm)?;
+        if holder.get_attr(attribute, vm)?.is(mapping) {
             return Ok(());
         }
         Err(vm.new_runtime_error(format!(
-            "the environment mapping this emulator holds for {module}.environ is no longer the \
-             one it created, so no function is run in this interpreter"
+            "the environment mapping this emulator holds for {module}.{attribute} is no longer \
+             the one it created, so no function is run in this interpreter"
         )))
     }
 }
@@ -2894,6 +2954,22 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             // the run has left, so no guest call can wait past the deadline.
             bounded_sleep(&sleeping.bounds(), seconds);
             Ok(vm.ctx.none())
+        },
+    );
+    // WHEN the invocation being served is up, as the instant the handler is told it has until
+    // ([`Bounds::start`]) — which is what `context.get_remaining_time_in_millis` is read
+    // against. It is answered on every call rather than handed over once, because the instant
+    // MOVES while the handler runs: a wait the handler asked for is charged to the function's
+    // `Timeout` in full, so a span this host did not wait out moves the instant back by exactly
+    // that span and what the handler is told it has left falls by the whole span it asked for.
+    // `0` while no invoke phase has begun, which is a run that has not been told anything yet.
+    let telling = Arc::clone(session);
+    set_function(
+        vm,
+        &module,
+        "deadline_epoch_ms",
+        move |_args: FuncArgs, vm: &VirtualMachine| {
+            Ok(vm.ctx.new_int(telling.bounds().deadline_told()).into())
         },
     );
     // Where the INIT phase ends and the handler's own run begins is the HOST's to decide,
@@ -3644,6 +3720,7 @@ const HOST_MODULE_FUNCTIONS: &[&str] = &[
     "record",
     "console",
     "sleep",
+    "deadline_epoch_ms",
     "aws",
     "child",
     "db_auth_token",
@@ -4239,6 +4316,13 @@ impl Bounds {
         epoch_ms
     }
 
+    /// When the invocation being served is TOLD it is up, in milliseconds since the epoch, and
+    /// `0` while no invoke phase has begun ([`Self::start`], [`Self::wait`], [`Self::suspend`],
+    /// every one of which moves it).
+    fn deadline_told(&self) -> i64 {
+        self.deadline_epoch_ms.load(Ordering::Relaxed)
+    }
+
     /// Sample the run's DEADLINE from OUTSIDE it, and latch the stop when it is spent.
     ///
     /// Called by the host's own watch thread ([`watch_run`]) rather than by the interpreter,
@@ -4451,6 +4535,23 @@ impl Bounds {
             .fetch_add(nanoseconds(really), Ordering::Relaxed);
         self.waived_waiting
             .fetch_add(nanoseconds(held.saturating_sub(really)), Ordering::Relaxed);
+        // What the handler is TOLD it has left is read against this HOST's wall clock
+        // (`get_remaining_time_in_millis` subtracts the current instant from the instant below),
+        // and that clock does not move over a span this host did not wait out — so the instant
+        // the handler was told about moves BACK by exactly the span that was waived. A wait is
+        // charged to the function's `Timeout` in full, so what the handler reads it has left of
+        // that `Timeout` falls by the whole span it asked to wait for, however much of it this
+        // host really spent.
+        let waived = held.saturating_sub(really);
+        if !waived.is_zero() {
+            let told = self.deadline_epoch_ms.load(Ordering::Relaxed);
+            if told > 0 {
+                self.deadline_epoch_ms.store(
+                    told.saturating_sub(i64::try_from(waived.as_millis()).unwrap_or(i64::MAX)),
+                    Ordering::Relaxed,
+                );
+            }
+        }
         self.clock.wait(really);
     }
 

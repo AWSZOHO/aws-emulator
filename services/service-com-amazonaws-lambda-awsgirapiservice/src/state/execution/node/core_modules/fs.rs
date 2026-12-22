@@ -105,8 +105,48 @@ function directoryOf(path) {
 }
 
 // Every path the read-only trees hold, which is every entry of the package and the layers.
+//
+// The trees are READ-ONLY and the host builds them once per execution environment, so the
+// listing cannot change while a run is in flight: it is asked of the host ONCE and the INDEX
+// built from it is what every later question about an entry is answered from. A function whose
+// layer ships thousands of files is answered in constant time for each of them, rather than
+// walking the whole listing per question — which is what "Lambda extracts the layer contents
+// into the /opt directory" comes to for a layer of that size.
+var readOnlyIndex = null;
+
+function readOnlyTree() {
+    if (readOnlyIndex === null) {
+        var held = host().filePaths();
+        var files = Object.create(null);
+        var directories = Object.create(null);
+        for (var index = 0; index < held.length; index += 1) {
+            var path = held[index];
+            files[path] = true;
+            // Every directory above the entry is a directory of the tree, which is what an
+            // extraction of an archive makes of the path it unpacks into.
+            var cut = path.lastIndexOf('/');
+            while (cut > 0) {
+                var directory = path.slice(0, cut);
+                if (directories[directory]) {
+                    break;
+                }
+                directories[directory] = true;
+                cut = directory.lastIndexOf('/');
+            }
+        }
+        readOnlyIndex = { paths: held, files: files, directories: directories };
+    }
+    return readOnlyIndex;
+}
+
 function readOnlyPaths() {
-    return host().filePaths();
+    return readOnlyTree().paths;
+}
+
+// Whether the read-only trees hold a DIRECTORY at `path`, which is any path an entry of them
+// sits under.
+function readOnlyDirectory(path) {
+    return readOnlyTree().directories[path] === true;
 }
 
 function readOnlySource(path) {
@@ -114,11 +154,26 @@ function readOnlySource(path) {
     return source === null || source === undefined ? null : source;
 }
 
+// The BYTES of a read-only entry that is no text at all, as the base64 the mount carries them
+// in: a layer or a package may ship a packed asset, an archive or an image, and "Lambda
+// extracts the layer contents into the /opt directory" whatever the bytes of an entry are.
+function readOnlyBase64(path) {
+    var held = host().fileBase64(path);
+    return held === null || held === undefined ? null : held;
+}
+
 function entryKind(path) {
     if (Object.prototype.hasOwnProperty.call(written, path)) {
         return written[path] === null ? 'directory' : 'file';
     }
-    if (readOnlySource(path) !== null) {
+    // The listing of the read-only trees is the index above, so an entry of the deployment
+    // package or of a layer is answered without asking the host for its content at all; the
+    // two readings behind it are for the modules the RUNTIME itself supplies, which the host
+    // materialises per specifier rather than listing.
+    if (readOnlyTree().files[path] === true) {
+        return 'file';
+    }
+    if (readOnlySource(path) !== null || readOnlyBase64(path) !== null) {
         return 'file';
     }
     if (readOnlySource(packageManifestIn(path)) !== null) {
@@ -129,11 +184,8 @@ function entryKind(path) {
         return 'directory';
     }
     var prefix = path + '/';
-    var paths = readOnlyPaths();
-    for (var index = 0; index < paths.length; index += 1) {
-        if (paths[index].indexOf(prefix) === 0) {
-            return 'directory';
-        }
+    if (readOnlyDirectory(path)) {
+        return 'directory';
     }
     var keys = Object.keys(written);
     for (var at = 0; at < keys.length; at += 1) {
@@ -182,6 +234,10 @@ function fileBytes(path, syscall) {
     var source = readOnlySource(path);
     if (source !== null) {
         return Buffer.from(source, 'utf8');
+    }
+    var held = readOnlyBase64(path);
+    if (held !== null) {
+        return Buffer.from(held, 'base64');
     }
     if (entryKind(path) === 'directory') {
         throw fault('EISDIR', 'illegal operation on a directory', syscall, path);

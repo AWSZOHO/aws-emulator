@@ -1537,6 +1537,10 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
         "compression",
         "console",
         "db_auth_token",
+        // What the invocation is TOLD it has left, which the runtime's own context reads on
+        // every call of `get_remaining_time_in_millis`: a READING of a bound, which no call of
+        // it moves.
+        "deadline_epoch_ms",
         "durable",
         "durable_callback",
         "durable_invoked",

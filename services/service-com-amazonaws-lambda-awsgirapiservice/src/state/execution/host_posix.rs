@@ -14,8 +14,12 @@
 //! * `environ` is an empty mapping the invocation's own variables are put into (the
 //!   runtime source does that), so `os.environ` is the function's environment and holds no
 //!   host variable at all;
-//! * `putenv` / `unsetenv` change that mapping only — writing an environment variable from
-//!   guest code cannot reach this process's environment;
+//! * `putenv` / `unsetenv` change the PROCESS environment this module holds beside it
+//!   ([`PROCESS_ENVIRONMENT`]) and leave `os.environ` alone, which is what those calls do on
+//!   the advertised runtime — "calls to `putenv()` don't update `os.environ`" — so a variable
+//!   written that way is read back by a CHILD of this process and not off the mapping; writing
+//!   an environment variable from guest code cannot reach this process's own environment
+//!   either way;
 //! * `getcwd` / `getcwdb` answer the task root the runtime reports, which is the directory
 //!   a Lambda function's code is at; there is no host directory to be in;
 //! * `urandom` answers bytes from the generator of the execution environment, which is where
@@ -131,19 +135,43 @@ pub(crate) mod module {
             .into())
     }
 
-    /// Set one variable of the invocation's environment. It reaches the mapping above and
-    /// nothing else: this process's own environment is not touched.
-    #[pyfunction]
-    fn putenv(key: PyObjectRef, value: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-        let environ = environ_of(vm)?;
-        environ.set_item(&*key, value, vm)
+    /// The variables written STRAIGHT to this execution environment's PROCESS environment,
+    /// which `os.environ` does not hold.
+    ///
+    /// `os.putenv` changes the environment of the process and leaves the mapping alone — "calls
+    /// to `putenv()` don't update `os.environ`" — so a program that writes a variable that way
+    /// and reads `os.environ` back does not find it, exactly as it does not on the advertised
+    /// runtime. What such a variable DOES reach is a CHILD of this process, which inherits the
+    /// process environment ([`super::guest_process`] composes a child's from both mappings).
+    ///
+    /// Named with a leading underscore, so `os`'s own `from posix import *` does not re-export
+    /// it, and held as the TEXT of each name and value whichever form it was written in —
+    /// `os.environ`'s own writes come through here as the bytes `os` encodes them to, and a
+    /// program's own call as text — so one variable is one entry however it was set.
+    #[pyattr]
+    fn _process_environment(vm: &VirtualMachine) -> PyDictRef {
+        vm.ctx.new_dict()
     }
 
-    /// Remove one variable of the invocation's environment, in the same mapping.
+    /// Set one variable of this execution environment's PROCESS environment.
+    ///
+    /// It reaches the mapping above and nothing else: `os.environ` is not updated — that is
+    /// what this call does on the advertised runtime too — and this process's own environment
+    /// is never touched, so a variable written from guest code cannot reach the host.
+    #[pyfunction]
+    fn putenv(key: PyObjectRef, value: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+        let held = process_environment_of(vm)?;
+        let name = super::variable_text(&key, vm)?;
+        let value = super::variable_text(&value, vm)?;
+        held.set_item(&*vm.ctx.new_str(name), vm.ctx.new_str(value).into(), vm)
+    }
+
+    /// Remove one variable of that same process environment.
     #[pyfunction]
     fn unsetenv(key: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-        let environ = environ_of(vm)?;
-        let _ = environ.del_item(&*key, vm);
+        let held = process_environment_of(vm)?;
+        let name = super::variable_text(&key, vm)?;
+        let _ = held.del_item(&*vm.ctx.new_str(name), vm);
         Ok(())
     }
 
@@ -187,12 +215,12 @@ pub(crate) mod module {
         Ok(())
     }
 
-    /// The live `environ` mapping of this interpreter's `posix` module.
-    fn environ_of(vm: &VirtualMachine) -> PyResult<PyDictRef> {
-        let environ = attribute_of(vm, "environ")?;
-        environ
-            .downcast::<::rustpython_vm::builtins::PyDict>()
-            .map_err(|_| vm.new_runtime_error("the environment mapping is not a mapping"))
+    /// The live PROCESS environment of this interpreter's `posix` module
+    /// ([`_process_environment`]).
+    fn process_environment_of(vm: &VirtualMachine) -> PyResult<PyDictRef> {
+        let held = attribute_of(vm, super::PROCESS_ENVIRONMENT)?;
+        held.downcast::<::rustpython_vm::builtins::PyDict>()
+            .map_err(|_| vm.new_runtime_error("the process environment is not a mapping"))
     }
 
     /// One attribute of this interpreter's `posix` module, by name.
@@ -204,6 +232,39 @@ pub(crate) mod module {
 
 #[cfg(test)]
 mod tests;
+
+/// The attribute of `posix` the variables written straight to this environment's PROCESS
+/// environment are held in ([`module::putenv`]).
+///
+/// Named with a leading underscore for the reason [`ENVIRONMENT_IDENTITY`] is: `os`'s own
+/// `from posix import *` does not re-export it. The CHILD-PROCESS half of this runtime reads it
+/// by this name ([`super::guest_process`]), because a child inherits the process environment.
+pub(super) const PROCESS_ENVIRONMENT: &str = "_process_environment";
+
+/// `value` as the TEXT one environment variable's name or value is, whichever form it was handed
+/// over in: text as itself, and the bytes `os` encodes a variable to as the characters they
+/// spell — so one variable is one entry of the mapping above however it was written.
+///
+/// Anything else is the `TypeError` the standard library's own encoder raises for it ("str
+/// expected, not …"), because a variable is text or the bytes of it and nothing else.
+fn variable_text(
+    value: &::rustpython_vm::PyObjectRef,
+    vm: &::rustpython_vm::VirtualMachine,
+) -> ::rustpython_vm::PyResult<String> {
+    if value
+        .downcast_ref::<::rustpython_vm::builtins::PyStr>()
+        .is_some()
+    {
+        return value.clone().try_into_value::<String>(vm);
+    }
+    if let Some(held) = value.downcast_ref::<::rustpython_vm::builtins::PyBytes>() {
+        return Ok(String::from_utf8_lossy(held.as_bytes()).into_owned());
+    }
+    Err(vm.new_type_error(format!(
+        "str expected, not {}",
+        value.class().name()
+    )))
+}
 
 /// The most bytes one read of the execution environment's entropy answers, so a one-line
 /// handler cannot ask for an unbounded buffer. Read by the module above and by the host's own
@@ -413,7 +474,16 @@ const ENVIRONMENT_IDENTITY: &str = "_environment_identity";
 /// The same reading the node runtime of this crate reports as that runtime's own `os.type()`
 /// (`super::node::core_modules`): a function's execution environment is Linux, whatever
 /// machine this emulator's process is on.
-const ENVIRONMENT_SYSTEM: &str = "Linux";
+///
+/// `pub(super)` so a CHILD PROCESS of the same environment reports the same system as the run
+/// that started it ([`super::guest_machine`]).
+pub(super) const ENVIRONMENT_SYSTEM: &str = "Linux";
+
+/// The OPERATING SYSTEM that environment reports, which is the one a Linux kernel with the GNU
+/// userland is: the field a POSIX `uname` writes for `-o`, which the five-field `uname_result`
+/// above carries none of and a child process of the environment reads
+/// ([`super::guest_machine`]).
+pub(super) const ENVIRONMENT_OPERATING_SYSTEM: &str = "GNU/Linux";
 
 /// Which environment variable names the EXECUTION ENVIRONMENT itself, which is the host name
 /// a run reports: the log stream one invocation's environment writes its log to is that
