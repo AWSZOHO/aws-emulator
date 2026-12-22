@@ -435,21 +435,14 @@ struct SortOrder {
     descending: bool,
 }
 
-/// The attribute a listing is ordered by: a member a filter also reads, one of the
-/// finding's three instants, which order by the instant and not by its rendering, or the
-/// order the analysis derived.
+/// The attribute a listing is ordered by: a member a filter also reads, or one of the
+/// finding's three instants, which order by the instant and not by its rendering.
 #[derive(Debug)]
 enum SortAttribute {
     Member(crate::state::FindingMember),
     Instant(fn(&FindingSummary) -> ::aws_smithy_types::DateTime),
-    /// What an order that names no attribute orders by: nothing of the finding, so every
-    /// finding keys the same and the derivation order stands.
-    Derivation,
 }
 
-/// The three instants a finding carries, each sortable by its own value. From the model's
-/// `FindingSummary` members.
-const SORTABLE_INSTANTS: &[&str] = &["createdAt", "analyzedAt", "updatedAt"];
 
 /// The `OrderBy` value that reverses the order, from the model's enum
 /// ([`ORDER_BY_VALUES`]); the other one is the ascending order a request that names none
@@ -457,8 +450,16 @@ const SORTABLE_INSTANTS: &[&str] = &["createdAt", "analyzedAt", "updatedAt"];
 const ORDER_BY_DESCENDING: &str = "DESC";
 
 impl SortAttribute {
-    /// The attribute `name` addresses, or `None` when it addresses no member of a finding.
+    /// The attribute `name` addresses, or `None` when it is not one a findings listing can
+    /// be ordered by ([`crate::state::SORTABLE_FINDING_ATTRIBUTES`]).
+    ///
+    /// The accepted set is checked FIRST, so a name a filter criterion may read but a sort
+    /// may not — a collection-valued member, or something addressed inside one — is refused
+    /// here rather than silently used as a key.
     fn parse(name: &str) -> Option<Self> {
+        if !crate::state::SORTABLE_FINDING_ATTRIBUTES.contains(&name) {
+            return None;
+        }
         match name {
             "createdAt" => Some(Self::Instant(|finding| finding.created_at)),
             "analyzedAt" => Some(Self::Instant(|finding| finding.analyzed_at)),
@@ -473,7 +474,6 @@ impl SortAttribute {
     /// not carry the attribute belongs.
     fn key(&self, finding: &FindingSummary) -> String {
         match self {
-            Self::Derivation => String::new(),
             Self::Instant(read) => {
                 let at = read(finding);
                 format!("{:020}.{:09}", at.secs(), at.subsec_nanos())
@@ -491,10 +491,16 @@ impl SortAttribute {
 ///
 /// `None` when the request names no sort: the findings are then reported in the order the
 /// analysis derived them (resource, then statement, then principal), which the model
-/// documents no alternative default for. An `attributeName` naming no member of a finding is
-/// refused with the operation's own `ValidationException` naming it; `orderBy` carries the
-/// model's `OrderBy` enum, so a value outside it is already refused before this handler
-/// runs and what reaches here is one of the two the enum lists.
+/// documents no alternative default for.
+///
+/// A request that DOES name a sort has to say what to order by: `attributeName` is "the name
+/// of the attribute to sort on"
+/// (`smithy_query(query="shape",shape="SortCriteria")`), so a `sort` carrying none names
+/// nothing to order by, and one naming an attribute outside the attributes a listing can be
+/// ordered by names something no finding reports one value of; both are refused with the
+/// operation's own `ValidationException` naming that member. `orderBy` carries the model's
+/// `OrderBy` enum, so a value outside it is already refused before this handler runs and what
+/// reaches here is one of the two the enum lists.
 fn sort_order(sort: Option<&SortCriteria>) -> Result<Option<SortOrder>, ListFindingsError> {
     let Some(sort) = sort else {
         return Ok(None);
@@ -502,28 +508,13 @@ fn sort_order(sort: Option<&SortCriteria>) -> Result<Option<SortOrder>, ListFind
     // The model gives the member no default, so a request that names no order is ordered
     // ascending — the direction the analysis derives in.
     let descending = sort.order_by.as_deref() == Some(ORDER_BY_DESCENDING);
-    let Some(name) = sort.attribute_name.as_deref() else {
-        // An order without an attribute names nothing to order BY, so the derivation order
-        // stands; a `DESC` of it is still a reversal, which is what the caller asked for.
-        return Ok(Some(SortOrder {
-            attribute: SortAttribute::Derivation,
-            descending,
-        }));
-    };
-    let attribute = SortAttribute::parse(name).ok_or_else(|| {
+    let refusal = || {
         ListFindingsError::from(ListFindingsErrorModeled::ValidationException(
-            crate::state::field_validation_exception(
-                SORT_ATTRIBUTE_MEMBER,
-                format!(
-                    "sort.attributeName {name:?} names no member of a finding; the attributes a \
-                     listing can be ordered by are {}, {}, and a map-valued member addressed at \
-                     one of its keys (principal.<principal type>, condition.<condition key>)",
-                    crate::state::FILTERABLE_FINDING_MEMBERS.join(", "),
-                    SORTABLE_INSTANTS.join(", ")
-                ),
-            ),
+            crate::state::invalid_member_exception(SORT_ATTRIBUTE_MEMBER),
         ))
-    })?;
+    };
+    let name = sort.attribute_name.as_deref().ok_or_else(refusal)?;
+    let attribute = SortAttribute::parse(name).ok_or_else(refusal)?;
     Ok(Some(SortOrder {
         attribute,
         descending,

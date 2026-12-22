@@ -15,13 +15,17 @@
 //!
 //! What is RECORDED of that shape is the refusal of a value outside the set an ENUMERATED
 //! member admits, which that layer states as `[instance value ("<submitted>") not found in
-//! enum (possible values: ["<v1>","<v2>"])]`: the value quoted from the request, and the
-//! whole set this service publishes ([`PUBLISHED_ENUM_VALUE_SETS`]). That is therefore the
-//! one class stated here. Every other class keeps the framework's own clause, which names
-//! the member a client has to correct, because no recording of this service shows that
-//! layer's words for one and a sentence is not invented for it; a recording that shows
-//! otherwise is what should add a class, and the sentence it would add is already written
-//! beside the one above.
+//! enum (possible values: ["<v1>","<v2>"])]`, the refusal of a value outside the regular
+//! expression a member's `@pattern` declares, stated as
+//! `[ECMA 262 regex "<the member's expression>" does not match input string "<submitted>"]`,
+//! and the refusal of a body that LACKS a property the operation requires, stated about the
+//! OBJECT rather than about one member. In each the value, the property names and the rule
+//! come from the request and the model — for the enumerated class, the whole set this service
+//! publishes ([`PUBLISHED_ENUM_VALUE_SETS`]). Those are therefore the classes stated here.
+//! Every other class keeps the framework's own clause, which names the member a client has to
+//! correct, because no recording of this service shows that layer's words for one and a
+//! sentence is not invented for it; a recording that shows otherwise is what should add a
+//! class, and the sentence it would add is already written beside the ones above.
 //!
 //! The sentence and the bracketed list are the shared ones
 //! ([`::service_common::validation_message`]), so this service cannot word a finding
@@ -29,8 +33,18 @@
 //! from the request and from the model.
 //!
 //! The status (400) and the code (`ValidationException`, which every operation of this model
-//! declares for an input it will not accept) are the framework's own: only the words are
-//! this layer's, so a client branching on the code reads the same code as before.
+//! declares for an input it will not accept) are the ones that layer answers with, and the
+//! BODY is the MODELLED shape: `message` plus the `@required` `reason`, which the framework's
+//! code-and-message refusal channel cannot carry — an SDK deserialising a
+//! `ValidationException` without it sees a structurally invalid error, and a client that
+//! branches on `reason` cannot classify the failure at all. So this layer answers the whole
+//! response ([`answer`]) rather than choosing words inside the framework's envelope. A client
+//! branching on the code reads the same code as before.
+//!
+//! The `x-amzn-errortype` header names that shape in the one form this service's wire names a
+//! shape in ([`crate::state::qualified_error_type`]) — the same form the shared layers put on
+//! every response the framework renders and every response an operation answers, so a client
+//! reading the header sees one form whichever layer refused the call.
 //!
 //! # What this does NOT word
 //!
@@ -51,17 +65,26 @@
 //!
 //! ALL OR NOTHING. A refusal carrying one violation this layer states no finding for keeps
 //! the framework's whole envelope rather than being reported half in one voice and half in
-//! the other, which is why [`body_findings`] answers `None` for it.
+//! the other, which is why [`answer`] answers `None` for it.
 
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_types::body::SdkBody;
 use ::service_common::validation::SubmittedEcho;
 use ::service_common::validation_message as message;
-use ::smithy_server_runtime::{Refused, Violation, ViolationKind};
+use ::smithy_server_runtime::{Violation, ViolationKind};
 
 /// The wire error code of `com.amazonaws.accessanalyzer#ValidationException` — the shape
 /// name, which is what an SDK matches a restJson1 error on, and the code the framework's own
 /// refusal already names, so the chosen message travels with the code a client was already
 /// branching on.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The status `ValidationException` carries (`@httpError 400`).
+const REFUSED_STATUS: u16 = 400;
+
+/// The media type this layer writes its own answer in.
+const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// The analyzer kinds this service PUBLISHES as the admissible set of `Type`, which is a
 /// WIDER set than the shipped model's enum declares (`smithy_query(query="shape",
@@ -98,33 +121,96 @@ const PUBLISHED_ENUM_VALUE_SETS: &message::StatedEnumValueSets<'static> =
 /// `None` when any one of them is a class it states no finding for.
 ///
 /// The list is in the order the validating walk found them, which is the order the
-/// operation's input declares its members in.
-pub fn body_findings(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+/// operation's input declares its members in — except that the properties ONE object lacks
+/// are reported as a single finding, stated where the walk reached the first of them, which
+/// is how a JSON Schema reports an object rather than a member
+/// ([`message::absent_properties_finding`], over the property names as `input_schema` spells
+/// them on the wire).
+fn body_findings(
+    refused: &[(Violation, SubmittedEcho)],
+    input_schema: &Schema,
+) -> Option<String> {
     if refused.is_empty() {
         return None;
     }
-    let findings: Vec<String> = refused
+    let violations: Vec<Violation> = refused
         .iter()
-        .map(|(violation, echo)| finding(violation, echo))
-        .collect::<Option<Vec<_>>>()?;
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: message::bracketed_findings(&findings),
-    })
+        .map(|(violation, _)| violation.clone())
+        .collect();
+    let mut findings: Vec<String> = Vec::with_capacity(refused.len());
+    let mut stated_objects: Vec<&str> = Vec::new();
+    for (violation, echo) in refused {
+        if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
+            let object = message::enclosing_object_path(&violation.path);
+            if stated_objects.contains(&object) {
+                continue;
+            }
+            findings.push(message::absent_properties_finding(
+                &violations,
+                input_schema,
+                object,
+            ));
+            stated_objects.push(object);
+            continue;
+        }
+        findings.push(finding(violation, echo)?);
+    }
+    Some(message::bracketed_findings(&findings))
+}
+
+/// How this layer answers a body it refused
+/// ([`::service_common::front_door::BodyAnswer`]): the status and the error shape that layer
+/// answers with, and the MODELLED `ValidationException` as the body — its `message` the
+/// findings above, and its `@required` `reason` the field-validation discriminator every
+/// member refusal of this service carries.
+///
+/// `None` leaves the request to the layers behind the door, which refuse it in the
+/// framework's own clause.
+///
+/// The request itself is not read: a finding states the rule the value broke and the value
+/// the request carried, and both travel with the violation. `input_schema` is what names an
+/// ABSENT property as the body would have carried it.
+pub fn answer(
+    refused: &[(Violation, SubmittedEcho)],
+    _req: &RtRequest,
+    input_schema: &'static Schema,
+) -> Option<RtResponse> {
+    let stated = body_findings(refused, input_schema)?;
+    let body = ::serde_json::json!({
+        "message": stated,
+        "reason": crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED,
+    });
+    let mut response = RtResponse::new(
+        StatusCode::try_from(REFUSED_STATUS).expect("the status is a valid constant"),
+        SdkBody::from(::serde_json::to_vec(&body).ok()?),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", JSON_MEDIA_TYPE);
+    // The shape a restJson1 client resolves the error from, in the one form this service's
+    // wire names a shape in ([`crate::state::qualified_error_type`]).
+    response.headers_mut().insert(
+        ::service_common::error_type_locator::ERROR_TYPE_HEADER,
+        crate::state::qualified_error_type(VALIDATION_EXCEPTION),
+    );
+    Some(response)
 }
 
 /// The one finding this layer states about `violation`, or `None` for a class it states
 /// none about.
 ///
-/// The ENUMERATED class alone, for the reason the module docs give: it is the class a
-/// recording of this service shows that layer's words for. The sentence itself comes from
-/// the shared dispatch ([`message::schema_finding`]), so the words are the ones every
-/// service's front door states for the same violation — and a value that walk did not
-/// render (a member the model marks `@sensitive`) has no finding there either, since a
+/// The ENUMERATED and the `@pattern` classes alone, for the reason the module docs give: they
+/// are the classes a recording of this service shows that layer's words for. The sentence
+/// itself comes from the shared dispatch ([`message::schema_finding`]), so the words are the
+/// ones every service's front door states for the same violation — and a value that walk did
+/// not render (a member the model marks `@sensitive`) has no finding there either, since a
 /// finding quotes the value the request carried.
 fn finding(violation: &Violation, echo: &SubmittedEcho) -> Option<String> {
     let published = published(violation);
-    if !matches!(published.kind, ViolationKind::EnumValue(_)) {
+    if !matches!(
+        published.kind,
+        ViolationKind::EnumValue(_) | ViolationKind::Pattern(_)
+    ) {
         return None;
     }
     message::schema_finding(&published, echo)
@@ -150,42 +236,117 @@ mod tests {
 
     use super::*;
 
-    /// RULE: only the enumerated class is stated in this layer's voice — a refusal carrying
-    /// a violation of any other class, and one carrying none at all, keeps the framework's
-    /// whole envelope rather than being reported half in each voice.
+    /// One row of the wording rules below: what it varies, the violations of one body, and
+    /// what the answer has to state about them.
+    type WordingRow = (&'static str, Vec<(Violation, SubmittedEcho)>, String);
+
+    /// RULE: only the enumerated, the `@pattern` and the absent-required-property classes
+    /// are stated in this layer's voice — a refusal carrying a violation of any other class,
+    /// and one carrying none at all, keeps the framework's whole envelope rather than being
+    /// reported half in each voice.
     #[test]
     fn what_this_layer_has_no_finding_for_is_left_to_the_framework() {
         let kinds = values_of(crate::ops::types::TYPE_VALUES);
-        let pattern = Violation {
-            kind: ViolationKind::Pattern("^[A-Za-z_][A-Za-z0-9_.-]*$".to_string()),
+        let too_long = Violation {
+            kind: ViolationKind::MaxLength(64),
             ..enum_violation("analyzerName", &kinds)
         };
-        let absent = Violation {
-            kind: ViolationKind::MissingRequiredMember,
-            ..enum_violation("analyzerName", &kinds)
+        let unique = Violation {
+            kind: ViolationKind::UniqueItems,
+            ..enum_violation("archiveRules", &kinds)
         };
         let submitted = SubmittedEcho::Rendered("NOT_A_REAL_TYPE".to_string());
         // (case, the violations of one body)
         let rows: Vec<(&str, Vec<(Violation, SubmittedEcho)>)> = vec![
             ("a body that broke no rule", Vec::new()),
             (
-                "a value outside a member's pattern",
-                vec![(pattern, SubmittedEcho::Rendered("1nope".to_string()))],
+                "a value past a member's length maximum",
+                vec![(too_long, SubmittedEcho::Rendered("nope".to_string()))],
             ),
             (
                 "an enumerated value beside a violation of another class",
                 vec![
                     (enum_violation("type", &kinds), submitted),
-                    (absent, SubmittedEcho::Absent),
+                    (unique, SubmittedEcho::Unrendered),
                 ],
             ),
         ];
 
         for (case, refused) in rows {
-            let worded = body_findings(&refused);
+            let worded = body_findings(&refused, input_schema());
             assert!(
                 worded.is_none(),
                 "case {case:?}: expected no report, got {worded:?}"
+            );
+        }
+    }
+
+    /// The input schema the absent-property finding names a property off: `CreateAnalyzer`'s,
+    /// whose body carries the two members the rows below leave out.
+    fn input_schema() -> &'static Schema {
+        crate::ops::types::CREATE_ANALYZER_INPUT_SCHEMA
+    }
+
+    /// RULE: the classes this layer DOES state are reported as the shared sentence for each,
+    /// inside the one bracketed list — the value the request carried, the property names the
+    /// body would have carried, and the rule the model declares.
+    #[test]
+    fn the_classes_this_layer_states_are_reported_in_its_own_words() {
+        let kinds = values_of(crate::ops::types::TYPE_VALUES);
+        let pattern_expression = "^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:analyzer/.{1,255}$";
+        let pattern = Violation {
+            kind: ViolationKind::Pattern(pattern_expression.to_string()),
+            ..enum_violation("analyzerArn", &kinds)
+        };
+        let absent = |member: &str| Violation {
+            kind: ViolationKind::MissingRequiredMember,
+            ..enum_violation(member, &kinds)
+        };
+        // (case, the violations of one body, the message the answer has to state)
+        let rows: Vec<WordingRow> = vec![
+            (
+                "a value outside a member's pattern",
+                vec![(pattern, SubmittedEcho::Rendered("not-an-arn".to_string()))],
+                format!(
+                    "[ECMA 262 regex \"{pattern_expression}\" does not match input string \
+                     \"not-an-arn\"]"
+                ),
+            ),
+            (
+                "a value outside an enumerated member's set",
+                vec![(
+                    enum_violation("type", &kinds),
+                    SubmittedEcho::Rendered("NOT_A_REAL_TYPE".to_string()),
+                )],
+                message::bracketed_findings(&[message::enum_value_not_found(
+                    "NOT_A_REAL_TYPE",
+                    PUBLISHED_ANALYZER_TYPES,
+                )]),
+            ),
+            (
+                "a body lacking one property the operation requires",
+                vec![(absent("type"), SubmittedEcho::Absent)],
+                message::bracketed_findings(&[message::missing_required_properties(&["type"])]),
+            ),
+            (
+                "a body lacking two, reported as ONE finding about the object",
+                vec![
+                    (absent("analyzerName"), SubmittedEcho::Absent),
+                    (absent("type"), SubmittedEcho::Absent),
+                ],
+                message::bracketed_findings(&[message::missing_required_properties(&[
+                    "analyzerName",
+                    "type",
+                ])]),
+            ),
+        ];
+
+        for (case, refused, expected) in rows {
+            let stated = body_findings(&refused, input_schema());
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

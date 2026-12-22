@@ -25,7 +25,7 @@
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service keeps the framework's wording there: the
-//!   refusal its own validating layer words is the one its front door answers, per
+//!   refusal its own validating layer answers is the one its front door answers, per
 //!   operation (see `schema_findings`).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
@@ -46,9 +46,11 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+use service_common::error_type_locator::{QualifiedErrorTypeDefinition, QualifiedErrorTypeLayer};
 use service_common::front_door::FrontDoorTable;
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -57,11 +59,15 @@ use std::sync::Arc;
 /// framework writes for a value bound to the request URI.
 mod schema_findings;
 
-/// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door.
+/// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door,
+/// each wrapped so that every failure it answers names its error shape in the qualified form
+/// this service's wire names one in ([`crate::state::error_type_locator`]).
 macro_rules! serve_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
-            $table.serve(crate::ops::$module::$operation::new(Arc::clone(&$engine)));
+            $table.serve(QualifiedErrorTypeLayer::new(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+            ));
         )+
     };
 }
@@ -72,7 +78,10 @@ macro_rules! serve_operations {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated definition, wrapped so that a response NO operation produced — a
+    /// pre-dispatch refusal, a routing failure, a transport failure detected up front — names
+    /// its error shape in the same qualified form as the ones the operations answer.
+    entry: QualifiedErrorTypeDefinition<crate::ServiceDefinition<Eng>>,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
@@ -90,7 +99,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut front_door = FrontDoorTable::worded(schema_findings::body_findings);
+        let mut front_door = FrontDoorTable::answering(schema_findings::answer);
         // EVERY modelled operation, so the rule is applied by ONE code path rather than per
         // operation: an operation that binds nothing to the body (`GetAnalyzer`, whose only
         // member is its URI label) simply never has a body violation to report, which the
@@ -140,7 +149,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             validate_policy::ValidatePolicy,
         );
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: QualifiedErrorTypeDefinition::new(crate::ServiceDefinition::new(engine)),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
             front_door: front_door.finish(),
         }

@@ -22,12 +22,17 @@
 //!    from the request and both statuses — the current one read from the service's own
 //!    state. It stays distinct from template 2, which the same operations render for an
 //!    identifier that names nothing.
-//! 5. A request BODY carrying a value outside the set an enumerated member admits is
-//!    refused by the validating layer in FRONT of this service, in that layer's own
-//!    bracketed finding: the value quoted from the request and the whole set the service
-//!    publishes, with no member path and no error count. The same value carried OUTSIDE
-//!    the body, and a body value outside a requirement of any other class, keep the
+//! 5. A request BODY carrying a value outside the set an enumerated member admits, outside the
+//!    regular expression its member's `@pattern` declares, or LACKING a property the operation
+//!    requires, is refused by the validating layer in FRONT of this service, in that layer's
+//!    own bracketed finding: the value quoted from the request and the rule from the model,
+//!    with no member path and no error count. The same value carried OUTSIDE the body, and a
+//!    body value outside a requirement of a class that layer states nothing about, keep the
 //!    framework's clause naming the member.
+//! 6. Every refusal this service answers names its error shape in `x-amzn-errortype` in the
+//!    QUALIFIED form its wire names one in — the shape, a `:`, and the locator of the
+//!    namespace that declares it — whichever layer answered it, and carries the modelled
+//!    `ValidationException`'s `@required` `reason`.
 
 use std::time::{Duration, Instant};
 
@@ -1048,11 +1053,13 @@ async fn a_body_value_outside_an_enumerated_set_is_refused_with_the_front_doors_
 }
 
 /// The other half of RULE 5: the SAME enumerated member carried OUTSIDE the body, and a body
-/// value outside a requirement of any other class, keep the framework's clause — which names
-/// the member a client has to correct and states no admissible set at all.
+/// value outside a requirement of a class this layer states nothing about, keep the
+/// framework's clause — which names the member a client has to correct and states no
+/// admissible set at all.
 ///
 /// `type` is a body member of `CreateAnalyzer` and a query parameter of `ListAnalyzers`, so
-/// the two rows are the one member refused on each side of the door.
+/// the first row is that member refused outside the door; the second is a body violation of a
+/// class the layer declines.
 #[tokio::test]
 async fn a_refusal_the_front_door_does_not_word_keeps_the_framework_clause() {
     let emulator = Emulator::new();
@@ -1064,9 +1071,12 @@ async fn a_refusal_the_front_door_does_not_word_keeps_the_framework_clause() {
             "type",
         ),
         (
-            "a body value outside its member's pattern",
+            "a body value past its member's length maximum",
             emulator
-                .create_analyzer(json!({"analyzerName": "1-not-a-name", "type": "ACCOUNT"}))
+                .create_analyzer(json!({
+                    "analyzerName": "a".repeat(256),
+                    "type": "ACCOUNT",
+                }))
                 .await,
             "analyzerName",
         ),
@@ -1083,10 +1093,293 @@ async fn a_refusal_the_front_door_does_not_word_keeps_the_framework_clause() {
             "case {case:?}: expected the clause to name {named:?}, got {:?}",
             message(&refused)
         );
-        assert!(
-            !message(&refused).contains("not found in enum"),
-            "case {case:?}: expected no body finding behind the door, got {:?}",
+        for stated in ["not found in enum", "ECMA 262 regex", "missing required"] {
+            assert!(
+                !message(&refused).contains(stated),
+                "case {case:?}: expected no body finding behind the door, got {:?}",
+                message(&refused)
+            );
+        }
+    }
+}
+
+/// One row of the `@pattern` half of RULE 5: a request whose BODY carries a value outside
+/// the regular expression its member declares, and the two halves the finding is built from.
+struct PatternCase {
+    case: &'static str,
+    method: &'static str,
+    path: &'static str,
+    /// The request body, built per row because one row names an ARN.
+    body: Value,
+    /// The member's expression, exactly as the MODEL declares it
+    /// (`smithy_query(query="shape",shape="Name,AnalyzerArn,ResourceArn")` and the
+    /// member-level override `CreateAnalyzerRequest$analyzerName` carries).
+    pattern: &'static str,
+    /// The value the row submits for that member, which the finding quotes.
+    submitted: &'static str,
+}
+
+/// The expression `CreateAnalyzerRequest$analyzerName` declares, from the model's own
+/// member-level `@pattern`.
+const ANALYZER_NAME_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_.-]*$";
+
+/// The expression `AnalyzerArn` declares.
+const ANALYZER_ARN_PATTERN: &str = "^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:analyzer/.{1,255}$";
+
+/// The expression `ResourceArn` declares.
+const RESOURCE_ARN_PATTERN: &str = "^arn:[^:]*:[^:]*:[^:]*:[^:]*:.*$";
+
+/// An `analyzerArn` the `AnalyzerArn` pattern ACCEPTS, so a row about another member carries
+/// exactly one violation.
+fn well_formed_analyzer_arn() -> String {
+    expected_arn("pattern_probe")
+}
+
+fn pattern_cases() -> Vec<PatternCase> {
+    vec![
+        // The rows of ONE member differ along HOW the value breaks the expression: a leading
+        // character the first group does not admit, a character no group admits, and the
+        // empty value.
+        PatternCase {
+            case: "a name opening with a character the expression does not admit",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "1-not-a-name", "type": "ACCOUNT"}),
+            pattern: ANALYZER_NAME_PATTERN,
+            submitted: "1-not-a-name",
+        },
+        PatternCase {
+            case: "a name carrying a character no group admits",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "has space", "type": "ACCOUNT"}),
+            pattern: ANALYZER_NAME_PATTERN,
+            submitted: "has space",
+        },
+        // And the rule holds over every member of a body the model gives an expression, not
+        // over one: the two ARNs of another operation, each refused on its own.
+        PatternCase {
+            case: "an analyzer ARN whose last field names no analyzer",
+            method: "POST",
+            path: "/resource/scan",
+            body: json!({
+                "analyzerArn": "arn:aws:access-analyzer:us-east-1:111122223333:probe",
+                "resourceArn": "arn:aws:s3:::reports",
+            }),
+            pattern: ANALYZER_ARN_PATTERN,
+            submitted: "arn:aws:access-analyzer:us-east-1:111122223333:probe",
+        },
+        PatternCase {
+            case: "an analyzer ARN that is not an ARN at all",
+            method: "POST",
+            path: "/resource/scan",
+            body: json!({"analyzerArn": "not-an-arn", "resourceArn": "arn:aws:s3:::reports"}),
+            pattern: ANALYZER_ARN_PATTERN,
+            submitted: "not-an-arn",
+        },
+        PatternCase {
+            case: "a resource ARN with no arn: prefix",
+            method: "POST",
+            path: "/resource/scan",
+            body: json!({"analyzerArn": well_formed_analyzer_arn(), "resourceArn": "reports"}),
+            pattern: RESOURCE_ARN_PATTERN,
+            submitted: "reports",
+        },
+    ]
+}
+
+/// The `@pattern` half of RULE 5: a value outside the regular expression its member declares,/// carried in the request BODY, is refused with the bracketed finding the validating layer in
+/// front of this service states — the expression as the model writes it and the string the
+/// caller submitted, with no member path and no `N validation error(s) detected` count —
+/// under the modelled 400 `ValidationException`, whose `@required` `reason` the refusal
+/// carries.
+#[tokio::test]
+async fn a_body_value_outside_its_members_pattern_is_refused_with_the_front_doors_finding() {
+    let emulator = Emulator::new();
+    for row in pattern_cases() {
+        let case = row.case;
+        let refused = emulator
+            .send(row.method, row.path, Some(row.body.clone()))
+            .await;
+        assert_eq!(
+            (refused.status, refused.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {refused:?}"
+        );
+        let expected = format!(
+            "[ECMA 262 regex \"{}\" does not match input string \"{}\"]",
+            row.pattern, row.submitted
+        );
+        assert_eq!(
+            message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
             message(&refused)
+        );
+        assert_eq!(
+            refused.member("reason").and_then(Value::as_str),
+            Some(wire_reason("fieldValidationFailed")),
+            "case {case:?}: the modelled `reason` is @required, got {refused:?}"
+        );
+        // None of the clause the layers BEHIND that door state reaches such a refusal.
+        for behind_the_door in ["validation error detected", "failed to satisfy constraint"] {
+            assert!(
+                !message(&refused).contains(behind_the_door),
+                "case {case:?}: expected no {behind_the_door:?} in a body finding, got {:?}",
+                message(&refused)
+            );
+        }
+    }
+}
+
+/// The absent-property half of RULE 5: a body that LACKS a property the operation requires is
+/// refused with the finding that layer states about the OBJECT — the properties it lacks,
+/// double-quoted inside one bracketed list and named as the body would have carried them —
+/// under the modelled 400 `ValidationException` carrying the `@required` `reason`.
+///
+/// The rows differ along WHICH property one body lacks, and cover a body carrying no property
+/// at all: the finding is about the object rather than about a member, so it names no member
+/// path and states no error count. (The validating walk ahead of it reports the first absent
+/// property of an object, so a body lacking several is stated about that one.)
+#[tokio::test]
+async fn a_body_lacking_a_required_property_is_refused_with_the_front_doors_finding() {
+    let emulator = Emulator::new();
+    // (case, the request body, the properties the finding has to name, in order)
+    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "a create naming no analyzer kind",
+            json!({"analyzerName": "absent_kind"}),
+            vec!["type"],
+        ),
+        (
+            "a create naming no analyzer name",
+            json!({"type": "ACCOUNT"}),
+            vec!["analyzerName"],
+        ),
+        (
+            "a create carrying no property at all",
+            json!({}),
+            vec!["analyzerName"],
+        ),
+    ];
+
+    for (case, body, absent) in rows {
+        let refused = emulator.create_analyzer(body).await;
+        assert_eq!(
+            (refused.status, refused.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {refused:?}"
+        );
+        let quoted: Vec<String> = absent
+            .iter()
+            .map(|property| format!("\"{property}\""))
+            .collect();
+        let expected = format!(
+            "[object has missing required properties ([{}])]",
+            quoted.join(",")
+        );
+        assert_eq!(
+            message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&refused)
+        );
+        assert_eq!(
+            refused.member("reason").and_then(Value::as_str),
+            Some(wire_reason("fieldValidationFailed")),
+            "case {case:?}: the modelled `reason` is @required, got {refused:?}"
+        );
+    }
+}
+
+/// The locator this service's wire qualifies an error shape with: the separator, the service
+/// stack's locator root, and the namespace that declares the shape
+/// (`com.amazonaws.accessanalyzer`, the namespace every shape id of this model carries).
+/// Written out here rather than read from the implementation, so a row cannot be satisfied by
+/// reading the service's own value back.
+const ERROR_TYPE_LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.accessanalyzer/";
+
+/// RULE 6: every failure this service answers names its error shape in `x-amzn-errortype` in
+/// ONE form — the shape's name, the separator, and the locator of the namespace that declares
+/// it — whichever LAYER answered it, and the shape a client resolves is the text before the
+/// separator.
+///
+/// The rows span those layers: the validating layer in front of the handlers, which answers its
+/// own response, a handler's own modelled refusal, a handler's modelled 404, and a refusal that
+/// layer declines, which the framework's envelope renders.
+#[tokio::test]
+async fn every_refusal_names_its_error_shape_in_the_qualified_form() {
+    let emulator = Emulator::new();
+    let created = emulator
+        .create_analyzer(json!({"analyzerName": "errortype_probe", "type": "ACCOUNT"}))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the fixture create must succeed, got {created:?}"
+    );
+
+    // (case, the call, the error shape the header has to name)
+    let rows: Vec<(&str, Reply, &str)> = vec![
+        (
+            "a body value outside its member's pattern, answered in front of the handlers",
+            emulator
+                .create_analyzer(json!({"analyzerName": "1-not-a-name", "type": "ACCOUNT"}))
+                .await,
+            "ValidationException",
+        ),
+        (
+            "a body missing a member the operation requires, answered in front of the handlers",
+            emulator
+                .create_analyzer(json!({"analyzerName": "errortype_no_kind"}))
+                .await,
+            "ValidationException",
+        ),
+        (
+            "a sort attribute no listing can be ordered by, refused by the handler",
+            emulator
+                .send(
+                    "POST",
+                    "/finding",
+                    Some(json!({
+                        "analyzerArn": expected_arn("errortype_probe"),
+                        "sort": {"attributeName": "principal"},
+                    })),
+                )
+                .await,
+            "ValidationException",
+        ),
+        (
+            "an analyzer this account never created",
+            emulator.get_analyzer("never_created").await,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a body value past its member's length maximum, left to the framework",
+            emulator
+                .create_analyzer(json!({"analyzerName": "a".repeat(256), "type": "ACCOUNT"}))
+                .await,
+            "ValidationException",
+        ),
+    ];
+
+    for (case, refused, shape) in rows {
+        assert!(
+            refused.status >= 400,
+            "case {case:?}: expected a refusal, got {refused:?}"
+        );
+        let expected = format!("{shape}{ERROR_TYPE_LOCATOR}");
+        assert_eq!(
+            refused.error_type(),
+            expected,
+            "case {case:?}: expected the qualified {expected:?}, got {:?}",
+            refused.error_type()
+        );
+        // The qualified value still RESOLVES to the shape, which is what an SDK reads.
+        assert_eq!(
+            refused.code(),
+            shape,
+            "case {case:?}: expected the header to resolve to {shape:?}, got {:?}",
+            refused.code()
         );
     }
 }

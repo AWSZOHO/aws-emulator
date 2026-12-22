@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::is_resource_arn(&input.resource_arn) {
             crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::ValidationRefused);
             return Err(TagResourceErrorModeled::ValidationException(
-                crate::state::resource_arn_validation_exception(&input.resource_arn),
+                crate::state::resource_arn_validation_exception(),
             )
             .into());
         }

@@ -177,14 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `resourceArn`'s modelled pattern (`^arn:[^:]*:[^:]*:[^:]*:[^:]*:.*$`) is
-        // already enforced before this handler runs, but its last group accepts an EMPTY
-        // resource segment, which names no resource. Refused as this service refuses
-        // every `resourceArn` that is not an ARN.
-        if !crate::state::is_resource_arn(&input.resource_arn) {
+        // `resourceArn`'s modelled pattern (`^arn:[^:]*:[^:]*:[^:]*:[^:]*:.*$`) is already
+        // enforced before this handler runs, but it admits far more than this action scans:
+        // its last group accepts an EMPTY resource segment, which names no resource at all,
+        // and every service's ARN, while what an external access analyzer reads is a
+        // RESOURCE-BASED POLICY — so the resource has to be of one of the types the model's
+        // `ResourceType` enum declares ([`crate::state::scans_resource`]). A value outside
+        // that set is refused rather than recorded as a scan that was started, in the one
+        // wording this service words a refused `resourceArn` with.
+        if !crate::state::scans_resource(&input.resource_arn) {
             crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::ValidationRefused);
             return Err(StartResourceScanErrorModeled::ValidationException(
-                crate::state::resource_arn_validation_exception(&input.resource_arn),
+                crate::state::resource_arn_validation_exception(),
             )
             .into());
         }

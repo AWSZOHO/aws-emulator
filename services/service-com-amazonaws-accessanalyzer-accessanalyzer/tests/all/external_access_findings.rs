@@ -66,8 +66,14 @@ struct Reply {
 }
 
 impl Reply {
+    /// The error SHAPE the response names: the text before the locator this service's wire
+    /// qualifies the `x-amzn-errortype` value with, which is what an SDK resolves the shape
+    /// from.
     fn code(&self) -> &str {
-        self.error_code.as_deref().unwrap_or("")
+        self.error_code
+            .as_deref()
+            .map(::service_common::error_type_locator::header_shape_named)
+            .unwrap_or("")
     }
 
     /// A member of the response body, treating JSON `null` as absent the way an omitted
@@ -1360,13 +1366,32 @@ async fn an_apply_outside_the_modelled_constraints_is_refused_and_archives_nothi
             "case {row:?}: expected HTTP {status} {code}, got {reply:?}"
         );
         if let Some(field) = field {
-            // The member a client has to correct is named in the refusal — in the
-            // `fieldList` the modelled shape carries it in, or in the message itself.
-            let named = reply.field_name() == *field || reply.message().contains(field);
-            assert!(
-                named,
-                "case {row:?}: the refusal must name {field:?}, got {reply:?}"
-            );
+            // A body value outside its member's `@pattern` is stated by the validating layer
+            // in FRONT of this service, whose finding quotes the value that member carried
+            // rather than naming the member (`aws_worded_messages` pins that form). Every
+            // other refusal names the member a client has to correct — in the `fieldList` the
+            // modelled shape carries it in, or in the message itself.
+            let message = reply.message();
+            if let Some((_, quoted)) = message.split_once("does not match input string \"") {
+                let submitted = body
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("case {row:?}: the row sends {field} a value"));
+                // A value past the framework's echo ceiling is quoted by its leading
+                // characters, so the finding carries a PREFIX of what was sent.
+                let shown = quoted.trim_end_matches("\"]");
+                let head = shown.split("...").next().unwrap_or(shown);
+                assert!(
+                    !head.is_empty() && submitted.starts_with(head),
+                    "case {row:?}: the finding must quote the value {field:?} carried, got \
+                     {message:?}"
+                );
+            } else {
+                assert!(
+                    reply.field_name() == *field || message.contains(field),
+                    "case {row:?}: the refusal must name {field:?}, got {reply:?}"
+                );
+            }
         }
         // A refused apply archives nothing, though a rule selecting every finding is
         // stored on the analyzer the row names.
@@ -2466,4 +2491,126 @@ async fn a_finding_read_names_what_the_caller_has_to_change() {
         "case \"an id that identifies no finding at all\": expected the id and the resource \
          kind in the modelled members, got {unknown:?}"
     );
+}
+
+/// Every attribute a findings listing can be ordered by, written out here from the model's
+/// own `FindingSummary` (`smithy_query(query="shape",shape="FindingSummary")`): the members
+/// it targets with a single value — `id`, `resource`, `isPublic`, `resourceType`, `status`,
+/// `resourceOwnerAccount`, `error`, `resourceControlPolicyRestriction` — and its three
+/// `Timestamp` members.
+///
+/// Stated independently of the service's own list, so a row here cannot be satisfied by
+/// reading the implementation's set back.
+const SORTABLE_ATTRIBUTES: &[&str] = &[
+    "id",
+    "resource",
+    "isPublic",
+    "resourceType",
+    "status",
+    "resourceOwnerAccount",
+    "error",
+    "resourceControlPolicyRestriction",
+    "createdAt",
+    "analyzedAt",
+    "updatedAt",
+];
+
+/// The attributes a FILTER criterion may read that a sort may NOT: the members
+/// `FindingSummary` targets with a list or a map, and the paths that address something inside
+/// one — none of which holds a single value to order by.
+///
+/// From the same shape: `principal` and `condition` are maps, `action` and `sources` lists.
+const UNSORTABLE_ATTRIBUTES: &[&str] = &[
+    "principal",
+    "action",
+    "condition",
+    "sources.type",
+    "sources.detail.accessPointArn",
+    "sources.detail.accessPointAccount",
+    "principal.AWS",
+    "condition.aws:PrincipalOrgID",
+];
+
+/// Names that address no member of a finding at all.
+const UNKNOWN_ATTRIBUTES: &[&str] = &["notAMember", "sources", "Resource", ""];
+
+/// RULE: a findings listing can be ordered only by an attribute of a finding that holds at
+/// most ONE value, and a request that names a `sort` has to name that attribute; a `sort`
+/// carrying no `attributeName`, and one naming a collection-valued member, something addressed
+/// inside one, or a name that addresses no member at all, is refused with the modelled 400
+/// `ValidationException` naming that member, never answered with a page sorted by something
+/// else.
+///
+/// The rows span the classes the rule generalises over: each accepted attribute (asserted to
+/// be ACCEPTED, so the rule cannot be satisfied by refusing everything), each collection-valued
+/// one, each path inside a collection, names outside the finding's members entirely, and a
+/// `sort` that names no attribute at all — in each order the model's `OrderBy` lists, since a
+/// direction orders nothing on its own.
+#[tokio::test]
+async fn a_listing_is_ordered_only_by_an_attribute_the_request_names() {
+    let emulator = Emulator::new();
+    let analyzer = emulator.analyzer("sorting", "sort-analyzer", "ACCOUNT").await;
+
+    for attribute in SORTABLE_ATTRIBUTES {
+        for order in ORDER_BY_VALUES {
+            let reply = emulator
+                .list_findings(json!({
+                    "analyzerArn": analyzer,
+                    "sort": {"attributeName": attribute, "orderBy": order},
+                }))
+                .await;
+            assert_eq!(
+                reply.status, 200,
+                "case {attribute:?} {order:?}: an attribute holding one value orders the \
+                 listing, got {reply:?}"
+            );
+        }
+    }
+
+    // (case, the `sort` the request carries)
+    let mut refused: Vec<(String, Value)> = Vec::new();
+    for attribute in UNSORTABLE_ATTRIBUTES.iter().chain(UNKNOWN_ATTRIBUTES) {
+        for order in ORDER_BY_VALUES {
+            refused.push((
+                format!("{attribute:?} {order:?}"),
+                json!({"attributeName": attribute, "orderBy": order}),
+            ));
+        }
+    }
+    // A direction with nothing to order by: the member the sort exists to name is absent.
+    for order in ORDER_BY_VALUES {
+        refused.push((
+            format!("a sort naming only the order {order:?}"),
+            json!({"orderBy": order}),
+        ));
+    }
+    refused.push((
+        "a sort naming neither an attribute nor an order".to_string(),
+        json!({}),
+    ));
+
+    for (case, sort) in refused {
+        let reply = emulator
+            .list_findings(json!({"analyzerArn": analyzer, "sort": sort}))
+            .await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {reply:?}"
+        );
+        assert_eq!(
+            reply.message(),
+            "Invalid sort.attributeName",
+            "case {case:?}: expected the fixed refusal text, got {reply:?}"
+        );
+        assert_eq!(
+            reply.field_name(),
+            "sort.attributeName",
+            "case {case:?}: the refusal must name the member to correct, got {reply:?}"
+        );
+        assert!(
+            reply.member("findings").is_none(),
+            "case {case:?}: a refused listing reports no findings, got {reply:?}"
+        );
+    }
 }

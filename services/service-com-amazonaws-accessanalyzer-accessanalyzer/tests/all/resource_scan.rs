@@ -664,3 +664,146 @@ async fn the_scanned_resource_store_is_bounded() {
         "case {total}: the most recently finished scan is still the one reported, got {settled:?}"
     );
 }
+
+/// One ARN of each resource type an external access analyzer scans, written out here from the
+/// model's own `ResourceType` enum (`smithy_query(query="shape",shape="ResourceType")`) in
+/// the ARN format its service publishes — so the catalog is stated independently of the
+/// service's own table.
+///
+/// (the declared `ResourceType`, an ARN naming a resource of it)
+const SCANNED_RESOURCE_ARNS: &[(&str, &str)] = &[
+    ("AWS::DynamoDB::Table", "arn:aws:dynamodb:us-east-1:000000000000:table/orders"),
+    (
+        "AWS::DynamoDB::Stream",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000",
+    ),
+    ("AWS::EC2::Snapshot", "arn:aws:ec2:us-east-1:000000000000:snapshot/snap-0123456789abcdef0"),
+    ("AWS::ECR::Repository", "arn:aws:ecr:us-east-1:000000000000:repository/app"),
+    (
+        "AWS::EFS::FileSystem",
+        "arn:aws:elasticfilesystem:us-east-1:000000000000:file-system/fs-0123456789abcdef0",
+    ),
+    ("AWS::IAM::Role", "arn:aws:iam::000000000000:role/app"),
+    ("AWS::IAM::User", "arn:aws:iam::000000000000:user/build"),
+    (
+        "AWS::KMS::Key",
+        "arn:aws:kms:us-east-1:000000000000:key/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+    ),
+    ("AWS::Lambda::Function", "arn:aws:lambda:us-east-1:000000000000:function:report"),
+    ("AWS::Lambda::LayerVersion", "arn:aws:lambda:us-east-1:000000000000:layer:shared:3"),
+    (
+        "AWS::RDS::DBClusterSnapshot",
+        "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:nightly",
+    ),
+    ("AWS::RDS::DBSnapshot", "arn:aws:rds:us-east-1:000000000000:snapshot:nightly"),
+    ("AWS::S3::Bucket", "arn:aws:s3:::reports"),
+    (
+        "AWS::S3Express::DirectoryBucket",
+        "arn:aws:s3express:us-east-1:000000000000:bucket/data--use1-az5--x-s3",
+    ),
+    ("AWS::SNS::Topic", "arn:aws:sns:us-east-1:000000000000:alerts"),
+    ("AWS::SQS::Queue", "arn:aws:sqs:us-east-1:000000000000:jobs"),
+    ("AWS::SecretsManager::Secret", "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf"),
+];
+
+/// ARNs that satisfy `ResourceArn`'s modelled `@pattern`
+/// (`^arn:[^:]*:[^:]*:[^:]*:[^:]*:.*$`) and still name no resource of a type the enum
+/// declares.
+///
+/// The rows differ along WHY: a service whose resources carry no resource-based policy at
+/// all, a service that IS scanned but a resource type of it that is not, something addressed
+/// INSIDE a scanned resource, and a typed resource segment naming no resource.
+const UNSCANNED_RESOURCE_ARNS: &[(&str, &str)] = &[
+    (
+        "a service whose resources an analyzer does not scan",
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:high-cpu",
+    ),
+    (
+        "an EC2 instance, where only a snapshot is scanned",
+        "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0",
+    ),
+    (
+        "an IAM policy, where only a role and a user are scanned",
+        "arn:aws:iam::000000000000:policy/ReadOnly",
+    ),
+    (
+        "a Lambda event source mapping, where only a function and a layer are scanned",
+        "arn:aws:lambda:us-east-1:000000000000:event-source-mapping/1a2b3c",
+    ),
+    (
+        "an object inside a bucket rather than the bucket",
+        "arn:aws:s3:::reports/quarter.csv",
+    ),
+    (
+        "an S3 access point rather than a bucket",
+        "arn:aws:s3:us-east-1:000000000000:accesspoint/reports-ap",
+    ),
+    (
+        "a typed resource segment naming no resource",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/",
+    ),
+];
+
+/// RULE: a `resourceArn` is accepted only when it names a resource of a type an external
+/// access analyzer scans the policies of — the types the model's `ResourceType` enum declares
+/// — and one that satisfies the member's modelled pattern and names anything else is refused
+/// with the modelled 400 `ValidationException` naming the member, recording no scan.
+///
+/// The rows span the classes the rule generalises over: one ARN of EVERY declared resource
+/// type (most of which no recording cites), and, on the refusing side, a service that is not
+/// scanned at all, a scanned service's other resource type, something addressed inside a
+/// scanned resource, and a typed segment naming no resource.
+#[tokio::test]
+async fn a_scan_names_a_resource_of_a_type_the_analysis_reads_the_policy_of() {
+    let emulator = Emulator::new();
+    let analyzer_arn = create_analyzer(&emulator, "scanned_kinds", "ACCOUNT").await;
+
+    for (resource_type, resource_arn) in SCANNED_RESOURCE_ARNS {
+        let reply = start_scan(&emulator, &analyzer_arn, resource_arn, None).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {resource_type:?}: a resource of a scanned type must be accepted, got {reply:?}"
+        );
+    }
+
+    for (case, resource_arn) in UNSCANNED_RESOURCE_ARNS {
+        let reply = start_scan(&emulator, &analyzer_arn, resource_arn, None).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {reply:?}"
+        );
+        assert_eq!(
+            reply.member("message").and_then(Value::as_str),
+            Some("Invalid resourceArn"),
+            "case {case:?}: expected the fixed refusal text, got {reply:?}"
+        );
+        assert_eq!(
+            reply.member("reason").and_then(Value::as_str),
+            Some(field_validation_failed()),
+            "case {case:?}: the refusal must carry the modelled reason, got {reply:?}"
+        );
+        // The ARN travels in `fieldList` by member name, never echoed in the text.
+        assert!(
+            !reply
+                .member("message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains(resource_arn)),
+            "case {case:?}: the message must not echo the ARN, got {reply:?}"
+        );
+    }
+
+    // A refused scan recorded nothing: the last ACCEPTED resource is still the one the
+    // analyzer reports, which is what tells a refusal apart from a scan that was started.
+    let last_accepted = SCANNED_RESOURCE_ARNS
+        .last()
+        .expect("the catalog names at least one resource")
+        .1;
+    analyzer_reporting_scan(
+        "a refused scan records nothing",
+        &emulator,
+        "scanned_kinds",
+        last_accepted,
+    )
+    .await;
+}

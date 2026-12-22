@@ -88,6 +88,16 @@ pub enum FindingMember {
 }
 
 impl FindingMember {
+    /// Whether this member holds at most ONE value per finding — which is what a sort key
+    /// has to be ([`SORTABLE_FINDING_ATTRIBUTES`]).
+    ///
+    /// True exactly for [`Self::Scalar`]: every other variant reads a LIST or a MAP member
+    /// of `FindingSummary`, as a whole or at one of its keys, and so holds any number of
+    /// values including none.
+    pub fn holds_one_value(&self) -> bool {
+        matches!(self, Self::Scalar(_))
+    }
+
     /// The member `key` addresses, or `None` when it addresses none.
     pub fn parse(key: &str) -> Option<Self> {
         if let Some(entry) = key.strip_prefix("principal.") {
@@ -314,6 +324,39 @@ pub fn findings_matching_filter(
     Ok(matching)
 }
 
+/// The three instants a finding carries, each a single-valued member of `FindingSummary`
+/// that a listing can be ORDERED by although no filter criterion reads it.
+///
+/// From the model's `FindingSummary` (`smithy_query(query="shape",shape="FindingSummary")`):
+/// `createdAt`, `analyzedAt` and `updatedAt`, each a `Timestamp`.
+pub const SORTABLE_FINDING_INSTANTS: &[&str] = &["createdAt", "analyzedAt", "updatedAt"];
+
+/// Every attribute a findings listing can be ordered by — the `sort.attributeName` values
+/// this service accepts.
+///
+/// A sort key is ONE value per finding, so an attribute a listing can be ordered by is a
+/// member of `FindingSummary` that holds at most one value
+/// (`smithy_query(query="shape",shape="FindingSummary")`): its scalar members, and the three
+/// instants of [`SORTABLE_FINDING_INSTANTS`]. A member the model targets with a LIST
+/// (`action`, `sources`) or a MAP (`principal`, `condition`) holds no single value to order
+/// by — and neither does something addressed inside one (`sources.type`, `principal.AWS`,
+/// `condition.<condition key>`), which a filter criterion may read but a sort may not. This
+/// list is therefore NARROWER than [`FILTERABLE_FINDING_MEMBERS`];
+/// [`a_sortable_attribute_holds_at_most_one_value`] is what holds the two in step.
+pub const SORTABLE_FINDING_ATTRIBUTES: &[&str] = &[
+    "id",
+    "resource",
+    "isPublic",
+    "resourceType",
+    "status",
+    "resourceOwnerAccount",
+    "error",
+    "resourceControlPolicyRestriction",
+    "createdAt",
+    "analyzedAt",
+    "updatedAt",
+];
+
 /// Read a `filter` map into the criteria a selected finding must satisfy.
 ///
 /// A key naming no member of a finding, and a filter carrying more than
@@ -357,4 +400,69 @@ pub fn finding_filter_criteria(
         });
     }
     Ok(criteria)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The half of the sort rule no request can drive: that the attributes a listing may be
+    //! ordered by are exactly the single-valued members of a finding.
+
+    use super::*;
+
+    /// RULE: every attribute a listing can be ordered by holds at most one value per finding
+    /// — a scalar filterable member or one of the finding's three instants — and every
+    /// filterable member left out of that list holds more than one.
+    ///
+    /// Stated in both directions, so the list can neither drop a member a finding does carry
+    /// one value of, nor grow to admit a collection there is no single value to order by.
+    #[test]
+    fn a_sortable_attribute_holds_at_most_one_value() {
+        for attribute in SORTABLE_FINDING_ATTRIBUTES {
+            if SORTABLE_FINDING_INSTANTS.contains(attribute) {
+                continue;
+            }
+            let member = FindingMember::parse(attribute);
+            assert!(
+                member
+                    .as_ref()
+                    .is_some_and(FindingMember::holds_one_value),
+                "case {attribute:?}: a sortable attribute names a single-valued member of a \
+                 finding, got {member:?}"
+            );
+        }
+        for filterable in FILTERABLE_FINDING_MEMBERS {
+            let member = FindingMember::parse(filterable)
+                .expect("every filterable member names a member of a finding");
+            assert_eq!(
+                member.holds_one_value(),
+                SORTABLE_FINDING_ATTRIBUTES.contains(filterable),
+                "case {filterable:?}: a filterable member is sortable exactly when it holds \
+                 one value, got {member:?}"
+            );
+        }
+    }
+
+    /// RULE: something addressed INSIDE a collection-valued member is not a sort attribute,
+    /// however it is spelled — a map addressed at one of its keys reads any number of values.
+    #[test]
+    fn a_member_addressed_inside_a_collection_is_not_sortable() {
+        for addressed in [
+            "principal.AWS",
+            "condition.aws:PrincipalOrgID",
+            "sources.type",
+            "sources.detail.accessPointArn",
+        ] {
+            let member = FindingMember::parse(addressed)
+                .expect("the filter addresses a member inside a collection");
+            assert!(
+                !member.holds_one_value(),
+                "case {addressed:?}: expected a collection-valued member, got {member:?}"
+            );
+            assert!(
+                !SORTABLE_FINDING_ATTRIBUTES.contains(&addressed),
+                "case {addressed:?}: expected it to name no sort attribute, got \
+                 {SORTABLE_FINDING_ATTRIBUTES:?}"
+            );
+        }
+    }
 }

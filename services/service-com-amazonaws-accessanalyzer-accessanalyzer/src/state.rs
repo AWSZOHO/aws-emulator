@@ -55,6 +55,11 @@ pub use reported_findings::*;
 mod finding_filter;
 pub use finding_filter::*;
 
+/// Which resources an external access analyzer will scan the policies of — the model's own
+/// `ResourceType` enum read as the ARN forms that name those resources.
+mod scanned_resources;
+pub use scanned_resources::*;
+
 use crate::ops::types::{
     AccessPreview, AccessPreviewStatusReason, AnalyzerConfiguration, AnalyzerSummary,
     ArchiveRuleSummary, CloudTrailProperties, Configuration, ConflictException, Criterion,
@@ -96,6 +101,35 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// This service's ARN namespace / SigV4 signing name, as the generated
 /// `OPERATIONS.md` reports it — the `service` segment of every analyzer ARN.
 pub const ARN_SERVICE: &str = "access-analyzer";
+
+/// The Smithy namespace this service's shapes are declared in, as every shape id of its
+/// model carries it (`com.amazonaws.accessanalyzer#AccessAnalyzer`).
+pub const MODEL_NAMESPACE: &str = "com.amazonaws.accessanalyzer";
+
+/// What this service's wire appends to the error SHAPE it names in `x-amzn-errortype`: the
+/// separator and the locator of the namespace that declares the shape.
+///
+/// A REST client resolves the shape from the text BEFORE the separator, so the locator is not
+/// part of the name — but it is what this service's wire carries, and a client that reads or
+/// validates the whole header value sees it. Derived from [`MODEL_NAMESPACE`] through the
+/// shared renderer, which is also what the layers wrapping this service's operations and its
+/// generated definition qualify with, so one call can never report two forms.
+pub fn error_type_locator() -> &'static str {
+    static LOCATOR: ::std::sync::LazyLock<String> = ::std::sync::LazyLock::new(|| {
+        ::service_common::error_type_locator::namespace_locator(MODEL_NAMESPACE)
+    });
+    &LOCATOR
+}
+
+/// How this service's wire names the error SHAPE `shape` in `x-amzn-errortype`: the shape's
+/// name followed by [`error_type_locator`].
+///
+/// What the shared layers put on every response the framework renders and every response an
+/// operation answers; a layer that writes its own response names a shape through this, so one
+/// service cannot report two forms.
+pub fn qualified_error_type(shape: &str) -> String {
+    format!("{shape}{}", error_type_locator())
+}
 
 /// The `resourceType` an analyzer-scoped `ConflictException` /
 /// `ResourceNotFoundException` reports: the ARN's own resource-type segment.
@@ -1667,6 +1701,27 @@ pub fn missing_member_exception(member: &str) -> ValidationException {
     field_validation_exception(member, format!("Missing {member}"))
 }
 
+/// How AWS words a refusal of a request member whose value is not one the operation
+/// accepts: the fixed word `Invalid`, then the member's own wire name.
+///
+/// The VALUE never reaches this text — the sentence exists to name the parameter a client
+/// has to correct, and the member names the whole of what was wrong. It is the same string
+/// for every value of that member, in every account and Region.
+pub fn invalid_member_message(member: &str) -> String {
+    format!("Invalid {member}")
+}
+
+/// A `ValidationException` for a request member whose value satisfies every constraint the
+/// model declares for it and is still not one this operation accepts — a sort attribute no
+/// listing can be ordered by, an ARN naming a resource of a type the action does not act on.
+///
+/// Shared by every such refusal in this service, so one member is refused in one wording
+/// ([`invalid_member_message`]) wherever it is carried, with the field-validation reason and
+/// the single-entry `fieldList` [`field_validation_exception`] gives every member refusal.
+pub fn invalid_member_exception(member: &str) -> ValidationException {
+    field_validation_exception(member, invalid_member_message(member))
+}
+
 /// A `ValidationException` about ONE request member: the reason the model lists for a
 /// member that failed validation, and a `fieldList` naming it.
 ///
@@ -1879,12 +1934,17 @@ pub fn page_validation_exception(error: &PageError) -> ValidationException {
     field_validation_exception(name, message)
 }
 
-/// Refuse a `resourceArn` member that is not an ARN ([`is_resource_arn`]).
-pub fn resource_arn_validation_exception(resource_arn: &str) -> ValidationException {
-    field_validation_exception(
-        "resourceArn",
-        format!("resourceArn must be an ARN, but was {resource_arn}"),
-    )
+/// The request member every ARN-addressed refusal of this service names.
+pub const RESOURCE_ARN_MEMBER: &str = "resourceArn";
+
+/// Refuse a `resourceArn` member whose value is not one the operation accepts — one that is
+/// not an ARN at all ([`is_resource_arn`]), or one naming a resource the action does not act
+/// on ([`scans_resource`]).
+///
+/// One wording for the member, whatever is wrong with the value, because that is how AWS
+/// words it ([`invalid_member_message`]): the ARN itself is not echoed back.
+pub fn resource_arn_validation_exception() -> ValidationException {
+    invalid_member_exception(RESOURCE_ARN_MEMBER)
 }
 
 /// Report that no resource in this account and Region has the ARN the request named —

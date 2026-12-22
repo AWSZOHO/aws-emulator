@@ -43,8 +43,13 @@ struct Reply {
 }
 
 impl Reply {
+    /// The error SHAPE the response names: the text before the locator this service's wire
+    /// qualifies the `x-amzn-errortype` value with.
     fn code(&self) -> &str {
-        self.error_code.as_deref().unwrap_or("")
+        self.error_code
+            .as_deref()
+            .map(::service_common::error_type_locator::header_shape_named)
+            .unwrap_or("")
     }
 
     /// A member of the response body, treating JSON `null` as absent the way an
