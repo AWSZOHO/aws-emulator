@@ -22,8 +22,8 @@
 //!
 //! The recommendation is read off the store, because what carries it to a client is an
 //! EventBridge event rather than an answer of this service
-//! (`core/router/tests/all/deadline_fleet_size_recommendation_reaches_its_queue_target.rs`
-//! drives that half through the whole emulator); everything it is computed from — the farm, the
+//! (`crate::fleet_size_recommendation_delivery` drives that half with the bus and a queue
+//! mounted beside this service); everything it is computed from — the farm, the
 //! queue, the fleets, the associations and the job — is built through this service's own HTTP
 //! calls, exactly as every other suite here does.
 //!

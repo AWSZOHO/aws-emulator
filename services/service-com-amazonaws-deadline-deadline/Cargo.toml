@@ -85,6 +85,12 @@ tokio = { workspace = true, features = ["time"] }
 # what it wrote is read back through Amazon S3's own front door rather than out of a store
 # this service reaches into.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Mounted beside this service in the fleet-size-recommendation delivery suite: what carries a
+# recommended fleet size to a client is an event on the account's default bus, which
+# EventBridge owns and routes, delivered to a queue Amazon SQS owns — both reached through
+# their own front doors on the one shared engine.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

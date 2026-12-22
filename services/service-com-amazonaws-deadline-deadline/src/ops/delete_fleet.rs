@@ -13,9 +13,15 @@
 //! back. A fleet whose create transition the clock has not made due yet is deleted the
 //! same way: that pending move is not something a caller has to wait out.
 //!
-//! `clientToken` is `@idempotencyToken` — the token the server uses to recognize retries
-//! of the same request — so a retried delete answers the success the first one gave
-//! instead of a 404 for the fleet it already removed.
+//! The operation is `@idempotent` and its success is an EMPTY body, so what it promises is
+//! the OUTCOME — this farm holds no fleet with that id — rather than the removal of one.
+//! Once the farm in the path resolves and no association blocks the delete, a fleet the farm
+//! does not hold is therefore that outcome already and answers the same empty 200, whether it
+//! was removed by an earlier call, belongs to another farm or was never created. `clientToken`
+//! is `@idempotencyToken`, the token the server uses to recognize retries of the same request,
+//! but the answer above does not depend on it: a retry carrying it, a repeat under a fresh
+//! token and a delete that sent none all get the first delete's success. Only the READ path
+//! distinguishes the two: `GetFleet` of a removed fleet is still the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -184,15 +190,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The token is scoped to this operation and to the farm the fleet hangs off, so
-        // the same token spent on a create, on another farm or on another operation is a
-        // different record. What it identifies is the fleet the delete removed, and a delete
-        // carries no parameter beyond the path naming it.
-        let token = input
-            .client_token
-            .as_deref()
-            .map(|token| crate::state::idempotency_key(Self::NAME, &input.farm_id, token));
-
         // A fleet of another farm is not reachable through this farm's path, so removing
         // it from THIS farm is the whole deletion.
         let removed_fleet = store
@@ -200,33 +197,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.farm_id)
             .and_then(|farm| farm.fleets.remove(&input.fleet_id));
         let Some(removed_fleet) = removed_fleet else {
-            // The store holds no such fleet now — but a delete it already recorded
-            // against this token AND this fleet id is a RETRY of that delete, not a call
-            // naming a fleet that never existed, so it answers that delete's success
-            // again rather than a 404.
-            if let Some(key) = token.as_deref() {
-                if store.remembered_resource(key) == Some(input.fleet_id.as_str()) {
-                    return Ok(DeleteFleetOutput {});
-                }
-            }
-            return Err(DeleteFleetErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::RESOURCE_TYPE_FLEET, &input.fleet_id),
-            )
-            .into());
+            // The farm holds no such fleet, so what this delete asks for already holds and
+            // there is nothing left to remove: the call answers its empty success rather
+            // than a 404. That is the whole point of the operation being `@idempotent` —
+            // the outcome, not the removal, is what it promises — and it does not depend on
+            // the client token being sent or recognized, nor on why the fleet is absent
+            // (deleted by an earlier call, held by another farm, or never created at all).
+            // Reading the fleet back is still the 404 that `GetFleet` answers; only the
+            // delete treats "already gone" as done.
+            return Ok(DeleteFleetOutput {});
         };
 
         // The client token the fleet's own create spent is released with the fleet, and so
         // are the tokens spent by the creates of the workers it held: a worker is reachable
         // only through its fleet, so this removal took them with it and no idempotency
-        // record outlives the resources it describes. The record this delete leaves in its
-        // place is what makes its own retry recognizable, and is evicted at the store's
-        // token cap like every other entry.
+        // record outlives the resources it describes. This delete leaves no record of its
+        // own: a repeat of it is already answered by the branch above, so nothing would read
+        // one and it would only crowd the store's token cap.
         let mut removed: Vec<String> = vec![removed_fleet.fleet_id.clone()];
         removed.extend(removed_fleet.workers.keys().cloned());
         store.forget_resources(&removed);
-        if let Some(key) = token {
-            store.remember_resource(key, &removed_fleet.fleet_id);
-        }
 
         Ok(DeleteFleetOutput {})
     }

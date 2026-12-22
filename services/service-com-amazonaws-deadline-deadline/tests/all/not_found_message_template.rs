@@ -75,6 +75,7 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
     let job_mixed = absent_id("job", "a0b1c2d3e4f50123456789abcdef0011");
     let fleet_mixed = absent_id("fleet", "1111222233334444555566667777888f");
     let fleet_delete_target = absent_id("fleet", &repeated('d'));
+    let farm_delete_parent = absent_id("farm", "dddd0000dddd1111dddd2222dddd3333");
     let worker_mixed = absent_id("worker", "99887766554433221100ffeeddccbbaa");
     let budget_effs = absent_id("budget", &repeated('f'));
     let limit_zeroes = absent_id("limit", &repeated('0'));
@@ -157,11 +158,14 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
             resource_id: fleet_mixed,
         },
         Case {
-            case: "DeleteFleet, an absent fleet under a farm that exists",
+            // `DeleteFleet` does not resolve the fleet it names (`crate::delete_fleet` owns
+            // that rule), so the row that refuses through this path is the one whose FARM is
+            // absent: the sentence is the same whichever level of the path is missing.
+            case: "DeleteFleet, under a farm that does not exist",
             method: "DELETE",
-            path: format!("/2023-10-12/farms/{farm_id}/fleets/{fleet_delete_target}"),
-            resource_type: "fleet",
-            resource_id: fleet_delete_target,
+            path: format!("/2023-10-12/farms/{farm_delete_parent}/fleets/{fleet_delete_target}"),
+            resource_type: "farm",
+            resource_id: farm_delete_parent,
         },
         Case {
             case: "GetWorker, an absent worker in a fleet that exists",

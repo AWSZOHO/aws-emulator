@@ -7,11 +7,12 @@
 //! * `DeleteFleet` removes the fleet its path names from the farm its path names, so a
 //!   later `GetFleet` of it is a 404 and `ListFleets` no longer reports it, while every
 //!   other fleet of that farm is left exactly as it was;
-//! * a fleet is reached only through its own farm, so a delete naming an unheld farm, an
-//!   unheld fleet or a fleet of another farm removes nothing and answers a 404 naming the
-//!   level that is missing;
-//! * `clientToken` is `@idempotencyToken`, so a delete retried with the same token on the
-//!   same fleet answers the first call's success instead of a 404.
+//! * a fleet is reached only through its own farm, so a delete naming an unheld farm removes
+//!   nothing and answers a 404 naming that farm;
+//! * the operation is `@idempotent` with an EMPTY success body, so what it promises is the
+//!   outcome: a fleet the named farm does not hold is that outcome already and answers the
+//!   same empty 200, whatever made it absent — an earlier delete, another farm holding it, or
+//!   nothing ever having created it — and whatever client token the call carries, if any.
 //!
 //! The harness (`Emulator`) and the fleet helpers are the ones the `fleet` suite drives
 //! the service with, so these tests go through routing, deserialization, constraint
@@ -188,7 +189,7 @@ async fn delete_fleet_removes_the_named_fleet_and_leaves_the_rest() {
 }
 
 #[tokio::test]
-async fn delete_fleet_refuses_a_fleet_it_does_not_hold() {
+async fn delete_fleet_is_a_no_op_for_a_fleet_the_farm_does_not_hold() {
     let emulator = Emulator::new();
     let farm_id = emulator.farm("owner").await;
     let other_farm_id = emulator.farm("stranger").await;
@@ -199,44 +200,110 @@ async fn delete_fleet_refuses_a_fleet_it_does_not_hold() {
         status, 200,
         "the first delete: expected 200, got {status} with {body}"
     );
-    let absent_farm = absent_id("farm", "00000000000000000000000000000011");
     let absent_fleet = absent_id("fleet", "00000000000000000000000000000012");
+    let never_created = absent_id("fleet", "abcdef0123456789abcdef0123456789");
 
-    // The rule: a fleet hangs off its farm, so a delete naming another farm, an unheld
-    // farm or an unheld fleet removes nothing and answers a 404 naming the level that is
-    // missing.
-    let cases: Vec<(&str, String, String, &str, String)> = vec![
-        (
-            "a fleet of another farm",
-            other_farm_id.clone(),
-            fleet_id.clone(),
-            "fleet",
-            fleet_id.clone(),
-        ),
-        (
-            "an unheld farm",
-            absent_farm.clone(),
-            fleet_id.clone(),
-            "farm",
-            absent_farm.clone(),
-        ),
-        (
-            "an unheld fleet",
-            farm_id.clone(),
-            absent_fleet.clone(),
-            "fleet",
-            absent_fleet.clone(),
-        ),
+    // The rule: the delete promises the outcome, not the removal, so a fleet the named farm
+    // does not hold answers the first delete's empty 200. The rows differ along WHY the fleet
+    // is absent from the farm the path names — it was deleted a moment ago, another farm
+    // holds it, or no create ever made it — and along the client token the call carries.
+    let cases: Vec<(&str, String, String, Option<&str>)> = vec![
         (
             "a fleet this farm already deleted",
             farm_id.clone(),
             deleted_id.clone(),
-            "fleet",
+            None,
+        ),
+        (
+            "a fleet this farm already deleted, under a token",
+            farm_id.clone(),
             deleted_id.clone(),
+            Some("a-token-this-farm-never-spent"),
+        ),
+        (
+            "a fleet another farm holds",
+            other_farm_id.clone(),
+            fleet_id.clone(),
+            None,
+        ),
+        (
+            "an id no create ever minted",
+            farm_id.clone(),
+            absent_fleet.clone(),
+            None,
+        ),
+        (
+            "another id no create ever minted, under a token",
+            farm_id.clone(),
+            never_created.clone(),
+            Some("another-unspent-token"),
         ),
     ];
 
-    for (case, farm, fleet, resource_type, resource_id) in cases {
+    for (case, farm, fleet, token) in cases {
+        let (status, body) = delete_fleet(&emulator, &farm, &fleet, token).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteFleet to answer 200, got {status} with {body}"
+        );
+        assert!(
+            body.is_null() || body.as_object().is_some_and(|members| members.is_empty()),
+            "case {case:?}: expected an empty DeleteFleet response, got {body}"
+        );
+    }
+
+    // None of those no-ops removed anything: the fleet another farm's delete named is still
+    // readable through its OWN farm, and the one that was deleted is still deleted.
+    let (status, fleet) = emulator.get(&get_fleet_path(&farm_id, &fleet_id)).await;
+    assert_eq!(
+        status, 200,
+        "after the no-ops: expected the fleet to still be held, got {status} with {fleet}"
+    );
+    let (status, body) = emulator.get(&get_fleet_path(&farm_id, &deleted_id)).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (404, "ResourceNotFoundException".to_string()),
+        "after the no-ops: expected the deleted fleet to stay deleted, got {status} with {body}"
+    );
+    let (listed, _) = {
+        let (status, body) = emulator.get(&create_fleet_path(&farm_id)).await;
+        assert_eq!(
+            status, 200,
+            "after the no-ops: expected ListFleets to answer 200, got {status} with {body}"
+        );
+        page_of(&body)
+    };
+    assert_eq!(
+        listed,
+        vec![fleet_id.clone()],
+        "after the no-ops: expected the farm to still list exactly its undeleted fleet"
+    );
+}
+
+/// The farm in the path is the one level that must resolve: a delete under a farm nothing
+/// holds is the modelled 404 naming that FARM, and removes nothing.
+#[tokio::test]
+async fn delete_fleet_refuses_a_farm_it_does_not_hold() {
+    let emulator = Emulator::new();
+    let farm_id = emulator.farm("owner").await;
+    let fleet_id = create_fleet(&emulator, &farm_id, "owned").await;
+
+    // Rows differ along the absent farm's id digits and along the fleet the path names under
+    // it: one that exists elsewhere, and one nothing ever created.
+    let cases: Vec<(&str, String, String)> = vec![
+        (
+            "an unheld farm over a fleet another farm holds",
+            absent_id("farm", "00000000000000000000000000000011"),
+            fleet_id.clone(),
+        ),
+        (
+            "an unheld farm over a fleet nothing holds",
+            absent_id("farm", "ffffffffffffffffffffffffffffffff"),
+            absent_id("fleet", "00000000000000000000000000000012"),
+        ),
+    ];
+
+    for (case, farm, fleet) in cases {
         let (status, body) = delete_fleet(&emulator, &farm, &fleet, None).await;
         assert_eq!(
             status, 404,
@@ -250,15 +317,13 @@ async fn delete_fleet_refuses_a_fleet_it_does_not_hold() {
             ),
             (
                 "ResourceNotFoundException".to_string(),
-                resource_type.to_string(),
-                resource_id.clone(),
+                "farm".to_string(),
+                farm.clone(),
             ),
-            "case {case:?}: expected the 404 to name what is missing, got {body}"
+            "case {case:?}: expected the 404 to name the missing farm, got {body}"
         );
     }
 
-    // None of those refusals removed anything: the fleet is still readable through its
-    // own farm.
     let (status, fleet) = emulator.get(&get_fleet_path(&farm_id, &fleet_id)).await;
     assert_eq!(
         status, 200,
@@ -266,8 +331,10 @@ async fn delete_fleet_refuses_a_fleet_it_does_not_hold() {
     );
 }
 
+/// Every repeat of a delete answers the first one's success, whatever client token it
+/// carries, and resurrects nothing: the READ of the removed fleet stays the modelled 404.
 #[tokio::test]
-async fn one_client_token_deletes_one_fleet() {
+async fn repeated_deletes_answer_the_first_delete_s_success() {
     let emulator = Emulator::new();
     let farm_id = emulator.farm("idempotent deletes").await;
     let fleet_id = create_fleet(&emulator, &farm_id, "deleted once").await;
@@ -279,32 +346,35 @@ async fn one_client_token_deletes_one_fleet() {
         "the first delete: expected 200, got {status} with {body}"
     );
 
-    // The rule: `clientToken` lets the server recognize a retry of the SAME request, so
-    // only a retry naming that token AND that fleet answers the first call's success. The
-    // rows differ along what changes between the two calls: nothing, the token, or the
-    // fleet the delete names.
-    let cases: Vec<(&str, String, Option<&str>, u16)> = vec![
-        ("the same token on the same fleet", fleet_id.clone(), Some("delete-one"), 200),
-        ("the same token again", fleet_id.clone(), Some("delete-one"), 200),
-        ("another token on the same fleet", fleet_id.clone(), Some("delete-two"), 404),
-        ("no token on the same fleet", fleet_id.clone(), None, 404),
+    // The rule: the empty 200 does not depend on the client token, so every repeat of the
+    // first delete answers exactly what it answered. The rows differ along what changes
+    // between the calls: nothing, the token, the token going away, or the fleet the delete
+    // names.
+    let cases: Vec<(&str, String, Option<&str>)> = vec![
+        ("the same token on the same fleet", fleet_id.clone(), Some("delete-one")),
+        ("the same token again", fleet_id.clone(), Some("delete-one")),
+        ("another token on the same fleet", fleet_id.clone(), Some("delete-two")),
+        ("no token on the same fleet", fleet_id.clone(), None),
         (
             "the same token on another fleet",
             absent_fleet.clone(),
             Some("delete-one"),
-            404,
         ),
     ];
 
-    for (case, fleet, token, expected) in cases {
+    for (case, fleet, token) in cases {
         let (status, body) = delete_fleet(&emulator, &farm_id, &fleet, token).await;
         assert_eq!(
-            status, expected,
-            "case {case:?}: expected DeleteFleet to answer {expected}, got {status} with {body}"
+            status, 200,
+            "case {case:?}: expected DeleteFleet to answer 200, got {status} with {body}"
+        );
+        assert!(
+            body.is_null() || body.as_object().is_some_and(|members| members.is_empty()),
+            "case {case:?}: expected an empty DeleteFleet response, got {body}"
         );
     }
 
-    // A recognized retry resurrects nothing: the fleet is still gone.
+    // A repeat resurrects nothing: the fleet is still gone.
     let (status, body) = emulator.get(&get_fleet_path(&farm_id, &fleet_id)).await;
     assert_eq!(
         (status, error_code(&body)),

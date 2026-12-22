@@ -125,6 +125,29 @@ impl Emulator {
         emulator
     }
 
+    /// [`Emulator::new`] with Amazon EventBridge and Amazon SQS mounted BESIDE this service
+    /// on the same engine.
+    ///
+    /// What carries a fleet's recommended size to a client is an event on the account's
+    /// default event bus, which EventBridge owns, matches and delivers, and a rule's queue
+    /// target is a queue Amazon SQS owns, so a suite about that publication is only
+    /// meaningful with both reachable through the same engine — which is how the router
+    /// mounts every service in production.
+    pub(crate) fn with_event_bus() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(
+                emulator.engine.clone(),
+            ),
+        );
+        emulator
+            .router
+            .register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+                emulator.engine.clone(),
+            ));
+        emulator
+    }
+
     /// This service's store inside the emulator's engine — the very store the handlers
     /// read and write.
     ///
@@ -197,6 +220,50 @@ impl Emulator {
             None => Bytes::new(),
         };
         let request = builder.body(payload).expect("valid request");
+        self.send(request).await
+    }
+
+    /// One `X-Amz-Target` RPC call against ANOTHER service mounted beside this one, the way a
+    /// client makes it: `POST /` with the operation in `x-amz-target` and the service's own
+    /// signing name in the SigV4 credential scope, which is the routing key every front door
+    /// reads.
+    ///
+    /// The ONE such builder of this test target: a suite that drives an `awsJson` service
+    /// mounted beside this one ([`Emulator::with_event_bus`]) names that service here rather
+    /// than spelling the envelope again, so every such call carries the same headers apart
+    /// from the three this takes.
+    pub(crate) async fn rpc(
+        &self,
+        signing_name: &str,
+        target_prefix: &str,
+        json_version: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header(
+                http::header::HOST,
+                format!("{signing_name}.us-east-1.amazonaws.com"),
+            )
+            .header(
+                http::header::CONTENT_TYPE,
+                format!("application/x-amz-json-{json_version}"),
+            )
+            .header("x-amz-target", format!("{target_prefix}.{operation}"))
+            .header(
+                http::header::AUTHORIZATION,
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={DEFAULT_ACCESS_KEY_ID}/20231012/us-east-1/{signing_name}/\
+                     aws4_request, SignedHeaders=host;x-amz-target, Signature=0000"
+                ),
+            )
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serializable body"),
+            ))
+            .expect("valid request");
         self.send(request).await
     }
 
