@@ -416,36 +416,62 @@ pub const LIMIT_TAGS_PER_RESOURCE: &str = "tags-per-resource";
 /// the identical string, so for those kinds the message is a fixed, resource-INDEPENDENT
 /// constant: the identifying detail travels in the shape's required `ResourceId` and
 /// `ResourceType`, never in the prose. Other kinds ARE named in the prose
-/// ([`not_found_subject`]), and every not-found refusal of this service is built by
+/// ([`not_found_prose`]), and every not-found refusal of this service is built by
 /// [`resource_not_found`], so the text a kind carries is decided in one place and no
 /// handler can word its own.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found.";
 
-/// How AWS names a resource of `kind` in the PROSE of a refusal that it could not be
-/// found — "<subject> <id> not found." — or `None` for a kind whose refusals carry the
-/// resource-independent [`RESOURCE_NOT_FOUND_MESSAGE`] instead.
+/// How AWS WORDS the refusal that a resource of one kind could not be found, for a kind it
+/// names in the prose at all: the subject it names the resource by, and which of the two
+/// recorded sentences it puts around it.
 ///
-/// The message is a property of the KIND, not of the operation: whichever operation fails
+/// The sentence is a property of the KIND, not of the operation: whichever operation fails
 /// to resolve a resource — and whichever member carried its id, a path label, a query
 /// parameter or an id parsed out of an ARN in the body — the refusal names the kind the
 /// same way, so a caller fanning one id out over several operations, or several ids over
 /// one, can attribute every answer.
-fn not_found_subject(kind: &str) -> Option<&'static str> {
+enum NotFoundProse {
+    /// "<Subject> <id> not found."
+    Missing(&'static str),
+    /// "<Subject> <id> was deleted or does not exist." — the sentence a kind carries where
+    /// AWS words the refusal as covering BOTH an id that named a resource which is gone and
+    /// one that never named any ([`deleted_or_missing`]).
+    DeletedOrMissing(&'static str),
+}
+
+/// How AWS names a resource of `kind` in the PROSE of a refusal that it could not be
+/// found ([`NotFoundProse`]), or `None` for a kind whose refusals carry the
+/// resource-independent [`RESOURCE_NOT_FOUND_MESSAGE`] instead.
+fn not_found_prose(kind: &str) -> Option<NotFoundProse> {
     match kind {
-        SSE_CONNECT_KIND => Some(SSE_CONNECT_SUBJECT),
-        SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => {
-            Some(SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_SUBJECT)
-        }
+        SSE_CONNECT_KIND => Some(NotFoundProse::Missing(SSE_CONNECT_SUBJECT)),
+        SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => Some(NotFoundProse::Missing(
+            SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_SUBJECT,
+        )),
+        CONTEXT_STORE_KIND => Some(NotFoundProse::DeletedOrMissing(CONTEXT_STORE_SUBJECT)),
         _ => None,
     }
 }
 
+/// The sentence AWS words about `subject` where the refusal covers both a resource that is
+/// gone and an id that never named one, with no trailing detail beyond the stop.
+///
+/// One rendering for every resource that carries it, whether the subject is a resource NAME
+/// and its id ([`NotFoundProse::DeletedOrMissing`]) or the pair an association is identified
+/// by ([`context_store_association_not_found`]), so the two cannot drift apart.
+pub fn deleted_or_missing(subject: &str) -> String {
+    format!("{subject} was deleted or does not exist.")
+}
+
 /// The `Message` a not-found refusal of the resource `kind` and `id` carries: the prose
-/// AWS words for that kind with the addressed id in it ([`not_found_subject`]), or the
+/// AWS words for that kind with the addressed id in it ([`not_found_prose`]), or the
 /// constant [`RESOURCE_NOT_FOUND_MESSAGE`] for a kind it words none for.
 pub fn resource_not_found_message(kind: &str, id: &str) -> String {
-    match not_found_subject(kind) {
-        Some(subject) => format!("{subject} {id} not found."),
+    match not_found_prose(kind) {
+        Some(NotFoundProse::Missing(subject)) => format!("{subject} {id} not found."),
+        Some(NotFoundProse::DeletedOrMissing(subject)) => {
+            deleted_or_missing(&format!("{subject} {id}"))
+        }
         None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }
@@ -2135,8 +2161,12 @@ pub struct ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// created in ([`ContextStoreRecord`]). A `BTreeMap`, so listing order is stable and a
     /// pagination token can name a key offset into it.
     ///
-    /// Bounded by [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`] per global network, so repeated
-    /// creates cannot grow it without end.
+    /// Bounded by [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`] LIVE stores per global network
+    /// plus the stores a delete left behind inside one
+    /// [`DELETED_CONTEXT_STORE_RETENTION`] window: a deleted store stays readable in its
+    /// terminal state and is then forgotten
+    /// ([`ComAmazonawsNetworkmanagerNetworkmanagerState::forget_unreachable_context_store_records`]),
+    /// so repeated creates and deletes cannot grow it without end.
     pub context_stores: BTreeMap<String, ContextStoreRecord>,
     /// Context store associations by [`context_store_association_key`], each tying one
     /// transit gateway of Amazon VPC to the context store the key names.

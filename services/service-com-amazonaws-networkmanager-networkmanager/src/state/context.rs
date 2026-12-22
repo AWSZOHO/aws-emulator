@@ -34,11 +34,25 @@ pub const CONTEXT_STORE_KIND: &str = "context-store";
 /// this kind in its `ResourceType`.
 pub const CONTEXT_STORE_ASSOCIATION_KIND: &str = "context-store-association";
 
+/// How AWS names a CONTEXT STORE where it is the SUBJECT of a refusal about one: the
+/// resource kind read as a title, which is what [`kind_title`] renders
+/// [`CONTEXT_STORE_KIND`] as and what the recorded refusals addressed at a store — the
+/// not-found of an id that names none ([`resource_not_found_message`]) and the invalid-state
+/// refusal of one whose state cannot serve the call ([`context_store_invalid_state`]) — both
+/// spell.
+pub const CONTEXT_STORE_SUBJECT: &str = "Context Store";
+
 /// The TERMINAL state of a context store that has been deleted: one of `ContextStoreState`'s
 /// values (`smithy_query shape=ContextStoreState`, mirrored in
 /// `ops::types::CONTEXT_STORE_STATE_VALUES`), which carries PENDING, AVAILABLE, UPDATING,
 /// DELETING and DELETED — the first four being [`STATE_PENDING`], [`STATE_AVAILABLE`],
 /// [`STATE_UPDATING`] and [`STATE_DELETING`], shared with the resources beside it.
+///
+/// DELETED is a state a store is READ in, not the absence of one: a delete leaves the record
+/// where it is and moves it along the trajectory its own documentation describes
+/// ([`ContextStoreRecord::deleted_at`]), so the reads addressed at the store go on answering
+/// it and the operations that need it `AVAILABLE` refuse it for its state
+/// ([`context_store_invalid_state`]) rather than as a resource that is not there.
 pub const CONTEXT_STORE_STATE_DELETED: &str = "DELETED";
 
 /// The states of an association between a context store and a transit gateway: "the
@@ -73,6 +87,20 @@ pub const CONTEXT_CHANGE_REMOVED: &str = "REMOVED";
 pub const CONTEXT_TYPE_ATTACHMENT: &str = "Attachment";
 /// See [`CONTEXT_TYPE_ATTACHMENT`].
 pub const CONTEXT_ATTACHMENT_TYPE_PEERING: &str = "PEERING";
+
+/// How long a DELETED context store stays readable, counted from the instant its delete
+/// completed.
+///
+/// CHOSEN, like [`MAX_CONTEXT_VERSIONS_PER_STORE`]: the model publishes no span and the
+/// recordings show only that a deleted store is still read, so this bound exists for one
+/// reason — a retained record that nothing ever drops would let a caller repeating a create
+/// and a delete grow [`ComAmazonawsNetworkmanagerNetworkmanagerState::context_stores`]
+/// without end. It is long enough that a client confirming its delete completed, reconciling
+/// its inventory and reading the record's history afterwards still finds it, and past it the
+/// store is reachable by nothing: the reads answer the missing resource and the record is
+/// forgotten
+/// ([`ComAmazonawsNetworkmanagerNetworkmanagerState::forget_unreachable_context_store_records`]).
+pub const DELETED_CONTEXT_STORE_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// How many context stores one global network may hold.
 ///
@@ -142,6 +170,15 @@ pub struct ContextStoreRecord {
     /// by the update that changed the description and `None` while no update has ever
     /// touched it. See [`Self::state_at`].
     pub updating_until: Option<SystemTime>,
+    /// The instant the `DELETING` -> [`CONTEXT_STORE_STATE_DELETED`] transition the clock
+    /// owes becomes due, set by the delete this service accepted and `None` while no delete
+    /// has been accepted at all.
+    ///
+    /// The record OUTLIVES its delete: a deleted store settles into the terminal state its
+    /// own enumeration carries and is read there ([`Self::state_at`]), which is what lets a
+    /// client confirm a delete completed by polling the store until it reports it. See
+    /// [`Self::begin_delete`].
+    pub deleted_at: Option<SystemTime>,
     /// The `ClientToken` of the request that minted this record, kept so a retry of that
     /// request answers this record instead of minting a second store.
     pub client_token: Option<String>,
@@ -155,9 +192,21 @@ pub struct ContextStoreRecord {
 
 impl ContextStoreRecord {
     /// This store's lifecycle state as of `now`, by the rule [`GlobalNetworkRecord::state_at`]
-    /// states: `UPDATING` while an update is outstanding, `PENDING` until the create
-    /// settles, and `AVAILABLE` once neither is.
+    /// states: [`STATE_DELETING`] and then [`CONTEXT_STORE_STATE_DELETED`] once a delete has
+    /// been accepted, `UPDATING` while an update is outstanding, `PENDING` until the create
+    /// settles, and `AVAILABLE` once none of those is.
+    ///
+    /// The deletion leads, and is terminal: no later call can take the record out of it, so a
+    /// store that was `UPDATING` when its delete was accepted reports the delete rather than
+    /// the change it will never finish.
     pub fn state_at(&self, now: SystemTime) -> &'static str {
+        if let Some(due) = self.deleted_at {
+            return if now < due {
+                STATE_DELETING
+            } else {
+                CONTEXT_STORE_STATE_DELETED
+            };
+        }
         if self.updating_until.is_some_and(|due| now < due) {
             STATE_UPDATING
         } else if now < self.available_at {
@@ -173,6 +222,46 @@ impl ContextStoreRecord {
     /// shape="UpdateContextStore,DeleteContextStore,AssociateContextStore,ListContexts"`).
     pub fn is_available(&self, now: SystemTime) -> bool {
         self.state_at(now) == STATE_AVAILABLE
+    }
+
+    /// Whether a delete has been accepted for this store, so it is on the `DELETING` ->
+    /// [`CONTEXT_STORE_STATE_DELETED`] trajectory and will never be `AVAILABLE` again.
+    ///
+    /// This is what separates the two ways a store can fail the `AVAILABLE` precondition its
+    /// operations document: a store that is still settling a create or a change is
+    /// TRANSIENTLY unavailable and the same call succeeds once the transition the clock owes
+    /// falls due, while a deleted one is permanently in a state that cannot serve the call —
+    /// which is the refusal [`context_store_invalid_state`] words.
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.is_some()
+    }
+
+    /// Whether the operations addressed at this store still report it as of `now`: every
+    /// store except one whose delete completed more than [`DELETED_CONTEXT_STORE_RETENTION`]
+    /// ago, which nothing can reach any more.
+    pub fn is_readable(&self, now: SystemTime) -> bool {
+        self.deleted_at
+            .is_none_or(|due| now < due + DELETED_CONTEXT_STORE_RETENTION)
+    }
+
+    /// Accept a delete of this store at `now`: the record stays, and the `DELETING` ->
+    /// [`CONTEXT_STORE_STATE_DELETED`] transition the clock owes falls due a [`SETTLE_DELAY`]
+    /// later, so a caller reading the store straight after its delete still sees it
+    /// `DELETING`.
+    ///
+    /// The delete RELEASES everything the store held beside its own identity: its tags, which
+    /// are metadata of a resource the caller has asked to be rid of, and the context-entry
+    /// versions it had issued, which only the context reads could have served and those are
+    /// refused for a deleted store. So the record left behind is read with no tag — which is
+    /// what the recorded read of a deleted store reports, while the delete's own answer
+    /// reports the record as the call found it, tags included, the way every delete of this
+    /// service answers — and a retained record cannot hold a version history no reader can
+    /// reach. Everything that identifies the store is kept, so the reads addressed at it go on
+    /// answering the store it was.
+    pub fn begin_delete(&mut self, now: SystemTime) {
+        self.deleted_at = Some(now + SETTLE_DELAY);
+        self.tags.clear();
+        self.versions.clear();
     }
 
     /// Record `description` as this store's description, at `now`, answering whether that
@@ -195,8 +284,8 @@ impl ContextStoreRecord {
         self.to_shape_with_state(self.state_at(now))
     }
 
-    /// The modelled `ContextStore` for this record, forcing `state` — used by
-    /// `DeleteContextStore`, which reports the record it just removed as `DELETING`.
+    /// The modelled `ContextStore` for this record, forcing `state` — the form
+    /// [`Self::to_shape`] renders the state it computed through.
     pub fn to_shape_with_state(&self, state: &str) -> ContextStore {
         ContextStore {
             global_network_id: Some(self.global_network_id.clone()),
@@ -369,13 +458,41 @@ pub fn context_store_association_not_found(
     transit_gateway_arn: &str,
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!(
-            "{} was deleted or does not exist.",
-            association_subject(context_store_id, transit_gateway_arn)
-        ),
+        message: deleted_or_missing(&association_subject(
+            context_store_id,
+            transit_gateway_arn,
+        )),
         resource_id: context_store_association_key(context_store_id, transit_gateway_arn),
         resource_type: CONTEXT_STORE_ASSOCIATION_KIND.to_string(),
         context: None,
+    }
+}
+
+/// The modelled `ValidationException` (HTTP 400) an operation addressed at a context store
+/// answers when the store EXISTS but its lifecycle state cannot serve the call.
+///
+/// Every operation that changes a store or reads what it observes documents the same
+/// precondition — "the context store must be in the AVAILABLE state" (`smithy_query
+/// query="doc" shape="UpdateContextStore,DeleteContextStore,AssociateContextStore,
+/// ListContexts"`) — and a store whose delete has been accepted can never satisfy it again
+/// ([`ContextStoreRecord::is_deleted`]): the record is still there, so the refusal is about
+/// its STATE and not about a resource that cannot be found, and no retry will clear it, so it
+/// is a validation failure of the request against the stored store rather than this service's
+/// retryable conflict. A store that is merely settling a create or a change is refused the
+/// other way, by the operation's own concurrent-state answer, because the very same call
+/// succeeds once the transition the clock owes it falls due.
+///
+/// The prose names the store the request addressed, with [`CONTEXT_STORE_SUBJECT`] ahead of
+/// the id, and carries no `Fields` entry: the member's value is a store this service really
+/// holds, so no input field is at fault. `Reason` is [`VALIDATION_REASON_OTHER`], the
+/// envelope every request-against-state refusal of this service carries
+/// ([`dependents_block_delete`]).
+pub fn context_store_invalid_state(context_store_id: &str) -> ValidationException {
+    ValidationException {
+        message: format!("{CONTEXT_STORE_SUBJECT} {context_store_id} is in invalid state."),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        reason_code: None,
+        fields: None,
     }
 }
 
@@ -397,8 +514,7 @@ pub fn context_store_associations_block_delete(
     }
     Some(ValidationException {
         message: format!(
-            "{} has undeleted associations: {}.",
-            kind_title(CONTEXT_STORE_KIND),
+            "{CONTEXT_STORE_SUBJECT} has undeleted associations: {}.",
             transit_gateway_arns.join(", ")
         ),
         reason: Some(VALIDATION_REASON_OTHER.to_string()),
@@ -505,10 +621,77 @@ pub fn context_version_id(entries: &[ContextEntryRecord]) -> String {
 }
 
 impl ComAmazonawsNetworkmanagerNetworkmanagerState {
-    /// How many context stores `global_network_id` holds, for the per-global-network quota.
-    pub fn context_store_count_of(&self, global_network_id: &str) -> usize {
+    /// The context store `context_store_id` as a reader of it sees it as of `now`, or `None`
+    /// where this service holds none under that id — a store whose retention has run out
+    /// ([`ContextStoreRecord::is_readable`]) included, since nothing reaches that record any
+    /// more.
+    pub fn readable_context_store(
+        &self,
+        context_store_id: &str,
+        now: SystemTime,
+    ) -> Option<&ContextStoreRecord> {
+        self.context_stores
+            .get(context_store_id)
+            .filter(|record| record.is_readable(now))
+    }
+
+    /// The same record for WRITING: the one mapping [`Self::readable_context_store`] reads
+    /// through, so a write and a read resolve the same store for the same id.
+    pub fn readable_context_store_mut(
+        &mut self,
+        context_store_id: &str,
+        now: SystemTime,
+    ) -> Option<&mut ContextStoreRecord> {
+        self.context_stores
+            .get_mut(context_store_id)
+            .filter(|record| record.is_readable(now))
+    }
+
+    /// Forget every context-store record no reader can reach any more as of `now`: a deleted
+    /// store stays readable for [`DELETED_CONTEXT_STORE_RETENTION`] and nothing can reach it
+    /// after that, so its record and the associations tying transit gateways to it are
+    /// dropped.
+    ///
+    /// This is what keeps [`Self::context_stores`] bounded by
+    /// [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`] per global network plus one retention window
+    /// of deletes: every record past it is gone, so a caller repeating a create and a delete
+    /// cannot grow the map without end.
+    ///
+    /// Called by every WRITE of this slice and by no read: every reader filters an
+    /// unreachable record out instead ([`Self::readable_context_store`]), so what a reader
+    /// reports never depends on whether some other caller swept first.
+    pub fn forget_unreachable_context_store_records(&mut self, now: SystemTime) {
+        let expired: Vec<String> = self
+            .context_stores
+            .iter()
+            .filter(|(_, record)| !record.is_readable(now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.untie_context_store(&id);
+            self.context_stores.remove(&id);
+        }
+    }
+
+    /// The context stores this service still holds as LIVE resources: every record whose
+    /// delete has not been accepted ([`ContextStoreRecord::is_deleted`]).
+    ///
+    /// A deleted store stays readable — it is reported by the operations addressed at it and
+    /// by the listing — but it holds nothing and occupies nothing: it is no longer one of the
+    /// stores its global network HAS, which is what the per-global-network quota counts and
+    /// what an idempotent create could answer with.
+    pub fn live_context_stores(&self) -> impl Iterator<Item = &ContextStoreRecord> {
         self.context_stores
             .values()
+            .filter(|store| !store.is_deleted())
+    }
+
+    /// How many LIVE context stores `global_network_id` holds, for the per-global-network
+    /// quota: "deleting the store frees the global network to hold another"
+    /// ([`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`]), so a store that has been deleted is not
+    /// one of them even though its record is still read ([`Self::live_context_stores`]).
+    pub fn context_store_count_of(&self, global_network_id: &str) -> usize {
+        self.live_context_stores()
             .filter(|store| store.global_network_id == global_network_id)
             .count()
     }
@@ -669,5 +852,164 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
             self.context_store_associations.remove(&key);
         }
         removed
+    }
+}
+
+/// What the CLOCK does to a deleted context store, driven by a clock the test supplies
+/// rather than by waiting: the two states a delete leads through, the retention that bounds
+/// how long the record is read, and the sweep that forgets it afterwards.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store created at `created` and settled a [`SETTLE_DELAY`] later, carrying a tag and
+    /// one context version, so what a delete releases can be observed.
+    fn stored(id: &str, created: SystemTime) -> ContextStoreRecord {
+        ContextStoreRecord {
+            arn: ComAmazonawsNetworkmanagerNetworkmanagerState::resource_arn(
+                CONTEXT_STORE_KIND,
+                id,
+            ),
+            id: id.to_string(),
+            global_network_id: "global-network-0123456789abcdef1".to_string(),
+            description: Some("stored".to_string()),
+            created_at: created,
+            available_at: created + SETTLE_DELAY,
+            updating_until: None,
+            deleted_at: None,
+            client_token: None,
+            tags: vec![Tag {
+                key: Some("Name".to_string()),
+                value: Some("stored".to_string()),
+            }],
+            versions: vec![ContextVersionRecord {
+                id: context_version_id(&[]),
+                entries: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_delete_releases_what_the_store_held_and_keeps_what_identifies_it() {
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut record = stored("context-store-0123456789abcdef1", created);
+        let deleted_at = created + Duration::from_secs(60);
+        record.begin_delete(deleted_at);
+
+        assert!(
+            record.tags.is_empty() && record.versions.is_empty(),
+            "the delete must release the tags and the version history, got {:?} and {:?}",
+            record.tags,
+            record.versions
+        );
+        assert_eq!(
+            (
+                record.id.as_str(),
+                record.description.as_deref(),
+                record.created_at
+            ),
+            (
+                "context-store-0123456789abcdef1",
+                Some("stored"),
+                created
+            ),
+            "the delete must keep what identifies the store, got {record:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_store_walks_its_trajectory_and_stops_being_read_past_its_retention() {
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut record = stored("context-store-0123456789abcdef1", created);
+        let deleted_at = created + Duration::from_secs(60);
+        record.begin_delete(deleted_at);
+        // The states are read at the instant the delete was accepted, either side of each
+        // transition the clock owes, and well past the last of them.
+        let settles = deleted_at + SETTLE_DELAY;
+        let forgotten = settles + DELETED_CONTEXT_STORE_RETENTION;
+        let tick = Duration::from_millis(1);
+        for (case, now, state, readable) in [
+            ("the instant of the delete", deleted_at, STATE_DELETING, true),
+            ("just before it settles", settles - tick, STATE_DELETING, true),
+            ("the instant it settles", settles, CONTEXT_STORE_STATE_DELETED, true),
+            (
+                "just before the retention runs out",
+                forgotten - tick,
+                CONTEXT_STORE_STATE_DELETED,
+                true,
+            ),
+            (
+                "the instant the retention runs out",
+                forgotten,
+                CONTEXT_STORE_STATE_DELETED,
+                false,
+            ),
+            (
+                "a day past the retention",
+                forgotten + Duration::from_secs(24 * 60 * 60),
+                CONTEXT_STORE_STATE_DELETED,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                (record.state_at(now), record.is_readable(now)),
+                (state, readable),
+                "case {case:?}: expected {state} and readable {readable}, got {:?} and {:?}",
+                record.state_at(now),
+                record.is_readable(now)
+            );
+        }
+    }
+
+    #[test]
+    fn the_sweep_forgets_a_store_no_reader_can_reach_and_keeps_every_other() {
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let live = "context-store-0123456789abcdef1";
+        let deleted = "context-store-0fedcba987654321";
+        let gateway = "arn:aws:ec2:us-west-2:123456789012:transit-gateway/tgw-0123456789abcdef1";
+
+        let mut state = ComAmazonawsNetworkmanagerNetworkmanagerState::default();
+        state.context_stores.insert(live.to_string(), stored(live, created));
+        let mut gone = stored(deleted, created);
+        gone.begin_delete(created + Duration::from_secs(60));
+        state.context_stores.insert(deleted.to_string(), gone);
+        state.context_store_associations.insert(
+            context_store_association_key(deleted, gateway),
+            ContextStoreAssociationRecord {
+                context_store_id: deleted.to_string(),
+                transit_gateway_arn: gateway.to_string(),
+                created_at: created,
+                associated_at: created + SETTLE_DELAY,
+            },
+        );
+
+        // Inside the retention window the deleted record is still one a reader reports, so
+        // the sweep keeps it; past the window nothing can reach it, so it goes with the
+        // associations addressed only through it.
+        let within = created + Duration::from_secs(60) + SETTLE_DELAY;
+        state.forget_unreachable_context_store_records(within);
+        assert_eq!(
+            state.context_stores.len(),
+            2,
+            "a deleted store inside its retention must be kept, got {:?}",
+            state.context_stores.keys().collect::<Vec<_>>()
+        );
+
+        let past = within + DELETED_CONTEXT_STORE_RETENTION;
+        state.forget_unreachable_context_store_records(past);
+        assert_eq!(
+            (
+                state.context_stores.keys().cloned().collect::<Vec<String>>(),
+                state.context_store_associations.len()
+            ),
+            (vec![live.to_string()], 0),
+            "past the retention only the live store must be left, got {:?}",
+            state.context_stores.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            state.readable_context_store(deleted, past).is_none()
+                && state.readable_context_store(live, past).is_some(),
+            "the reader and the sweep must agree on what is still there"
+        );
     }
 }

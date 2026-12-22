@@ -22,10 +22,10 @@ use service_com_amazonaws_networkmanager_networkmanager::state::{
     ASSOCIATION_STATE_ASSOCIATED, ASSOCIATION_STATE_ASSOCIATING,
     ASSOCIATION_STATE_DISASSOCIATING, CONTEXT_ATTACHMENT_TYPE_PEERING,
     CONTEXT_CHANGE_ADDED, CONTEXT_CHANGE_REMOVED, CONTEXT_STORE_ASSOCIATION_KIND,
-    CONTEXT_STORE_KIND, CONTEXT_TYPE_ATTACHMENT, FIELD_CONTEXT_STORE_ID,
-    FIELD_FROM_VERSION_ID, FIELD_GLOBAL_NETWORK_ID, FIELD_TRANSIT_GATEWAY_ARN,
-    MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK, STATE_AVAILABLE, STATE_DELETING, STATE_PENDING,
-    STATE_UPDATING,
+    CONTEXT_STORE_KIND, CONTEXT_STORE_STATE_DELETED, CONTEXT_TYPE_ATTACHMENT,
+    FIELD_CONTEXT_STORE_ID, FIELD_FROM_VERSION_ID, FIELD_GLOBAL_NETWORK_ID,
+    FIELD_TRANSIT_GATEWAY_ARN, MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK, STATE_AVAILABLE,
+    STATE_DELETING, STATE_PENDING, STATE_UPDATING,
 };
 
 use crate::attachment_lifecycle::core_network_at;
@@ -188,6 +188,29 @@ async fn await_available(emulator: &Emulator, case: &str, id: &str) {
         state_now(emulator, case, id).await == STATE_AVAILABLE
     })
     .await;
+}
+
+/// Wait until the store `id` reports the terminal state a delete settles it in — which is a
+/// state it is READ in, so the wait is on what `GetContextStore` answers.
+async fn await_deleted(emulator: &Emulator, case: &str, id: &str) {
+    poll_until(case, || async {
+        state_now(emulator, case, id).await == CONTEXT_STORE_STATE_DELETED
+    })
+    .await;
+}
+
+/// The sentence AWS words when an operation is addressed at a context store whose state
+/// cannot serve it — the one a store that has been deleted is refused with. The fixed text is
+/// written out here, so the suite pins the wording rather than whatever the crate renders.
+fn invalid_state_message(id: &str) -> String {
+    format!("Context Store {id} is in invalid state.")
+}
+
+/// The sentence AWS words when a `ContextStoreId` names no context store at all — one that was
+/// never created, and one that is gone with the global network it hung off. Written out for
+/// the same reason as [`invalid_state_message`].
+fn not_found_message(id: &str) -> String {
+    format!("Context Store {id} was deleted or does not exist.")
 }
 
 /// A transit gateway ARN in [`EDGE`], as the modelled EC2 ARN skeleton spells one; `index`
@@ -411,8 +434,9 @@ async fn a_context_store_is_created_read_updated_and_deleted_for_every_accepted_
             "case {name:?}: the description the update wrote must survive the read"
         );
 
-        // The delete reports the record it removed as DELETING, and a second call no longer
-        // finds it: exactly one store was ever stored for this row.
+        // The delete reports the store it accepted the delete of as DELETING, and the record
+        // stays readable: it settles into the terminal state its own enumeration carries,
+        // which is how a client confirms the delete completed.
         let (status, removed) = delete(&emulator, &id).await;
         assert_eq!(
             status, 200,
@@ -424,25 +448,14 @@ async fn a_context_store_is_created_read_updated_and_deleted_for_every_accepted_
                 store_of(name, &removed)["State"].as_str()
             ),
             (Some(id.as_str()), Some(STATE_DELETING)),
-            "case {name:?}: the delete must report the store it removed, got {removed}"
+            "case {name:?}: the delete must report the store it deleted, got {removed}"
         );
-        let (status, gone) = get(&emulator, &id).await;
+        await_deleted(&emulator, name, &id).await;
+        let (status, read) = get(&emulator, &id).await;
         assert_eq!(
-            status, 404,
-            "case {name:?}: GetContextStore after the delete expected 404, got {status} with {gone}"
-        );
-        assert_eq!(
-            (
-                error_code(&gone),
-                gone["ResourceType"].as_str(),
-                gone["ResourceId"].as_str()
-            ),
-            (
-                "ResourceNotFoundException",
-                Some(CONTEXT_STORE_KIND),
-                Some(id.as_str())
-            ),
-            "case {name:?}: the refusal must name the store as the missing resource, got {gone}"
+            (status, store_of(name, &read)["Description"].as_str()),
+            (200, expected_description.as_deref()),
+            "case {name:?}: the deleted store must still be read, got {status} with {read}"
         );
     }
 }
@@ -1448,31 +1461,16 @@ async fn every_operation_that_addresses_a_context_store_answers_an_unknown_id_as
     let kept = id_of("kept", &created);
     await_available(&emulator, "kept", &kept).await;
 
-    // A store that was created and then deleted names nothing just as one that never existed
-    // does, so its id is one more row of the same table; the widths span the published bounds
-    // of the modelled `ContextStoreId` pattern (`^context-store-([0-9a-f]{8,17})$`). It is
-    // created in its own global network, since a global network is associated with a single
-    // context store.
-    let transient_network = emulator.create_global_network("not-found-transient").await;
-    let (status, created) = create(&emulator, &transient_network, json!({})).await;
-    assert_eq!(
-        status, 200,
-        "the store to delete: expected 200, got {status} with {created}"
-    );
-    let deleted = id_of("deleted", &created);
-    await_available(&emulator, "deleted", &deleted).await;
-    let (status, body) = delete(&emulator, &deleted).await;
-    assert_eq!(
-        status, 200,
-        "deleting the store: expected 200, got {status} with {body}"
-    );
-
+    // The widths span the published bounds of the modelled `ContextStoreId` pattern
+    // (`^context-store-([0-9a-f]{8,17})$`). A store that was created and then DELETED is not
+    // one of these rows: its record is retained and read in the terminal state, so the
+    // operations addressed at it are refused for its state instead
+    // ([`a_deleted_context_store_stays_readable_and_is_refused_for_its_state`]).
     let gateway = gateway_arn(3);
     for unknown in [
         "context-store-0123abcd".to_string(),
         "context-store-00000000ffff".to_string(),
         "context-store-0123456789abcdef1".to_string(),
-        deleted.clone(),
     ] {
         for (operation, (status, body)) in [
             ("GetContextStore", get(&emulator, &unknown).await),
@@ -1511,11 +1509,13 @@ async fn every_operation_that_addresses_a_context_store_answers_an_unknown_id_as
             assert_eq!(
                 (
                     error_code(&body),
+                    body["Message"].as_str(),
                     body["ResourceType"].as_str(),
                     body["ResourceId"].as_str()
                 ),
                 (
                     "ResourceNotFoundException",
+                    Some(not_found_message(&unknown).as_str()),
                     Some(CONTEXT_STORE_KIND),
                     Some(unknown.as_str())
                 ),
@@ -1685,6 +1685,167 @@ async fn a_store_that_is_not_available_takes_no_change_and_reports_no_contexts()
         assert_ne!(
             served, status,
             "case {operation:?}: once the store is AVAILABLE the call must no longer be refused for its state, got {served} with {body}"
+        );
+    }
+}
+
+/// A context store whose delete this service accepted is RETAINED: it settles into the
+/// terminal state `ContextStoreState` carries, every read addressed at it goes on answering
+/// it, the listing goes on reporting it, and the operations that document the `AVAILABLE`
+/// precondition are refused for its state rather than as a resource that is not there.
+///
+/// The rows span what the store carried when it was deleted — the rule is about the accepted
+/// delete and not about the record's content — and the refusals span every operation that
+/// documents the precondition ([`not_available_cases`]).
+#[tokio::test]
+async fn a_deleted_context_store_stays_readable_and_is_refused_for_its_state() {
+    let emulator = Emulator::new();
+    let gateway = gateway_arn(5);
+
+    for (case, asked) in [
+        ("a bare store", json!({})),
+        ("a described store", json!({ "Description": "deleted-state" })),
+        (
+            "a tagged store",
+            json!({ "Tags": [tag("Name", "deleted-state")] }),
+        ),
+    ] {
+        let network = emulator.create_global_network(case).await;
+        let (status, created) = create(&emulator, &network, asked).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateContextStore expected 200, got {status} with {created}"
+        );
+        let id = id_of(case, &created);
+        await_available(&emulator, case, &id).await;
+        let before = store_of(case, &get(&emulator, &id).await.1);
+
+        // The delete answers the store it accepted the delete of, in the transient state the
+        // clock owes the terminal one, carrying the tags the record held when the call
+        // arrived.
+        let (status, removed) = delete(&emulator, &id).await;
+        assert_eq!(
+            (
+                status,
+                store_of(case, &removed)["State"].as_str(),
+                store_of(case, &removed)["Tags"].clone()
+            ),
+            (200, Some(STATE_DELETING), before["Tags"].clone()),
+            "case {case:?}: the delete must report the store DELETING, got {status} with {removed}"
+        );
+
+        // The record outlives the delete: a read answers it, and it carries everything that
+        // identifies the store. The tags go with the delete, so the deleted store is read with
+        // none.
+        await_deleted(&emulator, case, &id).await;
+        let (status, read) = get(&emulator, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetContextStore on the deleted store expected 200, got {status} with {read}"
+        );
+        let after = store_of(case, &read);
+        for member in [
+            "ContextStoreId",
+            "ContextStoreArn",
+            "GlobalNetworkId",
+            "Description",
+            "CreatedAt",
+        ] {
+            assert_eq!(
+                after[member], before[member],
+                "case {case:?}: the deleted store must report the {member} it carried, got {read}"
+            );
+        }
+        assert_eq!(
+            after["Tags"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: the deleted store must report no tag, got {read}"
+        );
+        assert_eq!(
+            after["State"].as_str(),
+            Some(CONTEXT_STORE_STATE_DELETED),
+            "case {case:?}: the deleted store must report the terminal state, got {read}"
+        );
+
+        // The tags really went with the delete: the tag listing of the store's own ARN
+        // reports none either, so no reader of this service disagrees about them.
+        let arn = after["ContextStoreArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no ContextStoreArn in {read}"));
+        let (status, tags) = list_tags(&emulator, arn).await;
+        assert_eq!(
+            (status, tags.as_array().map(Vec::len)),
+            (200, Some(0)),
+            "case {case:?}: the deleted store must hold no tag, got {status} with {tags}"
+        );
+
+        // The listing reports it too: a client reconciling its inventory sees the store reach
+        // a terminal state rather than vanish.
+        let (status, listed) = list_stores(&emulator, &format!("globalNetworkId={network}")).await;
+        assert_eq!(
+            (status, ids_of_stores(&listed)),
+            (200, vec![id.clone()]),
+            "case {case:?}: the listing must still report the deleted store, got {listed}"
+        );
+        assert_eq!(
+            listed["ContextStores"][0]["State"].as_str(),
+            Some(CONTEXT_STORE_STATE_DELETED),
+            "case {case:?}: the listing must report its terminal state, got {listed}"
+        );
+
+        // Every operation that needs the store `AVAILABLE` is refused for the state of a
+        // store that IS there — one sentence naming it, carrying no field at fault — and a
+        // retry of the delete is one of them.
+        let expected = invalid_state_message(&id);
+        for NotAvailableCase { operation, .. } in not_available_cases() {
+            let (status, refused) = call_operation(&emulator, operation, &id, &gateway, "any").await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused),
+                    refused["Message"].as_str(),
+                    refused["Fields"].as_array()
+                ),
+                (400, "ValidationException", Some(expected.as_str()), None),
+                "case {case:?}: {operation} on the deleted store expected 400 with {expected:?}, got {status} with {refused}"
+            );
+        }
+
+        // A deleted store holds no transit gateway — a delete is refused while it does — so
+        // the listing of its associations is answered empty rather than refused.
+        let (status, associations) = list_associations(&emulator, &id).await;
+        assert_eq!(
+            (status, associations["ContextStoreAssociations"].as_array().map(Vec::len)),
+            (200, Some(0)),
+            "case {case:?}: the deleted store must report no association, got {status} with {associations}"
+        );
+
+        // The refusals changed nothing about the retained record.
+        assert_eq!(
+            store_of(case, &get(&emulator, &id).await.1),
+            after,
+            "case {case:?}: the refusals must leave the deleted store exactly as they found it"
+        );
+
+        // The delete freed the global network: a create is served and mints a store of its
+        // own, and the listing then reports both, the deleted one still terminal.
+        let (status, again) = create(&emulator, &network, json!({ "Description": "next" })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create after the delete expected 200, got {status} with {again}"
+        );
+        let next = id_of(case, &again);
+        assert_ne!(
+            next, id,
+            "case {case:?}: the create after the delete must mint a store of its own, got {again}"
+        );
+        let (status, listed) = list_stores(&emulator, &format!("globalNetworkId={network}")).await;
+        let mut both = vec![id.clone(), next];
+        both.sort();
+        assert_eq!(
+            (status, ids_of_stores(&listed)),
+            (200, both),
+            "case {case:?}: the listing must report the deleted store beside the new one, got {listed}"
         );
     }
 }

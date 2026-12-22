@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteContextStore
-//! Removes the stored CONTEXT STORE the path addresses and reports the record it removed as
-//! `DELETING`; an unknown id is a 404, a store that is not `AVAILABLE` a 409, and one that
-//! still holds a transit gateway association a 400 naming what has to go first. This is the
-//! ONLY file to touch for this operation.
+//! Accepts the delete of the stored CONTEXT STORE the path addresses and reports it as
+//! `DELETING`, leaving the record readable until the clock settles it into `DELETED`; an
+//! unknown id is a 404, a store that is not `AVAILABLE` a 409, one whose delete was already
+//! accepted a 400 naming its state, and one that still holds a transit gateway association a
+//! 400 naming what has to go first. This is the ONLY file to touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -146,19 +147,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let record = store.context_stores.get(&input.context_store_id).ok_or_else(|| {
-            DeleteContextStoreErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_KIND,
-                    &input.context_store_id,
-                ),
+        // A write of this slice is where a record nothing can reach any more is forgotten, so
+        // the retained deleted stores are bounded by one retention window rather than by how
+        // many deletes the caller has made.
+        store.forget_unreachable_context_store_records(now);
+        let record = store
+            .readable_context_store(&input.context_store_id, now)
+            .ok_or_else(|| {
+                DeleteContextStoreErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::CONTEXT_STORE_KIND,
+                        &input.context_store_id,
+                    ),
+                )
+            })?;
+
+        // A delete this service has already accepted leaves the store on the `DELETING` ->
+        // `DELETED` trajectory for good, so a repeat delete — the call a client that retries
+        // makes — is refused for the store's STATE, on the record this service still holds,
+        // rather than as a resource that is not there: the caller has to be able to tell a
+        // completed delete from an id that never named a store.
+        if record.is_deleted() {
+            return Err(DeleteContextStoreErrorModeled::ValidationException(
+                crate::state::context_store_invalid_state(&input.context_store_id),
             )
-        })?;
+            .into());
+        }
 
         // "The context store must be in the AVAILABLE state" (`smithy_query query="doc"
         // shape="DeleteContextStore"`): one still coming into being, or working on a change,
-        // is in the wrong state for this call — this service's concurrent-state refusal — and
-        // nothing is removed.
+        // is in the wrong state for this call — this service's concurrent-state refusal, which
+        // the transition the clock owes clears — and nothing is deleted.
         if !record.is_available(now) {
             let held = record.state_at(now);
             return Err(DeleteContextStoreErrorModeled::ConflictException(
@@ -189,11 +208,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteContextStoreErrorModeled::ValidationException(refusal).into());
         }
 
-        // Removing the record is what makes a second delete of the same id a 404 and frees
-        // the transit gateways it observed to be associated with another store.
-        let removed = store
-            .context_stores
-            .remove(&input.context_store_id)
+        // The record is KEPT: a context store that has been deleted settles into the terminal
+        // `DELETED` state its own enumeration carries and goes on being read there, which is
+        // how a client confirms the delete completed. The transition the clock owes it is the
+        // `DELETING` the answer below reports, so what frees the global network to hold
+        // another store is the accepted delete and not the removal of the record.
+        //
+        // The answer is taken from the record as this call FOUND it — `DELETING`, with the
+        // tags the delete releases ([`crate::state::ContextStoreRecord::begin_delete`]) — the
+        // way every delete of this service reports the record it acted on.
+        let answered = record.to_shape_with_state(crate::state::STATE_DELETING);
+        let record = store
+            .readable_context_store_mut(&input.context_store_id, now)
             .ok_or_else(|| {
                 DeleteContextStoreErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
@@ -202,11 +228,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             })?;
+        record.begin_delete(now);
 
-        // The removed store is reported as `DELETING`, the way every other removal of this
-        // service reports the record it just removed; a later read no longer finds it.
         Ok(DeleteContextStoreOutput {
-            context_store: Some(removed.to_shape_with_state(crate::state::STATE_DELETING)),
+            context_store: Some(answered),
         })
     }
 }

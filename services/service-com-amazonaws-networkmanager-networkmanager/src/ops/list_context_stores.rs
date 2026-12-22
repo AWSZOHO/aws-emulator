@@ -176,12 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store holds its context stores by id, so the listing is in that one stable
-        // order and the page token names a key offset into it.
+        // order and the page token names a key offset into it. A record no reader can reach
+        // any more is left out ([`crate::state::ContextStoreRecord::is_readable`]), the way
+        // the read of one store leaves it out.
         let entries: Vec<(String, ContextStore)> = store
             .context_stores
             .iter()
             .filter(|(_, record)| {
-                selector.is_none_or(|wanted| wanted == record.global_network_id)
+                record.is_readable(now)
+                    && selector.is_none_or(|wanted| wanted == record.global_network_id)
             })
             .map(|(id, record)| (id.clone(), record.to_shape(now)))
             .collect();

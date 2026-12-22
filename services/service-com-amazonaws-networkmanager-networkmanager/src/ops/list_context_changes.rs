@@ -163,14 +163,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // The resource the path addresses is checked first: an unknown context store is not
         // found whatever the query string carries.
-        let record = store.context_stores.get(&input.context_store_id).ok_or_else(|| {
-            ListContextChangesErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_KIND,
-                    &input.context_store_id,
-                ),
+        let record = store
+            .readable_context_store(&input.context_store_id, now)
+            .ok_or_else(|| {
+                ListContextChangesErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::CONTEXT_STORE_KIND,
+                        &input.context_store_id,
+                    ),
+                )
+            })?;
+
+        // A store whose delete this service has accepted can never satisfy the `AVAILABLE`
+        // precondition below, so it is refused for its STATE on the record this service still
+        // holds rather than as a resource that is not there.
+        if record.is_deleted() {
+            return Err(ListContextChangesErrorModeled::ValidationException(
+                crate::state::context_store_invalid_state(&input.context_store_id),
             )
-        })?;
+            .into());
+        }
 
         // "The context store must be in the AVAILABLE state" (`smithy_query query="doc"
         // shape="ListContextChanges"`), refused the way `ListContexts` refuses it.

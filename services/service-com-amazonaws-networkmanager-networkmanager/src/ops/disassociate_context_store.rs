@@ -172,9 +172,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // A write of this slice is where a record nothing can reach any more is forgotten, so
+        // the retained deleted stores are bounded by one retention window rather than by how
+        // many deletes the caller has made.
+        store.forget_unreachable_context_store_records(now);
         // The association is addressed THROUGH the context store in the path, so an unknown
         // store is the missing-resource answer whatever gateway the request names.
-        if !store.context_stores.contains_key(&input.context_store_id) {
+        if store
+            .readable_context_store(&input.context_store_id, now)
+            .is_none()
+        {
             return Err(
                 DisassociateContextStoreErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(

@@ -214,12 +214,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one; the same token asking for something else is a conflict. The walk itself is
         // [`crate::state::replay_or_conflict`], the one every tokened operation of this
         // service goes through, so what is left here is only what makes a stored context
-        // store THIS request.
+        // store THIS request. Only the LIVE stores are walked
+        // ([`crate::state::ComAmazonawsNetworkmanagerNetworkmanagerState::live_context_stores`]):
+        // a store whose delete has been accepted is still read, but it is no longer a store
+        // this create could be answered with — a create after a delete mints a new one.
         let client_token = crate::state::normalized_client_token(input.client_token);
         let now = ::std::time::SystemTime::now();
+        // A write of this slice is where a record nothing can reach any more is forgotten, so
+        // the retained deleted stores are bounded by one retention window rather than by how
+        // many deletes the caller has made.
+        store.forget_unreachable_context_store_records(now);
         if let Some(existing) = crate::state::replay_or_conflict(
             client_token.as_deref(),
-            store.context_stores.values(),
+            store.live_context_stores(),
             |existing| {
                 existing.global_network_id == input.global_network_id
                     && existing.description == input.description
@@ -275,6 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // shape="CreateContextStore"`): that transition is the one the clock owes.
             available_at: now + crate::state::SETTLE_DELAY,
             updating_until: None,
+            deleted_at: None,
             client_token,
             tags,
             // A store that observes no transit gateway yet reports no context entry, and

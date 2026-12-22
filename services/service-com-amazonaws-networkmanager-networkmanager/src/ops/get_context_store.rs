@@ -141,17 +141,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let store = state.lock();
-        // A context store is addressed by its own id, so an id that names nothing stored is
-        // the missing-resource answer this operation models; reporting one writes nothing,
-        // since its state is a function of the stored record and the clock.
-        let record = store.context_stores.get(&input.context_store_id).ok_or_else(|| {
-            GetContextStoreErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_KIND,
-                    &input.context_store_id,
-                ),
-            )
-        })?;
+        // A context store is addressed by its own id, so an id that names nothing readable —
+        // one that never named a store, and one whose deleted record has outlived its
+        // retention — is the missing-resource answer this operation models; reporting one
+        // writes nothing, since its state is a function of the stored record and the clock.
+        let record = store
+            .readable_context_store(&input.context_store_id, now)
+            .ok_or_else(|| {
+                GetContextStoreErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::CONTEXT_STORE_KIND,
+                        &input.context_store_id,
+                    ),
+                )
+            })?;
 
         Ok(GetContextStoreOutput {
             context_store: Some(record.to_shape(now)),

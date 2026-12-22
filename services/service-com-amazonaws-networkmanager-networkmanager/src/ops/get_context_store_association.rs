@@ -167,7 +167,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // The association is addressed THROUGH the context store in the path, so an unknown
         // store is the missing-resource answer whatever gateway the request names.
-        if !store.context_stores.contains_key(&input.context_store_id) {
+        if store
+            .readable_context_store(&input.context_store_id, now)
+            .is_none()
+        {
             return Err(
                 GetContextStoreAssociationErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(

@@ -176,14 +176,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let record = store.context_stores.get(&input.context_store_id).ok_or_else(|| {
-            AssociateContextStoreErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_KIND,
-                    &input.context_store_id,
-                ),
+        // A write of this slice is where a record nothing can reach any more is forgotten, so
+        // the retained deleted stores are bounded by one retention window rather than by how
+        // many deletes the caller has made.
+        store.forget_unreachable_context_store_records(now);
+        let record = store
+            .readable_context_store(&input.context_store_id, now)
+            .ok_or_else(|| {
+                AssociateContextStoreErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::CONTEXT_STORE_KIND,
+                        &input.context_store_id,
+                    ),
+                )
+            })?;
+
+        // A store whose delete this service has accepted can never satisfy the `AVAILABLE`
+        // precondition below, so it is refused for its STATE on the record this service still
+        // holds rather than as a resource that is not there.
+        if record.is_deleted() {
+            return Err(AssociateContextStoreErrorModeled::ValidationException(
+                crate::state::context_store_invalid_state(&input.context_store_id),
             )
-        })?;
+            .into());
+        }
 
         // "The context store must be in the AVAILABLE state" (`smithy_query query="doc"
         // shape="AssociateContextStore"`): one still coming into being, or working on a

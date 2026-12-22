@@ -152,7 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // The resource the path addresses is checked first: an unknown context store is not
         // found whatever the query string carries.
-        if !store.context_stores.contains_key(&input.context_store_id) {
+        if store
+            .readable_context_store(&input.context_store_id, now)
+            .is_none()
+        {
             return Err(
                 ListContextStoreAssociationsErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
