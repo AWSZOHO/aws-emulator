@@ -1,0 +1,45 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway.regional-custom-domain-cname-in-the-vpc-answers-the-execute-api-endpoint-addresses
+Issue-Shape-Id: com.amazonaws.apigateway#BackplaneControlService
+Issue-Key: apigateway.regional-custom-domain-cname-in-the-vpc-answers-the-execute-api-endpoint-addresses|_resolve#19|Timeout|return _answer_chain(answer)
+Issue-Finder-Service: com.amazonaws.apigateway#BackplaneControlService
+Issue-Trace-Services: com.amazonaws.apigateway#BackplaneControlService
+Issue-Commit: d4a768893b3e2a15b6952b09517580723f058970
+
+# apigateway: a REGIONAL custom domain held as a CNAME in a VPC never answers the execute-api interface endpoint's private addresses — the check reaches no verdict and is killed at the 60 s cap
+
+> _Note: this issue was identified against the code base at commit `d4a768893b3e2a15b6952b09517580723f058970`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetDomainName
+
+## Description
+1 net-new root cause for apigateway. The replay report marked this failure neither ALREADY FILED nor OWNED, so no open issue carries its replay key. Open issues describe neighbouring faults on the same published field but do not cover this check: 20261208T192241Z-acm-apigateway-apigatewayv2-iam-lambda-r-...-a-regional.md and 20261214T185508Z-acm-apigateway-apigatewayv2-iam-lambda-r-...-4d4091.md (regionalDomainName published as a '.localhost' name / an '<ip>:<port>' authority), 20261209T020246Z-apigateway-custom-domain-and-portal-responses-publish-unroutable.md (the wire form of the same publication defect) and 20261216T212523Z-apigateway-ec2-2-causes-vpcendpointids-accepted-on-a.md (vpcEndpointIds on a REGIONAL api). This cause is the in-VPC RESOLUTION of a REGIONAL custom domain's regional name, which none of them carries.
+
+Cause 1 of 1: the REGIONAL custom domain's regionalDomainName does not resolve, from inside a VPC, to anything the check can grade — not to off-VPC Regional addresses before an execute-api interface endpoint exists, and not to that endpoint's private ENI addresses after it does. The check is killed with 'Error: Check timed out after 60.0s' having graded none of its DNS beats, although every wait inside it is longer than the harness cap (hosted-zone record change -> INSYNC 180 s, the pre-endpoint CNAME answer 180 s, endpoint leaving pending 600 s, the post-endpoint answer 300 s), so the entire budget is spent inside one blocking resolve loop rather than on a wrong field value.
+
+AWS: a REGIONAL custom domain publishes a DNS name a customer points their own record at, and private DNS on an execute-api interface VPC endpoint makes that name resolve, from inside the VPC, to the endpoint's ENI private addresses instead of the public Regional addresses. Smithy (com.amazonaws.apigateway): DomainName$regionalDomainName — 'The domain name associated with the regional endpoint for this custom domain name. You set up this association by adding a DNS record that points the custom domain name to this regional domain name'; DomainName$regionalHostedZoneId — 'The region-specific Amazon Web Services Route 53 Hosted Zone ID of the regional endpoint'; DomainName$endpointConfiguration / DomainName$domainNameStatus. Beyond the model, recorded behavior only: CreateDomainName and GetDomainName publish the SAME regionalDomainName (case- and trailing-dot-insensitively equal); a private hosted zone CNAME from <custom domain> to that regional name answers RCODE 0 (NOERROR) with a chain containing exactly the regional name; before any execute-api interface endpoint exists the A records are addresses OUTSIDE the VPC CIDR; after ec2:CreateVpcEndpoint(ServiceName=com.amazonaws.<region>.execute-api, VpcEndpointType=Interface, PrivateDnsEnabled=true) reaches State=available in two subnets, the same query from inside the VPC answers exactly the sorted PrivateIpAddress values of that endpoint's network interfaces, disjoint from the earlier answer. The generated regional label, the zone name, the CIDR and the specific addresses are per-run values; the resolution contract is the requirement.
+
+Emulator: no DNS beat is ever graded. The check reaches neither the pre-endpoint answer (RCODE 0 with a non-empty A set whose chain is [regionalDomainName] and whose addresses lie outside the VPC CIDR) nor the post-endpoint answer (the endpoint's two ENI addresses); it is killed at the harness ceiling with no verdict, so the published regional name is never resolvable from inside the VPC and private DNS never rewrites it to the interface endpoint. Hypothesis: the published regionalDomainName is not a name the emulator's DNS answers for (consistent with the neighbouring publication issues above), so the forwarder's A query returns no answer and the retry loop spins until the cap; a name that resolved to the WRONG addresses would have failed the CNAME-chain or address assertions instead of timing out, which it did not.
+
+Why: a client relying on AWS's behavior cannot reach a REST custom domain from inside a VPC. The documented deployment — point a CNAME at regionalDomainName, add an execute-api interface endpoint with private DNS so in-VPC traffic stays private — produces no resolution at all, so neither the public path nor the privatised path works, and the hang gives a caller no way to tell 'not propagated yet' from 'will never resolve'.
+
+Fix: the apigateway custom-domain name publication and the DNS/private-DNS resolution seam behind it — the regionalDomainName the create/read handlers publish must be a DNS name the emulator answers A records for, a CNAME to it must resolve through to those addresses, and an available execute-api interface endpoint with PrivateDnsEnabled must make that name answer the endpoint's ENI private addresses from inside the VPC.
+
+Traces: apigateway.regional-custom-domain-cname-in-the-vpc-answers-the-execute-api-endpoint-addresses (mismatch, 'Error: Check timed out after 60.0s').
+
+## Evidence
+Expected (AWS): after acm:ImportCertificate of a self-signed leaf for api.<zone> and apigateway:CreateDomainName(domainName=api.<zone>, regionalCertificateArn=<arn>, endpointConfiguration={types:[REGIONAL]}, securityPolicy=TLS_1_2), GetDomainName echoes the same regionalDomainName; a private hosted zone for <zone> attached to the VPC with a CNAME api.<zone> -> <regionalDomainName> reaches INSYNC; an A query for api.<zone> sent to the VPC resolver (CIDR base + 2) from a Lambda inside the VPC answers RCODE 0 with CNAME chain exactly [<regionalDomainName>] and addresses OUTSIDE the VPC CIDR; after ec2:CreateVpcEndpoint(ServiceName=com.amazonaws.<region>.execute-api, Interface, PrivateDnsEnabled=true, two subnets) reaches State=available, the same query answers exactly the two sorted ENI PrivateIpAddress values of that endpoint, with no overlap with the earlier answer.
+
+Actual (emulator): no DNS answer is ever graded. Replay verdict: mismatch, detail 'Error: Check timed out after 60.0s'. Neither the pre-endpoint resolution nor the post-endpoint private-DNS resolution is observed, and no RCODE, CNAME chain or address list is produced. The 60 s figure is the harness cap, not an AWS requirement; the per-run zone name, CIDR, generated regional label and ENI addresses are likewise not requirements — the missing requirement is that the published regional name resolves at all, and that private DNS rewrites it to the interface endpoint's addresses.
+
+## Steps to Reproduce
+1. Create a VPC with two subnets and a security group, and a Lambda in those subnets that forwards one DNS message over TCP to a given resolver (the VPC resolver is CIDR network address + 2).
+2. acm:ImportCertificate a self-signed certificate for api.<zone>; apigateway:CreateDomainName(domainName=api.<zone>, regionalCertificateArn=<arn>, endpointConfiguration={types:[REGIONAL]}, securityPolicy=TLS_1_2) and note regionalDomainName; assert GetDomainName echoes the same value.
+3. route53:CreateHostedZone(Name=<zone>, PrivateZone=true, VPC=<the vpc>); ChangeResourceRecordSets CREATE CNAME api.<zone> -> <regionalDomainName>; poll GetChange until INSYNC.
+4. From the in-VPC Lambda, send an A query for api.<zone> to the VPC resolver. Expect RCODE 0, CNAME chain [<regionalDomainName>], and A addresses outside the VPC CIDR.
+5. ec2:CreateVpcEndpoint(VpcEndpointType=Interface, ServiceName=com.amazonaws.<region>.execute-api, SubnetIds=<two subnets>, PrivateDnsEnabled=true); wait for State=available; read the ENI PrivateIpAddress values.
+6. Repeat the in-VPC A query. Expect RCODE 0, chain [<regionalDomainName>], and exactly the endpoint's sorted ENI private addresses, disjoint from step 4's answer. Observed: the run never grades step 4 or step 6 — the harness kills the check at its 60 s cap inside the resolve loop.
+7. Re-replay check apigateway.regional-custom-domain-cname-in-the-vpc-answers-the-execute-api-endpoint-addresses to confirm the fix.
