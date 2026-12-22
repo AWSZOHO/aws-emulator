@@ -3941,16 +3941,19 @@ fn first_media_type(accepted: Option<&str>) -> Option<String> {
         .filter(|media| !media.is_empty())
 }
 
-/// The integration-response status code the selected `MOCK` request template names, or
-/// `None` when it names none.
+/// The integration-response status code a `MOCK`'s integration request names, or `None`
+/// when it names none.
 ///
-/// A `MOCK` integration's request template is where the call's RESULT comes from: the
+/// A `MOCK` integration's INTEGRATION REQUEST is where the call's RESULT comes from: the
 /// documented form is a literal object carrying the status to return
 /// (`{"statusCode": 200}`), and that code is what the integration responses are selected
-/// against ([`integration_response::mapped`]). This reads the template as it was RENDERED
-/// against the call, so a template that computes the status from the request names the code
-/// it produced; a rendering that is not such an object names no code, and the call then maps
-/// to the default integration response rather than to a code guessed at.
+/// against ([`integration_response::mapped`]). The text read is the integration request as
+/// it was MADE — the request template rendered against the call, or the method request's own
+/// body where `passthroughBehavior` passed it through unmapped
+/// ([`integration_mapping::perform_integration`]) — so a template that computes the status
+/// from the request names the code it produced and a passed-through body names the code it
+/// carries; a text that is not such an object names no code, and the call then maps to the
+/// default integration response rather than to a code guessed at.
 fn mock_status_code(rendered: &str) -> Option<String> {
     let value: ::serde_json::Value = ::serde_json::from_str(rendered).ok()?;
     let status = value.get("statusCode")?;

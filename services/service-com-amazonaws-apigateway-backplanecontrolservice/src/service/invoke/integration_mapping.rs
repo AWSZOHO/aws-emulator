@@ -359,10 +359,13 @@ pub async fn performed_integration(
 /// method response, once per request ([`integration_response::mapped`]).
 ///
 /// `MOCK` is the one type that needs no backend, and it is performed in full from those
-/// records: the integration REQUEST template this call selects IS what the integration
-/// returns, and the `statusCode` that template carries is the RESULT the integration
-/// responses are selected against ([`integration_response::mapped`]). A call no template
-/// maps is passed through or refused as `passthroughBehavior` says.
+/// records: the integration REQUEST this call makes IS what the integration returns, and the
+/// `statusCode` that text carries is the RESULT the integration responses are selected
+/// against ([`integration_response::mapped`]) — whether the integration request is the
+/// request template the call's content type selected, rendered against the call, or the
+/// method request's own body where no template maps that content type and
+/// `passthroughBehavior` passes it through. A call no template maps is passed through or
+/// refused as `passthroughBehavior` says.
 ///
 /// Every other type names a backend whose answer is not this api's records to produce: an
 /// `HTTP` or `HTTP_PROXY` naming an endpoint of this emulator is served by carrying its
@@ -436,7 +439,22 @@ pub fn perform_integration(
         // Nothing is mapped, so the integration answers the method request's own payload:
         // that is what "passes the method request body through the integration request
         // without transformation" means.
-        RequestMapping::PassedThrough => (None, call.inputs.payload.clone()),
+        //
+        // That payload IS this call's integration request, so the `statusCode` it names is
+        // read off it exactly as it is read off a template's rendering above: a `MOCK`
+        // answers whatever its integration request is, and the status that text names is the
+        // result its integration responses are selected against
+        // ([`integration_response::mapped`]). A payload that is no such object — a body in
+        // another format, bytes that are no text at all, or none — names no result, and the
+        // call maps to the default integration response rather than to a status guessed at.
+        RequestMapping::PassedThrough => {
+            let payload = call.inputs.payload.clone();
+            let named = payload
+                .as_deref()
+                .and_then(|passed| ::std::str::from_utf8(passed).ok())
+                .and_then(mock_status_code);
+            (named, payload)
+        }
         RequestMapping::Unsupported => {
             return Err(UnservedIntegration {
                 refusal: UNSUPPORTED_MEDIA_TYPE,
