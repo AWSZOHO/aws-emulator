@@ -52,6 +52,14 @@ use std::sync::Arc;
 /// clauses the framework writes for a value bound to the request URI.
 mod validation_report;
 
+/// This service's hand-written type module, declared from here because `types/mod.rs`
+/// carries `@generated` and a model update rewrites it, dropping any `mod` line added
+/// to it. This file is emitted once and never regenerated, so the declaration survives
+/// an update without any hand-written module's `mod` line living in generated output.
+/// See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-securityir-securityincidentresponse` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
