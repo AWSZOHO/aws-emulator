@@ -7,11 +7,12 @@
 //! The rules under test, each one level above the case that reported it:
 //!
 //! 1. A slot authored with `multipleValuesSetting.allowMultipleValues` "may return more than
-//!    one value in a response", so the values heard for it are held as a `List` of `Scalar`
-//!    values — whatever their number, one included — while a slot of the same intent authored
-//!    without it stays the one `Scalar` value it may hold
+//!    one value in a response", so the values heard for it are held as a `List` whose `values`
+//!    carry them — whatever their number, one included — while a slot of the same intent
+//!    authored without it stays the one value it may hold, carried under `value` alone
 //!    (`smithy_query(query="shape",shape="Shape")` on the runtime's model: Scalar | List |
-//!    Composite).
+//!    Composite; every member of `Slot` is optional, and the shape says which member the
+//!    values are in, so a slot holding a single value names none).
 //! 2. How many values a slot holds is the bot author's decision and not a function's: a slot a
 //!    code hook returns shaped as a `List` for a slot that can hold only one value is kept as
 //!    that one value.
@@ -406,10 +407,10 @@ def handler(event, context):
     )
 }
 
-/// RULE 1 and 2: the values heard for a multi-valued slot are held as a `List` of `Scalar`
-/// values, whatever their number, while a single-valued slot of the same intent holds the one
-/// value it may hold — in the turn's own session state and in the event the code hook is
-/// handed; and a `List` a function returns for a single-valued slot is kept as that one value.
+/// RULE 1 and 2: the values heard for a multi-valued slot are held as a `List` carrying them,
+/// whatever their number, while a single-valued slot of the same intent holds the one value it
+/// may hold under `value` alone — in the turn's own session state and in the event the code hook
+/// is handed; and a `List` a function returns for a single-valued slot is kept as that one value.
 #[tokio::test]
 async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
     let router = build_router();
@@ -514,15 +515,20 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
             "case {case:?}: expected the values heard for the slot, got {seen}"
         );
         assert_eq!(
-            seen["Base"]["shape"].as_str(),
-            Some("Scalar"),
-            "case {case:?}: the single-valued slot of the same intent stays Scalar, got {seen}"
+            (
+                seen["Base"]["shape"].clone(),
+                seen["Base"]["values"].clone(),
+                seen["Base"]["value"].is_string(),
+            ),
+            (Value::Null, json!([]), true),
+            "case {case:?}: the single-valued slot of the same intent reaches the hook as the one \
+             value it holds, with no shape and no list of values, got {seen}"
         );
 
         // And what the TURN reports for the same two slots, read back through the session the
         // turn left behind: the hook answered the single-valued slot with a List, and what the
-        // bot authored for it is one value, so one value — under the `Scalar` shape a slot
-        // holding one value is reported with — is what it holds.
+        // bot authored for it is one value, so one value — carried under `value`, with no
+        // `values` list and no shape to describe one — is what it holds.
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
             read.status, 200,
@@ -537,7 +543,7 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                     base["shape"].clone(),
                     base["values"].clone(),
                 ),
-                (Some("rowboat"), json!("Scalar"), Value::Null),
+                (Some("rowboat"), Value::Null, Value::Null),
                 "case {case:?} at {door}: a List reply for a single-valued slot keeps the one \
                  value, got {base}"
             );

@@ -127,6 +127,51 @@ pub fn normalizes(slot_type_id: &str) -> bool {
     built_in(slot_type_id).is_some()
 }
 
+/// The values of the built-in slot type `slot_type_id` that a built locale can
+/// HEAR, as the text of each reading, in the canonical form this type reports a
+/// value in.
+///
+/// A slot's type decides what may be said in its position, and for a type Amazon
+/// Lex supplies the values are Amazon's rather than the bot's — the bot holds no
+/// vocabulary for them at all — so this is where the words a speaker says for
+/// such a slot come from ([`crate::state::speech::recognition::hearable`]). A
+/// type whose values are the words themselves (and an id that names no built-in
+/// type) has no such catalogue and answers with none; the two normalizing types
+/// name values no utterance list can enumerate — every number, every time of day
+/// — so what is offered is a bounded SAMPLE of each, in the same form
+/// [`interpret`] reports a value of that type in, which is how the same reading
+/// is read back off a transcript.
+///
+/// Empty for every other reference, which is what leaves an utterance naming
+/// such a slot with no reading of its own.
+pub fn hearable_values(slot_type_id: &str) -> &'static [&'static str] {
+    match built_in(slot_type_id) {
+        Some(BuiltIn::Number) => &HEARABLE_NUMBERS,
+        Some(BuiltIn::Time) => &HEARABLE_TIMES,
+        None => &[],
+    }
+}
+
+/// The sample of `AMAZON.Number` a locale can hear: the one-digit numbers,
+/// written as the type writes every number it reads ("converts words or numbers
+/// into digits", so the digits are the value and the words are how it is said) —
+/// the counts and quantities a speaker names in one word.
+const HEARABLE_NUMBERS: [&str; 10] =
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+/// The sample of `AMAZON.Time` a locale can hear: the times and the ranges of
+/// the day the type names with a WORD rather than with a clock reading
+/// ([`NAMED_TIMES`] and [`TIME_RANGES`], whose readings these are), which is the
+/// part of its catalogue a speaker says as words.
+const HEARABLE_TIMES: [&str; 6] = [
+    NAMED_TIMES[0].0,
+    NAMED_TIMES[1].0,
+    TIME_RANGES[0].0,
+    TIME_RANGES[1].0,
+    TIME_RANGES[2].0,
+    TIME_RANGES[3].0,
+];
+
 /// The built-in types a reading is made for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltIn {

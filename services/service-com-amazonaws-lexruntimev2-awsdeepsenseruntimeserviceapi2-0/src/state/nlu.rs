@@ -1521,13 +1521,23 @@ fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
     rendered
 }
 
-/// A slot holding one value: "when the value is `Scalar`, it indicates that the
-/// `value` field contains a single value" (`Slot$shape`), which is what a slot
-/// filled from one answer holds.
+/// A slot holding ONE value, which is the one member such a slot carries: the
+/// `value` that holds it.
+///
+/// Every member of `Slot` is optional, and the two that describe a value are the
+/// `values` of a list and the `shape` that says which member a value is in —
+/// "when the `shape` value is `List`, it indicates that the `values` field
+/// contains a list of slot values. When the value is `Scalar`, it indicates that
+/// the `value` field contains a single value" (`Slot$shape`). A slot holding a
+/// single value carries that value under `value` and nothing else: there is no
+/// list of values to point at, and the shape would say only what the presence of
+/// `value` already says. Clients tell a list slot from a scalar one by which of
+/// those optional members is PRESENT, so a scalar slot naming a shape would send
+/// a member Amazon Lex V2 never sends.
 fn filled(value: Value) -> Slot {
     Slot {
         value: Some(value),
-        shape: Some(SHAPE_SCALAR.to_string()),
+        shape: None,
         values: None,
         sub_slots: None,
     }
@@ -1535,13 +1545,14 @@ fn filled(value: Value) -> Slot {
 
 /// A slot holding the values heard for a MULTI-VALUED slot: "when the value is
 /// `List`, the `values` field contains a list of `Value` objects" (`Slot$shape`),
-/// each of them one value the user provided for the slot and so a `Scalar` of its
-/// own, with the slot's own value — what the user said for the slot as a whole —
-/// beside them.
+/// each of them one value the user provided for the slot and so a slot holding
+/// one value of its own ([`filled`]), with the slot's own value — what the user
+/// said for the slot as a whole — beside them.
 ///
 /// A multi-valued slot reports this shape for every number of values it holds,
 /// one included: the shape is the ARITY the bot authored for the slot, not a
-/// count of what has been heard for it.
+/// count of what has been heard for it — and it says which member the values are
+/// in, which is what makes it the one shape this service reports.
 fn filled_list(own: Value, values: Vec<Value>) -> Slot {
     Slot {
         value: Some(own),
@@ -1551,11 +1562,10 @@ fn filled_list(own: Value, values: Vec<Value>) -> Slot {
     }
 }
 
-/// `Scalar`, from the modelled `Shape` enum (`SHAPE_VALUES`).
-pub(crate) const SHAPE_SCALAR: &str = "Scalar";
-
 /// `List`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
-/// that may hold more than one value.
+/// that may hold more than one value, and the ONE shape this service reports,
+/// since it is the one that says which member a slot's values are in
+/// ([`filled`]).
 pub(crate) const SHAPE_LIST: &str = "List";
 
 /// Does the session hold a value for that slot? A slot the map names without a

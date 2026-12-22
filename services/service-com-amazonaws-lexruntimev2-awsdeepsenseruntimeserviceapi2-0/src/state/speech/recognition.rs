@@ -569,9 +569,9 @@ fn spoken_candidate(text: &str) -> Option<Vec<f32>> {
 /// "Interpret the user input using the machine learning model built for the bot":
 /// what a built locale can hear is what it was built with — the sample utterances
 /// of its intents, with each `{SlotName}` placeholder filled by a value that
-/// slot's type declares, and each of those values on its own, which is what an
-/// answer to a slot prompt is. Bounded by [`MAX_HEARABLE`], so a locale with a
-/// large vocabulary costs one turn no more than a small one.
+/// slot's TYPE names ([`slot_readings`]), and each of those values on its own,
+/// which is what an answer to a slot prompt is. Bounded by [`MAX_HEARABLE`], so a
+/// locale with a large vocabulary costs one turn no more than a small one.
 pub fn hearable(model: &BotLocaleModel) -> Vec<String> {
     let mut readings: Vec<String> = Vec::new();
     for intent in &model.intents {
@@ -583,12 +583,18 @@ pub fn hearable(model: &BotLocaleModel) -> Vec<String> {
     }
     for intent in &model.intents {
         for slot in &intent.slots {
+            // What may be said for the slot, from its own type ([`slot_readings`]):
+            // one reading each, as an answer to that slot's prompt is.
+            for value in slot_readings(slot) {
+                offer(value, &mut readings);
+            }
+            // A synonym the bot author wrote resolves to the value it is a
+            // synonym of, so it is said for the slot as that value is.
             for value in slot
                 .slot_type
                 .iter()
                 .flat_map(|slot_type| slot_type.values.iter())
             {
-                offer(value.value.clone(), &mut readings);
                 for synonym in &value.synonyms {
                     offer(synonym.clone(), &mut readings);
                 }
@@ -596,6 +602,40 @@ pub fn hearable(model: &BotLocaleModel) -> Vec<String> {
         }
     }
     readings
+}
+
+/// The values one slot's type names, as the readings that fill that slot's
+/// placeholder and answer its prompt.
+///
+/// What may be said in a slot's position is its TYPE's business: for a type the
+/// bot declares it is the vocabulary the bot author wrote, and for one Amazon Lex
+/// supplies it is that type's own catalogue
+/// ([`crate::state::built_in_slot_types::hearable_values`]), since the bot holds
+/// no vocabulary for it. A slot naming no type at all, and one whose type names
+/// no values this service can enumerate, has no reading here.
+fn slot_readings(slot: &crate::state::bot_model::ModelSlot) -> Vec<String> {
+    match slot.slot_type.as_ref() {
+        Some(slot_type) => slot_type
+            .values
+            .iter()
+            .map(|value| value.value.clone())
+            .collect(),
+        None => built_in_readings(slot),
+    }
+}
+
+/// The values the BUILT-IN type this slot names can be answered with, or none for
+/// a slot that names no built-in type.
+fn built_in_readings(slot: &crate::state::bot_model::ModelSlot) -> Vec<String> {
+    slot.built_in_slot_type
+        .as_deref()
+        .map(|built_in| {
+            crate::state::built_in_slot_types::hearable_values(built_in)
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Add one reading to the vocabulary, unless it is empty, already offered (the
@@ -622,24 +662,20 @@ fn offer(text: String, readings: &mut Vec<String>) {
 /// costs is bounded by the utterance's own placeholder count
 /// ([`MAX_PLACEHOLDERS`]) however the bot was configured.
 ///
-/// An utterance naming a slot whose type declares no vocabulary of its own — a
-/// slot type Amazon Lex supplies, whose values are Amazon's and not the bot's —
-/// stands for no reading at all: there is nothing in the bot to fill it with.
+/// An utterance naming a slot whose type names no values this service can
+/// enumerate — a slot with no type at all, or one of a type whose values are
+/// whatever words were said — stands for no reading at all: there is nothing to
+/// fill its position with.
 fn fillings(sample: &str, intent: &crate::state::bot_model::ModelIntent) -> Vec<String> {
     let mut filled = vec![sample.to_string()];
     for placeholder in placeholders_in(sample) {
         let values: Vec<String> = intent
             .slot(&placeholder)
-            .and_then(|slot| slot.slot_type.as_ref())
-            .map(|slot_type| {
-                slot_type
-                    .values
-                    .iter()
-                    .take(MAX_SLOT_FILLS)
-                    .map(|value| value.value.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map(slot_readings)
+            .unwrap_or_default()
+            .into_iter()
+            .take(MAX_SLOT_FILLS)
+            .collect();
         if values.is_empty() {
             return Vec::new();
         }
