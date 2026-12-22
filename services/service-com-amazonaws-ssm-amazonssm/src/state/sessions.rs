@@ -610,11 +610,18 @@ const MAX_SESSION_ID_NAME_CHARS: usize = 32;
 /// reached this emulator at, with the channel's own port — never a Systems Manager hostname: a
 /// URL this emulator hands a client to connect to later has to lead back to this emulator,
 /// which is the only address such a client can reach.
+///
+/// `session_id` is the id of the session the SAME response reports, which is the one segment
+/// under that path: a channel is addressed by the session it carries, so a client that
+/// correlates the stream back to the session it started — or that reconnects one — matches it.
+/// The QUERY is the role the client opens that channel in
+/// ([`super::session_data_channel::DATA_CHANNEL_ROLE`]), the query the service attaches to a
+/// data-channel URL.
 pub fn stream_url(authority: &str, session_id: &str) -> String {
     let scheme = super::session_data_channel::DATA_CHANNEL_SCHEME;
     let path = super::session_data_channel::DATA_CHANNEL_PATH_PREFIX;
-    let stream = super::session_data_channel::DATA_CHANNEL_STREAM;
-    format!("{scheme}://{authority}{path}{session_id}?stream={stream}")
+    let role = super::session_data_channel::DATA_CHANNEL_ROLE;
+    format!("{scheme}://{authority}{path}{session_id}?role={role}")
 }
 
 /// The token a call hands the caller of a session it opened or reconnected: "an encrypted

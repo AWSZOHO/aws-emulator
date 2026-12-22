@@ -4,13 +4,17 @@
 //!
 //! RULE under test: a URL an operation hands a caller to open a resource's data channel with
 //! carries the ADDRESS the socket this emulator serves that channel on accepts connections at,
-//! the fixed path the model documents the channel by, and — as that path's one segment — the
-//! identifier of the resource the same response named. For a session that is
+//! the fixed path the model documents the channel by, — as that path's one segment — the
+//! identifier of the resource the same response named, and, as its query, the ROLE the client
+//! opens that channel in. For a session that is
 //! `StartSessionResponse$StreamUrl`, "a URL back to SSM Agent on the managed node that the
 //! Session Manager client uses to send commands and receive output from the node. Format:
 //! `wss://ssmmessages.region.amazonaws.com/v1/data-channel/session-id?stream=(input|output)`",
 //! where `session-id` "represents the ID of a Session Manager session";
-//! `ResumeSessionResponse$StreamUrl` carries the same URL for the session it reconnects.
+//! `ResumeSessionResponse$StreamUrl` carries the same URL for the session it reconnects. The
+//! query asserted below is the `role=publish_subscribe` a recorded data-channel URL carries
+//! rather than the `stream` parameter that illustrated format writes, because what a client
+//! dials is the recorded one.
 //!
 //! The HOST is this emulator's rather than the Systems Manager messages endpoint's, because
 //! what a client does with the value is DIAL it: a name in a zone Amazon Web Services publishes
@@ -39,12 +43,14 @@ use crate::session_manager_sessions::{registering_profile, start_session, OTHER_
 /// own id stands.
 const DATA_CHANNEL_PATH_PREFIX: &str = "/v1/data-channel/";
 
-/// The query that documented format carries, and the two streams it names —
-/// `?stream=(input|output)`.
-const STREAM_QUERY_KEY: &str = "stream";
+/// The query a Session Manager data-channel URL carries: the ROLE the client opens the channel
+/// in — it both sends its keystrokes and receives the node's output over the one connection it
+/// opens — which is the query the service attaches to such a URL and the one reading of it this
+/// workspace has (the execute-command channel of a container announces the same role).
+const ROLE_QUERY_KEY: &str = "role";
 
-/// See [`STREAM_QUERY_KEY`].
-const STREAMS: [&str; 2] = ["input", "output"];
+/// See [`ROLE_QUERY_KEY`].
+const CHANNEL_ROLE: &str = "publish_subscribe";
 
 /// The address a connection to the announced channel is opened at: the loopback interface the
 /// core binds a resource listener on, which is the host every announced authority names.
@@ -141,13 +147,11 @@ async fn announced(case: &str, session_id: &str, stream_url: &str) -> String {
         format!("{DATA_CHANNEL_PATH_PREFIX}{session_id}"),
         "case {case:?}: expected the data-channel path of {session_id}, got {stream_url:?}"
     );
-    // The QUERY: one of the two streams that format names.
-    let named = query
-        .strip_prefix(&format!("{STREAM_QUERY_KEY}="))
-        .unwrap_or_default();
-    assert!(
-        STREAMS.contains(&named),
-        "case {case:?}: expected a {STREAM_QUERY_KEY} of {STREAMS:?}, got {query:?}"
+    // The QUERY: the role the client opens the channel in.
+    assert_eq!(
+        query,
+        format!("{ROLE_QUERY_KEY}={CHANNEL_ROLE}"),
+        "case {case:?}: expected the role the channel is opened in, got {query:?}"
     );
     authority.to_string()
 }

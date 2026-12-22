@@ -1046,9 +1046,11 @@ fn a_groups_instance_takes_a_session_exactly_when_its_profile_lets_the_agent_reg
                     row.case
                 );
                 // "A URL back to SSM Agent on the managed node … Format:
-                // wss://<host>/v1/data-channel/session-id?stream=(input|output)", on the
-                // authority THIS emulator is served at rather than a Systems Manager host:
-                // the URL is taken apart so each half is asserted rather than matched as a
+                // wss://<host>/v1/data-channel/session-id?stream=(input|output)" is the
+                // member's illustrated format; the query a recorded data-channel URL carries
+                // is the role the client opens the channel in, which is what is asserted. The
+                // authority is THIS emulator's rather than a Systems Manager host, and the
+                // URL is taken apart so each half is asserted rather than matched as a
                 // substring of the whole.
                 let stream_url = started["StreamUrl"].as_str().unwrap_or_default();
                 let (authority, path_and_query) = stream_url
@@ -1066,7 +1068,7 @@ fn a_groups_instance_takes_a_session_exactly_when_its_profile_lets_the_agent_reg
                      than to an AWS endpoint, got authority {authority:?}",
                     row.case
                 );
-                let (path, stream) = path_and_query.split_once('?').unwrap_or_default();
+                let (path, query) = path_and_query.split_once('?').unwrap_or_default();
                 assert_eq!(
                     path,
                     format!("v1/data-channel/{session_id}"),
@@ -1074,10 +1076,10 @@ fn a_groups_instance_takes_a_session_exactly_when_its_profile_lets_the_agent_reg
                      {stream_url}",
                     row.case
                 );
-                assert!(
-                    stream == "stream=input" || stream == "stream=output",
-                    "case {:?}: expected the modelled stream query of the data channel, got \
-                     {stream:?} in {stream_url}",
+                assert_eq!(
+                    query, "role=publish_subscribe",
+                    "case {:?}: expected the role the data channel is opened in, got \
+                     {query:?} in {stream_url}",
                     row.case
                 );
 
