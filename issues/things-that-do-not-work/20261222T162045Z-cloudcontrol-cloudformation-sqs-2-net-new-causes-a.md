@@ -1,0 +1,55 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudcontrol__cloudformation__sqs.cloudcontrol-create-vetoed-by-failing-lambda-hook-is-rejected cloudcontrol__cloudformation__sqs.fail-mode-update-hook-vetoes-cloudcontrol-queue-patch-rejected
+Issue-Key: cloudcontrol__cloudformation__sqs.cloudcontrol-create-vetoed-by-failing-lambda-hook-is-rejected|run#20|AssertionError|assert (event["OperationStatus"], event.get("ErrorCode"), event.get("Identifier")) == (
+Issue-Key: cloudcontrol__cloudformation__sqs.fail-mode-update-hook-vetoes-cloudcontrol-queue-patch-rejected|run#27|AssertionError|assert (event["OperationStatus"], event["Operation"], event.get("ErrorCode")) == (
+Issue-Finder-Service: com.amazonaws.sqs#AmazonSQS
+Issue-Trace-Services: com.amazonaws.cloudcontrol#CloudApiService com.amazonaws.cloudformation#CloudFormation com.amazonaws.sqs#AmazonSQS
+Issue-Commit: 3fa0d67e3edbe7dbe24b526cc17025268beecd23
+
+# cloudcontrol__cloudformation__sqs: 2 net-new causes — a hook-vetoed Cloud Control request reports a handler ErrorCode (InvalidRequest), and the veto lands after the resource handler has already run (FAILED CREATE names an Identifier, FAILED UPDATE's model carries the refused value)
+
+> _Note: this issue was identified against the code base at commit `3fa0d67e3edbe7dbe24b526cc17025268beecd23`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetResourceRequestStatus
+
+## Description
+TWO net-new root causes on the Cloud Control hook-veto path. A fixer must close BOTH before submitting. Hook invocation itself now works (the positive-control assertions on HooksProgressEvent pass in both checks), so these are the next, distinct divergences behind the open issue 20261220T011155Z-cloudcontrol-cloudformation-sqs-2-net-new-causes-cloud.md (which carries these checks' earlier replay keys at the HooksProgressEvent assertions, not the ones failing here) — that issue does NOT cover either cause below. Model citations are from services/service-com-amazonaws-cloudcontrol-cloudapiservice/smithy-model/com-amazonaws-cloudcontrol-cloudapiservice.json.
+
+Cause 1 of 2: a request failed by a FAIL-mode hook veto is reported with ProgressEvent.ErrorCode = "InvalidRequest".
+AWS: Smithy: ProgressEvent.ErrorCode targets HandlerErrorCode and is documented "For requests with a status of FAILED, the associated error code. For error code definitions, see Handler error codes" — i.e. it reports the error a RESOURCE TYPE HANDLER returned (NotUpdatable, InvalidRequest, AccessDenied, ... InternalFailure). A hook veto is not a handler error: HookProgressEvent.FailureMode FAIL is documented as "This will fail the Hook invocation and the request associated with it", so when a PRE_PROVISION hook refuses the request AWS fails it before the handler contract is entered — the terminal ProgressEvent carries OperationStatus FAILED with NO ErrorCode member, and the reason lives only in StatusMessage (fixed text "The following hook(s) failed: [" + the hook type name(s) + "] : " + the hook's own message; the alias and the message text are values taken from the registered hook and its Lambda reply) plus the HOOK_COMPLETE_FAILED row in HooksProgressEvent / cloudformation:ListHookResults.
+Emulator: both terminal ProgressEvents carry 'ErrorCode': 'InvalidRequest' alongside the correct StatusMessage, on CREATE ("The following hook(s) failed: [<alias>] : queue name is on the refused list") and on UPDATE ("... : delivery delay is not allowed").
+Why: a client distinguishes a policy veto from a bad request by the presence of a handler ErrorCode. Reported as InvalidRequest, CI/CD and provisioning tooling treats a compliance veto as a malformed-input error — it rewrites or drops the request and retries instead of surfacing the guardrail, and any code switching on HandlerErrorCode mis-classifies every hook refusal.
+Emulator check ids: cloudcontrol__cloudformation__sqs.cloudcontrol-create-vetoed-by-failing-lambda-hook-is-rejected, cloudcontrol__cloudformation__sqs.fail-mode-update-hook-vetoes-cloudcontrol-queue-patch-rejected.
+Fix: the Cloud Control request pipeline's veto path and the ProgressEvent serializer — a hook-failed request must be made terminal with OperationStatus FAILED, StatusMessage only, and ErrorCode left unset.
+Traces: both check ids above.
+
+Cause 2 of 2: the veto is applied after the resource handler has already run, so a FAILED CREATE names an Identifier and a FAILED UPDATE's ResourceModel carries the value the hook refused.
+AWS: Smithy: HookInvocationPoint PRE_PROVISION "States whether the Hook is invoked before or after resource provisioning" — a PRE_PROVISION FAIL hook vetoes the request before any resource handler runs, so nothing is provisioned or mutated: the FAILED CREATE's ProgressEvent has no Identifier (ProgressEvent.Identifier is "The primary identifier for the resource", present only once a resource exists), the queue is absent from SQS (GetQueueUrl refused AWS.SimpleQueueService.NonExistentQueue "The specified queue does not exist."), and a vetoed UPDATE leaves the stored model and the service's own attributes at their pre-patch values.
+Emulator: the vetoed CREATE's FAILED ProgressEvent carries 'Identifier': '<queue url of the refused name>', and the vetoed UPDATE's FAILED ProgressEvent carries a ResourceModel whose DelaySeconds is the REFUSED value (7) rather than the pre-patch value (3) — the handler ran and mutated state, and the hook result was applied on top of it.
+Why: hooks are the guardrail mechanism for Cloud Control. A non-compliant resource is created (or a non-compliant patch applied) and the request is merely labelled FAILED afterwards, so the account ends up holding exactly the resource the hook was registered to prevent, while a client reading the FAILED verdict believes nothing changed and never cleans it up.
+Emulator check ids: cloudcontrol__cloudformation__sqs.cloudcontrol-create-vetoed-by-failing-lambda-hook-is-rejected, cloudcontrol__cloudformation__sqs.fail-mode-update-hook-vetoes-cloudcontrol-queue-patch-rejected.
+Fix: the ordering in the Cloud Control request pipeline — PRE_PROVISION hook evaluation must gate dispatch to the resource handler (and the identifier assignment/model update that goes with it), not run alongside or after it.
+Traces: both check ids above.
+
+## Evidence
+Replayed against the emulator (suite simparity-behavioral-aws-v1). Hook aliases, queue names, hosts/ports, request tokens and timestamps below are per-run fill-ins of the template, never requirements.
+
+cloudcontrol__cloudformation__sqs.cloudcontrol-create-vetoed-by-failing-lambda-hook-is-rejected — after the stack-provisioned FAIL-mode LambdaHook (TargetOperations [CLOUD_CONTROL], Actions [CREATE], InvocationPoints [PRE_PROVISION], TargetNames [AWS::SQS::Queue]) lets the accepted name through with a HOOK_COMPLETE_SUCCEEDED row (that assertion passes), CreateResource of the refused name settles:
+  expected: (OperationStatus, ErrorCode, Identifier) == ('FAILED', None, None)
+  actual:   AssertionError: the refused queue's request ended {'TypeName': 'AWS::SQS::Queue', 'Identifier': 'https://<host>:<port>/<account>/sim2real-xsvc-ccno-<suffix>', 'RequestToken': '<uuid>', 'HooksRequestToken': '<uuid>', 'Operation': 'CREATE', 'OperationStatus': 'FAILED', 'StatusMessage': 'The following hook(s) failed: [Simreal::Ccgate::H<suffix>] : queue name is on the refused list', 'ErrorCode': 'InvalidRequest'}
+The check stops there, so the asserted consequences — the HOOK_COMPLETE_FAILED row, the single ListHookResults(TargetType='CLOUD_CONTROL', TargetId=<HooksRequestToken>) row, and GetQueueUrl on the refused name refused AWS.SimpleQueueService.NonExistentQueue 'The specified queue does not exist.' — were never reached.
+
+cloudcontrol__cloudformation__sqs.fail-mode-update-hook-vetoes-cloudcontrol-queue-patch-rejected — same hook filtered to Actions [UPDATE]; the allowed patch to DelaySeconds=3 now settles SUCCESS with its HOOK_COMPLETE_SUCCEEDED row, and the vetoed patch to 7 settles:
+  expected: (OperationStatus, Operation, ErrorCode) == ('FAILED', 'UPDATE', None)
+  actual:   AssertionError: the refused patch request ended {'TypeName': 'AWS::SQS::Queue', 'Identifier': 'https://<host>:<port>/<account>/sim2real-xsvc-ccpatch-<suffix>', 'Operation': 'UPDATE', 'OperationStatus': 'FAILED', 'ResourceModel': '{"QueueUrl":...,"QueueName":"sim2real-xsvc-ccpatch-<suffix>","DelaySeconds":7,...}', 'StatusMessage': 'The following hook(s) failed: [Simreal::Ccpatch::H<suffix>] : delivery delay is not allowed', 'ErrorCode': 'InvalidRequest'}
+Note the ResourceModel reports DelaySeconds 7 — the value the hook refused — where AWS reports the request as having changed nothing; the check's follow-up assertions (SQS still reporting DelaySeconds '3' and GetResource reading the model back as 3) were never reached.
+
+## Steps to Reproduce
+Boot the emulator. cc = boto3.client('cloudcontrol', endpoint_url=<emulator>); cf = boto3.client('cloudformation', endpoint_url=<emulator>); sqs = boto3.client('sqs', endpoint_url=<emulator>).
+
+Cause 1 + 2 (create): deploy a stack with a Lambda that replies {'clientRequestToken': ..., 'hookStatus': 'FAILED', 'message': 'queue name is on the refused list'} for one queue name and 'SUCCESS' otherwise, plus an AWS::CloudFormation::LambdaHook with Alias=<alias>, FailureMode FAIL, HookStatus ENABLED, TargetOperations [CLOUD_CONTROL], TargetFilters {Actions:[CREATE], InvocationPoints:[PRE_PROVISION], TargetNames:['AWS::SQS::Queue']}; wait CREATE_COMPLETE. cc.create_resource(TypeName='AWS::SQS::Queue', DesiredState='{"QueueName":"<refused name>"}') and poll cc.get_resource_request_status(RequestToken=<token>) to terminal. Expected: ProgressEvent OperationStatus 'FAILED', no ErrorCode member, no Identifier member, StatusMessage 'The following hook(s) failed: [<alias>] : queue name is on the refused list', one HOOK_COMPLETE_FAILED/FAIL/PRE_PROVISION row in HooksProgressEvent, cf.list_hook_results(TargetType='CLOUD_CONTROL', TargetId=<HooksRequestToken>) one row, and sqs.get_queue_url(QueueName='<refused name>') refused AWS.SimpleQueueService.NonExistentQueue 'The specified queue does not exist.'. Observed: ErrorCode 'InvalidRequest' and Identifier set to the refused queue's URL.
+
+Cause 1 + 2 (update): same hook filtered to Actions [UPDATE] refusing DelaySeconds 7. Create the queue through cc.create_resource, patch to 3 (succeeds), then cc.update_resource(TypeName='AWS::SQS::Queue', Identifier=<queue url>, PatchDocument='[{"op":"replace","path":"/DelaySeconds","value":7}]') and poll to terminal. Expected: OperationStatus 'FAILED', Operation 'UPDATE', no ErrorCode, ResourceModel/GetResource still reporting DelaySeconds 3 and sqs.get_queue_attributes(AttributeNames=['DelaySeconds']) still '3'. Observed: ErrorCode 'InvalidRequest' and ResourceModel reporting DelaySeconds 7.
