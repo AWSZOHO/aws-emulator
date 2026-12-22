@@ -13,15 +13,15 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     DataIntegrationEvent, DataIntegrationEventDatasetLoadExecutionDetails,
     DataIntegrationEventDatasetTargetDetails, DataIntegrationFlow,
-    DataIntegrationFlowDatasetSourceWire, DataIntegrationFlowDatasetTargetWire,
-    DataIntegrationFlowExecutionArguments, DataIntegrationFlowExecutionOutputMetadata,
-    DataIntegrationFlowExecutionSourceInfo, DataIntegrationFlowExecutionWire,
-    DataIntegrationFlowSource, DataIntegrationFlowSourceWire, DataIntegrationFlowTarget,
-    DataIntegrationFlowTargetWire, DataIntegrationFlowTransformation,
+    DataIntegrationFlowDatasetOptions, DataIntegrationFlowDatasetSourceWire,
+    DataIntegrationFlowDatasetTargetWire, DataIntegrationFlowExecutionArguments,
+    DataIntegrationFlowExecutionOutputMetadata, DataIntegrationFlowExecutionSourceInfo,
+    DataIntegrationFlowExecutionWire, DataIntegrationFlowSource, DataIntegrationFlowSourceWire,
+    DataIntegrationFlowTarget, DataIntegrationFlowTargetWire, DataIntegrationFlowTransformation,
     DataIntegrationFlowTriggerOptions, DataLakeDataset, DataLakeDatasetPartitionSpec,
     DataLakeDatasetSchema, DataLakeNamespace, Instance,
-    DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES, DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES,
-    DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES,
+    DATA_INTEGRATION_FLOW_DEDUPE_STRATEGY_TYPE_VALUES, DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES,
+    DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES, DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES,
 };
 
 /// The sentence AWS Supply Chain refuses the Product Bill Of Materials (BOM) import API
@@ -1132,6 +1132,11 @@ pub const FLOW_ENDPOINT_TYPE_DATASET: &str = "DATASET";
 /// no configuration at all.
 pub const FLOW_TRANSFORMATION_TYPE_SQL: &str = "SQL";
 
+/// The `FIELD_PRIORITY` value of `DataIntegrationFlowDedupeStrategyType` (see
+/// [`crate::ops::types::DATA_INTEGRATION_FLOW_DEDUPE_STRATEGY_TYPE_VALUES`]): the
+/// deduplication strategy of a dataset end that is configured by `fieldPriority`.
+pub const FLOW_DEDUPE_STRATEGY_TYPE_FIELD_PRIORITY: &str = "FIELD_PRIORITY";
+
 /// Who manages a flow a caller created: the `managedBy` member of the flow reads.
 ///
 /// RECORDED behaviour, not modelled (the on-disk `DataIntegrationFlow` declares no such
@@ -1220,10 +1225,10 @@ pub fn flow_dataset_end_type(dataset_identifier: &str) -> String {
 /// own wording for this refusal, so a later reader re-verifies the sentence against one.
 ///
 /// Shared by every write of this service that carries such a dependency: the flow writes'
-/// source, target and transformation types ([`flow_configuration_problem`]) and the event
-/// send's `datasetTarget`, which belongs to one `eventType`
-/// ([`event_dataset_target_problem`]) — so one defect is reported in one sentence form
-/// wherever it occurs.
+/// source, target and transformation types and the deduplication strategy of each dataset
+/// end they carry ([`flow_configuration_problem`]), and the event send's `datasetTarget`,
+/// which belongs to one `eventType` ([`event_dataset_target_problem`]) — so one defect is
+/// reported in one sentence form wherever it occurs.
 pub fn missing_configuration_message(member: &str, discriminator: &str, value: &str) -> String {
     format!("{member} is required when {discriminator} is {value}")
 }
@@ -1272,14 +1277,45 @@ fn typed_configuration_problem(
         .map(|(member, _, _)| unsupported_configuration_message(member, discriminator, declared))
 }
 
+/// Whether the deduplication strategy one dataset end of a flow carries describes the
+/// strategy its declared `type` names, as the sentence `ValidationException` reports it —
+/// `None` for an end that carries no strategy at all, or one whose declared type carries its
+/// own configuration and no other's.
+///
+/// SOURCE: the strategy's own members, read exactly as the flow's other typed parts are
+/// ([`typed_configuration_problem`]) — `type` is "The type of the deduplication strategy"
+/// and `fieldPriority` is "The field priority deduplication strategy", the sibling that
+/// configures the one value that enum declares. A strategy that declares that type and
+/// carries no `fieldPriority` therefore deduplicates by nothing and cannot be stored as a
+/// strategy. The model cannot express the dependency — `fieldPriority` is plainly optional —
+/// so it is refused here with the modelled 400, in the sentence form every typed part of
+/// this service is refused in. The members are named by their path from the strategy, since
+/// the request nests them under `dedupeStrategy`; as with the sibling parts, no recording
+/// fixes AWS's own wording, so a later reader re-verifies the sentence against one.
+fn dedupe_strategy_problem(options: Option<&DataIntegrationFlowDatasetOptions>) -> Option<String> {
+    let strategy = options?.dedupe_strategy.as_ref()?;
+    typed_configuration_problem(
+        "dedupeStrategy.type",
+        &strategy.r#type,
+        DATA_INTEGRATION_FLOW_DEDUPE_STRATEGY_TYPE_VALUES,
+        &[(
+            "dedupeStrategy.fieldPriority",
+            FLOW_DEDUPE_STRATEGY_TYPE_FIELD_PRIORITY,
+            strategy.field_priority.is_some(),
+        )],
+    )
+}
+
 /// The first part of a flow's pipeline whose declared type and carried configuration do not
-/// describe one source, target or transformation, as the sentence `ValidationException`
-/// reports it — `None` when every declared type carries its own configuration and nothing
-/// else.
+/// describe one source, target, transformation or deduplication strategy, as the sentence
+/// `ValidationException` reports it — `None` when every declared type carries its own
+/// configuration and nothing else.
 ///
 /// Each part is judged by [`typed_configuration_problem`], which asks both directions of the
 /// type-to-configuration dependency, so a flow neither reads nor writes an end its declared
-/// type says nothing about and no stored flow carries two ends on one source. Shared by the
+/// type says nothing about and no stored flow carries two ends on one source. A dataset
+/// end's options carry one such part of their own, its deduplication strategy
+/// ([`dedupe_strategy_problem`]), judged right after the end that carries it. Shared by the
 /// flow writes so the create and the update refuse the same request the same way.
 pub fn flow_configuration_problem(
     sources: &[DataIntegrationFlowSource],
@@ -1302,6 +1338,14 @@ pub fn flow_configuration_problem(
         ) {
             return Some(problem);
         }
+        if let Some(problem) = dedupe_strategy_problem(
+            source
+                .dataset_source
+                .as_ref()
+                .and_then(|configuration| configuration.options.as_ref()),
+        ) {
+            return Some(problem);
+        }
     }
 
     if let Some(problem) = typed_configuration_problem(
@@ -1316,6 +1360,15 @@ pub fn flow_configuration_problem(
                 target.dataset_target.is_some(),
             ),
         ],
+    ) {
+        return Some(problem);
+    }
+
+    if let Some(problem) = dedupe_strategy_problem(
+        target
+            .dataset_target
+            .as_ref()
+            .and_then(|configuration| configuration.options.as_ref()),
     ) {
         return Some(problem);
     }

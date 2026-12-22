@@ -225,9 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The same rule the create applies, over the configuration this flow would END UP
-        // with: a declared source, target or transformation type whose configuration is
-        // absent describes no end of the pipeline at all, and a configuration carried for
-        // another type describes an end the declared type says nothing about, so either is
+        // with: a declared source, target, transformation or deduplication-strategy type
+        // whose configuration is absent describes no end of the pipeline at all, and a
+        // configuration carried for another type describes an end the declared type says
+        // nothing about, so either is
         // refused with the modelled 400 and the stored flow is left exactly as it was. Each
         // end of the pipeline is optional on this request and required on the create, so one
         // the request omits is one it asks nothing about and the STORED configuration is

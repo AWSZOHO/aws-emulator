@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_supplychain_galaxypublicapigateway::ops::types::{
+    DATA_INTEGRATION_FLOW_DEDUPE_STRATEGY_TYPE_VALUES,
+    DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES,
     DATA_INTEGRATION_FLOW_FILE_TYPE_VALUES, DATA_INTEGRATION_FLOW_LOAD_TYPE_VALUES,
     DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES, DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES,
     DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES,
@@ -1065,6 +1067,394 @@ async fn a_declared_type_without_its_configuration_is_refused() {
             }
         }
     }
+}
+
+/// The `options` one dataset end of a flow carries: deduplication turned on, and the
+/// strategy under test — `None` for an end whose options name no strategy at all.
+fn dedupe_options(strategy: Option<Value>) -> Value {
+    let mut options = json!({ "dedupeRecords": true });
+    if let Some(strategy) = strategy {
+        options["dedupeStrategy"] = strategy;
+    }
+    options
+}
+
+/// A `fieldPriority` configuration over `fields`, each field sorted by `sort_order`.
+///
+/// The field count spans the modelled `@length` 1..10 of
+/// `DataIntegrationFlowFieldPriorityDedupeStrategyConfiguration$fields`, and the sort orders
+/// come from the model's own `DataIntegrationFlowFieldPriorityDedupeSortOrder` enum,
+/// re-exported as `DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES`.
+fn field_priority(fields: usize, sort_order: &str) -> Value {
+    json!({
+        "fields": (0..fields)
+            .map(|index| json!({ "name": format!("field_{index}"), "sortOrder": sort_order }))
+            .collect::<Vec<Value>>(),
+    })
+}
+
+/// Every `dedupeStrategy` type a request part declares, wherever that part nests it — so a
+/// table can be checked against the model's own enum.
+fn declared_strategy_types(part: &Value, declared: &mut BTreeSet<String>) {
+    match part {
+        Value::Object(members) => {
+            for (name, value) in members {
+                if name == "dedupeStrategy" {
+                    if let Some(kind) = value.get("type").and_then(Value::as_str) {
+                        declared.insert(kind.to_string());
+                    }
+                }
+                declared_strategy_types(value, declared);
+            }
+        }
+        Value::Array(entries) => {
+            for entry in entries {
+                declared_strategy_types(entry, declared);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One row of the deduplication-strategy table: the pipeline a flow write carries, and
+/// whether the strategy one of its dataset ends declares configures nothing.
+struct DedupeRow {
+    case: &'static str,
+    sources: Value,
+    target: Value,
+    refused: bool,
+}
+
+/// How a flow write refuses a deduplication strategy that declares its type and carries none
+/// of the configuration that type is configured by — the same sentence form as the flow's
+/// other typed parts, with the strategy's members named by their path from the dataset end's
+/// options.
+fn expected_dedupe_refusal() -> String {
+    expected_missing_configuration_sentence(
+        "dedupeStrategy.fieldPriority",
+        "dedupeStrategy.type",
+        "FIELD_PRIORITY",
+    )
+}
+
+/// RULE: the `type` of a dataset end's deduplication strategy is the discriminator for the
+/// member that configures it, so a flow write whose strategy declares a type and carries
+/// none of that type's configuration is refused `ValidationException` (400) and persists
+/// nothing — wherever in the pipeline the end that carries the strategy sits — while a
+/// strategy that carries its configuration, and an end whose options name no strategy at
+/// all, are served and read back as written.
+#[tokio::test]
+async fn a_declared_dedupe_strategy_type_without_its_configuration_is_refused() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.create_instance("dedupe strategy").await;
+    let identifier = dataset_identifier(&instance_id, "default", "orders");
+    let s3_target = json!({
+        "targetType": "S3",
+        "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+    });
+    let s3_sources = json!([s3_source("raw", "supply-landing", "raw/", None)]);
+    // The strategy under test: the type the model declares, with nothing configuring it.
+    let unconfigured = json!({ "type": "FIELD_PRIORITY" });
+    let first_sort_order = *DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES
+        .first()
+        .expect("the model declares at least one sort order");
+    let last_sort_order = *DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES
+        .last()
+        .expect("the model declares at least one sort order");
+
+    let dataset_target = |options: Value| {
+        json!({
+            "targetType": "DATASET",
+            "datasetTarget": { "datasetIdentifier": &identifier, "options": options },
+        })
+    };
+
+    // Rows differing in where the strategy rides (the flow's dataset source, its dataset
+    // target, the second of two sources), in whether it carries its configuration, and in
+    // how many fields that configuration prioritises.
+    let rows: Vec<DedupeRow> = vec![
+        DedupeRow {
+            case: "a dataset source strategy with no fieldPriority",
+            sources: json!([dataset_source(
+                "orders",
+                &identifier,
+                Some(dedupe_options(Some(unconfigured.clone()))),
+            )]),
+            target: s3_target.clone(),
+            refused: true,
+        },
+        DedupeRow {
+            case: "a dataset target strategy with no fieldPriority",
+            sources: s3_sources.clone(),
+            target: dataset_target(dedupe_options(Some(unconfigured.clone()))),
+            refused: true,
+        },
+        DedupeRow {
+            case: "the second of two dataset sources carrying the unconfigured strategy",
+            sources: json!([
+                dataset_source(
+                    "orders",
+                    &identifier,
+                    Some(dedupe_options(Some(json!({
+                        "type": "FIELD_PRIORITY",
+                        "fieldPriority": field_priority(1, first_sort_order),
+                    })))),
+                ),
+                dataset_source(
+                    "product",
+                    &dataset_identifier(&instance_id, "default", "product"),
+                    Some(dedupe_options(Some(unconfigured.clone()))),
+                ),
+            ]),
+            target: s3_target.clone(),
+            refused: true,
+        },
+        DedupeRow {
+            case: "a dataset source strategy prioritising one field",
+            sources: json!([dataset_source(
+                "orders",
+                &identifier,
+                Some(dedupe_options(Some(json!({
+                    "type": "FIELD_PRIORITY",
+                    "fieldPriority": field_priority(1, first_sort_order),
+                })))),
+            )]),
+            target: s3_target.clone(),
+            refused: false,
+        },
+        DedupeRow {
+            case: "a dataset target strategy prioritising ten fields, the modelled maximum",
+            sources: s3_sources.clone(),
+            target: dataset_target(dedupe_options(Some(json!({
+                "type": "FIELD_PRIORITY",
+                "fieldPriority": field_priority(10, last_sort_order),
+            })))),
+            refused: false,
+        },
+        DedupeRow {
+            case: "a dataset end whose options name no strategy at all",
+            sources: json!([dataset_source(
+                "orders",
+                &identifier,
+                Some(dedupe_options(None)),
+            )]),
+            target: s3_target.clone(),
+            refused: false,
+        },
+    ];
+
+    // The rows declare every value of the model's own strategy enum, so a value added to it
+    // later shows up here as an uncovered one.
+    let mut declared = BTreeSet::new();
+    for row in &rows {
+        declared_strategy_types(&row.sources, &mut declared);
+        declared_strategy_types(&row.target, &mut declared);
+    }
+    for value in DATA_INTEGRATION_FLOW_DEDUPE_STRATEGY_TYPE_VALUES {
+        assert!(
+            declared.contains(*value),
+            "case enum coverage: no row declares the {value} strategy type, declared {declared:?}"
+        );
+    }
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+        let name = format!("dedupe-{index}");
+        let request = json!({
+            "sources": &row.sources,
+            "transformation": { "transformationType": "NONE" },
+            "target": &row.target,
+        });
+        let (status, body) = emulator
+            .create_flow(&instance_id, &name, request.clone())
+            .await;
+        if row.refused {
+            assert_eq!(
+                status, 400,
+                "case {case}: a declared strategy type with no configuration must be refused, \
+                 got {status} with {body}"
+            );
+            assert!(
+                error_type(&body).contains("ValidationException"),
+                "case {case}: expected a ValidationException envelope, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                expected_dedupe_refusal(),
+                "case {case}: the refusal must name the missing configuration, got {body}"
+            );
+
+            let (status, body) = emulator.get_flow(&instance_id, &name).await;
+            assert_eq!(
+                status, 404,
+                "case {case}: a refused create must persist nothing, got {status} with {body}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 200,
+            "case {case}: a completely described strategy must be served, got {status} with \
+             {body}"
+        );
+        let (status, body) = emulator.get_flow(&instance_id, &name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the created flow must be readable, got {status} with {body}"
+        );
+        let read = flow_of(case, &body);
+        assert_eq!(
+            read.get("sources"),
+            Some(&expected_sources(&row.sources)),
+            "case {case}: the stored sources must be the requested ones, got {read}"
+        );
+        assert_eq!(
+            read.get("target"),
+            Some(&expected_target(&row.target)),
+            "case {case}: the stored target must be the requested one, got {read}"
+        );
+    }
+}
+
+/// RULE: an update is judged by the same dependency over the pipeline the flow would end up
+/// with, so an update carrying a strategy that declares a type and configures nothing is
+/// refused `ValidationException` (400) and leaves the stored flow exactly as it was, while
+/// one carrying a completely described strategy is served and read back as written.
+#[tokio::test]
+async fn an_update_declaring_a_dedupe_strategy_type_without_its_configuration_is_refused() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.create_instance("dedupe update").await;
+    let identifier = dataset_identifier(&instance_id, "default", "orders");
+    let first_sort_order = *DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES
+        .first()
+        .expect("the model declares at least one sort order");
+    let last_sort_order = *DATA_INTEGRATION_FLOW_FIELD_PRIORITY_DEDUPE_SORT_ORDER_VALUES
+        .last()
+        .expect("the model declares at least one sort order");
+    let name = "dedupe-update";
+
+    let stored_target = json!({
+        "targetType": "DATASET",
+        "datasetTarget": {
+            "datasetIdentifier": &identifier,
+            "options": dedupe_options(Some(json!({
+                "type": "FIELD_PRIORITY",
+                "fieldPriority": field_priority(1, first_sort_order),
+            }))),
+        },
+    });
+    let stored_sources = json!([s3_source("raw", "supply-landing", "raw/", None)]);
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            name,
+            json!({
+                "sources": &stored_sources,
+                "transformation": { "transformationType": "NONE" },
+                "target": &stored_target,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case given flow: the create must be served, got {status} with {body}"
+    );
+
+    // Rows differing in which end of the pipeline the update points at the unconfigured
+    // strategy — the target it replaces whole, or a dataset source it writes in its place.
+    let unconfigured = json!({ "type": "FIELD_PRIORITY" });
+    let refused: Vec<(&str, Value)> = vec![
+        (
+            "an update whose dataset target strategy carries no fieldPriority",
+            json!({
+                "target": {
+                    "targetType": "DATASET",
+                    "datasetTarget": {
+                        "datasetIdentifier": &identifier,
+                        "options": dedupe_options(Some(unconfigured.clone())),
+                    },
+                },
+            }),
+        ),
+        (
+            "an update whose dataset source strategy carries no fieldPriority",
+            json!({
+                "sources": [dataset_source(
+                    "orders",
+                    &identifier,
+                    Some(dedupe_options(Some(unconfigured.clone()))),
+                )],
+            }),
+        ),
+    ];
+
+    for (case, request) in refused {
+        let (status, body) = emulator.update_flow(&instance_id, name, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: the update must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_type(&body).contains("ValidationException"),
+            "case {case}: expected a ValidationException envelope, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_dedupe_refusal(),
+            "case {case}: the refusal must name the missing configuration, got {body}"
+        );
+
+        let (status, body) = emulator.get_flow(&instance_id, name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the stored flow must still be readable, got {status} with {body}"
+        );
+        let read = flow_of(case, &body);
+        assert_eq!(
+            read.get("sources"),
+            Some(&expected_sources(&stored_sources)),
+            "case {case}: a refused update must leave the sources as they were, got {read}"
+        );
+        assert_eq!(
+            read.get("target"),
+            Some(&expected_target(&stored_target)),
+            "case {case}: a refused update must leave the target as it was, got {read}"
+        );
+    }
+
+    // ... and the same update carrying the configuration that type is configured by is
+    // served and stored.
+    let served_target = json!({
+        "targetType": "DATASET",
+        "datasetTarget": {
+            "datasetIdentifier": &identifier,
+            "options": dedupe_options(Some(json!({
+                "type": "FIELD_PRIORITY",
+                "fieldPriority": field_priority(10, last_sort_order),
+            }))),
+        },
+    });
+    let (status, body) = emulator
+        .update_flow(&instance_id, name, json!({ "target": &served_target }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case a completely described strategy: the update must be served, got {status} with \
+         {body}"
+    );
+    let (status, body) = emulator.get_flow(&instance_id, name).await;
+    assert_eq!(
+        status, 200,
+        "case a completely described strategy: the flow must be readable, got {status} with \
+         {body}"
+    );
+    let read = flow_of("a completely described strategy", &body);
+    assert_eq!(
+        read.get("target"),
+        Some(&expected_target(&served_target)),
+        "case a completely described strategy: the update must store the strategy it carried, \
+         got {read}"
+    );
 }
 
 /// RULE: a flow exists only under an instance this account holds, so every flow call
