@@ -24,11 +24,24 @@
 /// document was submitted in, and a caller that re-attaches what it read reads the
 /// same text again.
 ///
+/// What is attached is the document this service PARSED, so a statement's effect is
+/// reported in the case the policy language writes it in
+/// ([`super::defined_effect`]) — the effect a statement states being read without case
+/// ([`super::with_effects_cased`]) — however the attaching caller spelled it. Every other
+/// value is the caller's own and is reported as it was written.
+///
 /// Text that is not a document this service would accept is rendered as it came;
-/// which documents are acceptable is [`super::parse_resource_policy`]'s reading, and
-/// it runs before this.
+/// which documents are acceptable is [`super::parse_attached_resource_policy`]'s reading,
+/// and it runs before this.
 pub fn attached_resource_policy(document: &str) -> String {
-    ::service_common::iam_policy::canonical_document(document)
+    let rendered = ::service_common::iam_policy::canonical_document(document);
+    ::service_common::iam_policy_rendering::rewritten_values(
+        &rendered,
+        &::service_common::iam_policy_rendering::ElementValues {
+            element: super::EFFECT_ELEMENT,
+            written_as: &|stated| super::defined_effect(stated).map(ToString::to_string),
+        },
+    )
 }
 
 /// The name of the one resource policy a secret carries: "If you don't specify

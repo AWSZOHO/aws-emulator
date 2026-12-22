@@ -195,10 +195,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // A resource policy statement names the identities it applies to, and
-        // each of them has to be one that exists; a document whose statements do
-        // not is refused, never reported on.
+        // A resource policy decides permissions on one resource of THIS service, so a
+        // statement naming an action of another service describes a grant this
+        // document could never take effect for: refused with the sentence for that
+        // element, never reported on.
+        if crate::state::names_an_action_outside_this_service(&policy) {
+            return Err(
+                ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::ACTION_OUTSIDE_SERVICE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A resource policy statement names the identities it applies to, and a
+        // document whose statements do not is refused, never reported on — under the
+        // sentence for WHY it was refused, which is decided in this order:
+        //
+        // * an identifier the policy language cannot read as a principal at all — a
+        //   bare name, a half-written ARN — leaves the document unparseable, so it is
+        //   the SYNTAX failure, the same sentence any other document outside the
+        //   grammar is refused with;
+        // * an identifier that reads as a principal but names an identity no account
+        //   this emulator serves could hold is the UNSUPPORTED one, which is what that
+        //   sentence is reserved for.
+        if crate::state::names_an_unusable_policy_principal(&policy) {
+            return Err(
+                ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::VALIDATE_SYNTAX_ERROR_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
         if crate::state::names_unsupported_policy_principal(&policy) {
+            return Err(
+                ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            crate::state::VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // An identity nobody holds is a principal this service cannot grant to either, so
+        // the identities the document names are resolved against this account's IAM here as
+        // they are on the attaching channel, and the same sentence states the refusal: a
+        // caller using this operation as a pre-flight guard reads the very text the attach
+        // will carry.
+        if crate::state::names_an_absent_policy_principal(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &policy,
+        )
+        .await
+        {
             return Err(
                 ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {

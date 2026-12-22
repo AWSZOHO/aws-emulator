@@ -144,8 +144,18 @@ fn sentence(row: &Row) -> &'static str {
 /// The document a row declares.
 fn document(row: &Row) -> Value {
     if row.malformed_document {
-        // A statement carrying no `Effect` at all, which is not a policy document.
-        return json!({"Version": "2012-10-17", "Statement": [{"Principal": "*"}]});
+        // A document declaring a policy-language version that does not exist, which is not a
+        // policy document at all — as against a policy whose statements leave out an element
+        // they are made of, which the owning service refuses with a sentence of its own.
+        return json!({
+            "Version": "2020-01-01",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": "*",
+                "Action": "secretsmanager:GetSecretValue",
+                "Resource": "*"
+            }]
+        });
     }
     if row.public_document {
         return json!({

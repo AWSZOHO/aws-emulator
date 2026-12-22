@@ -224,26 +224,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The document has to be a policy document before anything is stored:
         // "The resource policy has syntax errors."
         // (`MalformedPolicyDocumentException`). Parsed BEFORE the store lock is
-        // taken, since it is a property of the request alone.
-        let policy = crate::state::parse_resource_policy(&input.resource_policy).map_err(
+        // taken, since it is a property of the request alone — and refused under
+        // the sentence for WHAT it failed to be, a document outside the policy
+        // language itself being a syntax failure and a policy whose statements
+        // leave out an element they are made of a missing element
+        // ([`crate::state::parse_attached_resource_policy`]).
+        let policy = crate::state::parse_attached_resource_policy(&input.resource_policy).map_err(
             |message| {
                 PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {
-                        message: Some(message),
+                        message: Some(message.to_string()),
                     },
                 )
             },
         )?;
 
-        // And its statements have to name principals a policy could apply to: an
+        // A resource policy decides permissions on ONE resource of THIS service, so
+        // its statements may name only actions this service publishes, or the
+        // wildcard that stands for every action: an action of another service
+        // describes a grant this document could never take effect for, and is
+        // refused rather than attached
+        // ([`crate::state::names_an_action_outside_this_service`]).
+        if crate::state::names_an_action_outside_this_service(&policy) {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            crate::state::ACTION_OUTSIDE_SERVICE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // And its statements have to name principals the policy language can READ: an
         // identifier that is no principal of any account — a bare role name, a
-        // half-written ARN — names nobody, so a statement carrying one could never
-        // grant or deny anything and the document is refused rather than attached
-        // ([`crate::state::names_an_unusable_policy_principal`], which is also why
-        // a principal in ANOTHER account is attached: sharing the secret with one
-        // is what a resource policy is for). The same sentence the validating
-        // channel states for the condition, since it is the same condition.
+        // half-written ARN — is not a principal at all, so the document does not
+        // parse as a policy and is refused with the syntax sentence rather than
+        // attached ([`crate::state::names_an_unusable_policy_principal`], which is
+        // also why a principal in ANOTHER account is attached: it reads as a
+        // principal, and sharing the secret with one is what a resource policy is
+        // for). The same sentence the validating channel states for the condition,
+        // since it is the same condition.
         if crate::state::names_an_unusable_policy_principal(&policy) {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::MALFORMED_POLICY_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // And the principals it names have to be ones this service can grant to or deny: a
+        // value the language READS as a principal but that denotes no identity — an ARN
+        // naming a group, a policy or another service's resource, a value outside the forms
+        // its principal type is written in — is a principal this service does not support,
+        // and the document carrying it is refused under the sentence for THAT condition
+        // ([`crate::state::names_an_unsupported_attached_principal`]).
+        if crate::state::names_an_unsupported_attached_principal(&policy) {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            crate::state::VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // And each of those principals has to be an identity that EXISTS: a grant to an
+        // identity nobody holds is a grant to nobody, so the identities the document names
+        // are resolved against this account's IAM before anything is stored, and a document
+        // naming one IAM answers is absent is refused under the same sentence — it names a
+        // principal this service cannot grant to
+        // ([`crate::state::names_an_absent_policy_principal`]). Resolved BEFORE the store
+        // lock is taken, the resolution being an in-process call of its own.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::names_an_absent_policy_principal(ctx, &region, &policy).await {
             return Err(
                 PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {
@@ -273,7 +335,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
-        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
         store.expire_due(now);

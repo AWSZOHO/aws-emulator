@@ -508,10 +508,12 @@ async fn a_document_that_is_not_a_policy_document_is_refused() {
     }
 }
 
-/// A statement's principals have to be identities that exist: one that names an
-/// identity no account this emulator serves could hold is refused; every
-/// principal that does name one is validated. A statement that names no
-/// principal at all is a SYNTAX defect and is refused by the table above.
+/// A statement's principals have to be identities this service can grant to: one that names
+/// an identity no account this emulator serves could hold is refused for the PRINCIPAL, and
+/// one the policy language reads as no principal at all leaves the document outside the
+/// grammar and is refused for its SYNTAX; every principal that does name an identity is
+/// validated. A statement that names no principal at all is a missing ELEMENT and is refused
+/// by the table above.
 ///
 /// The rows span the form of the principal (bare string, a principal type, a
 /// list), the account it belongs to, the principal type it sits under, and the
@@ -523,69 +525,71 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
     let other_root = format!("arn:aws:iam::{ANOTHER_ACCOUNT}:root");
     let other_role = format!("arn:aws:iam::{ANOTHER_ACCOUNT}:role/reader");
 
-    // `supported` is whether the document names only identities this service can
-    // resolve, so the call is answered rather than refused.
-    let rows: Vec<(&str, String, bool)> = vec![
-        ("bare-wildcard", policy("Allow", json!("*")), true),
+    // `None` is a document naming only principals this service can grant to, so the call
+    // is answered rather than refused; `Some(message)` the sentence it is refused with.
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
+        ("bare-wildcard", policy("Allow", json!("*")), None),
         (
             "this-account-root",
             policy("Allow", json!({"AWS": &root})),
-            true,
+            None,
         ),
         (
             "this-account-bare-id",
             policy("Allow", json!({"AWS": account})),
-            true,
+            None,
         ),
         (
             "this-account-role-arn",
             policy("Allow", json!({"AWS": format!("arn:aws:iam::{account}:role/r")})),
-            true,
+            None,
         ),
         (
             "this-account-arn-as-a-bare-principal",
             policy("Allow", json!(&root)),
-            true,
+            None,
         ),
         (
             "a-service-principal",
             policy("Allow", json!({"Service": "lambda.amazonaws.com"})),
-            true,
+            None,
         ),
         (
             "a-canonical-user",
             policy("Allow", json!({"CanonicalUser": "79a59df900b949e55d96a1e698fbace"})),
-            true,
+            None,
         ),
         (
             "another-account-root",
             policy("Allow", json!({"AWS": &other_root})),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "another-account-bare-id",
             policy("Allow", json!({"AWS": ANOTHER_ACCOUNT})),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "another-account-role-arn",
             policy("Deny", json!({"AWS": &other_role})),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "another-account-among-identifiers-of-this-one",
             policy("Allow", json!({"AWS": [&root, &other_root]})),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
+            // The language reads no principal in either value, so the DOCUMENT is
+            // what failed: the syntax sentence, not the unsupported-principal one.
             "an-identifier-that-is-no-account-and-no-arn",
             policy("Allow", json!({"AWS": "reader"})),
-            false,
+            Some(VALIDATE_SYNTAX_ERROR_MESSAGE),
         ),
         (
             "an-account-id-that-is-too-short",
             policy("Allow", json!({"AWS": "12345"})),
-            false,
+            Some(VALIDATE_SYNTAX_ERROR_MESSAGE),
         ),
         (
             "another-account-under-not-principal",
@@ -599,7 +603,7 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
                 }]
             })
             .to_string(),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "another-account-in-the-second-of-two-statements",
@@ -607,7 +611,7 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
                 statement("Allow", json!({"AWS": &root})),
                 statement("Allow", json!({"AWS": &other_role})),
             ])),
-            false,
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
     ];
 
@@ -615,25 +619,28 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
     let name = "principal-validation-secret";
     create(&router, name, "setup").await;
 
-    for (case, document, supported) in &rows {
+    for (case, document, refused_with) in &rows {
         let body = json!({"SecretId": name, "ResourcePolicy": document});
-        if *supported {
-            let response = ok(&router, "ValidateResourcePolicy", body, case).await;
-            assert!(
-                response.get("PolicyValidationPassed").is_some(),
-                "case {case:?}: expected a validated document, got {response}"
-            );
-        } else {
-            let (code, message) = err(&router, "ValidateResourcePolicy", body, case).await;
-            assert_eq!(
-                code, "MalformedPolicyDocumentException",
-                "case {case:?}: expected MalformedPolicyDocumentException, got {code} with \
-                 {message:?}"
-            );
-            assert_eq!(
-                message, VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE,
-                "case {case:?}: expected the unsupported-principal message, got {message:?}"
-            );
+        match refused_with {
+            None => {
+                let response = ok(&router, "ValidateResourcePolicy", body, case).await;
+                assert!(
+                    response.get("PolicyValidationPassed").is_some(),
+                    "case {case:?}: expected a validated document, got {response}"
+                );
+            }
+            Some(expected) => {
+                let (code, message) = err(&router, "ValidateResourcePolicy", body, case).await;
+                assert_eq!(
+                    code, "MalformedPolicyDocumentException",
+                    "case {case:?}: expected MalformedPolicyDocumentException, got {code} with \
+                     {message:?}"
+                );
+                assert_eq!(
+                    message, *expected,
+                    "case {case:?}: expected the refusal message {expected:?}, got {message:?}"
+                );
+            }
         }
     }
 }

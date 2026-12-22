@@ -70,6 +70,21 @@ pub use cross_account::*;
 pub mod policy_rendering;
 pub use policy_rendering::*;
 
+/// What a resource policy document an ATTACH stores has to be made of, and the sentence a
+/// document that is not it is refused with.
+pub mod policy_elements;
+pub use policy_elements::*;
+
+/// Which actions a resource policy of this service may name, a resource-based policy
+/// deciding permissions on one resource of one service.
+pub mod policy_actions;
+pub use policy_actions::*;
+
+/// Whether the identities a resource policy grants to are identities that exist, resolved
+/// against this account's IAM.
+pub mod policy_grantees;
+pub use policy_grantees::*;
+
 /// The secrets ANOTHER Amazon Web Services service creates and manages for one of its own
 /// resources: the reserved name they carry, the owning service they report, and how a
 /// request of that service is told apart from a caller's.
@@ -1849,13 +1864,19 @@ const PRINCIPAL_ELEMENTS: &[&str] = &["Principal", "NotPrincipal"];
 /// The grammar is the tree's one reading of the IAM JSON policy language
 /// ([`::service_common::iam_policy::resource_policy_defect_of`]), so this service
 /// cannot come to differ from another about which versions the language defines or
-/// which elements a statement is made of. Everything else a statement may carry is
+/// which elements a statement is made of. WHICH effect a statement states it reads
+/// without case, as every other reading this service makes of an effect does
+/// ([`policy_elements::with_effects_cased`]). Everything else a statement may carry is
 /// passed through untouched, so a document this emulator does not interpret is
 /// still reported whole.
+///
+/// The reading of the REPORTING channel; what an ATTACH stores is read by
+/// [`policy_elements::parse_attached_resource_policy`], which excuses no clause and words
+/// each of them its own way.
 pub fn parse_resource_policy(document: &str) -> Result<Value, String> {
     let parsed: Value =
         ::serde_json::from_str(document).map_err(|_| MALFORMED_POLICY_MESSAGE.to_string())?;
-    if breaks_a_refused_policy_clause(&parsed) {
+    if breaks_a_refused_policy_clause(&policy_elements::with_effects_cased(&parsed)) {
         return Err(MALFORMED_POLICY_MESSAGE.to_string());
     }
     Ok(parsed)
@@ -1932,11 +1953,15 @@ fn policy_statements(policy: &Value) -> Option<Vec<&Value>> {
     }
 }
 
-/// A statement's effect, lower-cased, or `None` when it names neither of the
-/// two the grammar allows.
-fn statement_effect(statement: &Value) -> Option<String> {
-    let effect = statement.get("Effect")?.as_str()?.to_ascii_lowercase();
-    matches!(effect.as_str(), "allow" | "deny").then_some(effect)
+/// The effect a statement states, in the case the policy language writes it in, or `None`
+/// when it states neither of the two the language defines.
+///
+/// WHICH effect a statement states is one reading, stated once
+/// ([`policy_elements::defined_effect`]): the grammar, the broad-access and lock-out checks
+/// below and the rendering of an attached document all read it the same way, so a statement
+/// writing an effect in another case is read as that effect everywhere or nowhere.
+fn statement_effect(statement: &Value) -> Option<&'static str> {
+    policy_elements::defined_effect(statement.get(policy_elements::EFFECT_ELEMENT)?.as_str()?)
 }
 
 /// Whether a policy document grants broad access to the secret, which is what
@@ -1956,7 +1981,7 @@ pub fn policy_grants_public_access(policy: &Value) -> bool {
         .unwrap_or_default()
         .into_iter()
         .any(|statement| {
-            statement_effect(statement).as_deref() == Some("allow")
+            statement_effect(statement) == Some(policy_elements::ALLOW_EFFECT)
                 && names_wildcard_principal(statement)
                 && !statement_conditions_bind_the_caller(statement)
         })
@@ -2207,8 +2232,9 @@ pub const MISSING_ACTION_MESSAGE: &str = "Missing required field Action";
 /// actions it names, under either of the two elements the policy language states them
 /// in, and an element naming no value names none.
 fn names_no_action(policy: &Value) -> bool {
-    ::service_common::iam_policy::resource_policy_defect_of(policy)
-        == Some(::service_common::iam_policy::PolicyDefect::MissingAction)
+    ::service_common::iam_policy::resource_policy_defect_of(&policy_elements::with_effects_cased(
+        policy,
+    )) == Some(::service_common::iam_policy::PolicyDefect::MissingAction)
 }
 
 /// Every check a policy document fails, as `(check name, message)` pairs in the
@@ -2232,8 +2258,15 @@ pub fn resource_policy_check_failures(policy: &Value) -> Vec<(&'static str, &'st
     failures
 }
 
-/// What a document naming a principal that does not exist is refused with: like
-/// the syntax refusal, one constant sentence that names no part of the document.
+/// What a document naming a principal the service does not SUPPORT is refused with:
+/// like the syntax refusal, one constant sentence that names no part of the document.
+///
+/// Reserved for an identifier the policy language READS as a principal and this
+/// service cannot serve ([`names_unsupported_policy_principal`]). An identifier that
+/// is no principal at all leaves the document outside the grammar, which is the syntax
+/// failure ([`MALFORMED_POLICY_MESSAGE`]) and not this one: a caller told its principal
+/// is unsupported is told to name a different one, which is no answer to a document
+/// that does not parse.
 pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
     "This resource policy contains an unsupported principal.";
 
@@ -2249,6 +2282,11 @@ pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
 /// principal instead of one identity, and a principal under any other type (a
 /// service, a federated provider, a canonical user) names no account, so neither
 /// is resolved here.
+///
+/// A caller asking WHY a document was refused is answered for the stronger
+/// condition first: an identifier that is no principal at all
+/// ([`names_an_unusable_policy_principal`]) is a syntax failure, and only a
+/// document whose principals all read as principals is judged for support here.
 pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
     account_policy_principals(policy)
         .iter()
@@ -2259,14 +2297,18 @@ pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
 /// identifier that is no principal of ANY account — neither the wildcard, an
 /// account id nor an ARN ([`names_an_account_principal`]).
 ///
-/// The reading an ATTACH makes of the document's principals, and a weaker one
-/// than [`names_unsupported_policy_principal`]: a resource policy is how a secret
-/// is shared with another account ("Permissions policy examples",
+/// Such an identifier is not a principal the policy language can read, so the
+/// document is not a policy document: it is refused for its SYNTAX
+/// ([`MALFORMED_POLICY_MESSAGE`]), on the attaching channel and on the validating
+/// one alike, rather than for naming a principal the service does not support.
+///
+/// A weaker reading than [`names_unsupported_policy_principal`]: a resource policy
+/// is how a secret is shared with another account ("Permissions policy examples",
 /// `PutResourcePolicyRequest$ResourcePolicy`), so an identity in an account this
-/// emulator does not serve is still a principal and is attached. What cannot be
-/// attached is an identifier that names no identity anywhere — a bare role name, a
-/// half-written ARN, a number that is no account id — since a statement naming one
-/// could never grant or deny anything.
+/// emulator does not serve still READS as a principal — an attach stores it, and
+/// the validating channel judges it for support rather than for syntax. What reads
+/// as no principal anywhere is a bare role name, a half-written ARN or a number
+/// that is no account id.
 pub fn names_an_unusable_policy_principal(policy: &Value) -> bool {
     account_policy_principals(policy)
         .iter()
@@ -2357,7 +2399,7 @@ pub fn policy_locks_out_callers(policy: &Value) -> bool {
         .unwrap_or_default()
         .into_iter()
         .any(|statement| {
-            statement_effect(statement).as_deref() == Some("deny")
+            statement_effect(statement) == Some(policy_elements::DENY_EFFECT)
                 && statement
                     .get("Principal")
                     .is_some_and(is_wildcard_principal)

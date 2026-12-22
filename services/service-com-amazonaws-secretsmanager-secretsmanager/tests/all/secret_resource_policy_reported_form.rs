@@ -277,11 +277,15 @@ async fn the_reported_document_is_in_the_canonical_layout() {
         ),
         (
             // A list holding NO value, and an object carrying nothing: each keeps
-            // its brackets with their one inner space.
+            // its brackets with their one inner space. The empty list is an
+            // element the policy language requires no value in — the complement of
+            // the resource element — the elements a statement IS made of having to
+            // name one.
             "empty-list-and-empty-object",
             concat!(
                 r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","#,
-                r#""Principal":"*","Action":[],"Resource":"*","Condition":{}}]}"#
+                r#""Principal":"*","Action":"secretsmanager:GetSecretValue","#,
+                r#""Resource":"*","NotResource":[],"Condition":{}}]}"#
             )
             .to_string(),
             document_of(&[
@@ -290,8 +294,9 @@ async fn the_reported_document_is_in_the_canonical_layout() {
                 r#"  "Statement" : [ {"#,
                 r#"    "Effect" : "Allow","#,
                 r#"    "Principal" : "*","#,
-                r#"    "Action" : [ ],"#,
+                r#"    "Action" : "secretsmanager:GetSecretValue","#,
                 r#"    "Resource" : "*","#,
+                r#"    "NotResource" : [ ],"#,
                 r#"    "Condition" : { }"#,
                 "  } ]",
                 "}",

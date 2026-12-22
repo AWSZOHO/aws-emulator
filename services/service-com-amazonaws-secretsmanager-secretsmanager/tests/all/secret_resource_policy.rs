@@ -67,6 +67,11 @@ const MAX_POLICY_LEN: usize = 20_480;
 /// the message `ValidateResourcePolicy` reports for its syntax check.
 const SYNTAX_ERROR_MESSAGE: &str = "This resource policy contains a syntax error.";
 
+/// The one sentence it says about a document that IS a policy whose statements leave out an
+/// element a statement is made of, which an ATTACH tells from a document that is no policy at
+/// all.
+const MISSING_ELEMENT_MESSAGE: &str = "A required element is missing from the policy.";
+
 /// A fresh emulator holding only this service, over its own engine.
 fn emulator() -> MultiServiceRouter {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -513,33 +518,58 @@ async fn absent_policy_is_reported_and_deleted_without_error() {
 /// `MalformedPolicyDocumentException`, and attaches nothing.
 #[tokio::test]
 async fn a_document_that_is_not_a_policy_is_refused() {
-    // The rows span the ways a document can fail the policy-document grammar:
-    // not JSON at all, JSON that is not an object, an object with no
-    // `Statement`, a `Statement` that is neither a statement nor a list of
-    // them, an empty list, and a statement with no usable `Effect`.
-    let malformed: Vec<(&str, String)> = vec![
-        ("not-json", "this is not a policy".to_string()),
-        ("truncated-json", "{\"Statement\": [".to_string()),
-        ("json-array", "[]".to_string()),
-        ("json-string", "\"Statement\"".to_string()),
-        ("json-number", "17".to_string()),
-        ("object-without-statement", json!({"Version": "2012-10-17"}).to_string()),
+    // The rows span the ways a document can fail the policy-document grammar,
+    // each with the sentence it is refused under: a document that is no policy at
+    // all — not JSON, JSON that is not an object, a `Statement` that is neither a
+    // statement nor a list of them — failed the SYNTAX, while a policy whose
+    // statements leave out an element they are made of (the statements
+    // themselves, the effect, the action, the principal, the resource) left that
+    // ELEMENT out.
+    let malformed: Vec<(&str, String, &str)> = vec![
+        ("not-json", "this is not a policy".to_string(), SYNTAX_ERROR_MESSAGE),
+        ("truncated-json", "{\"Statement\": [".to_string(), SYNTAX_ERROR_MESSAGE),
+        ("json-array", "[]".to_string(), SYNTAX_ERROR_MESSAGE),
+        ("json-string", "\"Statement\"".to_string(), SYNTAX_ERROR_MESSAGE),
+        ("json-number", "17".to_string(), SYNTAX_ERROR_MESSAGE),
+        (
+            "object-without-statement",
+            json!({"Version": "2012-10-17"}).to_string(),
+            MISSING_ELEMENT_MESSAGE,
+        ),
         (
             "statement-is-a-string",
             json!({"Statement": "Allow everything"}).to_string(),
+            MISSING_ELEMENT_MESSAGE,
         ),
-        ("statement-list-empty", json!({"Statement": []}).to_string()),
+        (
+            "statement-list-empty",
+            json!({"Statement": []}).to_string(),
+            MISSING_ELEMENT_MESSAGE,
+        ),
         (
             "statement-list-of-strings",
             json!({"Statement": ["Allow"]}).to_string(),
+            SYNTAX_ERROR_MESSAGE,
         ),
         (
             "statement-without-effect",
             json!({"Statement": [{"Action": "secretsmanager:GetSecretValue"}]}).to_string(),
+            MISSING_ELEMENT_MESSAGE,
         ),
         (
             "effect-is-neither-allow-nor-deny",
             json!({"Statement": [{"Effect": "Maybe", "Principal": "*"}]}).to_string(),
+            MISSING_ELEMENT_MESSAGE,
+        ),
+        (
+            "statement-without-resource",
+            json!({"Statement": [{
+                "Effect": "Allow",
+                "Principal": {"AWS": "*"},
+                "Action": "secretsmanager:GetSecretValue",
+            }]})
+            .to_string(),
+            MISSING_ELEMENT_MESSAGE,
         ),
     ];
 
@@ -555,7 +585,7 @@ async fn a_document_that_is_not_a_policy_is_refused() {
     )
     .await;
 
-    for (case, document) in malformed {
+    for (case, document, expected) in malformed {
         let (code, message) = refusal(
             &router,
             "PutResourcePolicy",
@@ -567,14 +597,13 @@ async fn a_document_that_is_not_a_policy_is_refused() {
             code, "MalformedPolicyDocumentException",
             "case {case:?}: expected MalformedPolicyDocumentException, got {code}"
         );
-        // One fixed sentence for the condition, whatever the document got wrong
-        // and whatever it contained: the refusal names no part of it. It is the
-        // sentence `ValidateResourcePolicy` reports for the same check, so the
-        // pre-flight guard and the refusal read alike.
+        // One fixed sentence per condition, whatever the document contained: the
+        // refusal names no part of it, and says WHAT the document failed to be —
+        // a policy document at all, or a policy carrying the elements a statement
+        // is made of.
         assert_eq!(
-            message, SYNTAX_ERROR_MESSAGE,
-            "case {case:?}: expected the refusal message {SYNTAX_ERROR_MESSAGE:?}, got \
-             {message:?}"
+            message, expected,
+            "case {case:?}: expected the refusal message {expected:?}, got {message:?}"
         );
         // The refused document replaced nothing.
         let read = ok(
@@ -1006,16 +1035,20 @@ async fn only_the_default_resource_policy_is_addressed_by_every_policy_call() {
     );
 }
 
-/// One fixed sentence Secrets Manager says about a document whose statement names an
-/// identifier that is no principal: `MalformedPolicyDocumentException`'s own, the same on
-/// the attaching channel as on the validating one.
+/// One fixed sentence Secrets Manager says about a document that names a principal it
+/// cannot grant to: `MalformedPolicyDocumentException`'s own, the same on the attaching
+/// channel as on the validating one. It is reserved for an identifier the policy language
+/// READS as a principal; one it cannot read leaves the document outside the grammar, which
+/// is the syntax sentence.
 const UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
     "This resource policy contains an unsupported principal.";
 
-/// An attach runs the document checks a validation REFUSES on before it stores anything:
-/// a document outside the policy-document grammar is a syntax error and one whose
-/// statement names an identifier that is no principal of any account is an unsupported
-/// principal — and neither replaces the document the secret already carries.
+/// An attach runs the document checks a validation REFUSES on before it stores anything: a
+/// document outside the policy-document grammar is a syntax error, one whose statements
+/// leave out an element they are made of names a missing element, and one whose statement
+/// names an identifier that is no principal of any account is a syntax error too, the
+/// language reading no principal there — and none of them replaces the document the secret
+/// already carries.
 ///
 /// The rows span what the grammar covers beyond the shapes
 /// `a_document_that_is_not_a_policy_is_refused` already spans: the `Version` element (both
@@ -1084,12 +1117,12 @@ async fn an_attach_refuses_the_documents_a_validation_refuses() {
         (
             "a statement naming no principal",
             document(current(), None),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(MISSING_ELEMENT_MESSAGE),
         ),
         (
             "a principal element naming nobody",
             document(current(), Some(("Principal", json!({})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(MISSING_ELEMENT_MESSAGE),
         ),
         (
             "a statement naming its principals under NotPrincipal",
@@ -1122,28 +1155,38 @@ async fn an_attach_refuses_the_documents_a_validation_refuses() {
             None,
         ),
         (
-            "a bare role name, which is no principal",
+            "a bare role name, which the language reads as no principal",
             document(current(), Some(("Principal", json!({"AWS": "app-reader"})))),
-            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "a number too short to be an account id",
             document(current(), Some(("Principal", json!({"AWS": "12345"})))),
-            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "a half-written ARN",
             document(current(), Some(("Principal", json!({"AWS": "arn:aws:iam::"})))),
-            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "an identifier that is no principal beside one that is",
             document(current(), Some(("Principal", json!({"AWS": [&root, "app-reader"]})))),
-            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "an identifier that is no principal under NotPrincipal",
             document(current(), Some(("NotPrincipal", json!({"AWS": "app-reader"})))),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            // An ARN the language READS, naming something that is no identity: the
+            // unsupported-principal sentence is this one's, not the syntax one.
+            "an ARN of this account that names no identity",
+            document(
+                current(),
+                Some(("Principal", json!({"AWS": format!("arn:aws:iam::{account}:group/readers")}))),
+            ),
             Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
     ];
