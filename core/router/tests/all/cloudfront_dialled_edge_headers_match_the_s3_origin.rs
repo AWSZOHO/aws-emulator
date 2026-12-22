@@ -11,7 +11,8 @@
 //! resolves nowhere near the machine this process runs on — and every answer a viewer that
 //! dials it receives is that distribution's edge answering over its origin: the stored object
 //! byte for byte, carrying the response headers the origin's own read of that object carries
-//! (its media type, its validator, when it last changed, the user metadata the write stored),
+//! (its media type, its validator, when it last changed, the user metadata the write stored,
+//! the server the origin names itself as),
 //! a repeat of the same request answered out of the edge cache with those same bytes and
 //! headers, and a refusal — the origin's own, or CloudFront's for a request the behaviour does
 //! not serve — where there is no object to serve; each answer naming the exchange it was
@@ -72,15 +73,27 @@ const VIA_COMMENT: &str = " (CloudFront)";
 /// the write's metadata under this name.
 const STAMP_HEADER: &str = "x-amz-meta-origin-stamp";
 
-/// The response headers the origin's own read of an object carries and the edge serves on to
-/// the viewer: the entity's media type, its validator, when it last changed, and the user
-/// metadata the write stored — `GetObjectOutput`'s `ContentType`, `ETag`, `LastModified` and
-/// `Metadata` (`smithy_query(query="operation",operation="GetObject")`).
-const ORIGIN_HEADERS: &[&str] = &["content-type", "etag", "last-modified", STAMP_HEADER];
+/// The response header naming the server that produced an answer, which the object store
+/// states on every answer of its own and the edge serves on to the viewer unchanged — so a
+/// viewer reading it learns the answer came from the ORIGIN and not from CloudFront.
+const SERVER_HEADER: &str = "server";
 
-/// The three of those every read of an object answers, whatever the write stated: a row's
+/// The response headers the origin's own read of an object carries and the edge serves on to
+/// the viewer: the entity's media type, its validator, when it last changed, the user
+/// metadata the write stored — `GetObjectOutput`'s `ContentType`, `ETag`, `LastModified` and
+/// `Metadata` (`smithy_query(query="operation",operation="GetObject")`) — and the server the
+/// origin names itself as.
+const ORIGIN_HEADERS: &[&str] = &[
+    "content-type",
+    "etag",
+    "last-modified",
+    STAMP_HEADER,
+    SERVER_HEADER,
+];
+
+/// The four of those every read of an object answers, whatever the write stated: a row's
 /// comparison is held to being a comparison of real values rather than of two empty ones.
-const ALWAYS_STATED: &[&str] = &["content-type", "etag", "last-modified"];
+const ALWAYS_STATED: &[&str] = &["content-type", "etag", "last-modified", SERVER_HEADER];
 
 /// The code Amazon S3 refuses a read nothing granted with (Amazon S3 "Error responses") — what
 /// the ORIGIN answers for a key it does not hold under a grant of `s3:GetObject` alone.
@@ -475,6 +488,23 @@ async fn the_dialled_published_address_serves_the_s3_origin_under_its_own_header
                     "case {case:?}: expected the origin's own refusal, got {} with {:?}",
                     served.status, served.body
                 );
+                // The ORIGIN produced this refusal, so it reaches the viewer naming the same
+                // server the origin's own answers name.
+                let origin = origin_read(&setup, case, STORED[0].key).await;
+                let names = origin.header(SERVER_HEADER);
+                assert!(
+                    !names.is_empty(),
+                    "case {case:?}: the origin's own answers state no {SERVER_HEADER}, so there \
+                     is nothing for the edge to carry over: {:?}",
+                    origin.headers
+                );
+                assert_eq!(
+                    served.header(SERVER_HEADER),
+                    names,
+                    "case {case:?}: expected the refusal to reach the viewer naming the origin's \
+                     own server ({names:?}), got {:?}",
+                    served.header(SERVER_HEADER)
+                );
                 assert!(
                     served.body.contains(ACCESS_DENIED),
                     "case {case:?}: expected the origin's own {ACCESS_DENIED} document, got {:?}",
@@ -502,6 +532,16 @@ async fn the_dialled_published_address_serves_the_s3_origin_under_its_own_header
                     "case {case:?}: expected none of the bucket's bytes in an answer CloudFront \
                      produced itself, got {:?}",
                     served.body
+                );
+                // And it names CloudFront rather than the origin as the server that produced
+                // it, which is what tells a client which of the two refused the request.
+                let origin = origin_read(&setup, case, STORED[0].key).await;
+                let names = served.header(SERVER_HEADER);
+                assert!(
+                    !names.is_empty() && names != origin.header(SERVER_HEADER),
+                    "case {case:?}: expected an answer CloudFront produced itself to name a \
+                     server other than the origin's ({:?}), got {names:?}",
+                    origin.header(SERVER_HEADER)
                 );
             }
         }

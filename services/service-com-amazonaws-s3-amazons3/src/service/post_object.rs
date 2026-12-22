@@ -1290,7 +1290,8 @@ fn redirect_to(url: &str, bucket: &str, key: &str, etag: &str) -> Option<String>
 
 /// One response of this upload, with the correlation pair every S3 response carries: the
 /// pair the write recorded ([`crate::state::request_ids`]), so the response and the event
-/// the upload published name the same request.
+/// the upload published name the same request — and the `Server` naming the service that
+/// produced it ([`crate::service::server_header`]).
 fn response_with(status: u16, body: SdkBody) -> RtResponse {
     let status = StatusCode::try_from(status).unwrap_or_else(|_| {
         StatusCode::try_from(DEFAULT_SUCCESS_STATUS).expect("204 is a status")
@@ -1304,6 +1305,7 @@ fn response_with(status: u16, body: SdkBody) -> RtResponse {
         EXTENDED_REQUEST_ID_HEADER,
         &correlation.extended_request_id,
     );
+    crate::service::server_header::names_amazon_s3(&mut response);
     response
 }
 

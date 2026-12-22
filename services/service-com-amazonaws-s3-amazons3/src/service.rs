@@ -145,6 +145,9 @@ pub mod select_object_content;
 // The header values the request being served SENT, as the bytes it sent them, for the ones its
 // routing copy cannot carry as text — see `service/sent_header_bytes.rs`.
 mod sent_header_bytes;
+// WHO produced an answer of this service, which every answer of it names in its `Server` — see
+// `service/server_header.rs`.
+pub mod server_header;
 pub mod sigv4;
 // What this service checks about a SigV4-SIGNED request beyond comparing its signature — the
 // coverage of its `x-amz-` headers by the signed-header list, the digest its payload declared,

@@ -3320,7 +3320,9 @@ fn answering_request() -> crate::state::request_ids::RequestCorrelation {
         .unwrap_or_else(crate::state::request_ids::RequestCorrelation::mint)
 }
 
-/// `response` with the two request-correlation headers every S3 response carries.
+/// `response` with the two request-correlation headers every S3 response carries, and the
+/// `Server` naming the service that produced it — the other header S3 publishes as carried by
+/// every response ([`crate::service::server_header`]).
 fn with_request_correlation(
     mut response: Response,
     correlation: crate::state::request_ids::RequestCorrelation,
@@ -3334,6 +3336,7 @@ fn with_request_correlation(
     let _ = response
         .headers_mut()
         .try_insert(EXTENDED_REQUEST_ID_HEADER, correlation.extended_request_id);
+    crate::service::server_header::names_amazon_s3(&mut response);
     response
 }
 
@@ -4528,7 +4531,9 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     .headers_mut()
                     .insert(CONTENT_TYPE_HEADER, ERROR_DOCUMENT_MEDIA_TYPE);
             }
-            return Ok(with_delete_marker_headers(response, marker));
+            return Ok(crate::service::server_header::naming_amazon_s3(
+                with_delete_marker_headers(response, marker),
+            ));
         }
         // The pair an error response names its request by. This model sets
         // `noErrorWrapping` ([`NO_ERROR_WRAPPING`]), so the inner serializer writes one

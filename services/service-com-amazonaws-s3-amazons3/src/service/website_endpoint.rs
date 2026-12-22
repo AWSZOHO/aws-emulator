@@ -713,7 +713,8 @@ fn redirected(status: u16, location: &str) -> RtResponse {
 }
 
 /// One response of this endpoint, with the correlation pair every answer of this service
-/// carries ([`crate::state::request_ids`]).
+/// carries ([`crate::state::request_ids`]) and the `Server` naming the service that produced
+/// it ([`crate::service::server_header`]).
 fn response_with(status: u16, body: SdkBody) -> RtResponse {
     let status = StatusCode::try_from(status)
         .unwrap_or_else(|_| StatusCode::try_from(500).expect("500 is a status"));
@@ -722,6 +723,7 @@ fn response_with(status: u16, body: SdkBody) -> RtResponse {
         .unwrap_or_else(crate::state::request_ids::RequestCorrelation::mint);
     insert_header(&mut response, "x-amz-request-id", &correlation.request_id);
     insert_header(&mut response, "x-amz-id-2", &correlation.extended_request_id);
+    crate::service::server_header::names_amazon_s3(&mut response);
     response
 }
 

@@ -353,8 +353,9 @@ fn allowed(rule: &crate::state::BucketCorsRule, origin: &str, headers: &[&str]) 
 }
 
 /// One answer of this surface: the status, an empty body, the header naming what the answer
-/// depends on, and the correlation pair every answer of this service carries
-/// ([`crate::state::request_ids`]).
+/// depends on, the correlation pair every answer of this service carries
+/// ([`crate::state::request_ids`]) and the `Server` naming the service that produced it
+/// ([`crate::service::server_header`]).
 fn answered(status: u16) -> RtResponse {
     let status = StatusCode::try_from(status)
         .unwrap_or_else(|_| StatusCode::try_from(500).expect("500 is a status"));
@@ -365,6 +366,7 @@ fn answered(status: u16) -> RtResponse {
     insert_header(&mut response, "x-amz-id-2", &correlation.extended_request_id);
     insert_header(&mut response, VARY_HEADER, VARY_VALUE);
     insert_header(&mut response, "content-length", "0");
+    crate::service::server_header::names_amazon_s3(&mut response);
     response
 }
 

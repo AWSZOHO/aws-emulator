@@ -79,7 +79,12 @@ impl ErasedOperation for RefusePathAboveRoot {
         Box::pin(async move {
             let status = StatusCode::try_from(BAD_REQUEST_STATUS)
                 .expect("the status of an unusable request-URI is a status");
-            RtResponse::new(status, SdkBody::empty())
+            // The refusal is still an answer THIS service produced, so it names the server
+            // every answer of it names ([`crate::service::server_header`]).
+            crate::service::server_header::naming_amazon_s3(RtResponse::new(
+                status,
+                SdkBody::empty(),
+            ))
         })
     }
 
