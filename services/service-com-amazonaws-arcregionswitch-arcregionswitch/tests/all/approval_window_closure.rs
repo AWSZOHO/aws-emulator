@@ -14,7 +14,8 @@
 //! 2. **A paused execution stays open to the operator.** `UpdatePlanExecutionStep`'s
 //!    `skip` on the failed step moves it to `skipped` and the clock reaches the next step;
 //!    a step the clock has NOT reached is nothing to skip yet and is refused
-//!    `ValidationException` without changing anything. An execution that runs out of steps
+//!    `IllegalStateException` without changing anything. An execution that runs out of
+//!    steps
 //!    with a step of it skipped reports `completedWithExceptions`.
 //! 3. **An execution lookup that misses names the bare execution id.** Every operation
 //!    that resolves an `executionId` answers `ResourceNotFoundException` (HTTP 404) with
@@ -232,8 +233,8 @@ async fn skipping_the_failed_step_carries_the_execution_on() {
             );
             assert_eq!(
                 error_code(&body),
-                "ValidationException",
-                "case {case:?}: skipping {not_started} expected ValidationException, got {body}"
+                "IllegalStateException",
+                "case {case:?}: skipping {not_started} expected IllegalStateException, got {body}"
             );
             assert_eq!(
                 error_message(&body),

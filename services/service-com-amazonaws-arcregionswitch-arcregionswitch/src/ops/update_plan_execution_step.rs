@@ -9,7 +9,10 @@
 //! been performed and the clock reaches the next step — which is how an operator gets a
 //! switch past the step a failure paused it on; `switchToUngraceful` re-points that one
 //! step at ungraceful mode. A step the clock has NOT reached is nothing to skip yet, and
-//! one that has already ended is past updating. The whole transition lives in
+//! one that has already ended is past updating — and so is every step of an execution that
+//! has ended. Each of those is the current state of the addressed resource disallowing the
+//! operation, which is what the service's own `IllegalStateException` (HTTP 400) says, so
+//! all three answer that one shape. The whole transition lives in
 //! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::apply_step_update`],
 //! so this handler and the clock's own progression cannot disagree about it.
 //!
@@ -215,10 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             ),
-            // The service's own sentence for a step the clock has not reached: there is
-            // nothing to take out of the way until the execution stands on it.
+            // A step the clock has not reached is the step's OWN state disallowing the
+            // update — there is nothing to take out of the way until the execution stands
+            // on it — so it is refused through the same modelled shape as the two state
+            // refusals beside it, carrying the service's own sentence for it.
             crate::state::StepUpdateOutcome::StepNotStarted => Err(
-                crate::scaffolded::Scaffolded::validation(STEP_NOT_STARTED_REFUSAL),
+                UpdatePlanExecutionStepErrorModeled::IllegalStateException(IllegalStateException {
+                    message: STEP_NOT_STARTED_REFUSAL.to_string(),
+                })
+                .into(),
             ),
             crate::state::StepUpdateOutcome::StepEnded { status } => Err(
                 UpdatePlanExecutionStepErrorModeled::IllegalStateException(IllegalStateException {
