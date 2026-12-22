@@ -45,6 +45,11 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How a listing serves the PAGE SIZE it was asked for, where the surface serving it reads
+/// that page size other than as the model's own bound on the member. See that module's own
+/// docs.
+mod page_size_bounds;
+
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
 
 /// The `com-amazonaws-networkmanager-networkmanager` emulated service: the generated [`ServiceDefinition`] plus
@@ -54,6 +59,30 @@ use ::service_common::validation_message::aws_validation_refusal_withholding_vio
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The front that answers a page size outside the bound its listing enforces in the
+    /// modelled `ValidationException`, one per listing whose page-size refusal this service
+    /// words itself — see [`page_size_bounds`].
+    page_size_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+}
+
+/// One [`page_size_bounds::PageSizeBounds`] per operation named, keyed by the operation's own
+/// `Operation::NAME` — the key the router resolves a request to, read off the operation
+/// rather than spelled out, so an operation cannot be registered under a key the router will
+/// not resolve.
+macro_rules! page_size_front {
+    ($($op:ty),+ $(,)?) => {{
+        let mut front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> =
+            std::collections::HashMap::new();
+        $(
+            front.insert(
+                <$op as smithy_server_runtime::Operation>::NAME,
+                Box::new(page_size_bounds::PageSizeBounds::<$op>(
+                    ::std::marker::PhantomData,
+                )) as Box<dyn ErasedOperation>,
+            );
+        )+
+        front
+    }};
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -63,6 +92,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            // The listings whose page size this service reads other than as the model's own
+            // bound on the member: the SSE-connect surface, which reads it off the request
+            // line and pages by a cap below the modelled maximum, and the network-scope
+            // surface, whose refusal carries the field list a caller reads it through
+            // (`crate::state::caps_page_size` / `crate::state::states_page_size_range`).
+            // Every other listing keeps the constraint walk's own clause, which
+            // `override_refusal` below already words as AWS words it.
+            page_size_front: page_size_front![
+                crate::ops::list_sse_connects::ListSseConnects<Eng>,
+                crate::ops::list_sse_connect_transit_gateway_attachments::ListSseConnectTransitGatewayAttachments<Eng>,
+                crate::ops::list_sse_regions::ListSSERegions<Eng>,
+                crate::ops::list_network_scopes::ListNetworkScopes<Eng>,
+                crate::ops::list_network_scope_principals::ListNetworkScopePrincipals<Eng>,
+            ],
         }
     }
 }
@@ -89,12 +132,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // A listing whose page size this service reads other than as the model's own bound on
+        // the member is served through its `PageSizeBounds` front, so the surface serving it
+        // either refuses the page size in the modelled `ValidationException` — with the
+        // `Reason` and `Fields` a client reads it through, which the framework's refusal body
+        // cannot carry — or reads a value naming no page at all as no page size. Every other
+        // request, and every request the front finds nothing to answer, resolves through the
+        // generated routing table unchanged.
+        let routing_key = self.entry.protocol().routing_key(req).ok()?;
+        self.page_size_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

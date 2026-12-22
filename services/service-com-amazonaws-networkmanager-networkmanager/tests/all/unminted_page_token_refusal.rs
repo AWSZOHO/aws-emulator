@@ -6,7 +6,8 @@
 //!
 //! The rule under test: a request whose single input member `NextToken` carries a value
 //! this service never issued is itself a well-formed request, so it is refused as the
-//! member failure it is — `ValidationException` (HTTP 400) with `Reason`
+//! member failure it is — `ValidationException` (HTTP 400) with the service's own fixed
+//! sentence ([`INVALID_NEXT_TOKEN`], which echoes nothing of the token), `Reason`
 //! `FieldValidationFailed` and one `Fields` entry naming `NextToken` — and every listing
 //! of the service answers the SAME body for it, whatever it lists. `CannotParse` is the
 //! `Reason` this service keeps for a document it could not read as the format it is
@@ -38,6 +39,10 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 /// The input member every paginated listing carries its continuation token in
 /// (`NextToken`, `@httpQuery("nextToken")` on each listing's request shape).
 const FIELD_NEXT_TOKEN: &str = "nextToken";
+
+/// The sentence this service refuses a token it did not mint with: entirely fixed text,
+/// carrying no echo of the token the caller sent.
+const INVALID_NEXT_TOKEN: &str = "Invalid next token.";
 
 /// The Region the core network below configures an edge in, and the segment its policy
 /// declares — the two coordinates `ListCoreNetworkRoutingInformation` needs to address a
@@ -233,6 +238,11 @@ async fn every_listing_refuses_an_unminted_next_token_the_same_way() {
                 body["Reason"],
                 json!(REASON_FIELD_VALIDATION_FAILED),
                 "case {case}: expected Reason {REASON_FIELD_VALIDATION_FAILED}, got {body}"
+            );
+            assert_eq!(
+                body["Message"],
+                json!(INVALID_NEXT_TOKEN),
+                "case {case}: expected the message {INVALID_NEXT_TOKEN:?}, got {body}"
             );
             assert_eq!(
                 body["Fields"][0]["Name"],

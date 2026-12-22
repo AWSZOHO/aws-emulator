@@ -127,6 +127,7 @@ mod dry_run;
 mod limits;
 mod nat;
 mod network_scopes;
+mod page_size_bounds;
 mod policy;
 mod records;
 mod registered_gateways;
@@ -143,6 +144,7 @@ pub use dry_run::*;
 pub use limits::*;
 pub use nat::*;
 pub use network_scopes::*;
+pub use page_size_bounds::*;
 pub use policy::*;
 pub use records::*;
 pub use registered_gateways::*;
@@ -4073,15 +4075,21 @@ pub fn page_start_or_reject(
     };
     decode_page_token(listing, token)
         .map(Some)
-        .ok_or_else(|| ValidationException {
-            message: "NextToken does not name a position in this listing".to_string(),
-            reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
-            reason_code: None,
-            fields: Some(vec![ValidationExceptionField {
-                name: FIELD_NEXT_TOKEN.to_string(),
-                message: "the token names no position in this listing".to_string(),
-            }]),
+        .ok_or_else(|| {
+            field_rejection(
+                FIELD_NEXT_TOKEN,
+                REASON_FIELD_VALIDATION_FAILED,
+                invalid_next_token_message(),
+            )
         })
+}
+
+/// The sentence every paginated listing of this service refuses a token it did not mint
+/// with: entirely fixed, carrying no echo of the token — which is the point, since the value
+/// a caller supplied is what was rejected and quoting it back into a client's logs states
+/// nothing the caller does not already hold.
+pub fn invalid_next_token_message() -> String {
+    "Invalid next token.".to_string()
 }
 
 /// Take one page of `listing`'s `entries` (which must be sorted by key) starting after

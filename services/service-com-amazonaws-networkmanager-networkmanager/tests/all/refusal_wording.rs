@@ -26,11 +26,24 @@
 //! * A tag key carrying the prefix AWS reserves is refused with fixed prose naming only that
 //!   prefix.
 //!
+//! The PAGE SIZE a listing is refused for asking too large a page for is one more refusal of
+//! that kind, in its own file beside this one ([`page_size_bounds`]): it is a refusal every
+//! paginated listing owes rather than one operation's, and the two surfaces that word it
+//! themselves word it differently, so it carries its own tables.
+//!
 //! Each table's rows differ along what its rule generalises over — which members name the
 //! one device, where in a history the version in force sits, which kind of resource and
 //! which kind of dependent block a delete, how a value falls outside a set, how the reserved
 //! prefix is spelled — and each table carries the controls that must still succeed. Nothing
 //! reaches into `crate::state`: every effect is read back through an operation.
+
+/// The refusals a listing answers for the PAGE SIZE it was asked for, in their own file
+/// beside this one: which page each surface of this service pages by, and the body each
+/// refuses one it will not page by with. It is a submodule of this suite because the rule it
+/// pins is the same one this file pins for every other refusal — the words AWS answers — and
+/// its tests run with every other test of this target.
+#[path = "refusal_wording/page_size_bounds.rs"]
+mod page_size_bounds;
 
 use serde_json::{json, Value};
 
