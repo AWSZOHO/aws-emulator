@@ -1742,9 +1742,10 @@ pub struct Run {
     pub cache_behavior: Option<String>,
     pub priority: Option<i32>,
     pub parameters: Option<::aws_smithy_types::Document>,
-    /// The S3 URI of the file the run's parameters are in, when `StartRun` named one
-    /// instead of an inline `parameters` document. The two are mutually exclusive, so a
-    /// run carries at most one of this and `parameters`.
+    /// The S3 URI of the file the run's parameters are in, when the call that started it
+    /// named one instead of an inline `parameters` document — `StartRun$parametersUri`, or the
+    /// `parametersUri` of the batch run setting that planned the run. The two are mutually
+    /// exclusive, so a run carries at most one of this and `parameters`.
     pub parameters_uri: Option<String>,
     pub engine_settings: Option<::aws_smithy_types::Document>,
     pub storage_capacity: Option<i32>,

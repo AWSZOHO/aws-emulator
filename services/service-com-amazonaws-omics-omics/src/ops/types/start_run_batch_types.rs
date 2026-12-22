@@ -40,6 +40,7 @@ pub struct InlineSetting {
     pub output_bucket_owner_id: Option<String>,
     pub run_tags: Option<std::collections::HashMap<String, String>>,
     pub engine_settings: Option<::aws_smithy_types::Document>,
+    pub parameters_uri: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.omics#StartRunBatchResponse")]

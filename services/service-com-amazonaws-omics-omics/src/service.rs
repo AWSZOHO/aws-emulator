@@ -88,6 +88,11 @@ mod validation;
 /// Serves the README content behind the address a workflow read reports for a README export.
 mod workflow_readmes;
 
+/// Where this crate's HAND-AUTHORED type modules are declared, because the `mod` line of one
+/// cannot live in the `@generated` `src/ops/types/mod.rs`; see `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-omics-omics` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

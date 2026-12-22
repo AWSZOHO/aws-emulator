@@ -156,6 +156,18 @@ pub const SUBMISSION_STATUS_DELETE_FAILED: &str = "DELETE_FAILED";
 /// category the start was refused under.
 pub const SUBMISSION_FAILURE_RUN_QUOTA: &str = "ServiceQuotaExceeded";
 
+/// `RunStatus$failureReason` of a run of a batch whose run setting named BOTH forms of that
+/// run's parameters.
+///
+/// From `InlineSetting$parametersUri`'s own documentation: "Specify either `parameters` or
+/// `parametersUri` for this run, not both. If you specify both, only this run fails" — so the
+/// batch is taken and that one run is the thing that fails — and the reason the same
+/// paragraph gives for a run whose parameters the service would not accept is this one: "Amazon
+/// Web Services HealthOmics fails only this run with the failure reason
+/// `INVALID_RUN_PARAMETERS`. To fix the file, check `failureReason` and `statusMessage` in the
+/// `GetRun` response".
+pub const RUN_INVALID_PARAMETERS_FAILURE_REASON: &str = "INVALID_RUN_PARAMETERS";
+
 /// The most run batches this emulator will hold.
 ///
 /// Emulator resource guard, not an AWS quota — HealthOmics publishes no batch ceiling. A

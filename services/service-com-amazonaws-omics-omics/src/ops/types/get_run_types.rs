@@ -67,6 +67,7 @@ pub struct GetRunOutput {
     pub output_uri_prefix_mode: Option<String>,
     pub requester_pays_enabled: Option<bool>,
     pub parameters_uri: Option<String>,
+    pub resource_digests_uri: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.omics#RunLogLocation")]
@@ -75,124 +76,5 @@ pub struct RunLogLocation {
     pub engine_log_stream: Option<String>,
     pub run_log_stream: Option<String>,
     pub manifest_log_stream: Option<String>,
-}
-
-/// `runMode` — the dispatch a run was started in — as a member of `GetRun`'s success.
-///
-/// This on-disk model declares NO such member on `GetRunResponse` (nor on `RunListItem`:
-/// `smithy_query(query="operation",operation="GetRun")`), yet the API answers one on this
-/// read, so the member schema is written here rather than derived. Its shape id sits in a
-/// namespace of its OWN, so it can neither claim to be modelled nor collide with a member
-/// the model may declare later, and its type is the string every other mode this model
-/// reports on a run is (`NetworkingMode`, `ScratchStorageMode`). Its index is the next one
-/// after the model's members, which keep the indices and the order the model gives them.
-const M_RUN_MODE: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
-    ::aws_smithy_schema::ShapeId::from_static(
-        "com.amazonaws.omics.recorded#GetRunResponse$runMode",
-        "com.amazonaws.omics.recorded",
-        "runMode",
-    ),
-    ::aws_smithy_schema::ShapeType::String,
-    "runMode",
-    46,
-);
-
-/// The whole success `GetRun` answers with: every member the model declares on
-/// `GetRunResponse`, plus the `runMode` the API reports beside them.
-///
-/// Written as a pair rather than as one flat structure because
-/// `#[smithy_macros::smithy(shape = ...)]` admits exactly the model's member list — a Rust
-/// field with no member behind it is a compile error — so the modelled projection keeps its
-/// derive (and with it the model's own member schemas, byte for byte) and the unmodelled
-/// member is appended by the serializer below.
-#[derive(Debug, Clone, Default)]
-pub struct GetRunAnswer {
-    /// The modelled projection of the run.
-    pub run: GetRunOutput,
-    /// The dispatch the run was started in, read off the run's own record.
-    pub run_mode: String,
-}
-
-impl GetRunAnswer {
-    /// This answer's output schema: the model's own members, with their own schemas, in the
-    /// model's order, and the recorded member last.
-    ///
-    /// The shape id is `GetRunResponse`'s, because this IS that operation's output shape as
-    /// the API answers it.
-    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
-        ::aws_smithy_schema::ShapeId::from_static(
-            "com.amazonaws.omics#GetRunResponse",
-            "com.amazonaws.omics",
-            "GetRunResponse",
-        ),
-        ::aws_smithy_schema::ShapeType::Structure,
-        &[
-            &GetRunOutput::M_ARN,
-            &GetRunOutput::M_ID,
-            &GetRunOutput::M_CACHE_ID,
-            &GetRunOutput::M_CACHE_BEHAVIOR,
-            &GetRunOutput::M_ENGINE_VERSION,
-            &GetRunOutput::M_STATUS,
-            &GetRunOutput::M_WORKFLOW_ID,
-            &GetRunOutput::M_WORKFLOW_TYPE,
-            &GetRunOutput::M_RUN_ID,
-            &GetRunOutput::M_ROLE_ARN,
-            &GetRunOutput::M_NAME,
-            &GetRunOutput::M_RUN_GROUP_ID,
-            &GetRunOutput::M_BATCH_ID,
-            &GetRunOutput::M_PRIORITY,
-            &GetRunOutput::M_DEFINITION,
-            &GetRunOutput::M_DIGEST,
-            &GetRunOutput::M_PARAMETERS,
-            &GetRunOutput::M_STORAGE_CAPACITY,
-            &GetRunOutput::M_OUTPUT_URI,
-            &GetRunOutput::M_LOG_LEVEL,
-            &GetRunOutput::M_RESOURCE_DIGESTS,
-            &GetRunOutput::M_STARTED_BY,
-            &GetRunOutput::M_CREATION_TIME,
-            &GetRunOutput::M_START_TIME,
-            &GetRunOutput::M_STOP_TIME,
-            &GetRunOutput::M_STATUS_MESSAGE,
-            &GetRunOutput::M_TAGS,
-            &GetRunOutput::M_ACCELERATORS,
-            &GetRunOutput::M_RETENTION_MODE,
-            &GetRunOutput::M_FAILURE_REASON,
-            &GetRunOutput::M_LOG_LOCATION,
-            &GetRunOutput::M_UUID,
-            &GetRunOutput::M_RUN_OUTPUT_URI,
-            &GetRunOutput::M_STORAGE_TYPE,
-            &GetRunOutput::M_WORKFLOW_OWNER_ID,
-            &GetRunOutput::M_WORKFLOW_VERSION_NAME,
-            &GetRunOutput::M_WORKFLOW_UUID,
-            &GetRunOutput::M_NETWORKING_MODE,
-            &GetRunOutput::M_SCRATCH_STORAGE_MODE,
-            &GetRunOutput::M_CONFIGURATION,
-            &GetRunOutput::M_VPC_CONFIG,
-            &GetRunOutput::M_ENGINE_SETTINGS,
-            &GetRunOutput::M_SESSION_POLICY,
-            &GetRunOutput::M_OUTPUT_URI_PREFIX_MODE,
-            &GetRunOutput::M_REQUESTER_PAYS_ENABLED,
-            &GetRunOutput::M_PARAMETERS_URI,
-            &M_RUN_MODE,
-        ],
-    );
-}
-
-/// [`GetRunAnswer::SCHEMA`] as the operation's output schema.
-pub static GET_RUN_ANSWER_SCHEMA: &::aws_smithy_schema::Schema = &GetRunAnswer::SCHEMA;
-
-impl ::aws_smithy_schema::serde::SerializableStruct for GetRunAnswer {
-    /// The modelled members exactly as the derive writes them, then the recorded one.
-    ///
-    /// Each member's wire name is taken from the member schema handed to the serializer,
-    /// which is why delegating writes the model's own names and this writes `runMode`.
-    fn serialize_members(
-        &self,
-        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        self.run.serialize_members(serializer)?;
-        serializer.write_string(&M_RUN_MODE, &self.run_mode)?;
-        Ok(())
-    }
 }
 

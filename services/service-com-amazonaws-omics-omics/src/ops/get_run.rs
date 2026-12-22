@@ -12,7 +12,8 @@
 //! member unset would report success for an export nobody performed, so an `export`
 //! request gets the scaffold's HTTP 501 instead.
 //!
-//! The success this answers with is [`super::types::GetRunAnswer`]: every member the model
+//! The success this answers with is
+//! [`crate::service::types_local::run_dispatch_mode::GetRunAnswer`]: every member the model
 //! declares on `GetRunResponse`, plus the `runMode` the API reports on a run read and this
 //! on-disk model declares no member for — the dispatch the run was started in, read off the
 //! batch the run belongs to.
@@ -110,6 +111,9 @@
 //!   from Amazon S3 buckets that use Requester Pays, as set in the StartRun or StartRunBatch
 //!   request.
 //! * `resourceDigests` (RunResourceDigests) — The run's resource digests.
+//! * `resourceDigestsUri` (RunResourceDigestsPresignedUrl, len 1..8192, sensitive) — For a run
+//!   that you started with parametersUri, a presigned HTTPS URL for a JSON file that contains
+//!   the digest of every input URI of the run. …
 //! * `retentionMode` (RunRetentionMode, len 1..64, one of: REMOVE | RETAIN) — The run's
 //!   retention mode.
 //! * `roleArn` (RunRoleArn, len 1..128, pattern ^arn:.+$) — The run's service role ARN.
@@ -168,6 +172,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::run_dispatch_mode::GetRunAnswer;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -232,11 +237,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 {
     type Input = GetRunInput;
     type Output = GetRunAnswer;
+
     type Error = GetRunError;
 
     const NAME: &'static str = "GetRun";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_ANSWER_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -309,8 +315,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The dispatch this run was started in, which the API reports on a run read
         // although this on-disk model declares no member for it
-        // (`super::types::GetRunAnswer`): a run that belongs to no batch is reported in the
-        // standard mode, and one a batch submitted in the batch mode.
+        // (`crate::service::types_local::run_dispatch_mode`): a run that belongs to no batch
+        // is reported in the standard mode, and one a batch submitted in the batch mode.
         let run_mode = run.run_mode().to_string();
         let reported = GetRunOutput {
             arn: Some(run.arn.clone()),
@@ -363,6 +369,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // This emulator pulls no image — a task's command is performed in this process —
             // so the member is not reported.
             resource_digests: None,
+            // The other form of that report: "a presigned HTTPS URL for a JSON file that
+            // contains the digest of every input URI of the run", which `GetRun` omits when
+            // "Amazon Web Services HealthOmics could not record the file or create the URL".
+            // No object store is served to record that file in, so there is no file to sign a
+            // URL for and the member is left out rather than filled with an address nothing
+            // answers.
+            resource_digests_uri: None,
             // `startedBy` is the principal that started the run: the identity resolved by
             // the call that started it (`crate::state::caller_principal`), so this read says
             // who started the run and not who is reading it.

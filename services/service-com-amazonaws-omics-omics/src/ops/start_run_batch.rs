@@ -19,6 +19,13 @@
 //! out here, the same way `StartRun` carries one out, so the run a batch submits reaches the
 //! terminal status its own performance establishes.
 //!
+//! A run setting states that run's parameters either as a document or as the S3 URI of a
+//! parameters file: naming the file is what that run uses and replaces the batch's shared
+//! `parameters` for it, naming neither leaves it with that shared document, and naming BOTH
+//! fails THAT run alone — the batch and the runs beside it are taken as asked, and the failed
+//! one reports the reason and the sentence a run whose parameters the API would not accept
+//! carries.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -600,6 +607,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .parameters
                     .clone()
                     .or_else(|| default.parameters.clone());
+                // Which of the two forms this run's parameters are in. "The S3 URI of a JSON
+                // file in your bucket that contains the parameters for this run. Specify
+                // either `parameters` or `parametersUri` for this run, not both. ... When you
+                // specify `parametersUri`, the run uses only this file and doesn't use
+                // `defaultRunSetting.parameters`" — so a setting naming the file carries the
+                // file and NOTHING of the batch's shared document, and a setting naming
+                // neither falls back to that document (resolved above). The two are mutually
+                // exclusive on the stored run, exactly as they are for a run `StartRun`
+                // started.
+                let (parameters, parameters_uri) =
+                    match (&setting.parameters, &setting.parameters_uri) {
+                        (_, Some(parameters_uri)) => (None, Some(parameters_uri.clone())),
+                        (Some(_) | None, None) => (parameters, None),
+                    };
+                // "If you specify both, only this run fails": the batch is taken and the runs
+                // beside this one are planned as asked, while THIS run carries the failure its
+                // own parameters established — reported, as that sentence's own paragraph
+                // says, through `GetRun`'s `failureReason` and `statusMessage`. Nothing is
+                // carried out for it (it is left out of the performances below), so the
+                // outcome stands as the one its parameters settled.
+                let invalid_parameters =
+                    setting.parameters.is_some() && setting.parameters_uri.is_some();
                 // "The run cannot include any parameters that are not defined in the
                 // parameter template": the template is the workflow's declared input
                 // surface, so a run of the batch naming anything outside it is refused
@@ -652,9 +681,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .or_else(|| cache.as_ref().map(|cache| cache.cache_behavior.clone())),
                     priority: setting.priority.or(default.priority),
                     parameters,
-                    // `RunParameters` in a file is a `StartRun` member; a batch's run
-                    // settings carry the document itself.
-                    parameters_uri: None,
+                    // The file the run's parameters are in, when its setting named one
+                    // instead of a document.
+                    parameters_uri,
                     engine_settings: setting
                         .engine_settings
                         .clone()
@@ -673,8 +702,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     digest: digest.clone(),
                     // Replaced by the performance below, before the batch's clock is armed:
                     // until then nothing is owed, so no reader can reach a run submitted
-                    // from a performance that had not finished.
-                    execution: crate::state::RunExecution::default(),
+                    // from a performance that had not finished. A run whose setting named
+                    // both forms of its parameters is not performed at all and keeps the
+                    // failure those parameters established.
+                    execution: if invalid_parameters {
+                        crate::state::RunExecution::failed(
+                            crate::state::RUN_INVALID_PARAMETERS_FAILURE_REASON,
+                            crate::state::RUN_PARAMETERS_AND_URI_MESSAGE.to_string(),
+                        )
+                    } else {
+                        crate::state::RunExecution::default()
+                    },
                     // A submitted run starts in the modelled non-terminal `PENDING` and walks
                     // its own progression from the instant its submission falls due.
                     status: crate::state::RUN_STATUS_SEQUENCE[0].to_string(),
@@ -748,6 +786,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let performed: Vec<(String, Option<::aws_smithy_types::Document>)> = batch
                 .plan
                 .iter()
+                // A run whose own parameters already settled its outcome is not carried out:
+                // performing it would replace that outcome with one of a performance the run
+                // never had.
+                .filter(|planned| {
+                    planned.run.execution.failure_reason.as_deref()
+                        != Some(crate::state::RUN_INVALID_PARAMETERS_FAILURE_REASON)
+                })
                 .map(|planned| (planned.run.id.clone(), planned.run.parameters.clone()))
                 .collect();
             store.run_batches.insert(key, batch);

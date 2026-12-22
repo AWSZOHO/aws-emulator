@@ -85,7 +85,7 @@ const CANCELLED: &str = "CANCELLED";
 const RUN_FAILED: &str = "FAILED";
 
 /// `POST /runBatch`.
-async fn start_batch(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+pub(crate) async fn start_batch(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     call(router, "POST", "/runBatch", Some(body)).await
 }
 
@@ -149,7 +149,7 @@ fn inline_settings(run_setting_ids: &[&str]) -> Value {
 ///
 /// `shared_extra` is merged into `defaultRunSetting` and `batch_extra` into the request
 /// itself, so one builder serves every row below.
-fn batch_body(
+pub(crate) fn batch_body(
     workflow_id: &str,
     request_id: &str,
     settings: &Value,
