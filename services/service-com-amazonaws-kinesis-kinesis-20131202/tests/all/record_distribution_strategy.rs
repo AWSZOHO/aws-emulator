@@ -410,11 +410,14 @@ async fn a_request_naming_no_usable_stream_is_refused() {
     let rows: Vec<(&str, Option<String>, &str, String)> = vec![
         (
             // `StreamARN` is `@required` on this operation, so a request that names none is
-            // refused by the boundary walk before the handler runs.
+            // refused by the boundary walk before the handler runs — and the clause states no
+            // value at all, not even the `null` an absent member is otherwise stated with,
+            // because this operation's own input is one every clause of which withholds the
+            // value (`crate::constraint_refusal_wording` walks that rule).
             "a request naming no StreamARN",
             None,
             "ValidationException",
-            "1 validation error detected: Value null at 'streamARN' failed to satisfy \
+            "1 validation error detected: Value at 'streamARN' failed to satisfy \
              constraint: Member must not be null"
                 .to_string(),
         ),

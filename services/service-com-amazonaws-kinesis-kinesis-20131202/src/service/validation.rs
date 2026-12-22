@@ -34,9 +34,10 @@
 //!    that share a bucket first — which is neither the order the model declares its members
 //!    in nor lexicographic;
 //! 5. the clause of a member whose value this front door WITHHOLDS states NO value at all
-//!    ([`WITHHELD_VALUE_MEMBERS`]), whatever the class of constraint the value broke — an
-//!    expression, a length or a value set — because which half a clause states follows the
-//!    MEMBER as its own INPUT SHAPE declares it, so the same member name in another
+//!    ([`WITHHELD_VALUE_MEMBERS`], and [`WITHHELD_VALUE_INPUTS`] for an input shape whose
+//!    every member it withholds), whatever the class of constraint the value broke — an
+//!    expression, a range, a length or a value set — because which half a clause states follows
+//!    the MEMBER as its own INPUT SHAPE declares it, so the same member name in another
 //!    operation's input is a different member and may state the value. So does the clause of a
 //!    member whose value has no TEXT rendering at all — a BLOB, read off the MODEL
 //!    ([`BLOB_MEMBERS`]);
@@ -280,11 +281,16 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// destination's table bucket ARN, a queue's ARN and
 /// a delivery destination's error output prefix
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
-/// its expression — or past its length — of a `QueueARN` outside its expression, of a
+/// its expression — or past its length — of a `QueueARN` outside its expression or past its
+/// length, of a
 /// `StreamFilter` outside its length, and of an
 /// `ExpectedBucketOwner`, a `TableBucketARN` or an `ErrorOutputPrefix` outside its length or
 /// its expression names the member and the
-/// requirement alone. The expected owner is "the Amazon Web Services account ID of the expected
+/// requirement alone. So is the page size a CHANNEL listing takes
+/// (`ListChannelsInput$MaxResults`), where the page size another operation's input declares is
+/// another member, which states its value. A whole INPUT SHAPE can withhold the value of every
+/// member it declares ([`WITHHELD_VALUE_INPUTS`]), which is the same rule read over the shape
+/// rather than over one member. The expected owner is "the Amazon Web Services account ID of the expected
 /// owner of the destination bucket" (`S3StorageConfiguration$ExpectedBucketOwner`), and an
 /// account identifier is a value this service keeps out of its error text, whichever
 /// configuration of whichever operation carried it — which the ARN of a table bucket
@@ -312,19 +318,42 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "queueARN"),
     (None, "streamFilter"),
     (None, "tableBucketARN"),
-    (
-        Some("UpdateStreamRecordDistributionStrategyInput"),
-        "recordDistributionStrategy",
-    ),
+    (Some("ListChannelsInput"), "maxResults"),
+];
+
+/// The INPUT SHAPES whose clause states no value for EVERY member they declare, whatever the
+/// member and whatever the class of constraint it broke.
+///
+/// The same rule as [`WITHHELD_VALUE_MEMBERS`] read over the shape rather than over one member,
+/// for the surfaces whose recorded refusals state no value at any member of theirs: the QUEUE
+/// control plane — the create, the read, the update, the delete and the listing — and the
+/// update that sets a stream's record distribution strategy. So a refused page size, visibility
+/// timeout, dead-letter configuration, queue name, stream configuration list, tag map or ARN of
+/// those operations names the member and the requirement alone, while the member of the same
+/// name another input declares — a stream create's own tag map, the strategy the stream create
+/// names, the `StreamARN` of every other operation — states the value it carried, because which
+/// half a clause states follows the member AS ITS OWN INPUT SHAPE DECLARES IT.
+///
+/// Keyed by the input shape's own name, as [`refusal`] is handed it, and spelled as the model
+/// spells it.
+const WITHHELD_VALUE_INPUTS: &[&str] = &[
+    "CreateQueueInput",
+    "DeleteQueueInput",
+    "DescribeQueueInput",
+    "ListQueuesInput",
+    "UpdateQueueInput",
+    "UpdateStreamRecordDistributionStrategyInput",
 ];
 
 /// Whether the clause for `violation`, found against the input shape named `input`, states no
 /// value.
 ///
-/// TWO rules, and neither is about the class of constraint that was broken:
+/// THREE rules, and none of them is about the class of constraint that was broken:
 ///
 /// * the member is one this front door withholds the value of
 ///   ([`WITHHELD_VALUE_MEMBERS`]);
+/// * the violation was found against an input shape every member of which this front door
+///   withholds the value of ([`WITHHELD_VALUE_INPUTS`]);
 /// * the member's value has no TEXT rendering at all — a BLOB, read off the MODEL
 ///   ([`BLOB_MEMBERS`]) rather than off what the walk stored, so a caller's own string can
 ///   never be taken for one. A clause about one states the member and the requirement alone,
@@ -332,7 +361,18 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
 ///   ([`crate::state::data_too_long_message`]), so a bound the model carries and one the
 ///   service applies read alike.
 fn withholds_value(input: Option<&str>, violation: &Violation) -> bool {
-    blob_member(&violation.path) || withheld_member(input, &violation.path)
+    blob_member(&violation.path)
+        || withheld_input(input)
+        || withheld_member(input, &violation.path)
+}
+
+/// Whether `input` names an input shape [`WITHHELD_VALUE_INPUTS`] names, every member of which
+/// states no value.
+///
+/// A seam holding no operation (`None`) names no input shape, so it withholds exactly the
+/// members withheld in every input ([`withheld_member`]).
+fn withheld_input(input: Option<&str>) -> bool {
+    input.is_some_and(|input| WITHHELD_VALUE_INPUTS.contains(&input))
 }
 
 /// The members of this service's input shapes whose value is a BLOB, as a violation path
@@ -691,46 +731,68 @@ mod tests {
     }
 
     /// The value half of a clause: quoted for every member but the withheld ones — the
-    /// channel's name, the channel's ARN, the stream filter, and the record distribution
-    /// strategy at the input that withholds it — which state the member and the requirement
-    /// alone, whatever the constraint class, and whatever the request carried.
+    /// channel's name, the channel's ARN, the stream filter, the page size a channel listing
+    /// takes, and every member of an input shape this front door withholds the value of — which
+    /// state the member and the requirement alone, whatever the constraint class, and whatever
+    /// the request carried.
+    ///
+    /// The rows differ along what the rule generalises over: which member carries the value,
+    /// which input shape declares that member, whether the request carried a value at all, and
+    /// what kind of shape the member targets — and each withheld row is paired with the member
+    /// of the SAME name at an input that states its value, because which half a clause states
+    /// follows the member as its own input shape declares it.
     #[test]
     fn the_value_half_is_quoted_except_for_the_withheld_member() {
-        // (case, member path, the value the walk recorded, the clause's subject half)
-        let rows: [(&str, &str, Option<&str>, &str); 12] = [
-            ("a stream name", "streamName", Some("bad name"), "Value 'bad name' at 'streamName'"),
+        use crate::ops::types as t;
+
+        // (case, the input shape the violation was found against, member path, the value the
+        // walk recorded, the clause's subject half)
+        let rows: [(&str, &'static Schema, &str, Option<&str>, &str); 20] = [
+            (
+                "a stream name",
+                t::CREATE_STREAM_INPUT_SCHEMA,
+                "streamName",
+                Some("bad name"),
+                "Value 'bad name' at 'streamName'",
+            ),
             (
                 "a partition key",
+                t::PUT_RECORDS_INPUT_SCHEMA,
                 "records.1.member.partitionKey",
                 Some("kkk"),
                 "Value 'kkk' at 'records.1.member.partitionKey'",
             ),
             (
                 "an absent member",
+                t::TAG_RESOURCE_INPUT_SCHEMA,
                 "resourceARN",
                 None,
                 "Value null at 'resourceARN'",
             ),
             (
                 "the channel name, present",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
                 "channelName",
                 Some("bad channel name!!"),
                 "Value at 'channelName'",
             ),
             (
                 "the channel name, absent",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
                 "channelName",
                 None,
                 "Value at 'channelName'",
             ),
             (
                 "the channel ARN, present",
+                t::DELETE_CHANNEL_INPUT_SCHEMA,
                 "channelARN",
                 Some("arn:aws:kinesis:us-east-1:000000000000:channel/one/x"),
                 "Value at 'channelARN'",
             ),
             (
                 "the channel ARN, absent",
+                t::DESCRIBE_CHANNEL_INPUT_SCHEMA,
                 "channelARN",
                 None,
                 "Value at 'channelARN'",
@@ -739,6 +801,7 @@ mod tests {
                 // The consumer's ARN is the contrast: an ARN member outside the withheld set
                 // is echoed like any other value.
                 "a consumer ARN",
+                t::DEREGISTER_STREAM_CONSUMER_INPUT_SCHEMA,
                 "consumerARN",
                 Some("not-a-consumer-arn"),
                 "Value 'not-a-consumer-arn' at 'consumerARN'",
@@ -747,38 +810,99 @@ mod tests {
                 // A LIST member of the withheld set: the kind of shape does not decide the
                 // value half either, so the stream filter of a channel listing states none.
                 "the channel listing's stream filter, quoted",
+                t::LIST_CHANNELS_INPUT_SCHEMA,
                 "streamFilter",
                 Some("[one, two]"),
                 "Value at 'streamFilter'",
             ),
             (
                 "the channel listing's stream filter, empty",
+                t::LIST_CHANNELS_INPUT_SCHEMA,
                 "streamFilter",
                 Some("[]"),
                 "Value at 'streamFilter'",
             ),
             (
+                // A page size: withheld at the channel listing, stated at a listing whose own
+                // input declares its own member of that name.
+                "the channel listing's page size",
+                t::LIST_CHANNELS_INPUT_SCHEMA,
+                "maxResults",
+                Some("10001"),
+                "Value at 'maxResults'",
+            ),
+            (
+                "the shard listing's page size",
+                t::LIST_SHARDS_INPUT_SCHEMA,
+                "maxResults",
+                Some("10001"),
+                "Value '10001' at 'maxResults'",
+            ),
+            (
                 // An enumerated member withheld at the input that declares it: the strategy
                 // the update sets states no value, while the create's member of the same name
-                // echoes one (the rows above).
+                // echoes one.
                 "the record distribution strategy, present",
+                t::UPDATE_STREAM_RECORD_DISTRIBUTION_STRATEGY_INPUT_SCHEMA,
                 "recordDistributionStrategy",
                 Some("ROUND_ROBIN"),
                 "Value at 'recordDistributionStrategy'",
             ),
             (
                 "the record distribution strategy, absent",
+                t::UPDATE_STREAM_RECORD_DISTRIBUTION_STRATEGY_INPUT_SCHEMA,
                 "recordDistributionStrategy",
                 None,
                 "Value at 'recordDistributionStrategy'",
             ),
+            (
+                "the strategy a stream create names",
+                t::CREATE_STREAM_INPUT_SCHEMA,
+                "recordDistributionStrategy",
+                Some("ROUND_ROBIN"),
+                "Value 'ROUND_ROBIN' at 'recordDistributionStrategy'",
+            ),
+            (
+                // An input shape every member of which is withheld: the stream it addresses,
+                // beside the same member at an input that states it.
+                "the stream the distribution update addresses",
+                t::UPDATE_STREAM_RECORD_DISTRIBUTION_STRATEGY_INPUT_SCHEMA,
+                "streamARN",
+                Some("arn:aws:kinesis:us-east-1:000000000000:stream/one x"),
+                "Value at 'streamARN'",
+            ),
+            (
+                "the stream a read addresses",
+                t::DESCRIBE_STREAM_INPUT_SCHEMA,
+                "streamARN",
+                Some("arn:aws:kinesis:us-east-1:000000000000:stream/one x"),
+                "Value 'arn:aws:kinesis:us-east-1:000000000000:stream/one x' at 'streamARN'",
+            ),
+            (
+                "a queue create's own name",
+                t::CREATE_QUEUE_INPUT_SCHEMA,
+                "queueName",
+                Some("bad queue name!!"),
+                "Value at 'queueName'",
+            ),
+            (
+                "a queue create's tag map",
+                t::CREATE_QUEUE_INPUT_SCHEMA,
+                "tags",
+                Some("{k=v}"),
+                "Value at 'tags'",
+            ),
+            (
+                "a stream create's tag map",
+                t::CREATE_STREAM_INPUT_SCHEMA,
+                "tags",
+                Some("{k=v}"),
+                "Value '{k=v}' at 'tags'",
+            ),
         ];
 
-        for (case, path, value, subject) in rows {
-            let message = stated_in(
-                Some(crate::ops::types::UPDATE_STREAM_RECORD_DISTRIBUTION_STRATEGY_INPUT_SCHEMA),
-                violation(path, ViolationKind::MaxLength(8), value),
-            );
+        for (case, input, path, value, subject) in rows {
+            let message = stated_in(Some(input), violation(path, ViolationKind::MaxLength(8), value));
             let expected = format!(
                 "1 validation error detected: {subject} failed to satisfy constraint: Member \
                  must have length less than or equal to 8"

@@ -101,15 +101,18 @@ pub fn queue_ceiling_exceeded_message(held_in_region: usize, held: usize) -> Str
     )
 }
 
-/// How a create refuses a `StreamConfigurationList` naming more than one data stream: "The
-/// list must contain exactly one entry, because a queue delivers records from a single data
-/// stream" (`CreateQueueInput$StreamConfigurationList`). Built FROM the request, so the count
-/// at fault names it.
-pub fn one_stream_per_queue_message(requested: usize) -> String {
-    format!(
-        "StreamConfigurationList names {requested} data streams; the list must contain \
-         exactly one entry, because a queue delivers records from a single data stream"
-    )
+/// How many data streams one queue delivers records from: "The list must contain exactly one
+/// entry, because a queue delivers records from a single data stream"
+/// (`CreateQueueInput$StreamConfigurationList`), which is the count the refusal below names.
+pub const STREAMS_PER_QUEUE: usize = 1;
+
+/// How a create refuses a `StreamConfigurationList` that does not name exactly one data stream.
+///
+/// FIXED text apart from that count: the sentence names the list in prose and the thing one
+/// entry of it is, and carries no count and no value from the REQUEST, so a request naming two
+/// entries and one naming ten are refused identically.
+pub fn one_stream_per_queue_message() -> String {
+    format!("The stream configuration list should contain exactly {STREAMS_PER_QUEUE} stream.")
 }
 
 /// How a create refuses an `AT_TIMESTAMP` starting position carrying no instant: the instant

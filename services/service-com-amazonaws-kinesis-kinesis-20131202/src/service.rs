@@ -132,6 +132,7 @@
 //! operation it named, and the opt-in itself is read from the service that owns it
 //! ([`crate::state::region_opt_in`]).
 
+mod applied_patterns;
 mod authorization;
 mod cbor;
 mod front_door;
@@ -434,6 +435,13 @@ fn stated_refusal<O: Operation>(
             quoting_the_submitted_collection(violation, echo)
         })
         .collect();
+    // The class this service's own validator holds a member to where the expression the model
+    // PUBLISHES for it merely generalises that class ([`applied_patterns`]): a value outside it
+    // breaks the member's own expression and is stated in the same envelope, beside the
+    // violations the walk did find, so a request breaking one of each is ONE counted refusal
+    // with a clause for each.
+    let outside = applied_patterns::violations_outside_the_applied_class::<O>(protocol, req);
+    let violations = applied_patterns::stated_together(O::INPUT_SCHEMA, violations, outside);
     let stated = validation::refusal(
         Some(O::INPUT_SCHEMA),
         &violations,

@@ -250,9 +250,7 @@ fn limit_exceeded(message: String) -> CreateQueueError {
 fn stream_configuration(input: &CreateQueueInput) -> Result<&QueueStreamConfiguration, CreateQueueError> {
     let configurations = &input.stream_configuration_list;
     let [configuration] = configurations.as_slice() else {
-        return Err(validation(crate::state::one_stream_per_queue_message(
-            configurations.len(),
-        )));
+        return Err(validation(crate::state::one_stream_per_queue_message()));
     };
     if let Some(position) = configuration.starting_position.as_ref() {
         let at_timestamp =

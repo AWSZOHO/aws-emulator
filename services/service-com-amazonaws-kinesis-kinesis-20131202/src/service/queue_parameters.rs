@@ -136,6 +136,17 @@ const DEAD_LETTER_RECORD_OPERATIONS: &[&str] = &[
     "UpdateDeadLetterQueueRecordsVisibility",
 ];
 
+/// Whether the operation `O` states the parameter errors of this surface INSTEAD of the shared
+/// constraint envelope: whether it is one of the queue record operations
+/// ([`QUEUE_RECORD_OPERATIONS`]).
+///
+/// `pub(super)` because the layer that applies a class the published expression generalises
+/// ([`super::applied_patterns`]) states its clauses in that envelope, so it asks the one place
+/// that knows which operations do not use it rather than listing them again.
+pub(super) fn states_its_own_parameter_errors<O: Operation>() -> bool {
+    QUEUE_RECORD_OPERATIONS.contains(&O::NAME)
+}
+
 /// This service's answer to the parameter bounds `violations` broke on the operation `O`, or
 /// `None` when `O` is not of this surface and when the refusal is about no bound stated here —
 /// which leaves it to the shared constraint envelope, where every other clause of this service
@@ -145,7 +156,7 @@ const DEAD_LETTER_RECORD_OPERATIONS: &[&str] = &[
 /// one parameter, so a request breaking two is answered for the one the walk reached first,
 /// which is the order the input shape declares its members in.
 pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused> {
-    if !QUEUE_RECORD_OPERATIONS.contains(&O::NAME) {
+    if !states_its_own_parameter_errors::<O>() {
         return None;
     }
     let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&O::NAME);

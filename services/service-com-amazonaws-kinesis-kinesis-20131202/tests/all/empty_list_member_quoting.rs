@@ -6,9 +6,10 @@
 //! RULE: a clause about a collection member's own `@length` quotes the collection the request
 //! carried, rendered as the kind of collection it is — a list between brackets, so a list
 //! carrying no element is quoted as `[]` — at that member's wire path, beside the bound the
-//! model declares. Which HALF a clause states follows the MEMBER (the few members this front
-//! door withholds a value for state none, and are the contrast rows of
-//! [`crate::constraint_refusal_wording`]), never the element count, the kind of element or
+//! model declares. Which HALF a clause states follows the MEMBER (the members this front
+//! door withholds a value for state none — the channel's name and ARN, a listing's stream
+//! filter, and every member of the QUEUE control plane's own inputs — and are the contrast rows
+//! of [`crate::constraint_refusal_wording`]), never the element count, the kind of element or
 //! the operation that carried the list. The one surface that earns no clause at all is the QUEUE
 //! RECORD surface, whose operations declare no `ValidationException` in their own model and
 //! refuse an empty batch as the parameter error they do declare, with AWS's empty-batch sentence
@@ -84,6 +85,15 @@ fn clause(rendered: &str, path: &str, minimum: usize) -> String {
     )
 }
 
+/// The same clause for a member whose value this front door WITHHOLDS: the member's wire path
+/// and the requirement alone, with no collection quoted.
+fn withheld_clause(path: &str, minimum: usize) -> String {
+    format!(
+        "Value at '{path}' failed to satisfy constraint: Member must have length greater than \
+         or equal to {minimum}"
+    )
+}
+
 /// One case: its name, the operation it drives, a request for that operation that is valid
 /// APART from the list member the case is about, that member's wire path, and the element the
 /// contrast row puts in that same member.
@@ -101,6 +111,10 @@ struct Row {
     /// its entry count as their own modelled parameter error instead of with a clause about the
     /// member ([`INVALID_ARGUMENT_EXCEPTION`]).
     queue_record_batch: bool,
+    /// Whether the clause about the member states NO value: the QUEUE control plane withholds
+    /// the value of every member of its inputs, so its own list member is named without the
+    /// collection it carried ([`crate::constraint_refusal_wording`] walks that rule).
+    withheld: bool,
 }
 
 /// Every list member of this service that declares a `@length` minimum and whose clause
@@ -126,6 +140,7 @@ fn rows() -> Vec<Row> {
                 }],
             }),
             queue_record_batch: false,
+            withheld: false,
         },
         Row {
             // The other recorded case: a list of ENUMERATED values.
@@ -135,6 +150,7 @@ fn rows() -> Vec<Row> {
             path: "shardLevelMetrics",
             at_minimum: json!({ "StreamName": stream, "ShardLevelMetrics": ["IncomingBytes"] }),
             queue_record_batch: false,
+            withheld: false,
         },
         Row {
             case: "an empty metric list on the add",
@@ -143,6 +159,7 @@ fn rows() -> Vec<Row> {
             path: "shardLevelMetrics",
             at_minimum: json!({ "StreamName": stream, "ShardLevelMetrics": ["IncomingRecords"] }),
             queue_record_batch: false,
+            withheld: false,
         },
         Row {
             // A list of STRINGS.
@@ -152,6 +169,7 @@ fn rows() -> Vec<Row> {
             path: "tagKeys",
             at_minimum: json!({ "StreamName": stream, "TagKeys": ["Owner"] }),
             queue_record_batch: false,
+            withheld: false,
         },
         Row {
             case: "an empty tag-key list on the resource family",
@@ -160,6 +178,7 @@ fn rows() -> Vec<Row> {
             path: "tagKeys",
             at_minimum: json!({ "ResourceARN": resource.clone(), "TagKeys": ["Owner"] }),
             queue_record_batch: false,
+            withheld: false,
         },
         Row {
             case: "an empty queue acknowledgement batch",
@@ -171,6 +190,7 @@ fn rows() -> Vec<Row> {
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
             queue_record_batch: true,
+            withheld: false,
         },
         Row {
             case: "an empty dead-letter acknowledgement batch",
@@ -182,6 +202,7 @@ fn rows() -> Vec<Row> {
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
             queue_record_batch: true,
+            withheld: false,
         },
         Row {
             case: "an empty queue visibility batch",
@@ -193,6 +214,7 @@ fn rows() -> Vec<Row> {
                 "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 30 }],
             }),
             queue_record_batch: true,
+            withheld: false,
         },
         Row {
             case: "an empty dead-letter visibility batch",
@@ -204,6 +226,7 @@ fn rows() -> Vec<Row> {
                 "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
             }),
             queue_record_batch: true,
+            withheld: false,
         },
         Row {
             case: "an empty dead-letter restore batch",
@@ -215,8 +238,11 @@ fn rows() -> Vec<Row> {
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
             queue_record_batch: true,
+            withheld: false,
         },
         Row {
+            // The recorded case of the QUEUE control plane, whose clauses state no value: the
+            // member is named with its requirement and the list it carried is not quoted.
             case: "an empty queue stream-configuration list",
             operation: "CreateQueue",
             empty: json!({ "QueueName": stream, "StreamConfigurationList": [] }),
@@ -226,6 +252,7 @@ fn rows() -> Vec<Row> {
                 "StreamConfigurationList": [{ "StreamARN": source.clone() }],
             }),
             queue_record_batch: false,
+            withheld: true,
         },
         Row {
             case: "an empty channel stream-configuration list",
@@ -242,6 +269,7 @@ fn rows() -> Vec<Row> {
                 "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
             }),
             queue_record_batch: false,
+            withheld: false,
         },
     ]
 }
@@ -266,6 +294,11 @@ async fn an_empty_list_member_is_quoted_as_the_empty_list_it_is() {
             (
                 INVALID_ARGUMENT_EXCEPTION,
                 EMPTY_BATCH_MESSAGE.to_string(),
+            )
+        } else if row.withheld {
+            (
+                VALIDATION_EXCEPTION,
+                envelope(&withheld_clause(row.path, LIST_MINIMUM)),
             )
         } else {
             (

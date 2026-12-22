@@ -140,6 +140,18 @@ fn not_found(message: String) -> DescribeQueueError {
     .into()
 }
 
+/// Refuse the request because the `QueueARN` it names is no queue ARN at all: the modelled
+/// `ValidationException` ("The request failed validation. For example, a parameter value is not
+/// valid"), which this operation declares, stating the FORMAT of the identifier is at fault and
+/// naming nothing of the request or the store
+/// ([`crate::state::queue_arn_format_refusal`]).
+fn invalid_format(message: String) -> DescribeQueueError {
+    DescribeQueueErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The queue `arn` names, projected onto `QueueDescription` — the ONE reading of a stored
 /// queue the three operations that answer a description share
 /// (`crate::ops::create_queue`, `crate::ops::update_queue`, this one), so a create, an update
@@ -190,6 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name "is scoped to the Amazon Web Services account and Region used by the request",
         // so the region the request was signed for is the one whose queues it addresses.
         let region = crate::state::request_region(ctx);
+        // The member's modelled `@pattern` admits strings that address no queue — its `\S+` tail
+        // carries further `/` separators and an identifier longer than a name of this service may
+        // be — so the ARN is resolved only once it is a well-formed queue ARN, and anything else
+        // is refused by its FORMAT ahead of the lookup.
+        if let Some(refusal) = crate::state::queue_arn_format_refusal(&input.queue_arn) {
+            return Err(invalid_format(refusal));
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeQueueError::from(DescribeQueueErrorModeled::InternalFailureException(
                 InternalFailureException {

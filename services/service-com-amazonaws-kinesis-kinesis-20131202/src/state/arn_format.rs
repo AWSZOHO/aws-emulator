@@ -49,10 +49,10 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 const PARTITION_PREFIX: &str = "aws";
 
 /// The most characters the NAME inside a resource segment carries: the `@length` maximum of
-/// every name a resource of this service is addressed by — `ChannelName`, `StreamName` and
-/// `ConsumerName` are each `@length 1..128`
-/// (`smithy_query(query="shape",shape="ChannelName,StreamName,ConsumerName")`) — so an ARN
-/// whose resource segment carries a longer one names no resource this service can hold.
+/// every name a resource of this service is addressed by — `ChannelName`, `StreamName`,
+/// `ConsumerName` and `QueueName` are each `@length 1..128`
+/// (`smithy_query(query="shape",shape="ChannelName,StreamName,ConsumerName,QueueName")`) — so an
+/// ARN whose resource segment carries a longer one names no resource this service can hold.
 const MAX_RESOURCE_NAME_LENGTH: usize = 128;
 
 /// How a refusal states that the ARN a request named is no ARN of the kind the member it
@@ -101,6 +101,26 @@ pub fn channel_arn_format_refusal(arn: &str) -> Option<String> {
 pub fn stream_arn_format_refusal(arn: &str) -> Option<String> {
     let well_formed = names_single_segment_resource(arn, STREAM_RESOURCE_TYPE);
     (!well_formed).then(|| arn_format_invalid_message(STREAM_RESOURCE_TYPE))
+}
+
+/// The sentence a `QueueARN` is refused with when it is no queue ARN, or `None` when it is one
+/// this service resolves a queue by.
+///
+/// `QueueARN` fixes the resource KIND it addresses — it is modelled
+/// `^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$` — so the grammar admitted here is a queue's own
+/// resource segment, `queue/<queue id>`, with the identifier inside the charset and the length
+/// `QueueName` is modelled with. A value that passes the member's own `@length` and `@pattern`
+/// and still addresses no queue — an identifier longer than a name of this service may be, an
+/// extra path segment, one carrying a separator — is a malformed identifier rather than a lookup
+/// miss, exactly as it is for the other kinds this service addresses by ARN.
+///
+/// The OTHER rendering of that same grammar is [`queue_arn_form_refusal`]: which of the two an
+/// operation states follows the error its own model declares for a value it cannot use, so the
+/// operations that declare a validation error state the FORMAT sentence here and the queue record
+/// surface, whose model declares none, names the parameter and the part of the grammar broken.
+pub fn queue_arn_format_refusal(arn: &str) -> Option<String> {
+    let well_formed = names_single_segment_resource(arn, QUEUE_RESOURCE_TYPE);
+    (!well_formed).then(|| arn_format_invalid_message(QUEUE_RESOURCE_TYPE))
 }
 
 /// The sentence a `ConsumerARN` is refused with when it is no consumer ARN, or `None` when it
@@ -177,17 +197,26 @@ fn is_account_id(account: &str) -> bool {
 }
 
 /// Whether `name` is shaped like the name of a resource of this service: the charset
-/// `^[a-zA-Z0-9_.-]+$` that `ChannelName`, `StreamName` and `ConsumerName` are all modelled
-/// with, which admits no separator of an ARN — so a resource segment carrying an extra path
-/// segment, a `:` or a space is no resource of this service — inside the length those members
-/// are modelled with ([`MAX_RESOURCE_NAME_LENGTH`]), which an ARN padded out to the ARN
-/// member's own far larger `@length` breaks.
+/// `^[a-zA-Z0-9_.-]+$` that `ChannelName`, `StreamName`, `ConsumerName` and `QueueName` are all
+/// modelled with ([`is_resource_name_character`]), which admits no separator of an ARN — so a
+/// resource segment carrying an extra path segment, a `:` or a space is no resource of this
+/// service — inside the length those members are modelled with ([`MAX_RESOURCE_NAME_LENGTH`]),
+/// which an ARN padded out to the ARN member's own far larger `@length` breaks.
 fn is_resource_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_RESOURCE_NAME_LENGTH
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.' || byte == b'-'
-        })
+        && name.chars().all(is_resource_name_character)
+}
+
+/// Whether `character` is one the NAME of a resource of this service is written with: the
+/// charset `[a-zA-Z0-9_.-]` every name member of this model declares
+/// (`smithy_query(query="shape",shape="ChannelName,StreamName,ConsumerName,QueueName")`).
+///
+/// `pub` because the CHARSET and the LENGTH are separate requirements on a name, and the layer
+/// that holds a submitted ARN to the charset alone reads it here
+/// ([`crate::service`]) rather than spelling the same class again.
+pub fn is_resource_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-')
 }
 
 /// How a HANDLER of the queue record surface refuses a `QueueARN` it cannot address a queue of
@@ -783,6 +812,78 @@ mod tests {
                      the region the request reached, got {in_region:?}"
                 );
             }
+        }
+    }
+
+    /// Only a well-formed queue ARN resolves a queue, and every other identifier the member's own
+    /// expression admits is refused by its FORMAT in the one sentence this service states for an
+    /// identifier of the wrong form — the same reading the channel, stream and resource ARNs get,
+    /// so the kinds cannot drift apart.
+    ///
+    /// The rows span the grammar rather than one defect: the identifier's charset and its length
+    /// at the bound and one past it, an extra path segment, the resource type, and each fixed
+    /// segment — and the first row is the ARN this service itself mints.
+    #[test]
+    fn only_a_well_formed_queue_arn_resolves_a_queue() {
+        let held = super::super::queue_arn(
+            "us-west-2",
+            "a-queue",
+            ::std::time::SystemTime::UNIX_EPOCH,
+        );
+        let queue_arn_of = |name: &str| {
+            format!(
+                "arn:aws:kinesis:us-west-2:{}:queue/{name}",
+                ::engine::emulator_account_id()
+            )
+        };
+        let cases: [(&str, String, bool); 13] = [
+            ("the ARN this service builds", held.clone(), true),
+            ("another partition", held.replacen("arn:aws:", "arn:aws-cn:", 1), true),
+            (
+                "another account",
+                held.replacen("000000000000", "123456789012", 1),
+                true,
+            ),
+            (
+                "an identifier at the modelled maximum",
+                queue_arn_of(&"q".repeat(MAX_RESOURCE_NAME_LENGTH)),
+                true,
+            ),
+            (
+                // The recorded case: an ARN inside the member's own `@length` of 2048 whose queue
+                // segment is longer than a name of this service may be.
+                "an identifier one past the modelled maximum",
+                queue_arn_of(&"q".repeat(MAX_RESOURCE_NAME_LENGTH + 1)),
+                false,
+            ),
+            (
+                "an identifier padded to the member's own maximum",
+                queue_arn_of(&"q".repeat(2048)),
+                false,
+            ),
+            ("an extra path segment", format!("{held}/extra"), false),
+            ("an empty identifier", queue_arn_of(""), false),
+            (
+                "an identifier carrying a separator",
+                queue_arn_of("a queue"),
+                false,
+            ),
+            (
+                "a resource type this service addresses by another member",
+                super::super::stream_arn("us-west-2", "a-stream"),
+                false,
+            ),
+            ("no resource path at all", held.replacen("queue/", "queue", 1), false),
+            ("another service", held.replacen(":kinesis:", ":firehose:", 1), false),
+            ("no ARN at all", "a-queue".to_string(), false),
+        ];
+        for (case, arn, resolves) in cases {
+            let refusal = queue_arn_format_refusal(&arn);
+            let expected = (!resolves).then(|| "The format of the queue ARN is invalid.".to_string());
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
         }
     }
 }

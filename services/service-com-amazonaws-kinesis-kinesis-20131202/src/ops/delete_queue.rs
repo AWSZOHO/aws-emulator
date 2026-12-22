@@ -177,6 +177,18 @@ fn not_found(message: String) -> DeleteQueueError {
     .into()
 }
 
+/// Refuse the request because the `QueueARN` it names is no queue ARN at all: the modelled
+/// `ValidationException` ("The request failed validation. For example, a parameter value is not
+/// valid"), which this operation declares, stating the FORMAT of the identifier is at fault and
+/// naming nothing of the request or the store
+/// ([`crate::state::queue_arn_format_refusal`]).
+fn invalid_format(message: String) -> DeleteQueueError {
+    DeleteQueueErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// Arm the removal of the queue the request names, or answer the modelled refusal that stands
 /// in the way.
 ///
@@ -195,6 +207,13 @@ fn delete_queue(
     // the store is pruned before the ARN is resolved.
     store.drop_removed_queues(now);
     let identifier = input.queue_arn.as_str();
+    // The member's modelled `@pattern` admits strings that address no queue — its `\S+` tail
+    // carries further `/` separators and an identifier longer than a name of this service may be
+    // — so the ARN is resolved only once it is a well-formed queue ARN, and anything else is
+    // refused by its FORMAT ahead of the lookup rather than taken apart for a name to miss on.
+    if let Some(refusal) = crate::state::queue_arn_format_refusal(identifier) {
+        return Err(invalid_format(refusal));
+    }
     let queue = store
         .queue_by_arn_mut(now, region, identifier)
         .ok_or_else(|| not_found(crate::state::queue_not_found_message(identifier)))?;

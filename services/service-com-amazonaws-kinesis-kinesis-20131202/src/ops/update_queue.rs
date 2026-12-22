@@ -220,6 +220,14 @@ fn update_queue(
     };
 
     let identifier = input.queue_arn.as_str();
+    // The member's modelled `@pattern` admits strings that address no queue — its `\S+` tail
+    // carries further `/` separators and an identifier longer than a name of this service may be
+    // — so the ARN is resolved only once it is a well-formed queue ARN, and anything else is
+    // refused by its FORMAT ahead of the lookup
+    // ([`crate::state::queue_arn_format_refusal`]).
+    if let Some(refusal) = crate::state::queue_arn_format_refusal(identifier) {
+        return Err(validation(refusal));
+    }
     let queue = store
         .queue_by_arn_mut(now, region, identifier)
         .ok_or_else(|| not_found(crate::state::queue_not_found_message(identifier)))?;
