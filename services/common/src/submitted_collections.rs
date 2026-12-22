@@ -27,6 +27,26 @@
 //! ([`StatedClause::grouping_map_values`]); one that does not keeps the framework's
 //! per-entry clause.
 //!
+//! A constraint declared on a LIST's ELEMENT SHAPE is the same story one collection over: it
+//! is checked on each ELEMENT, so the framework reports it at the element
+//! (`<collection>.<1-based position>.member`) with the one constraint that failed, where AWS
+//! reports it at the COLLECTION MEMBER — no position and no `member` step — quoting the
+//! collection that member held and listing the element shape's WHOLE declared set, so two
+//! offending elements of one collection are ONE validation error
+//! ([`StatedClause::grouping_list_elements`]).
+//!
+//! A constraint declared on a map's KEY SHAPE is the one class NO walk ahead of a handler
+//! reports at all: that walk treats a key as a path segment rather than as a constrained
+//! leaf, and codegen attaches a collection member's element constraints for its values only,
+//! so a key outside its declared set reaches the handler and is written to state. The members
+//! whose keys a service holds to that set name it here ([`StatedClause::checking_map_keys`]),
+//! and the clause is stated at the MAP MEMBER exactly as the value one is.
+//!
+//! The value half of EVERY clause is the one the request carried, however long it was. The
+//! framework's walk elides it at a ceiling of its own — a byte-bounded prefix plus
+//! `... [<n> bytes]` — which is wire text AWS never emits, so a service whose recordings show
+//! the value in full states it ([`StatedClause::restoring_elided_values`]).
+//!
 //! # Why a wrapper
 //!
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is
@@ -99,12 +119,14 @@ use smithy_server_runtime::{
 };
 
 use crate::validation::{
-    modelled_instant, quoted_echo_up_to, refusing_violations_with_mapped_echoes_printing,
-    rendered_map, InstantRendering, PrintedStructures, MAX_RESTORED_ECHO,
+    list_of_element, modelled_instant, quoted_echo_up_to,
+    refusing_violations_with_mapped_echoes_printing, rendered_map, InstantRendering,
+    PrintedStructures, MAX_RESTORED_ECHO,
 };
 use crate::validation_message::{
-    collection_clause, element_constraint_set, envelope_over, map_entry_count,
-    map_value_set_requirement, quoting_the_submitted_collection, requirement,
+    collection_clause, declares_map_member, element_constraint_set, element_set_requirement,
+    envelope_over, map_entry_count, map_key_clause_quoting, map_value_set_requirement,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value, requirement,
 };
 
 /// What a clause stated at a MAP member quotes of the map the request carried, and whether
@@ -250,6 +272,37 @@ pub fn as_rendered(resp: RtResponse) -> RtResponse {
     resp
 }
 
+/// What the KEYS of one MAP member have to satisfy, which no walk ahead of a handler
+/// reports.
+///
+/// The framework's walk treats a map's key as a path SEGMENT rather than as a constrained
+/// leaf, and codegen attaches a collection member's element constraints for its VALUES only
+/// (`vendor/smithy-macros/src/lib.rs`: "Map *keys* are not captured"), so neither the
+/// violations nor the member schema can answer for a key — the declared set is read off the
+/// model by the service and stated here.
+///
+/// `min_length` and `max_length` are the key shape's `@length` bounds (a `@length` with no
+/// declared minimum states `0`, the smallest length Smithy can bound) and `pattern` its
+/// `@pattern` as the MODEL writes it, or `None` for a key shape that declares none.
+#[derive(Clone, Copy, Debug)]
+pub struct StatedMapKeys {
+    /// The member path a clause about those keys is stated at, as a violation spells one
+    /// (lowerCamel, `aws_smithy_schema_server::constraints::path`).
+    pub member: &'static str,
+    /// The key shape's declared `@length` minimum.
+    pub min_length: i64,
+    /// The key shape's declared `@length` maximum.
+    pub max_length: i64,
+    /// The key shape's declared `@pattern`, as the model writes it.
+    pub pattern: Option<&'static str>,
+}
+
+/// The shapes a clause's member path can name a member of beside the operation's own input —
+/// a NESTED structure, whose members are declared by that structure rather than by the input
+/// ([`crate::validation_message::floating_point_member_paths`] states why a member schema
+/// cannot answer for them).
+pub type DeclaringShapes = &'static [&'static Schema];
+
 /// The facts ONE service states about its own constraint clauses: the error code they
 /// carry, the order it states a map's entries in, and how it answers a rendered response.
 #[derive(Clone, Copy)]
@@ -272,6 +325,22 @@ pub struct StatedClause {
     /// How this service prints a STRUCTURE inside the value a clause quotes
     /// ([`crate::validation::PrintedStructures`]).
     pub structures: PrintedStructures,
+    /// How this service renders a `@pattern` inside the constraint set it states at a
+    /// COLLECTION member for a constraint that collection's ELEMENTS broke, or `None` where
+    /// it keeps the framework's per-element clause instead
+    /// ([`StatedClause::grouping_list_elements`]).
+    pub list_element_patterns: Option<PatternRendering>,
+    /// Whether a clause of this service quotes the WHOLE value the request carried where the
+    /// framework elided it ([`StatedClause::restoring_elided_values`]).
+    pub restores_elided_values: bool,
+    /// What the KEYS of this service's map members have to satisfy
+    /// ([`StatedClause::checking_map_keys`]), empty for a service that states no such clause.
+    pub map_keys: &'static [StatedMapKeys],
+    /// How this service renders a `@pattern` inside the constraint set it states at a MAP
+    /// member for a constraint that map's KEYS broke.
+    pub map_key_patterns: PatternRendering,
+    /// The NESTED shapes a clause's member path can name a member of ([`DeclaringShapes`]).
+    pub declaring_shapes: DeclaringShapes,
 }
 
 impl StatedClause {
@@ -286,6 +355,11 @@ impl StatedClause {
             map_value_patterns: None,
             instants: modelled_instant,
             structures: PrintedStructures::MembersSubmitted,
+            list_element_patterns: None,
+            restores_elided_values: false,
+            map_keys: &[],
+            map_key_patterns: str::to_string,
+            declaring_shapes: &[],
         }
     }
 
@@ -322,6 +396,74 @@ impl StatedClause {
     pub fn grouping_map_values(self, pattern: PatternRendering) -> Self {
         Self {
             map_value_patterns: Some(pattern),
+            ..self
+        }
+    }
+
+    /// The same clause, stating a constraint broken by one of a COLLECTION's ELEMENTS at the
+    /// COLLECTION MEMBER — no position and no `member` step — quoting the collection the
+    /// request carried and listing the element shape's complete declared constraint set, with
+    /// a `@pattern` in that set rendered as `pattern` renders one.
+    ///
+    /// For a service whose recordings show that clause. The grouping, the set (read off the
+    /// shapes in hand, so it is the MODEL's constraints and not the one that happened to
+    /// fail), the collection the clause quotes and every sentence in it stay here; what a
+    /// service chooses is whether it states that clause at all and how the expression is
+    /// quoted. So two offending elements of one collection are ONE validation error about one
+    /// member.
+    #[must_use]
+    pub fn grouping_list_elements(self, pattern: PatternRendering) -> Self {
+        Self {
+            list_element_patterns: Some(pattern),
+            ..self
+        }
+    }
+
+    /// The same clause, quoting the WHOLE value the request carried wherever the framework's
+    /// own walk elided it into a byte-bounded prefix plus `... [<n> bytes]`
+    /// ([`crate::validation_message::quoting_the_whole_submitted_value`]).
+    ///
+    /// For a service whose recordings show the value echoed in full — that marker is wire
+    /// text AWS never emits, and the echo is the one place a refusal reports the request's
+    /// own input back. Every bound on what one clause may quote stays with the collecting
+    /// walk; a value that walk declined to render keeps the framework's own text.
+    #[must_use]
+    pub fn restoring_elided_values(self) -> Self {
+        Self {
+            restores_elided_values: true,
+            ..self
+        }
+    }
+
+    /// The same clause, holding the KEYS of the named map members to the sets the model
+    /// declares for them ([`StatedMapKeys`]), stated at the MAP MEMBER — the whole map as the
+    /// value, the key shape's complete declared set as the requirement — with a `@pattern` in
+    /// that set rendered as `pattern` renders one.
+    ///
+    /// The CHECK as well as the clause: a map's keys are the one constraint class no walk
+    /// ahead of a handler reports, so a key outside its declared set reaches the handler and
+    /// is written to state unless this layer refuses it.
+    #[must_use]
+    pub fn checking_map_keys(
+        self,
+        map_keys: &'static [StatedMapKeys],
+        pattern: PatternRendering,
+    ) -> Self {
+        Self {
+            map_keys,
+            map_key_patterns: pattern,
+            ..self
+        }
+    }
+
+    /// The same clause, with the NESTED shapes a member path of this service can name a
+    /// member of ([`DeclaringShapes`]) — the shapes a grouped clause's constraint set is read
+    /// off when the collection is declared on a structure the input nests rather than on the
+    /// input itself.
+    #[must_use]
+    pub fn declaring(self, declaring_shapes: DeclaringShapes) -> Self {
+        Self {
+            declaring_shapes,
             ..self
         }
     }
@@ -499,10 +641,14 @@ impl StatedClauseTable {
 }
 
 /// The refusal `req` earns from `Op`'s own constraints when at least one of its clauses is
-/// about a COLLECTION whose submitted value could be stated, or about a MAP's VALUE for a
-/// service that states those ([`StatedClause::grouping_map_values`]) — or `None`, which is
-/// every other request, including one refused only by clauses this changes nothing about, so
-/// the framework's own channel answers it exactly as before.
+/// about a COLLECTION whose submitted value could be stated, about a MAP's VALUE or a
+/// collection's ELEMENTS for a service that states those
+/// ([`StatedClause::grouping_map_values`], [`StatedClause::grouping_list_elements`]), about a
+/// MAP's KEYS for one that holds them to their declared set
+/// ([`StatedClause::checking_map_keys`]), or about a value the framework elided for one that
+/// quotes it whole ([`StatedClause::restoring_elided_values`]) — or `None`, which is every
+/// other request, including one refused only by clauses this changes nothing about, so the
+/// framework's own channel answers it exactly as before.
 pub fn quoting_refusal<Op: Operation>(
     svc: &dyn Service,
     req: &RtRequest,
@@ -520,13 +666,21 @@ pub fn quoting_refusal<Op: Operation>(
     let protocol = svc
         .override_protocol()
         .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-    let refusing = refusing_violations_with_mapped_echoes_printing::<Op>(
+    // The violations of this request, paired with the echo a clause may state each value
+    // with, and the COLLECTIONS the same walk collected — each rendered as the value AWS
+    // states at the member holding it, which is what a clause grouped at a collection member
+    // quotes.
+    let (refusing, lists) = refusing_violations_with_mapped_echoes_printing::<Op>(
         protocol,
         req,
         stated.structures,
         stated.instants,
-    )
-    .0;
+    );
+    // The shapes a member path of this request can name a member of: the operation's own
+    // input, and the nested structures the service declares beside it.
+    let declaring: Vec<&'static Schema> = ::std::iter::once(<Op as Operation>::INPUT_SCHEMA)
+        .chain(stated.declaring_shapes.iter().copied())
+        .collect();
     let mut restated_a_clause = false;
     // The request's own maps, read at most once per member whatever the clause count.
     let mut submitted = SubmittedMaps::of(req);
@@ -535,9 +689,32 @@ pub fn quoting_refusal<Op: Operation>(
     // whichever of the set's constraints each broke: stating it once is what makes one
     // offending map ONE validation error.
     let mut grouped_maps: HashSet<String> = HashSet::new();
+    // The COLLECTION members already stated, for the same reason: every element of one
+    // collection has to satisfy the same set, so two offending elements are one clause.
+    let mut grouped_collections: HashSet<String> = HashSet::new();
     let mut clauses: Vec<String> = Vec::new();
     let mut violations: Vec<Violation> = Vec::new();
     for (violation, echo) in refusing {
+        if let Some(pattern) = stated.list_element_patterns {
+            // A further element of a collection whose clause is ALREADY stated needs no
+            // second clause.
+            if element_of(&violation.path, &declaring)
+                .is_some_and(|collection| grouped_collections.contains(collection))
+            {
+                violations.push(violation);
+                continue;
+            }
+            if let Some((collection, clause)) =
+                element_clause(&violation, &lists, &declaring, pattern)
+            {
+                restated_a_clause = true;
+                violations.push(violation);
+                if grouped_collections.insert(collection) {
+                    clauses.push(clause);
+                }
+                continue;
+            }
+        }
         if let Some(pattern) = stated.map_value_patterns {
             // A further violation under a map whose clause is ALREADY stated needs no second
             // clause. Every one of them is one of that map's VALUES: the shared walk reports
@@ -560,7 +737,19 @@ pub fn quoting_refusal<Op: Operation>(
                 continue;
             }
         }
-        let quoted = quoting_the_submitted_collection(violation.clone(), echo);
+        // The value half of every clause the groupings above did not state: the WHOLE value
+        // the request carried wherever the framework elided it, and the COLLECTION it carried
+        // wherever that walk stored a summary of the collection's size. The two cannot both
+        // apply to one clause — an elision is of a leaf the caller sent, a summary is of a
+        // value no caller sent — so neither can undo the other. Stated AFTER the groupings,
+        // because restoring a value the walk WITHHELD also clears that marking, and a grouped
+        // clause's own `@sensitive` guard has to see the marking as the walk recorded it.
+        let restored = if stated.restores_elided_values {
+            quoting_the_whole_submitted_value(violation.clone(), &echo)
+        } else {
+            violation.clone()
+        };
+        let quoted = quoting_the_submitted_collection(restored, echo);
         let restated = as_stated(&violation, quoted, &mut submitted, stated.entry_order);
         let violation = if restated.value == violation.value {
             violation
@@ -570,6 +759,24 @@ pub fn quoting_refusal<Op: Operation>(
         };
         clauses.push(violation.message());
         violations.push(violation);
+    }
+    // A map's KEYS are the one constraint class the walk above never reports, so the members
+    // whose keys this service holds to a declared set are checked against the map the request
+    // carried — after the walk's own clauses, which are about members it did report.
+    for (member, clause) in map_key_clauses(stated.map_keys, &mut submitted, &declaring, stated) {
+        restated_a_clause = true;
+        // The envelope and the status come from the framework's refusal channel, which reads
+        // the violation list: a key finding is about a member the walk reported none for, so
+        // it travels with the same placeholder
+        // ([`crate::validation_message::map_key_requirements_refusal`] states one too) and
+        // the clause above is what the message carries.
+        violations.push(Violation {
+            path: member,
+            kind: ViolationKind::MissingRequiredMember,
+            value: None,
+            sensitive: false,
+        });
+        clauses.push(clause);
     }
     if !restated_a_clause {
         return None;
@@ -587,6 +794,137 @@ pub fn quoting_refusal<Op: Operation>(
         }),
         req,
     ))
+}
+
+/// The COLLECTION member a violation's path names a scalar ELEMENT of, or `None` for a path
+/// that names none.
+///
+/// The walk reports a list element at `<collection>.<1-based position>.member`
+/// ([`list_of_element`]) and a map ENTRY at `<map member>.<key>.member`, so the spelling alone
+/// cannot tell the two apart: a key written in digits is spelled exactly like a position.
+/// WHICH of the two a member is, is a property of the MODEL, and that is what is read here
+/// ([`declares_map_member`], the one reading of what a member IS) — otherwise one constraint
+/// on one member would be answered with two differently shaped refusals, the one a caller gets
+/// decided by the text of their own key.
+///
+/// The member is looked up by its OWN name ([`declaring_member`], the last step of its path),
+/// because a nested collection is declared by the structure that holds it rather than by the
+/// operation's input.
+fn element_of<'p>(path: &'p str, declaring: &[&'static Schema]) -> Option<&'p str> {
+    let collection = list_of_element(path)?;
+    (!declares_map_member(declaring, declaring_member(collection))).then_some(collection)
+}
+
+/// The COLLECTION member `violation` belongs to and the clause stated at it, or `None` when
+/// `violation` is not a scalar ELEMENT's.
+///
+/// THREE facts have to hold together before a clause is stated, and each is read rather than
+/// assumed: the path names an element of a member no handed-over shape declares a MAP
+/// ([`element_of`]), those shapes declare that member with a constraint set for its elements
+/// ([`element_constraint_set`], which reads the element constraints codegen attaches to a
+/// collection member and nothing else, so no scalar and no structure member can match), and
+/// the collecting walk rendered the collection that member held — `lists`, the collections
+/// that walk collected from THIS request, keyed by the member path it reports each at, under
+/// every bound it states on what one clause may quote. A collection it did not render in full
+/// is not there at all, so a clause can never state a collection the caller did not send.
+///
+/// The requirement is the element shape's WHOLE declared set, not the one constraint that
+/// happened to fail: every element of one collection has to satisfy the same set, so one
+/// offending collection is ONE validation error however many of its elements, or of one
+/// element's constraints, were broken.
+fn element_clause(
+    violation: &Violation,
+    lists: &HashMap<String, String>,
+    declaring: &[&'static Schema],
+    pattern: PatternRendering,
+) -> Option<(String, String)> {
+    // A member whose value this service never discloses is quoted nowhere: the walk renders
+    // no such value, so there is nothing to state the collection from.
+    if violation.sensitive {
+        return None;
+    }
+    let collection = element_of(&violation.path, declaring)?;
+    let declared = element_constraint_set(declaring, declaring_member(collection))?;
+    let quoted = lists.get(collection)?;
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(|kind| stated_requirement(kind, pattern))
+        .collect();
+    Some((
+        collection.to_string(),
+        collection_clause(
+            collection,
+            Some(quoted),
+            &element_set_requirement(&requirements),
+        ),
+    ))
+}
+
+/// The clause each declared map member whose KEYS the request broke earns, paired with that
+/// member — empty for a request whose every key is inside its declared set.
+///
+/// The CHECK is made here because no walk ahead of a handler makes it ([`StatedMapKeys`]):
+/// each key the request carried at that member is held to the key shape's `@length` — counted
+/// in characters, as Smithy counts a string's length — and to its `@pattern`, decided the way
+/// every other value of this tree is held to one
+/// ([`crate::unapplied_patterns::modelled_pattern_admits`]).
+///
+/// One clause per offending MAP, naming the map the request carried and the key shape's whole
+/// declared set, so a map with several keys outside it is ONE validation error. A member the
+/// request carries no map of strings at earns none: there is no map to hold to a set.
+///
+/// A member THIS operation's shapes do not declare a map is not read at all: a service names
+/// the map members of its whole model here, and the body is read only where the operation in
+/// front of it declares the member the set belongs to ([`declares_map_member`], the one reading
+/// of what a member IS) — so a key set cannot be applied to another operation's member of the
+/// same name, and no request pays for a parse that could find nothing.
+fn map_key_clauses(
+    declared: &[StatedMapKeys],
+    submitted: &mut SubmittedMaps<'_>,
+    declaring: &[&'static Schema],
+    stated: &StatedClause,
+) -> Vec<(String, String)> {
+    declared
+        .iter()
+        .filter_map(|keys| {
+            if !declares_map_member(declaring, declaring_member(keys.member)) {
+                return None;
+            }
+            let entries = submitted.of_path(keys.member)?;
+            if entries.iter().all(|(key, _)| keys.admits(key)) {
+                return None;
+            }
+            let pairs = (stated.entry_order)(entries)?;
+            Some((
+                keys.member.to_string(),
+                map_key_clause_quoting(
+                    keys.member,
+                    Some(&quoted_echo_up_to(&rendered_map(&pairs), MAX_RESTORED_ECHO)),
+                    keys.min_length,
+                    keys.max_length,
+                    keys.pattern
+                        .map(|pattern| (stated.map_key_patterns)(pattern))
+                        .as_deref(),
+                ),
+            ))
+        })
+        .collect()
+}
+
+impl StatedMapKeys {
+    /// Whether `key` is inside the set the model declares for this member's keys: within the
+    /// `@length` bounds, counted in characters as Smithy counts a string's length, and
+    /// admitted by the `@pattern` where one is declared.
+    #[must_use]
+    fn admits(&self, key: &str) -> bool {
+        let length = key.chars().count() as i64;
+        if length < self.min_length || length > self.max_length {
+            return false;
+        }
+        self.pattern.is_none_or(|pattern| {
+            crate::unapplied_patterns::modelled_pattern_admits(pattern, key)
+        })
+    }
 }
 
 /// The MAP member `violation` belongs to and the clause stated at it, or `None` when
@@ -1714,6 +2052,50 @@ mod tests {
             assert_eq!(
                 &stated, expected,
                 "case {case:?}: expected the candidates {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a key is inside the set the model declares for a map's keys when its CHARACTER
+    /// count is within the declared `@length` bounds and the declared `@pattern` admits it;
+    /// each published bound is admitted and one step past it is not.
+    #[test]
+    fn a_map_key_is_held_to_the_set_the_model_declares_for_it() {
+        /// The bounds and expression of a tag key, as the models that declare one write them.
+        const KEYS: StatedMapKeys = StatedMapKeys {
+            member: "tags",
+            min_length: 1,
+            max_length: 4,
+            pattern: Some(r"^[a-z\s]*$"),
+        };
+        /// The same bounds with no expression declared at all.
+        const UNPATTERNED: StatedMapKeys = StatedMapKeys {
+            member: "tags",
+            min_length: 1,
+            max_length: 4,
+            pattern: None,
+        };
+
+        // Columns: the case, the declared set, the key, and whether it is admitted.
+        for (case, declared, key, expected) in [
+            ("at the declared maximum", KEYS, "abcd", true),
+            ("one character past the maximum", KEYS, "abcde", false),
+            ("far past the maximum", KEYS, "abcdefghij", false),
+            ("at the declared minimum", KEYS, "a", true),
+            ("one character below the minimum", KEYS, "", false),
+            // `@length` counts a string in CHARACTERS, as Smithy does, so four code points
+            // taking twelve bytes are still four.
+            ("four multi-byte characters", UNPATTERNED, "ドメイン", true),
+            ("five multi-byte characters", UNPATTERNED, "ドメイン名", false),
+            ("outside the declared expression", KEYS, "ABC", false),
+            // An expression the model does not declare is not a requirement.
+            ("no expression declared", UNPATTERNED, "ABC", true),
+            ("a newline the class admits", KEYS, "a\nb", true),
+        ] {
+            let actual = declared.admits(key);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the key {key:?} admitted={expected}, got {actual}"
             );
         }
     }

@@ -248,15 +248,21 @@ async fn a_value_past_the_published_maximum_is_not_refused_by_the_arn_template()
             "case one past the maximum/{operation}: an element longer than the member's declared \
              maximum is a constraint violation, got {body}"
         );
-        // The boundary's own report: the list member the element sits in, and
-        // the declared maximum it broke.
-        assert!(
-            actual.contains("at 'resourceARNList.1.member'")
-                && actual.ends_with(&format!(
-                    "Member must have length less than or equal to {RESOURCE_ARN_MAX_LENGTH}"
-                )),
-            "case one past the maximum/{operation}: expected the constraint clause naming the \
-             element's member and the declared maximum, got {actual:?}"
+        // The constraint report: the LIST MEMBER the element sits in — where a
+        // constraint one of a collection's elements broke is stated — quoting the
+        // list the request carried and listing the element shape's whole declared
+        // set (`tests/all/collection_element_constraint_clauses.rs` is that rule's
+        // own suite).
+        let expected = format!(
+            "1 validation error detected: Value '[{too_long}]' at 'resourceARNList' failed to \
+             satisfy constraint: Member must satisfy constraint: [Member must have length less \
+             than or equal to {RESOURCE_ARN_MAX_LENGTH}, Member must have length greater than or \
+             equal to {RESOURCE_ARN_MIN_LENGTH}, Member must satisfy regular expression pattern: \
+             [\\s\\S]*]"
+        );
+        assert_eq!(
+            actual, expected,
+            "case one past the maximum/{operation}: expected {expected:?}, got {actual:?}"
         );
     }
 }
