@@ -534,10 +534,9 @@ pub async fn attachable_input(router: &MultiServiceRouter, name: &str) -> String
 /// it — an input an upstream system PUSHES its stream to — answering its minted
 /// `Id`.
 ///
-/// [`attachable_input`]'s counterpart, for a suite whose rule is about an input a
-/// SECOND channel may not attach: an input this service pulls from its source
-/// URLs feeds as many channels as attach it, while one that is pushed to is
-/// exclusive to the channel its ingest endpoint is wired to
+/// [`attachable_input`]'s counterpart, for a suite that wants an input of the
+/// pushed-to family rather than the pulled-from one [`attachable_input`] mints;
+/// either is attachable to one channel at a time
 /// (`crate::input_attachment_lifecycle` is the suite about that rule). The input
 /// security group such an input is admitted through is put in the account by
 /// [`resolved_input_body`], so a suite needs to name nothing else.
