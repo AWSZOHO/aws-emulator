@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListNodes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListNodes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListNodes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the nodes the addressed appliance holds, in the order they came up, each
+//! entry rendered from its stored record ([`crate::state::ApplianceNode`]). The operation
+//! is `@paginated`, so a page carries a `NextToken` only while nodes of that appliance
+//! remain, and an `ApplianceArn` this emulator holds no appliance for is refused rather
+//! than answered with an empty page.
+//!
+//! An appliance holds a node once one has come up on it: a node registers itself out of
+//! band, when the image this service published is deployed and activated with the token the
+//! create minted, and no operation of this model registers one — so a listing of a
+//! freshly created appliance's nodes reports the empty collection the appliance really
+//! holds.
 //!
 //! ## Shape of an operation
 //!
@@ -82,9 +85,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `ListNodesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#ListNodes")]
+// `ResourceNotFoundException`, `ValidationException` and `InternalServerException` are
+// widened in through `extra_errors`: this MODEL declares the service's common errors on the
+// SERVICE shape rather than on each operation, so an operation reaches the ones it answers
+// that way (the shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#ListNodes",
+    extra_errors = ["ResourceNotFoundException", "ValidationException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListNodesErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -138,18 +151,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListNodes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListNodesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListNodes"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListNodesError::from(ListNodesErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        // The nodes of an appliance this emulator holds no record of are nothing to list:
+        // the request is refused, never answered with a hollow empty page.
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(ListNodesErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // A listing reports the appliance's nodes as of NOW, so the transition the clock
+        // already owes the appliance is materialised before the page is rendered — the only
+        // write a listing makes, and one that was due whether or not anybody listed.
+        appliance.settle(now);
+
+        // A `NextToken` names a position in ONE sequence — this appliance's nodes — and
+        // only this store can have issued one: a value it did not mint names no page at
+        // all, which is refused rather than served as a restart from the beginning.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match store.resume_node_cursor(&region, &input.appliance_arn, token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(
+                        ListNodesErrorModeled::ValidationException(invalid_next_token()).into(),
+                    )
+                }
+            },
+            None => None,
+        };
+
+        let (nodes, next_token) = store.page_nodes(
+            &region,
+            &input.appliance_arn,
+            resume_after.as_deref(),
+            crate::state::page_size(input.max_results),
+        );
+        Ok(ListNodesOutput { nodes, next_token })
     }
 }

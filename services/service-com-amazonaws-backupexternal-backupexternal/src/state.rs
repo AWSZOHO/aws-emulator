@@ -20,7 +20,7 @@ use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 use crate::ops::types::{
     ApplianceListMember, ApplianceNetworkConfigurationForCreate,
     ApplianceNetworkConfigurationForGetAppliance, ApplianceNetworkConfigurationForUpdate,
-    GetAgentUpgradeSettingsOutput, GetApplianceOutput,
+    ApplianceNodeListMember, GetAgentUpgradeSettingsOutput, GetApplianceOutput,
 };
 
 /// The IMAGE an appliance is deployed from, which `CreateAppliance` reports.
@@ -29,12 +29,15 @@ mod appliance_image;
 mod appliance_role;
 /// What a `ClientToken` names, and what a repeat under one is answered with.
 mod create_idempotency;
+/// The NODES an appliance holds, and how a listing of them is paged.
+mod nodes;
 /// The `AwsTagMap` constraints no boundary walk applies.
 mod tag_constraints;
 
 pub use appliance_image::*;
 pub use appliance_role::*;
 pub use create_idempotency::*;
+pub use nodes::*;
 pub use tag_constraints::*;
 
 /// The ARN namespace (and SigV4 signing name) of this service, as the model's
@@ -119,9 +122,10 @@ pub const MAX_LIVE_APPLIANCES: usize = 10;
 /// which keeps the store — and the walk a listing takes over it — bounded by a constant.
 pub const MAX_STORED_APPLIANCES: usize = 100;
 
-/// The widest page `ListAppliances` hands back, as `MaxResults`' modelled range publishes
-/// it (`@range(min: 1, max: 100)`), and the page size of a listing that names none.
-pub const MAX_LISTED_APPLIANCES_PER_PAGE: usize = 100;
+/// The widest page a listing of this service hands back, as the `MaxResults` of the
+/// listings that publish a range for one gives it — `ListAppliances` and `ListNodes` both
+/// declare `@range(min: 1, max: 100)` — and the page size of a listing that names none.
+pub const MAX_LISTED_MEMBERS_PER_PAGE: usize = 100;
 
 /// How many random bytes an `ActivationToken` carries before it is rendered as text.
 const ACTIVATION_TOKEN_BYTES: usize = 32;
@@ -252,17 +256,18 @@ pub fn mint_activation_token() -> Option<String> {
     Some(::hex::encode(random_bytes(ACTIVATION_TOKEN_BYTES)?))
 }
 
-/// How many appliances one `ListAppliances` page holds: the `MaxResults` the request named,
-/// or [`MAX_LISTED_APPLIANCES_PER_PAGE`] when it named none.
+/// How many members one page of a listing holds: the `MaxResults` the request named, or
+/// [`MAX_LISTED_MEMBERS_PER_PAGE`] when it named none.
 ///
+/// One rule for every listing of this service, because every one of them pages the same way:
 /// `MaxResults`' modelled `@range(1..100)` already refuses a value outside the range before
 /// any handler runs, so the clamp is what keeps the page size a bound on the work one
 /// request can ask for whatever reaches here.
 #[must_use]
 pub fn page_size(max_results: Option<i32>) -> usize {
-    let ceiling = i32::try_from(MAX_LISTED_APPLIANCES_PER_PAGE).unwrap_or(i32::MAX);
+    let ceiling = i32::try_from(MAX_LISTED_MEMBERS_PER_PAGE).unwrap_or(i32::MAX);
     usize::try_from(max_results.unwrap_or(ceiling).clamp(1, ceiling))
-        .unwrap_or(MAX_LISTED_APPLIANCES_PER_PAGE)
+        .unwrap_or(MAX_LISTED_MEMBERS_PER_PAGE)
 }
 
 /// The network configuration of an appliance, as stored.
@@ -487,6 +492,19 @@ pub struct Appliance {
     /// appliance created through this API holds no node and reports no software version
     /// until one has come up. [`Appliance::agent_version`] is what reads it.
     pub software_version: Option<String>,
+    /// The NODES this appliance holds, in the order they came up, which is the order
+    /// `ListNodes` reports them in and the order a `NextToken` resumes a page of.
+    ///
+    /// Held on the appliance rather than in a store of its own, because a node belongs to
+    /// exactly one appliance (`ApplianceNodeListMember$ApplianceArn` is `@required`) and
+    /// is released with it: every operation addressed by an `ApplianceArn` and a `NodeArn`
+    /// resolves the node out of this one collection.
+    ///
+    /// Empty for an appliance created through this API, for the reason
+    /// [`Appliance::software_version`] gives: a node comes up out of band, when the image
+    /// this service published is deployed and activated, and no operation of this model
+    /// registers one.
+    pub nodes: Vec<ApplianceNode>,
 }
 
 impl Appliance {
@@ -542,6 +560,8 @@ impl Appliance {
             // No node has come up on a just-created appliance, so nothing has reported a
             // build it runs.
             software_version: None,
+            // ... and the appliance holds none, for the same reason.
+            nodes: Vec::new(),
         }
     }
 
@@ -915,7 +935,8 @@ impl ComAmazonawsBackupexternalBackupexternalState {
             if members.len() >= page_size {
                 // At least one more appliance of this Region remains, so hand back a
                 // cursor that resumes exactly where this page ended.
-                next_token = last_included.map(|cursor| self.page_token_for(region, cursor));
+                next_token =
+                    last_included.map(|cursor| self.page_token_in(&list_scope(region), cursor));
                 break;
             }
             members.push(appliance.list_member());
@@ -924,31 +945,45 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         (members, next_token)
     }
 
-    /// The opaque `NextToken` that resumes a listing of `region` after `cursor`.
+    /// The opaque `NextToken` that resumes the listing `scope` names after `cursor`.
     ///
     /// Authenticated under this store's own secret and rendered as lowercase hexadecimal:
     /// the token travels on a query string (`@httpQuery("nextToken")`), where base64's `+`
     /// is another character's encoding, and hexadecimal is inside both `NextToken`'s
     /// modelled `^[!-~]+$` pattern and its 1..5000 length.
+    ///
+    /// The one place a cursor of this service is minted, so every listing's token is
+    /// authenticated the same way and a token minted for one sequence names no page of
+    /// another.
     #[must_use]
-    fn page_token_for(&self, region: &str, cursor: &str) -> String {
+    fn page_token_in(&self, scope: &str, cursor: &str) -> String {
         ::hex::encode(
             self.page_token_key
-                .mint(&format!("{}{CURSOR_SEPARATOR}{cursor}", list_scope(region))),
+                .mint(&format!("{scope}{CURSOR_SEPARATOR}{cursor}")),
         )
     }
 
-    /// The appliance a `NextToken` resumes after, or `None` for any value THIS listing did
-    /// not issue: one that is not hexadecimal, one this store's secret does not
-    /// authenticate, one minted for a listing of another Region, and one naming an
-    /// appliance the store no longer holds.
+    /// The position a `NextToken` minted for the listing `scope` names resumes after, or
+    /// `None` for any value THIS listing did not issue: one that is not hexadecimal, one
+    /// this store's secret does not authenticate, and one minted for another sequence.
+    ///
+    /// Whether the position the cursor names is still held is the listing's own question,
+    /// which each caller answers against the records it pages over.
     #[must_use]
-    pub fn resume_cursor(&self, region: &str, token: &str) -> Option<String> {
+    fn cursor_in(&self, scope: &str, token: &str) -> Option<String> {
         let cursor = self
             .page_token_key
             .cursor_of(&::hex::decode(token).ok()?)?;
-        let (scope, arn) = cursor.split_once(CURSOR_SEPARATOR)?;
-        (scope == list_scope(region) && self.appliances.contains_key(arn))
-            .then(|| arn.to_string())
+        let (minted_for, position) = cursor.split_once(CURSOR_SEPARATOR)?;
+        (minted_for == scope).then(|| position.to_string())
+    }
+
+    /// The appliance a `NextToken` resumes after, or `None` for any value THIS listing did
+    /// not issue: one [`Self::cursor_in`] does not resolve for this Region's listing, and
+    /// one naming an appliance the store no longer holds.
+    #[must_use]
+    pub fn resume_cursor(&self, region: &str, token: &str) -> Option<String> {
+        let arn = self.cursor_in(&list_scope(region), token)?;
+        self.appliances.contains_key(&arn).then_some(arn)
     }
 }
