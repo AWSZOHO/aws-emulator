@@ -3162,6 +3162,18 @@ pub use network_acl_admission::*;
 pub mod guest_network_paths;
 pub use guest_network_paths::*;
 
+/// The MTU of the PATH a packet crosses to an address of the account's own network — the frames
+/// a VPC carries, the transit gateway's own, and the 1500 bytes a packet that leaves the VPC by a
+/// gateway is held to. A SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod guest_path_mtu;
+pub use guest_path_mtu::*;
+
+/// The programs a guest MEASURES that path with: `ping`, which reports whether a payload of a
+/// stated size crossed unbroken, and `tracepath`, which reports the MTU it discovered. A
+/// SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod guest_network_probes;
+pub use guest_network_probes::*;
+
 /// The NETWORK DEVICES one instance's guest presents — one per network interface attached to it,
 /// each carrying the MAC address `DescribeNetworkInterfaces` reports for that interface, so a
 /// program inside the machine can join its own devices to the account's interfaces. A SUBMODULE

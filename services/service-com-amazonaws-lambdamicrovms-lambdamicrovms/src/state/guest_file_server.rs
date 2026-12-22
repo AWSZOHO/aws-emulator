@@ -64,8 +64,11 @@ pub fn answer(
         // lines ([`GuestServer::request_log`]).
         request_log: None,
         // A static reading of a directory: the module is the server, so no program of the
-        // guest answers for this port ([`GuestServer::served_by_program`]).
+        // guest answers for this port ([`GuestServer::served_by_program`]), and it serves the
+        // documents of that directory rather than one payload a client reads off the connection
+        // ([`GuestServer::stream_payload`]).
         served_by_program: None,
+        stream_payload: None,
     };
     // `request.url` is the path the client appended to the published endpoint, which is the
     // GUEST's own path in full.

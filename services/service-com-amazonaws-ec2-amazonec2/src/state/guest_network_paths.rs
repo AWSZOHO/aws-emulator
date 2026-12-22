@@ -80,6 +80,87 @@ use crate::ops::types::{NetworkAclEntry, SecurityGroup};
 /// The protocol a connection a program opens carries, as a rule names it.
 pub const CONNECTION_PROTOCOL: &str = "tcp";
 
+/// The protocol an ECHO carries, as a rule names it: `ping` sends an ICMP echo request, so a
+/// group has to name that protocol for one to be admitted at all.
+pub const ECHO_PROTOCOL: &str = "icmp";
+
+/// The ICMP TYPE of an echo request, which is what a rule on that protocol states where a port
+/// range stands: "for the ICMP ... protocols, you must also specify the ICMP/ICMPv6 type and
+/// code" (`AuthorizeSecurityGroupIngressRequest$FromPort` carries the type), and an echo request
+/// is type 8.
+pub const ECHO_REQUEST_TYPE: u16 = 8;
+
+/// The address of the VPC ROUTER inside a subnet, which is the hop an ICMP error about a packet
+/// too large for the next link comes FROM: "AWS reserves five IP addresses in each subnet CIDR
+/// block" and the second of them — the first address after the network address — is "reserved by
+/// AWS for the VPC router" (Amazon VPC User Guide, "Subnet CIDR blocks").
+///
+/// `None` for a block this emulator cannot read as an IPv4 CIDR, which names no router.
+#[must_use]
+pub fn vpc_router_address(cidr_block: &str) -> Option<String> {
+    let (address, prefix) = cidr_block.trim().split_once('/')?;
+    let prefix: u32 = prefix.parse().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    let address: ::std::net::Ipv4Addr = address.parse().ok()?;
+    // The NETWORK address of the block, whatever host bits the block was written with, and the
+    // address after it.
+    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+    let network = u32::from(address) & mask;
+    Some(::std::net::Ipv4Addr::from(network.saturating_add(1)).to_string())
+}
+
+/// ONE route of the sending subnet's own table, as the path to an address beyond this account's
+/// network is read off it: the range it matches, the MTU of the link its target names
+/// ([`ComAmazonawsEc2Amazonec2State::route_link_mtu`]), and whether that target can carry a
+/// PRIVATE address at all.
+///
+/// Both facts are the STORE's: which class a target belongs to is decided where every other
+/// reader of a route decides it, and what is done here is the prefix match alone — "when
+/// determining how to route traffic, we use the route with the most specific match"
+/// (`CreateRoute`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RoutedPrefix {
+    /// The range the route matches, as the table holds it.
+    destination: String,
+    /// The MTU of the link its target names.
+    link_mtu: u32,
+    /// Whether its target reaches a network of this account: an internet-facing one carries
+    /// nothing to an address outside the internet's own routable space.
+    carries_private_addresses: bool,
+}
+
+/// What one ECHO a program of a guest sent came to: whether anything answered it, the address it
+/// was sent to, the MTU of the path it crossed and the hop that would report a packet too large
+/// for the next link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestEchoPath {
+    /// Whether the machine at that address answered.
+    pub answer: GuestEcho,
+    /// The address the echo was sent to, which is the one a name resolved to.
+    pub address: String,
+    /// The MTU of the path to it ([`super::guest_path_mtu`]), and `None` where nothing carries a
+    /// packet there at all.
+    pub path_mtu: Option<u32>,
+    /// The VPC router of the sending subnet ([`vpc_router_address`]), which is the hop an ICMP
+    /// "fragmentation needed" error comes from — `None` for a machine whose own subnet this
+    /// store holds no address range of.
+    pub router: Option<String>,
+}
+
+/// What an echo came to, as the program that sent it reads the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestEcho {
+    /// The machine at that address answered it.
+    Replied,
+    /// Something between the two dropped it — no route carries it, or no security group of
+    /// either interface admits the protocol — so nothing came back.
+    Dropped,
+    /// Nothing of this account's own network has that address.
+    Unreachable,
+}
+
 /// The port a connection comes FROM, as the one offered to a firewall's criteria states it: a
 /// client's own port is one the kernel picks out of the ephemeral range, and nothing of this
 /// emulator's state decides which. It is in that range ([`EPHEMERAL_PORT_RANGE`], and the IANA
@@ -223,6 +304,15 @@ struct ReachableHost {
     /// packets at all: each side's subnet has to hold a route to the other's address, through a
     /// target that is available ([`ComAmazonawsEc2Amazonec2State::route_to_address`]).
     carries_packets: bool,
+    /// The MTU of the path FROM the machine the view belongs to TO each address this host
+    /// answers at ([`ComAmazonawsEc2Amazonec2State::path_mtu_to_address`]), and no entry at all
+    /// for an address the sending subnet forwards through nothing.
+    ///
+    /// Per ADDRESS rather than per host, because which link a packet crosses is a fact of the
+    /// address it was sent to: the same interface reaches a peer's private address inside the
+    /// VPC and its public one through a gateway to the internet, which are two paths with two
+    /// MTUs.
+    path_mtu_of_address: BTreeMap<String, u32>,
     /// The SERVERS its guest is listening with, by port — what answers a request this view's
     /// machine makes to one of its addresses ([`served_by`]).
     servers: BTreeMap<i32, GuestServer>,
@@ -283,6 +373,17 @@ pub struct GuestNetworkView {
     prefix_lists: PrefixListSources,
     /// The ports the machine's own guest is listening on, for a connection it opens to itself.
     own_listening: Vec<i32>,
+    /// The servers its own guest is listening WITH, by port — what answers a connection it
+    /// opens to one of its own addresses ([`GuestServer`]).
+    own_servers: BTreeMap<i32, GuestServer>,
+    /// The VPC ROUTER of the subnet this machine's interface sits in
+    /// ([`vpc_router_address`]), which is the hop that reports a packet too large for the next
+    /// link ([`GuestEchoPath::router`]).
+    source_router_address: Option<String>,
+    /// The ROUTES the machine's own subnet holds, as the MTU of each one's link
+    /// ([`RoutedPrefix`]) — what decides the path to an address NO machine of the account
+    /// answers at, which a packet still leaves the VPC for.
+    routes: Vec<RoutedPrefix>,
     /// Every other machine of the account that is up, by the addresses it answers at.
     hosts: Vec<ReachableHost>,
     /// The register the firewall verdict of an endpoint on the path is read out of
@@ -411,6 +512,195 @@ impl GuestNetworkView {
         // firewall criterion over that layer has nothing of this flow to match
         // ([`::service_common::firewall_endpoint_packets::InspectedPacket::http`]).
         self.reaches(reached, host, port, None)
+    }
+
+    /// What an ECHO REQUEST this machine sends to `host` comes to, and the path it crosses.
+    ///
+    /// The decisions are the ones a packet of any protocol meets — what the network between the
+    /// two carries, then the groups on the interface it leaves, then the firewall endpoints the
+    /// route sends it through, then the groups on the interface it arrives at — asked for the
+    /// protocol an echo carries ([`ECHO_PROTOCOL`]) and its type ([`ECHO_REQUEST_TYPE`]): a
+    /// group that admits a port of another protocol admits no echo, which is why a client whose
+    /// rules name only its application's port sees its own ping time out. Nothing is LISTENING
+    /// for an echo — the machine's own stack answers it — so a machine the packets reach
+    /// replies.
+    ///
+    /// The path MTU is the one the ADDRESS resolved to is reached over
+    /// ([`ReachableHost::path_mtu_of_address`]), so an echo to a peer's private address and one
+    /// to its public address report the two paths they really cross.
+    #[must_use]
+    pub fn echo(&self, host: &str) -> GuestEchoPath {
+        let host = host.trim();
+        let unreachable = |address: &str| GuestEchoPath {
+            answer: GuestEcho::Unreachable,
+            address: address.to_string(),
+            path_mtu: None,
+            router: self.source_router_address.clone(),
+        };
+        if self.source_address.is_empty() {
+            return unreachable(host);
+        }
+        // An echo to one of the machine's OWN addresses never leaves it: the loopback interface
+        // answers it, and that interface's own MTU is what the packet is held to.
+        if is_own_address(host) || host == self.source_address {
+            return GuestEchoPath {
+                answer: GuestEcho::Replied,
+                address: host.to_string(),
+                path_mtu: Some(super::guest_network_devices::GUEST_LOOPBACK_MTU),
+                router: self.source_router_address.clone(),
+            };
+        }
+        let Some(reached) = self.reached(host) else {
+            // Nothing of this account's own network answers at that address — but the machine's
+            // own subnet may still FORWARD a packet to it, and the hop that route names is what
+            // answers for a packet too large to carry. So the path has an MTU even where nothing
+            // at the far end answers an echo, which is what makes the MTU of a path out of the
+            // VPC discoverable at all.
+            return GuestEchoPath {
+                answer: GuestEcho::Unreachable,
+                address: host.to_string(),
+                path_mtu: self.routed_path_mtu(host),
+                router: self.source_router_address.clone(),
+            };
+        };
+        let address = Self::addressed(reached, host);
+        let path_mtu = reached.path_mtu_of_address.get(&address).copied();
+        let answer = if path_mtu.is_none() || !reached.carries_packets {
+            // Nothing carries the packet: no route of one of the two subnets forwards the
+            // address, or the route that matched cannot deliver it.
+            GuestEcho::Dropped
+        } else if !self.echo_admitted(reached, &address) {
+            GuestEcho::Dropped
+        } else {
+            GuestEcho::Replied
+        };
+        GuestEchoPath {
+            answer,
+            address,
+            path_mtu,
+            router: self.source_router_address.clone(),
+        }
+    }
+
+    /// The MTU of the path the machine's own subnet FORWARDS `address` over, for an address no
+    /// machine of the account answers at: the most specific route of that subnet whose target can
+    /// carry it ([`RoutedPrefix`]), and `None` where the subnet forwards it through nothing.
+    fn routed_path_mtu(&self, address: &str) -> Option<u32> {
+        let private = super::address_is_not_internet_routable(address);
+        self.routes
+            .iter()
+            .filter(|route| {
+                (route.carries_private_addresses || !private)
+                    && super::cidr_block_contains_address(&route.destination, address)
+            })
+            .filter_map(|route| {
+                let prefix = route.destination.split_once('/')?.1.parse::<u32>().ok()?;
+                Some((prefix, route.link_mtu))
+            })
+            .max_by_key(|(prefix, _)| *prefix)
+            .map(|(_, link_mtu)| link_mtu)
+    }
+
+    /// Whether the FILTERS on the way admit an echo between this machine and `reached`: the
+    /// groups on the interface it leaves, the firewall endpoints the route sends it through, and
+    /// the groups on the interface it arrives at.
+    fn echo_admitted(&self, reached: &ReachableHost, address: &str) -> bool {
+        let left = self
+            .source_groups
+            .iter()
+            .any(|group| group_admits_outbound(group, ECHO_PROTOCOL, ECHO_REQUEST_TYPE));
+        if !left {
+            return false;
+        }
+        if let Some(filters) = self.filters.as_ref() {
+            // An echo carries no ports and no application-layer request for a criterion to be
+            // stated over: what a firewall endpoint on the path matches it on is its protocol
+            // and the two addresses.
+            let packet = InspectedPacket {
+                protocol: ECHO_PROTOCOL.to_string(),
+                source: self.source_address.clone(),
+                source_port: 0,
+                destination: address.to_string(),
+                destination_port: 0,
+                http: None,
+            };
+            for endpoint_id in &reached.endpoints_on_path {
+                if filters.verdict(endpoint_id, &packet) == Some(PacketVerdict::Drop) {
+                    return false;
+                }
+            }
+        }
+        reached.groups.iter().any(|group| {
+            group_admits_ingress(
+                group,
+                ECHO_PROTOCOL,
+                ECHO_REQUEST_TYPE,
+                &self.source_address,
+                &self.source_group_ids,
+                &self.prefix_lists,
+            )
+        })
+    }
+
+    /// The MTU of the path from this machine to `host`, for a program that reports it without
+    /// sending anything — `None` for an address nothing of this account answers at, and for one
+    /// the sending subnet forwards through nothing.
+    #[must_use]
+    pub fn path_mtu(&self, host: &str) -> Option<u32> {
+        self.echo(host).path_mtu
+    }
+
+    /// What the server LISTENING at `port` of `host` hands a client that connects to it: the
+    /// bytes a bounded stream listener of that machine's guest was given to serve
+    /// ([`GuestServer::stream_payload`]), and `None` for an address with no such listener.
+    ///
+    /// The machine's OWN addresses included: a program connecting to its own listener reads what
+    /// that listener serves, which is how a guest proves its own server answers before anything
+    /// crosses the network.
+    #[must_use]
+    pub fn stream_payload(&self, host: &str, port: u16) -> Option<String> {
+        let host = host.trim();
+        let port = i32::from(port);
+        if is_own_address(host) || host == self.source_address {
+            return self.own_servers.get(&port)?.stream_payload.clone();
+        }
+        self.reached(host)?.servers.get(&port)?.stream_payload.clone()
+    }
+
+    /// The instance whose guest is listening at `port` of `host`, with the FILE its listener
+    /// writes what it receives into ([`GuestServer::request_log`]) — `None` unless both are
+    /// there.
+    ///
+    /// What it is for is a client that SENDS: the bytes a program writes into the connection are
+    /// what the listener on the other machine writes out, so they land on THAT machine's own
+    /// storage ([`GuestRequestLogged`]), at the path the command that started the listener sent
+    /// its stream to.
+    #[must_use]
+    pub fn stream_sink(&self, host: &str, port: u16) -> Option<(String, String)> {
+        let host = host.trim();
+        if is_own_address(host) || host == self.source_address {
+            return None;
+        }
+        let reached = self.reached(host)?;
+        let server = reached.servers.get(&i32::from(port))?;
+        Some((reached.instance_id.clone(), server.request_log.clone()?))
+    }
+
+    /// Record `line` as a line the listener of `instance_id` wrote into `file`, which the store
+    /// puts on that machine's own storage once this program is over
+    /// ([`Self::taken_request_logs`]).
+    pub fn record_stream_delivery(&self, instance_id: &str, file: &str, line: &str) {
+        let Ok(mut logged) = self.request_logs.lock() else {
+            return;
+        };
+        if logged.len() >= MAX_RECORDED_REQUEST_LOGS {
+            return;
+        }
+        logged.push(GuestRequestLogged {
+            instance_id: instance_id.to_string(),
+            file: file.to_string(),
+            line: line.to_string(),
+        });
     }
 
     /// What one attempt to `port` did at the interface it LEFT, for a destination this view
@@ -1058,6 +1348,18 @@ impl ComAmazonawsEc2Amazonec2State {
                     && self
                         .route_delivering_to_address(&subnet, &vpc, &source.private_ip)
                         .is_some();
+                // The MTU of the path to each address this machine answers at, read the one way
+                // this crate asks it ([`Self::path_mtu_to_address`]): which link a packet
+                // crosses is a fact of the address it was sent to, so the private address and
+                // the public one are measured apart.
+                let path_mtu_of_address: BTreeMap<String, u32> = addresses
+                    .iter()
+                    .filter_map(|address| {
+                        let mtu =
+                            self.path_mtu_to_address(&source_subnet, &source_vpc, address)?;
+                        Some((address.clone(), mtu))
+                    })
+                    .collect();
                 ReachableHost {
                     instance_id: instance.instance_id.clone(),
                     vpc_id: vpc.clone(),
@@ -1081,6 +1383,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     groups: self.interface_groups(instance),
                     endpoints_on_path,
                     carries_packets,
+                    path_mtu_of_address,
                     // What that machine is listening WITH, and the storage its servers serve
                     // out of: both read off the machine's own record, so a request one guest
                     // makes to another is answered by the second machine's own server over the
@@ -1106,6 +1409,27 @@ impl ComAmazonawsEc2Amazonec2State {
             // ([`Self::prefix_list_sources`]).
             prefix_lists: self.prefix_list_sources(),
             own_listening: self.instance_guest_server_ports(instance_id),
+            // What its own guest is listening WITH, which is what answers a connection it opens
+            // to one of its own addresses.
+            own_servers: source.guest_runtime.listening.clone(),
+            // The VPC router of its own subnet, which is the hop that reports a packet too large
+            // for the next link ([`vpc_router_address`]).
+            source_router_address: self
+                .subnets
+                .get(&source_subnet)
+                .and_then(|subnet| subnet.cidr_block.as_deref())
+                .and_then(vpc_router_address),
+            // The routes its own subnet holds, which is what decides the path to an address no
+            // machine of the account answers at ([`RoutedPrefix`]).
+            routes: self
+                .routed_path_mtus(&source_subnet, &source_vpc)
+                .into_iter()
+                .map(|(destination, link_mtu, carries_private_addresses)| RoutedPrefix {
+                    destination,
+                    link_mtu,
+                    carries_private_addresses,
+                })
+                .collect(),
             hosts,
             filters: self.endpoint_packet_filters.clone(),
             // The address the API of this Region is reached at, which is the address this
@@ -1254,9 +1578,24 @@ struct GuestNetwork {
 impl GuestNetwork {
     /// What one invocation of the connecting program answers, or `None` for an invocation that
     /// is no connection at all: one naming no address, and one asking this program to LISTEN,
-    /// which is a server this emulator starts nothing for.
-    fn connected(&self, arguments: &[String]) -> Option<::service_common::posix_shell_session::ProgramStreams> {
-        if arguments.iter().any(|word| is_listen_option(word)) {
+    /// which is the machine's own stack rather than this layer
+    /// ([`super::guest_services::is_listen_option`]).
+    ///
+    /// `standard_input` is what the command read, which is what a client WRITES INTO the
+    /// connection: the listener on the other machine writes out what arrives on it, so those
+    /// bytes land on that machine's own storage ([`GuestNetworkView::stream_sink`]). What the
+    /// listener itself serves is what this program writes back out, which is how a probe reads a
+    /// nonce off the machine it dialled. A SCAN sends and reads nothing
+    /// ([`super::guest_services::is_scan_option`]).
+    fn connected(
+        &self,
+        arguments: &[String],
+        standard_input: Option<&str>,
+    ) -> Option<::service_common::posix_shell_session::ProgramStreams> {
+        if arguments
+            .iter()
+            .any(|word| super::guest_services::is_listen_option(word))
+        {
             return None;
         }
         let mut operands: Vec<&String> = Vec::new();
@@ -1275,6 +1614,25 @@ impl GuestNetwork {
         };
         let port: u16 = port.parse().ok()?;
         let reached = self.view.connect(host, port);
+        let scan = arguments
+            .iter()
+            .any(|word| super::guest_services::is_scan_option(word));
+        let mut output: Vec<String> = Vec::new();
+        if reached.is_opened() && !scan {
+            // What the listener at that address serves is what the client reads back.
+            if let Some(payload) = self.view.stream_payload(host, port) {
+                output.extend(payload.lines().map(str::to_string));
+            }
+            // ... and what this command read is what that listener writes out, on the machine it
+            // runs on.
+            if let Some(sent) = standard_input.filter(|text| !text.is_empty()) {
+                if let Some((instance_id, file)) = self.view.stream_sink(host, port) {
+                    for line in sent.lines() {
+                        self.view.record_stream_delivery(&instance_id, &file, line);
+                    }
+                }
+            }
+        }
         // What the program REPORTS is what it was asked to: a verbose invocation writes the
         // outcome of the attempt on standard error, where this program writes its diagnostics,
         // and a plain one writes nothing at all. Either way the STATUS is the attempt's.
@@ -1290,7 +1648,7 @@ impl GuestNetwork {
             } else {
                 NOT_CONNECTED
             },
-            output: Vec::new(),
+            output,
             errors,
         })
     }
@@ -1310,12 +1668,6 @@ fn connection_diagnostic(reached: GuestConnection, host: &str, port: u16) -> Str
     }
 }
 
-/// Whether `word` is the option that makes the program LISTEN rather than connect.
-fn is_listen_option(word: &str) -> bool {
-    word == "--listen"
-        || (word.starts_with('-') && !word.starts_with("--") && word.contains('l'))
-}
-
 /// Whether `word` is the option that makes it report the attempt on standard error.
 fn is_verbose_option(word: &str) -> bool {
     word == "--verbose"
@@ -1332,7 +1684,24 @@ impl ::service_common::posix_shell_session::EnvironmentPrograms for GuestNetwork
         if !CONNECT_PROGRAMS.contains(&name) {
             return None;
         }
-        self.connected(arguments)
+        self.connected(arguments, None)
+            .map(|streams| ::service_common::posix_shell_session::ProgramOutcome {
+                status: streams.status,
+                output: streams.output,
+            })
+    }
+
+    fn run_with_input(
+        &self,
+        name: &str,
+        arguments: &[String],
+        standard_input: Option<&str>,
+        _files: &mut dyn ::service_common::posix_shell_session::ProgramFiles,
+    ) -> Option<::service_common::posix_shell_session::ProgramOutcome> {
+        if !CONNECT_PROGRAMS.contains(&name) {
+            return None;
+        }
+        self.connected(arguments, standard_input)
             .map(|streams| ::service_common::posix_shell_session::ProgramOutcome {
                 status: streams.status,
                 output: streams.output,
@@ -1347,7 +1716,7 @@ impl ::service_common::posix_shell_session::EnvironmentPrograms for GuestNetwork
         if !CONNECT_PROGRAMS.contains(&invocation.name) {
             return None;
         }
-        self.connected(invocation.arguments)
+        self.connected(invocation.arguments, invocation.standard_input)
     }
 
     /// The names this machine HAS that program under, answered without performing anything: a
@@ -1416,6 +1785,7 @@ mod tests {
             groups: Vec::new(),
             endpoints_on_path: Vec::new(),
             carries_packets: true,
+            path_mtu_of_address: BTreeMap::new(),
             servers: BTreeMap::new(),
             files: BTreeMap::new(),
         }

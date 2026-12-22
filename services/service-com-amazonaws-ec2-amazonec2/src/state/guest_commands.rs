@@ -670,6 +670,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 own,
                 super::guest_network_paths::network_programs(&network),
             );
+            // ... and the ones it MEASURES that network with
+            // ([`super::guest_network_probes`]), asked after them for the same reason.
+            let own = layered(
+                own,
+                super::guest_network_probes::probe_programs(&network, &services),
+            );
             let whole = match supplied {
                 Some(supplied) => layered(own, supplied),
                 None => own,

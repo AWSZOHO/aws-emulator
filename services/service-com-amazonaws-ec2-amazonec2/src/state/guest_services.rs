@@ -119,6 +119,45 @@ const UNIT_START_FAILED: i32 = 1;
 /// "send a StatsD value from inside the instance" line is written.
 const DATAGRAM_PROGRAMS: &[&str] = &["nc", "ncat", "netcat"];
 
+/// The name a bounded STREAM LISTENER of the guest is recorded under, which is the program a
+/// report of the machine's sockets names the listening process by
+/// ([`super::guest_sockets::listening_sockets`]): the first spelling of the utility every
+/// documented "listen on a port" line is written with ([`DATAGRAM_PROGRAMS`]).
+pub const STREAM_LISTENER_PROGRAM: &str = DATAGRAM_PROGRAMS[0];
+
+/// Whether `word` is the option that makes that program LISTEN rather than connect: `-l`,
+/// "listen for an incoming connection rather than initiating a connection to a remote host"
+/// (`nc(1)`), in either spelling and inside a cluster of short options.
+///
+/// The ONE reading of it, so the machine's own stack ([`GuestEnvironment::listened`]) and the
+/// connecting program ([`super::guest_network_paths`]) cannot read one invocation two ways.
+#[must_use]
+pub fn is_listen_option(word: &str) -> bool {
+    word == "--listen"
+        || (word.starts_with('-') && !word.starts_with("--") && word.contains('l'))
+}
+
+/// Whether `word` is the option that makes it SCAN the port without sending anything: "`-z`:
+/// specifies that `nc` should just scan for listening daemons, without sending any data to
+/// them" (`nc(1)`), so such an invocation neither serves nor delivers a payload.
+#[must_use]
+pub fn is_scan_option(word: &str) -> bool {
+    word == "--zero" || (word.starts_with('-') && !word.starts_with("--") && word.contains('z'))
+}
+
+/// The status that program exits with when the port it was asked to listen on is one another
+/// program of the machine already holds: the bind failed, which `nc` reports as an error of its
+/// own rather than as a connection it could not make.
+const ADDRESS_IN_USE: i32 = 2;
+
+/// How many DISCOVERED path MTUs one guest remembers at a time
+/// ([`GuestRuntime::discovered_path_mtu`]).
+///
+/// THE EMULATOR'S OWN BOUND: the destinations are a caller's own words, so this is what keeps
+/// what one boot's programs can make this store retain independent of how many addresses they
+/// probe. Far above the handful of paths a measurement looks at.
+pub const MAX_DISCOVERED_PATH_MTUS: usize = 64;
+
 /// The options of that program whose VALUE is the next word, so the address it was given is
 /// read off the operands alone: how long it waits, how long it waits after the stream ends,
 /// which local port and address it sends from, how long it waits between lines, and the proxy
@@ -129,6 +168,41 @@ const DATAGRAM_VALUE_OPTIONS: &[&str] = &["-w", "-q", "-p", "-s", "-i", "-X", "-
 /// connection — the only form of it this guest performs.
 fn is_datagram_option(word: &str) -> bool {
     word == "-u" || word == "--udp" || (word.starts_with('-') && !word.starts_with("--") && word.contains('u'))
+}
+
+/// The PORT a listening invocation of that program was asked to listen on: the one `-p` names
+/// ("the source port `nc` should use"), and otherwise its last operand — `nc -l 8080` and
+/// `nc -l -p 8080` are the two spellings every documented listener line is written in.
+///
+/// `None` for an invocation naming no port a server could listen on
+/// ([`::service_common::static_web_servers::SERVED_PORTS`], the one statement of that range this
+/// workspace has), which is this program's own usage failure.
+fn listened_port(arguments: &[String]) -> Option<i32> {
+    let mut stated: Option<String> = None;
+    let mut operands: Vec<&str> = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') {
+            operands.push(word.as_str());
+            continue;
+        }
+        // The option that NAMES the port, in either spelling and inside a cluster of short
+        // options (`-lp 8080`).
+        if word == "--source-port" || (!word.starts_with("--") && word.contains('p')) {
+            stated = words.next().cloned();
+            continue;
+        }
+        // Every other option whose value is the next word takes that word with it, so the port
+        // is read off the operands alone.
+        if DATAGRAM_VALUE_OPTIONS.contains(&word.as_str()) {
+            let _ = words.next();
+        }
+    }
+    let stated = stated.or_else(|| operands.last().map(|word| (*word).to_string()))?;
+    stated
+        .parse::<i32>()
+        .ok()
+        .filter(|port| ::service_common::static_web_servers::SERVED_PORTS.contains(port))
 }
 
 /// Whether `host` is one of the machine's OWN loopback addresses, which is what makes a
@@ -200,6 +274,16 @@ pub struct GuestServer {
     /// the handle the component that can RUN it handed over, because answering means running
     /// it again over whatever the machine holds at that instant.
     pub served_by_program: Option<::std::sync::Arc<dyn ServedProgram>>,
+    /// The BYTES a client that connects to this port is handed, for a server that is a bounded
+    /// STREAM LISTENER of the guest ([`STREAM_LISTENER_PROGRAM`]) rather than a server of
+    /// documents — and `None` for every server that answers requests instead of serving one
+    /// payload.
+    ///
+    /// A listener started with `nc -l` writes out what it is given on standard input: "the
+    /// listen mode ... waits for an inbound connection" and then carries the bytes between it
+    /// and the program's own streams (`nc(1)`), so what the command that started it read is what
+    /// a client that dials the port reads back.
+    pub stream_payload: Option<String>,
 }
 
 /// Two servers are the SAME server when the same program is listening on the same port over
@@ -213,6 +297,7 @@ impl PartialEq for GuestServer {
             && self.document_root == other.document_root
             && self.lists_directories == other.lists_directories
             && self.request_log == other.request_log
+            && self.stream_payload == other.stream_payload
             && self.served_by_program.is_some() == other.served_by_program.is_some()
     }
 }
@@ -298,9 +383,21 @@ pub struct GuestRuntime {
     /// secondary private address configured by hand one a client has to configure again after a
     /// restart.
     pub configured_addresses: BTreeMap<String, Vec<String>>,
+    /// The PATH MTU this boot's own programs DISCOVERED, by the address each was discovered
+    /// for: what a packet too large for a link on the way was answered with, which is the MTU
+    /// the kernel then holds in its route cache for that destination
+    /// ([`super::guest_network_probes`] writes it, `ip route get` reports it).
+    ///
+    /// "Path MTU discovery" is exactly this: the sender learns the MTU of a path from the ICMP
+    /// error a hop that could not forward its packet answered with, and remembers it for the
+    /// destination, so the next program on the machine is held to the same MTU without probing
+    /// again.
+    ///
+    /// A fact of the BOOT, so it does not survive one ([`Self::restarted`]): a route cache is
+    /// the kernel's own and a machine that has come up again has discovered nothing yet.
+    pub discovered_path_mtu: BTreeMap<String, u32>,
     /// What a program of this guest asked the MACHINE ITSELF to do — power off, or restart —
-    /// and `None` for a machine nothing asked to go anywhere
-    /// ([`super::guest_power`], which is where the programs that ask for it live).
+    /// and `None` for a machine nothing asked to go anywhere ([`super::guest_power`], which is where the programs that ask for it live).
     ///
     /// It is a REQUEST rather than a state: the init system has taken it, and the instance's
     /// own lifecycle is what carries it out
@@ -353,6 +450,9 @@ impl GuestRuntime {
             // The addresses a program of the earlier boot configured are gone with that boot: a
             // kernel's addresses are configured again when the machine comes up.
             configured_addresses: BTreeMap::new(),
+            // ... and so is what it DISCOVERED about the paths it sent on: a route cache does
+            // not survive the boot it was filled in ([`Self::discovered_path_mtu`]).
+            discovered_path_mtu: BTreeMap::new(),
         };
         for unit in &self.enabled {
             if let Some(package) = package_named(unit) {
@@ -433,6 +533,46 @@ impl GuestRuntime {
                 lists_directories,
                 request_log: request_log.map(str::to_string),
                 served_by_program,
+                // A server of DOCUMENTS answers requests out of the directory it serves rather
+                // than handing a client one payload ([`GuestServer::stream_payload`]).
+                stream_payload: None,
+            },
+        );
+        true
+    }
+
+    /// Record that a bounded STREAM LISTENER is listening on `port`, serving `payload` to a
+    /// client that connects and writing what such a client sends into `sink` — answering whether
+    /// it is listening.
+    ///
+    /// A port ANOTHER program of the guest is listening on is not taken from it, which is what a
+    /// second server bound to one port finds. A port a stream listener already holds is taken
+    /// over, because such a listener serves one connection and ends: "the `-k` option ... forces
+    /// `nc` to stay listening for another connection after its current connection is completed"
+    /// (`nc(1)`), so a second invocation is the next listener of that port rather than a bind
+    /// against a program that is still running.
+    fn listen_stream(&mut self, port: i32, payload: &str, sink: Option<&str>) -> bool {
+        if self
+            .listening
+            .get(&port)
+            .is_some_and(|held| held.program != STREAM_LISTENER_PROGRAM)
+        {
+            return false;
+        }
+        if !self.listening.contains_key(&port) && self.listening.len() >= MAX_GUEST_SERVERS {
+            return false;
+        }
+        self.listening.insert(
+            port,
+            GuestServer {
+                program: STREAM_LISTENER_PROGRAM.to_string(),
+                port,
+                // It serves one payload rather than a directory of documents.
+                document_root: String::new(),
+                lists_directories: false,
+                request_log: sink.map(str::to_string),
+                served_by_program: None,
+                stream_payload: Some(payload.to_string()),
             },
         );
         true
@@ -543,6 +683,37 @@ impl GuestServices {
         }
         held.reserved.insert(path.to_string(), bytes);
         true
+    }
+
+    /// Record that a bounded STREAM LISTENER of this guest is listening on `port`, serving
+    /// `payload` and writing what a client sends into `sink` — answering whether it is listening
+    /// ([`GuestRuntime::listen_stream`], where that rule lives).
+    pub fn listen_stream(&self, port: i32, payload: &str, sink: Option<&str>) -> bool {
+        self.held().listen_stream(port, payload, sink)
+    }
+
+    /// Record that a program of this guest DISCOVERED the path to `address` to carry `mtu`
+    /// bytes, which is what the kernel then holds in its route cache for that destination
+    /// ([`GuestRuntime::discovered_path_mtu`]).
+    ///
+    /// A machine already holding [`MAX_DISCOVERED_PATH_MTUS`] of them remembers no further one:
+    /// a cache is bounded, and what a program probing address after address can make this store
+    /// retain is bounded with it.
+    pub fn discover_path_mtu(&self, address: &str, mtu: u32) {
+        let mut held = self.held();
+        if !held.discovered_path_mtu.contains_key(address)
+            && held.discovered_path_mtu.len() >= MAX_DISCOVERED_PATH_MTUS
+        {
+            return;
+        }
+        held.discovered_path_mtu.insert(address.to_string(), mtu);
+    }
+
+    /// The MTU this guest has DISCOVERED for the path to `address`, or `None` for a destination
+    /// nothing of this boot has probed.
+    #[must_use]
+    pub fn discovered_path_mtu(&self, address: &str) -> Option<u32> {
+        self.held().discovered_path_mtu.get(address).copied()
     }
 
     /// Install the packages `arguments` names, as a package manager invocation.
@@ -1867,8 +2038,13 @@ impl GuestEnvironment {
                 .cloudwatch_agent_control(&self.agent_host, arguments, files);
         }
         // The program that SENDS what it reads to an address of this machine, which is how a
-        // program inside the guest hands a datagram to something listening in it.
+        // program inside the guest hands a datagram to something listening in it — and, in its
+        // LISTENING form, the bounded stream listener a script stands up before something dials
+        // it.
         if DATAGRAM_PROGRAMS.contains(&name) {
+            if let Some(streams) = self.listened(arguments, standard_input, error_stream_file) {
+                return Some(streams);
+            }
             return self.sent_datagram(arguments, standard_input);
         }
         if ::service_common::static_web_servers::INTERPRETERS.contains(&name) {
@@ -1891,6 +2067,50 @@ impl GuestEnvironment {
     /// The services of this guest, for a program that reads what it is listening with.
     fn held(&self) -> ::std::sync::MutexGuard<'_, GuestRuntime> {
         self.services.held()
+    }
+
+    /// What the LISTENING form of that program answers for one invocation: the machine is
+    /// listening on the port it named from now on, serving what the command read on standard
+    /// input to a client that connects ([`GuestServices::listen_stream`]).
+    ///
+    /// `None` for an invocation that is not a listen at all ([`is_listen_option`]), and for one
+    /// naming no port a server could listen on — that is this program's own usage failure, and
+    /// so an invocation this guest performs nothing of.
+    ///
+    /// `error_stream_file` is the file the command sent the listener's stream to, which is where
+    /// what a client SENDS it lands: such a listener "waits for an inbound connection" and then
+    /// writes out what arrives on it (`nc(1)`), so a script that redirected that stream to a
+    /// file of the machine has that file as the listener's sink.
+    fn listened(
+        &self,
+        arguments: &[String],
+        standard_input: Option<&str>,
+        error_stream_file: Option<&str>,
+    ) -> Option<ProgramStreams> {
+        if !arguments.iter().any(|word| is_listen_option(word)) {
+            return None;
+        }
+        let port = listened_port(arguments)?;
+        if !self.services.listen_stream(
+            port,
+            standard_input.unwrap_or_default(),
+            error_stream_file,
+        ) {
+            // Another program of this machine holds the port: the bind failed, which is the
+            // diagnostic this program writes for it.
+            return Some(ProgramStreams {
+                status: ADDRESS_IN_USE,
+                output: Vec::new(),
+                errors: vec![format!(
+                    "{STREAM_LISTENER_PROGRAM}: Address already in use"
+                )],
+            });
+        }
+        Some(ProgramStreams {
+            status: SUCCESS,
+            output: Vec::new(),
+            errors: Vec::new(),
+        })
     }
 
     /// What the datagram sender answers for one invocation: the address it names takes what the
@@ -2655,6 +2875,7 @@ mod tests {
             lists_directories: false,
             request_log: None,
             served_by_program: None,
+            stream_payload: None,
         };
         let files: BTreeMap<String, String> = [
             ("/var/www/html/index.html", "<h1>root</h1>"),
@@ -2796,6 +3017,7 @@ mod tests {
             lists_directories: true,
             request_log: None,
             served_by_program: None,
+            stream_payload: None,
         };
         let answered = served_by(&listing_server, &files, "GET", "/");
         assert_eq!(

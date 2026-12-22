@@ -1233,16 +1233,23 @@ fn run_guest_program(
             // ([`super::guest_network_paths::network_programs`]).
             ::service_common::posix_shell_session::layered(
                 super::guest_network_paths::network_programs(network),
-                // ... and the AWS CLI, which this machine's own program records what it
-                // computed with ([`super::guest_aws_cli`]) and moves objects with
-                // ([`super::guest_aws_cli::objects`]), asked last for the same reason.
-                match objects {
-                    Some(access) => ::service_common::posix_shell_session::layered(
-                        super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
-                        super::guest_aws_cli::objects::object_programs(access),
-                    ),
-                    None => super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
-                },
+                // ... and the ones it MEASURES that network with
+                // ([`super::guest_network_probes`]), asked after them for the same reason.
+                ::service_common::posix_shell_session::layered(
+                    super::guest_network_probes::probe_programs(network, services),
+                    // ... and the AWS CLI, which this machine's own program records what it
+                    // computed with ([`super::guest_aws_cli`]) and moves objects with
+                    // ([`super::guest_aws_cli::objects`]), asked last for the same reason.
+                    match objects {
+                        Some(access) => ::service_common::posix_shell_session::layered(
+                            super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+                            super::guest_aws_cli::objects::object_programs(access),
+                        ),
+                        None => {
+                            super::guest_aws_cli::cli_programs(holds_credential, tag_writes)
+                        }
+                    },
+                ),
             ),
         ),
         // ... and, in front of all of them, this machine's own INIT SYSTEM: a unit of the

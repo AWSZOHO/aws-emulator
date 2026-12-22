@@ -30,6 +30,7 @@ use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
 };
 
+use super::cidr_block_contains_address;
 use super::guest_console::GuestMachine;
 use super::guest_network_devices::GuestNetworkDevice;
 use super::guest_services::GuestServices;
@@ -57,6 +58,24 @@ pub const MAX_CONFIGURED_ADDRESSES_PER_DEVICE: usize = 64;
 /// The prefix length an address configured without one carries: a single host, which is what
 /// `ip addr add <address> dev <device>` configures when the invocation states no prefix.
 const HOST_PREFIX_LENGTH: u32 = 32;
+
+/// The destination a guest's DEFAULT route carries, as `ip` writes it and as an invocation
+/// narrows a report of the table to it.
+const DEFAULT_ROUTE: &str = "default";
+
+/// The metric the routes a guest's own network configuration leaves carry, which is the one
+/// `dhclient` of these images installs them with.
+const ROUTE_METRIC: u32 = 512;
+
+/// The second line `ip route get` writes, which says the answer came out of the ROUTE CACHE
+/// rather than from a lookup of the table.
+const CACHED: &str = "    cache";
+
+/// The on-link route of one device: the range of its own subnet, reached over that device
+/// without a gateway — "proto kernel scope link", as the kernel installs it with the address.
+fn on_link_route(device: &str, subnet: &str, address: &str) -> String {
+    format!("{subnet} dev {device} proto kernel scope link src {address} metric {ROUTE_METRIC}")
+}
 
 /// The flags the kernel reports for a device that is up, as `ip` writes them, and the queueing
 /// discipline and group every device of these machines reports.
@@ -154,11 +173,21 @@ impl NetworkConfigurationPrograms {
                 Action::Show => Some(self.shown_addresses(&asked)),
                 Action::Add => Some(self.configured(&asked, true)),
                 Action::Delete => Some(self.configured(&asked, false)),
+                // A route is what a `get` asks for; no address of a device is.
+                Action::Get => None,
             },
             Object::Link => match asked.action {
                 Action::Show => Some(self.shown_links(&asked)),
                 // A link is brought up by its driver on this machine; nothing of a guest here
                 // changes one, so such an invocation is one that did not run.
+                Action::Add | Action::Delete | Action::Get => None,
+            },
+            Object::Route => match asked.action {
+                Action::Show => Some(self.shown_routes(&asked)),
+                Action::Get => Some(self.route_to(&asked)),
+                // A route a program of this guest adds is a route of the kernel's own table,
+                // which this emulator holds nothing of: the table a guest routes by is the one
+                // its network configures ([`Self::shown_routes`]).
                 Action::Add | Action::Delete => None,
             },
         }
@@ -254,6 +283,177 @@ impl NetworkConfigurationPrograms {
             output: Vec::new(),
             errors: Vec::new(),
         }
+    }
+
+    /// What `ip route show` writes: the routes the machine's own kernel holds, which are the ones
+    /// its network configured it with.
+    ///
+    /// A guest of a VPC is configured by DHCP, and what that leaves in the table is the same
+    /// three routes per interface: the DEFAULT route through the VPC router of its subnet — "the
+    /// second IP address of the subnet's CIDR block is reserved by AWS for the VPC router"
+    /// (Amazon VPC User Guide, "Subnet CIDR blocks"), which is the gateway every packet leaving
+    /// the subnet goes to — the on-link route for the subnet's own range, and the host route to
+    /// that router. The VPC's own route table is NOT in it: a route table of the account decides
+    /// what the network does with a packet the machine has already sent, and nothing of it
+    /// reaches the guest's kernel.
+    ///
+    /// An invocation narrowed to `default` is answered with the default route alone, which is
+    /// what the documented line asking which interface carries the machine's traffic reads.
+    fn shown_routes(&self, asked: &Invocation) -> ProgramStreams {
+        let narrowed = asked.destination.as_deref();
+        if narrowed.is_some_and(|narrowed| narrowed != DEFAULT_ROUTE) {
+            // A prefix other than the default route: the table holds the on-link route of each
+            // subnet, so anything else selects nothing rather than being invented.
+            let selected: Vec<String> = self
+                .routed_devices()
+                .into_iter()
+                .filter_map(|device| {
+                    let (_, subnet, address) = self.routing_of(&device)?;
+                    (Some(subnet.as_str()) == narrowed).then(|| on_link_route(&device, &subnet, &address))
+                })
+                .collect();
+            return ProgramStreams {
+                status: SUCCESS,
+                output: selected,
+                errors: Vec::new(),
+            };
+        }
+        let mut output: Vec<String> = Vec::new();
+        for device in self.routed_devices() {
+            let Some((router, subnet, address)) = self.routing_of(&device) else {
+                continue;
+            };
+            output.push(format!(
+                "{DEFAULT_ROUTE} via {router} dev {device} proto dhcp src {address} metric \
+                 {ROUTE_METRIC}"
+            ));
+            if narrowed.is_some() {
+                continue;
+            }
+            output.push(on_link_route(&device, &subnet, &address));
+            output.push(format!(
+                "{router} dev {device} proto dhcp scope link src {address} metric {ROUTE_METRIC}"
+            ));
+        }
+        ProgramStreams {
+            status: SUCCESS,
+            output,
+            errors: Vec::new(),
+        }
+    }
+
+    /// What `ip route get <address>` writes: the ONE route the kernel would send a packet to that
+    /// address by — the device it leaves on, the gateway it goes to where the address is off-link,
+    /// and the address it is sent FROM.
+    ///
+    /// "Get a single route to a destination and print its contents" (`ip-route(8)`): the answer
+    /// is the route of the device whose own subnet holds the address, and otherwise the default
+    /// route's device, since every address outside the machine's own subnets is carried by it.
+    /// An address of the machine itself is a LOCAL route, which never leaves the loopback.
+    fn route_to(&self, asked: &Invocation) -> ProgramStreams {
+        let Some(destination) = asked.destination.as_deref() else {
+            return ProgramStreams {
+                status: BAD_ARGUMENT,
+                output: Vec::new(),
+                errors: vec!["Error: either \"to\" is duplicate, or \"\" is a garbage."
+                    .to_string()],
+            };
+        };
+        if destination.parse::<::std::net::Ipv4Addr>().is_err() {
+            return ProgramStreams {
+                status: BAD_ARGUMENT,
+                output: Vec::new(),
+                errors: vec![format!(
+                    "Error: any valid prefix is expected rather than \"{destination}\"."
+                )],
+            };
+        }
+        let devices = self.routed_devices();
+        // An address of the machine ITSELF never leaves it: the kernel answers such a route as a
+        // local one on the loopback.
+        let own = devices.iter().any(|device| {
+            self.addresses_of_named(device)
+                .iter()
+                .any(|held| held == destination)
+        });
+        if own || destination.starts_with("127.") {
+            return ProgramStreams {
+                status: SUCCESS,
+                output: vec![
+                    format!("local {destination} dev lo src {destination} uid 0"),
+                    CACHED.to_string(),
+                ],
+                errors: Vec::new(),
+            };
+        }
+        // The device whose own subnet HOLDS the address answers for it on-link; every other
+        // address is carried by the default route's device, which is the machine's first.
+        let on_link = devices.iter().find(|device| {
+            self.routing_of(device)
+                .is_some_and(|(_, subnet, _)| cidr_block_contains_address(&subnet, destination))
+        });
+        let selected = on_link.or_else(|| devices.first());
+        let Some((router, _, address)) = selected.and_then(|device| self.routing_of(device)) else {
+            // A machine with no address of its own carries nothing to any destination, which is
+            // what the kernel answers for a route it has none of.
+            return ProgramStreams {
+                status: KERNEL_REFUSED,
+                output: Vec::new(),
+                errors: vec!["RTNETLINK answers: Network is unreachable".to_string()],
+            };
+        };
+        let device = selected.cloned().unwrap_or_default();
+        let line = if on_link.is_some() {
+            format!("{destination} dev {device} src {address} uid 0")
+        } else {
+            format!("{destination} via {router} dev {device} src {address} uid 0")
+        };
+        // What the CACHE holds for that destination: the MTU a program of this boot discovered
+        // for the path, where one did — "path MTU discovery" leaves exactly that in the route
+        // cache, and `ip route get` reports it on the cache line
+        // ([`super::guest_services::GuestRuntime::discovered_path_mtu`]).
+        let cached = match self.services.discovered_path_mtu(destination) {
+            Some(mtu) => format!("{CACHED} mtu {mtu}"),
+            None => CACHED.to_string(),
+        };
+        ProgramStreams {
+            status: SUCCESS,
+            output: vec![line, cached],
+            errors: Vec::new(),
+        }
+    }
+
+    /// The names of the devices that CARRY traffic, in the order the kernel enumerated them: the
+    /// machine's network interfaces, which is every device of it but the loopback.
+    fn routed_devices(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|device| device.is_network_interface())
+            .map(|device| device.name.clone())
+            .collect()
+    }
+
+    /// What ROUTES the device `named` carries, as `(the VPC router of its subnet, that subnet's
+    /// range, the address it sends from)` — `None` for a device this store holds no subnet range
+    /// or no address of, which the kernel has no route through.
+    fn routing_of(&self, named: &str) -> Option<(String, String, String)> {
+        let device = self.device(named)?;
+        let subnet = device.subnet_ipv4_cidr_block.clone()?;
+        let router = super::guest_network_paths::vpc_router_address(&subnet)?;
+        let address = device.addresses.first().cloned()?;
+        Some((router, subnet, address))
+    }
+
+    /// The addresses the device `named` answers at, for a reader that has only its name.
+    fn addresses_of_named(&self, named: &str) -> Vec<String> {
+        self.device(named)
+            .map(|device| {
+                self.addresses_of(device)
+                    .into_iter()
+                    .map(|held| held.address)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// What `ip addr show` writes: the devices the invocation named, each with its link and the
@@ -455,6 +655,9 @@ enum Object {
     Address,
     /// `link`, `l`: the devices themselves.
     Link,
+    /// `route`, `r`: the ROUTES the machine's own kernel holds, which is what decides WHICH
+    /// device a packet to an address leaves on.
+    Route,
 }
 
 /// WHAT it asks for.
@@ -466,6 +669,10 @@ enum Action {
     Add,
     /// `del`, `delete`.
     Delete,
+    /// `get`: "get a single route to a destination and print its contents" (`ip-route(8)`),
+    /// which is how every documented line that asks WHICH interface reaches an address is
+    /// written.
+    Get,
 }
 
 /// One invocation of `ip`, as its arguments state it.
@@ -478,6 +685,9 @@ struct Invocation {
     /// The device it names (`dev DEVICE`, and the bare operand of a `show`), or `None` for an
     /// invocation about every device of the machine.
     device: Option<String>,
+    /// The DESTINATION a `route get` asks about, and the selector a `route show` was narrowed
+    /// with (`default`, a prefix) — the operands those two forms carry.
+    destination: Option<String>,
     /// The address it states, for the forms that carry one.
     address: Option<ConfiguredAddress>,
     /// `-o`/`-oneline`: "output each record on a single line, replacing line feeds with the '\'
@@ -515,10 +725,12 @@ impl Invocation {
         let what = match words.next()? {
             "address" | "addr" | "ad" | "a" => Object::Address,
             "link" | "lin" | "li" | "l" => Object::Link,
+            "route" | "rout" | "rou" | "ro" | "r" => Object::Route,
             _ => return None,
         };
         let mut action = Action::Show;
         let mut device: Option<String> = None;
+        let mut destination: Option<String> = None;
         let mut address: Option<ConfiguredAddress> = None;
         let mut first = true;
         while let Some(word) = words.next() {
@@ -526,6 +738,7 @@ impl Invocation {
                 "show" | "list" | "ls" | "lst" if first => action = Action::Show,
                 "add" | "a" if first => action = Action::Add,
                 "del" | "delete" | "d" if first => action = Action::Delete,
+                "get" | "g" if first => action = Action::Get,
                 "dev" => device = Some(words.next()?.to_string()),
                 // The words a configuring invocation may carry beside the address: each names a
                 // property of the address the kernel derives itself here, so the value is read and
@@ -533,10 +746,13 @@ impl Invocation {
                 "brd" | "broadcast" | "scope" | "label" | "metric" | "peer" => {
                     words.next()?;
                 }
+                // An operand of a ROUTE invocation is the destination it is about: the address a
+                // `get` asks the route for, and the prefix a `show` is narrowed to.
+                other if what == Object::Route => destination = Some(other.to_string()),
                 // An operand of a `show` is the device it is about ("ip addr show eth0"), and one
                 // of an `add` or a `del` is the address to configure.
                 other => match action {
-                    Action::Show => device = Some(other.to_string()),
+                    Action::Show | Action::Get => device = Some(other.to_string()),
                     Action::Add | Action::Delete => {
                         address = Some(ConfiguredAddress::read(other)?);
                     }
@@ -548,6 +764,7 @@ impl Invocation {
             what,
             action,
             device,
+            destination,
             address,
             one_line,
         })

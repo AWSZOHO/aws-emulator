@@ -820,16 +820,7 @@ impl ComAmazonawsEc2Amazonec2State {
         if !address_is_not_internet_routable(address) {
             return true;
         }
-        let internet_facing = [
-            route.egress_only_internet_gateway_id.as_deref(),
-            route.nat_gateway_id.as_deref(),
-            route.carrier_gateway_id.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|target| !target.is_empty())
-            || self.route_next_hop_is_internet_gateway(route);
-        !internet_facing
+        !self.route_target_is_internet_facing(route)
     }
 
     /// The route the subnet `subnet_id` forwards traffic to the GATEWAY `gateway_id` through,
@@ -1031,7 +1022,7 @@ fn route_target_names(route: &Route, target_id: &str) -> bool {
 /// carrier-grade translation, and IPv6 unique-local addresses. An IPv6 address AWS assigns a VPC
 /// from its own pools is a GLOBAL unicast address, so it is not in this class and nothing is
 /// excluded for one.
-fn address_is_not_internet_routable(address: &str) -> bool {
+pub(super) fn address_is_not_internet_routable(address: &str) -> bool {
     match address.trim().parse::<::std::net::IpAddr>() {
         Ok(::std::net::IpAddr::V4(address)) => {
             let [first, second, _, _] = address.octets();
