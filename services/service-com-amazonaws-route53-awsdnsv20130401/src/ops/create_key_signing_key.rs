@@ -366,7 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let change = store.submit_change(None);
 
         Ok(CreateKeySigningKeyOutput {
-            change_info: change.to_change_info(),
+            change_info: change.to_accepted_change_info(),
             key_signing_key,
             // The path the operations that read this key back are bound to
             // (`/2013-04-01/keysigningkey/{HostedZoneId}/{Name}`), so the URL is

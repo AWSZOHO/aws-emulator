@@ -734,7 +734,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .expect("the hosted zone just inserted must be present");
         Ok(CreateHostedZoneOutput {
             hosted_zone: stored.to_hosted_zone(),
-            change_info: change.to_change_info(),
+            change_info: change.to_accepted_change_info(),
             // The reusable delegation set the zone was created in, when it names
             // one, so the `Id` and `CallerReference` the caller reads back are
             // the set's own; otherwise the zone's own four name servers.

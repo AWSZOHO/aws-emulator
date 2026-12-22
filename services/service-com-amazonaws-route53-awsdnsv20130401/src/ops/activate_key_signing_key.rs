@@ -267,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let change = store.submit_change(None);
 
         Ok(ActivateKeySigningKeyOutput {
-            change_info: change.to_change_info(),
+            change_info: change.to_accepted_change_info(),
         })
     }
 }

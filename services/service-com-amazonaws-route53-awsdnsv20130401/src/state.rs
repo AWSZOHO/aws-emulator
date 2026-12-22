@@ -215,17 +215,6 @@ use crate::ops::types::shared_types::{
     HEALTH_CHECK_REGION_VALUES, R_R_TYPE_VALUES, V_P_C_REGION_VALUES,
 };
 
-/// How long after a change is submitted it reaches `INSYNC`.
-///
-/// `CreateHostedZone`'s own model documentation: "When you submit a
-/// CreateHostedZone request, the initial status of the hosted zone is PENDING. …
-/// When the NS and SOA records are available, the status of the zone changes to
-/// INSYNC." Real propagation takes up to a minute; the emulator owes the same
-/// transition, so the span is short but NEVER zero — a caller that reads the
-/// change straight back still observes `PENDING`, exactly as it would against
-/// Route 53.
-pub const CHANGE_PROPAGATION: Duration = Duration::from_millis(500);
-
 /// The `Status` of a change that has not propagated yet (`ChangeStatus` enum).
 pub const STATUS_PENDING: &str = "PENDING";
 /// The `Status` of a change that has propagated (`ChangeStatus` enum).
@@ -944,32 +933,68 @@ pub struct StoredChange {
     pub id: String,
     /// When the change was submitted, in milliseconds since the Unix epoch.
     pub submitted_at_millis: i64,
-    /// The instant the change becomes `INSYNC`; see [`CHANGE_PROPAGATION`].
-    pub insync_at: Instant,
+    /// The instant this change's records became the ones every DNS server managing
+    /// the zone answers out of; see [`StoredChange::status`].
+    pub propagated_at: Instant,
     /// The `ChangeBatch` comment, when the submitter gave one.
     pub comment: Option<String>,
 }
 
 impl StoredChange {
-    /// `PENDING` until [`StoredChange::insync_at`], `INSYNC` from then on.
+    /// The `Status` a READ of this change reports (`ChangeStatus`): `PENDING` until
+    /// [`StoredChange::propagated_at`], `INSYNC` from then on.
     ///
-    /// Derived from the clock rather than stored, so no caller has to poll the
-    /// change for it to make progress.
+    /// `GetChange`'s own model documentation draws that line by WHERE THE CHANGE HAS
+    /// GOT TO: "PENDING indicates that the changes in this request have not propagated
+    /// to all Amazon Route 53 DNS servers managing the hosted zone", and "INSYNC
+    /// indicates that the changes have propagated to all Route 53 DNS servers managing
+    /// the hosted zone". Every name server this service publishes for a zone answers a
+    /// query out of the LIVE store ([`authoritative_dns`], the same records
+    /// `ListResourceRecordSets` and `TestDNSAnswer` read), and an accepted change is
+    /// applied to that store under the very guard that records the change. So a change
+    /// this ledger holds has reached every server managing its zone and a read of it
+    /// reports `INSYNC`: there is no second copy of the zone for it to be lagging behind,
+    /// and a window of the emulator's own would report a propagation nothing is
+    /// performing — telling a client whose first poll is its only poll that a change it
+    /// can already resolve has not arrived.
+    ///
+    /// Derived from the stored instant rather than advanced by whoever reads it, so
+    /// reading a change never changes what a later caller sees. The comparison is what
+    /// decides the value: a change is `PENDING` for exactly as long as its records are
+    /// not yet the ones the zone's servers answer with, which for a change this store
+    /// has applied is no time at all.
     pub fn status(&self) -> &'static str {
-        if Instant::now() < self.insync_at {
+        if Instant::now() < self.propagated_at {
             STATUS_PENDING
         } else {
             STATUS_INSYNC
         }
     }
 
-    /// The modelled `ChangeInfo` for this change.
+    /// The modelled `ChangeInfo` a READ of this change reports: its prefixed `Id`, when
+    /// it was submitted, the `Comment` the batch carried and the status it has reached
+    /// ([`StoredChange::status`]).
     pub fn to_change_info(&self) -> ChangeInfo {
         ChangeInfo {
             id: format!("{CHANGE_PREFIX}{}", self.id),
             status: self.status().to_string(),
             submitted_at: ::aws_smithy_types::DateTime::from_millis(self.submitted_at_millis),
             comment: self.comment.clone(),
+        }
+    }
+
+    /// The modelled `ChangeInfo` the operation that SUBMITTED this change answers with:
+    /// the same change, in the status the API states for the answer to a submission —
+    /// `PENDING`, "the initial status of all change batch requests" (`GetChange`).
+    ///
+    /// The one status every accepted change batch is ACCEPTED in, whichever operation
+    /// submitted it, so a client reads the documented initial status back from its own
+    /// write; what the change has reached SINCE is what a read of the ledger reports
+    /// ([`StoredChange::to_change_info`]).
+    pub fn to_accepted_change_info(&self) -> ChangeInfo {
+        ChangeInfo {
+            status: STATUS_PENDING.to_string(),
+            ..self.to_change_info()
         }
     }
 }
@@ -2623,7 +2648,10 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
         let change = StoredChange {
             id: id.clone(),
             submitted_at_millis: now_millis(),
-            insync_at: Instant::now() + CHANGE_PROPAGATION,
+            // The change is applied to the store this service's name servers answer out
+            // of under this same guard, so it has propagated to every DNS server
+            // managing the zone as of now ([`StoredChange::status`]).
+            propagated_at: Instant::now(),
             comment,
         };
         self.change_order.push_back(id.clone());
@@ -2633,7 +2661,7 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
     }
 
     /// Drop the changes the ledger no longer retains: the oldest past
-    /// [`MAX_RETAINED_CHANGES`], and any that reached `INSYNC` more than
+    /// [`MAX_RETAINED_CHANGES`], and any that propagated more than
     /// [`CHANGE_RETENTION`] ago.
     ///
     /// Called from the mutating path that appends a change, never from a read,
@@ -2643,7 +2671,7 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
         while let Some(oldest) = self.change_order.front().cloned() {
             let over_cap = self.change_order.len() > MAX_RETAINED_CHANGES;
             let expired = self.changes.get(&oldest).is_none_or(|change| {
-                now.saturating_duration_since(change.insync_at) > CHANGE_RETENTION
+                now.saturating_duration_since(change.propagated_at) > CHANGE_RETENTION
             });
             if !over_cap && !expired {
                 break;

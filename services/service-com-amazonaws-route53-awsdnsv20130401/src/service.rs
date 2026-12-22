@@ -219,19 +219,93 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[concat!(
     r"(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
 )];
 
-/// Every violation as this service states it: the framework's clause, with an
-/// enum's value set listed in the order this service publishes it
-/// ([`stated_value_order`]) and a `@pattern` requirement quoting the expression this
-/// service PUBLISHES rather than the model's text.
+/// The `@pattern` expressions this service publishes as the expression the model's
+/// whole-value pair ENCLOSES, group included — the pair dropped and nothing else.
+///
+/// ONE shape of this model is published that way: `com.amazonaws.route53#IPAddress`
+/// (`smithy_query(query="shape",shape="IPAddress")`), the IPv4-or-IPv6 address a health
+/// check's endpoint and the checking tool's resolver are named by. Its declared text is an
+/// ALTERNATION whose two branches each carry anchors of their own, inside one group inside
+/// the whole-value pair — the shape a model takes when it wraps an expression that was
+/// already a whole-value match — and what this service publishes is everything inside that
+/// pair: the group holding the branch for an IPv4 address and the branch for an IPv6 one,
+/// each anchored as the published expression anchors it.
+///
+/// Keyed by the EXPRESSION, for the reason [`PUBLISHED_AS_DECLARED`] is: what a service
+/// publishes belongs to the SHAPE, so one row holds for every member targeting it — the
+/// health-check endpoint's address, the checking tool's `ResolverIP` and its
+/// `EDNS0ClientSubnetIP` alike — in any operation and in whatever binding carried the value.
+/// Which of the forms a shape takes cannot be read off the text, because every one of them
+/// is spelled `^…$` in the model.
+const PUBLISHED_INSIDE_THE_PAIR: &[&str] = &[IP_ADDRESS_PATTERN];
+
+/// The expression `com.amazonaws.route53#IPAddress` declares, verbatim
+/// (`smithy_query(query="shape",shape="IPAddress")`) — see [`PUBLISHED_INSIDE_THE_PAIR`].
+const IP_ADDRESS_PATTERN: &str = concat!(
+    r"^(^((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}",
+    r"([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))$",
+    r"|^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}",
+    r"|([0-9a-fA-F]{1,4}:){1,7}:",
+    r"|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}",
+    r"|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}",
+    r"|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}",
+    r"|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}",
+    r"|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}",
+    r"|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})",
+    r"|:((:[0-9a-fA-F]{1,4}){1,7}|:)",
+    r"|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}",
+    r"|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}",
+    r"(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])",
+    r"|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}",
+    r"(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$)$",
+);
+
+/// The expression this service PUBLISHES for a shape whose model `@pattern` is `regex` —
+/// the text a violated `@pattern` requirement quotes.
 ///
 /// A Smithy `@pattern` is a FIND, so the `^`/`$` a model writes around the whole
 /// expression are how it makes the match total rather than part of the grammar a caller
-/// has to satisfy, and Route 53 quotes the expression inside that pair — except for the
-/// shapes it publishes with the pair ([`PUBLISHED_AS_DECLARED`]), which is reference data
-/// about the shape because both forms are spelled `^…$` in the model.
-/// [`service_common::validation::unanchored_unless_published_as_declared`] is the shared
-/// home for both halves of that rendering. The CHECK always ran the model's pattern as
-/// written; only the rendering drops the pair.
+/// has to satisfy, and Route 53 quotes the expression inside that pair — including an
+/// expression that anchors its own branches, for the shapes published that way
+/// ([`PUBLISHED_INSIDE_THE_PAIR`]) — with the pair kept for the shapes published with it
+/// ([`PUBLISHED_AS_DECLARED`]). Both lists are reference data about the shape, because
+/// every form is spelled `^…$` in the model.
+/// [`service_common::validation`] is the shared home for each rendering, called rather than
+/// restated. The CHECK always ran the model's pattern as written; only the rendering drops
+/// the pair.
+fn published_pattern(regex: &str) -> String {
+    if PUBLISHED_INSIDE_THE_PAIR.contains(&regex) {
+        return service_common::validation::unanchored(regex);
+    }
+    service_common::validation::unanchored_unless_published_as_declared(
+        regex,
+        PUBLISHED_AS_DECLARED,
+    )
+}
+
+/// The violations of one refusal in the order this service STATES them: the members in the
+/// order the validating walk found them, and within one member the EXPRESSION it must match
+/// before the bounds on it.
+///
+/// A value can break its member's `@pattern` and a `@length` bound of the same member at
+/// once (an address longer than `IPAddress` admits is also no address), and Route 53 states
+/// the expression first: the expression is the SHAPE the value has to have, and a length
+/// bound is a bound on a value of that shape.
+/// [`service_common::validation_message::in_pattern_first_order`] is the tree's one
+/// statement of that order, called rather than restated — only the ORDER is this service's,
+/// so every clause, its member path and its requirement stay the framework's and the shared
+/// renderer's.
+fn in_stated_clause_order(violations: &[Violation]) -> Vec<Violation> {
+    service_common::validation_message::in_pattern_first_order(violations)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// Every violation as this service states it: the framework's clause, with an
+/// enum's value set listed in the order this service publishes it
+/// ([`stated_value_order`]) and a `@pattern` requirement quoting the expression this
+/// service PUBLISHES rather than the model's text ([`published_pattern`]).
 fn as_stated(violations: &[Violation]) -> Vec<Violation> {
     violations
         .iter()
@@ -244,12 +318,7 @@ fn as_stated(violations: &[Violation]) -> Vec<Violation> {
             },
             ViolationKind::Pattern(regex) => Violation {
                 path: violation.path.clone(),
-                kind: ViolationKind::Pattern(
-                    service_common::validation::unanchored_unless_published_as_declared(
-                        regex,
-                        PUBLISHED_AS_DECLARED,
-                    ),
-                ),
+                kind: ViolationKind::Pattern(published_pattern(regex)),
                 value: violation.value.clone(),
                 sensitive: violation.sensitive,
             },
@@ -393,17 +462,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The MESSAGE is the one the framework already renders and the one the
         // service answers: the per-member envelope `N validation error(s)
         // detected: Value '<value>' at '<member path>' failed to satisfy
-        // constraint: <requirement>`, built from the request. FOUR renderings
+        // constraint: <requirement>`, built from the request. FIVE renderings
         // inside it are this service's rather than the framework's, because no
         // model records any of them — the order an enum's value set is listed in
         // ([`STATED_VALUE_ORDERS`]) and how a `@pattern` requirement is quoted
         // (both [`as_stated`]); the FIELDS a refusal of an id is stated at (the
         // validation field token of the identifier type a member targets,
         // [`validation_field`], and the id field of the resource type a tag
-        // operation names, [`tag_resource_id`]); and the VALUE half a clause
+        // operation names, [`tag_resource_id`]); the VALUE half a clause
         // quotes, which is the whole value the request carried
-        // ([`quoted_values`]). Everything else about the envelope is taken from
-        // the framework rather than restated here.
+        // ([`quoted_values`]); and the ORDER the clauses of one member are
+        // stated in ([`in_stated_clause_order`]). Everything else about the
+        // envelope is taken from the framework rather than restated here.
         //
         // The ONE exception is a value this service RESOLVES rather than one the
         // request has to have — see [`unresolvable_regions`].
@@ -426,13 +496,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 }
                 // Every rendering this service owns, applied to the framework's
                 // own violations: the value half a clause quotes, the requirement
-                // it states, and the field it is stated at. `None` when there are
+                // it states, the field it is stated at, and the ORDER the clauses
+                // are stated in ([`in_stated_clause_order`]). `None` when there are
                 // no violations to state, which keeps the framework's own wording
                 // rather than answering an empty message.
                 let stated = quoted_values::stated(violations);
                 let stated = as_stated(&stated);
                 let stated = validation_field::stated(&stated);
                 let stated = tag_resource_id::stated(&stated);
+                let stated = in_stated_clause_order(&stated);
                 Some(Refused {
                     code: INVALID_INPUT.to_string(),
                     message: aws_smithy_schema_server::envelope(&stated)?,

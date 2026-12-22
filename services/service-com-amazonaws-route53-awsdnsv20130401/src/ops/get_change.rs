@@ -156,8 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(id)
             .ok_or_else(|| GetChangeErrorModeled::NoSuchChange(no_such_change(&input.id)))?;
 
-        // Reporting only: the PENDING -> INSYNC transition is computed from the
-        // clock the submission started, so reading a change never advances it.
+        // Reporting only: the status is derived from the instant the change's records
+        // became the ones this service's name servers answer out of
+        // (`state::StoredChange::status`), so reading a change never advances it.
         Ok(GetChangeOutput {
             change_info: change.to_change_info(),
         })

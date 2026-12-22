@@ -2484,8 +2484,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             change_ledger::MAX_RETAINED_CHANGE_BATCHES,
         );
 
+        // The status every accepted batch is answered in: `PENDING`, "the initial status of
+        // all change batch requests" (`GetChange`'s own documentation of `ChangeStatus`).
+        // What the change has reached since is what a read of it reports
+        // (`state::StoredChange::status`).
         Ok(ChangeResourceRecordSetsOutput {
-            change_info: change.to_change_info(),
+            change_info: change.to_accepted_change_info(),
         })
     }
 }
