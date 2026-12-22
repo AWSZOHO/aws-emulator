@@ -318,6 +318,40 @@ pub fn hold_insights_refresh(
     refresh.completes_at = Some(completes_at);
 }
 
+/// Move the instant one of a cluster's ACCESS ENTRIES was last modified at.
+///
+/// Same purpose as [`hold_cluster_update`], for the one instant an entry carries that a later
+/// call rewrites: `UpdateAccessEntry` restamps `modifiedAt` to the instant of the call that
+/// made it, and a reported instant carries milliseconds, so two calls landing inside one of
+/// them would leave the move unreadable. A suite that has to READ that move therefore holds
+/// the stored instant back and asserts the next call moved past it — it drives the clock
+/// rather than racing its resolution.
+///
+/// Here rather than in a suite for the same reason the rest of this module is: a second copy
+/// is a second place where the driving can drift.
+pub fn hold_access_entry_modified_at(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    principal: &str,
+    modified_at: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(region.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    let entry = record
+        .access_entries
+        .get_mut(principal)
+        .unwrap_or_else(|| {
+            panic!("the access entry for {principal:?} must be on the cluster {cluster:?}")
+        });
+    entry.modified_at = modified_at;
+}
+
 /// [`call`], signed with `access_key_id` in the SigV4 credential scope — which is where
 /// this emulator reads WHICH principal a request speaks for. One request builder for both,
 /// so a suite that drives a particular caller cannot send a differently shaped request
