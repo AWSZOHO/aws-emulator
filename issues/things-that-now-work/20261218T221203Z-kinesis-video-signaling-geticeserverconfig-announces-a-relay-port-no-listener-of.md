@@ -71,3 +71,25 @@ Source evidence (same checkout): services/service-com-amazonaws-kinesisvideosign
 5. Cause 2 - fixture kinesis-video-signaling-signaling-member-length-and-enum-limits, step task#4. The same call is inspected over the whole offered set: both IceServer entries and all three transport URIs of each carry the same foreign authority - and a different port from the one seen in step 3 within the same run - so no entry and no transport provides a dialable fallback.
 6. Repeat the call inside the issuance's Ttl: the held credentials are re-addressed through the same resolution, so the repeat answer announces the same foreign authority.
 7. After fixing, re-replay BOTH bindings - kinesis-video-signaling-ice-server-config-from-https-endpoint#task#4 (Issue-Trace/Issue-Step) and kinesis-video-signaling-signaling-member-length-and-enum-limits#task#4 (Issue-Trace-Ids) - and confirm every announced authority equals the socket the emulator served the request on, on every entry and every transport, before submitting.
+
+## Resolution
+The relay-authority resolution (`src/state/relay_address.rs`) now publishes the FRONT-DOOR socket the
+core bound the way the core publishes any listener of its own: the bound PORT in every case - the one
+port a listener of this process holds - and the bound HOST except under a bind that took every address
+of the machine (`0.0.0.0`, `::`), where the host announced is the one THIS caller reached the emulator
+at. That closes the routing half this report names ("a caller reached at a container-external address,
+a hostname, a forwarding front end cannot even route to the announced authority"): such a caller was
+answered the loopback literal the core reports for a wildcard bind, which resolves to the caller's own
+loopback. It also keeps a carried PORT out of the answer while the core reports a bound socket.
+
+Both replay causes are DECLINED as per-run values. The model fixes no host, port or entry count, and
+the corpus masks every recorded value of the element, so the only asserted property is that the
+announced authority is one the responding process owns - which it already is: with the authority
+unchanged and the URIs written with a `//` authority marker, the replay's `host_not_own` verdict on
+`$.IceServerList[*].Uris[*]` disappears in both fixtures, and with the documented `//`-less
+`I-D.petithuguenin-behave-turn-uris` form it returns on the very same authority. The marker is not
+served, because a WebRTC/ICE agent parses `IceServer$Uris` by that grammar and would read the marker
+as part of the host, leaving the relay undialable. `$.IceServerList[*]` still reports the recorded
+elements as missing with the authority accepted and the cardinality matched (the two fixtures record
+one entry with one URI and two entries with three URIs each - AWS's own per-run relay fleet), so what
+remains inside the element is that recording's per-run content.

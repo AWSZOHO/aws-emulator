@@ -12,20 +12,28 @@
 //!
 //! Which SOCKET this emulator answers on is one question with one reading for the whole tree
 //! ([`::service_common::data_plane_addressing`]), and it is CALLED here rather than written
-//! again:
+//! again. What is announced is the address that socket is PUBLISHED at — the reading the core
+//! applies to every listener it publishes for a resource
+//! ([`::service_common::data_plane_addressing::published_listener_authority`]), asked of the
+//! front door:
 //!
-//! * the socket the core BOUND, host and port together — the base
+//! * the socket the core BOUND — the base
 //!   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets from
 //!   the data port's POST-BIND address when it starts serving
-//!   ([`::service_common::data_plane_addressing::served_endpoint_authority`]). It leads,
-//!   because a relay address is dialled exactly as written: a port is no spelling of anything,
-//!   and a host naming another interface than the one bound (one IP family's loopback literal
-//!   where the other was bound, say) reaches nothing however the client wrote it;
-//! * otherwise the EMULATOR'S OWN endpoint THIS REQUEST reached
+//!   ([`::service_common::data_plane_addressing::served_endpoint_authority`]). Its PORT is
+//!   announced in every case, because a relay address is dialled exactly as written and that
+//!   port is the only one a listener of this process holds. Its HOST is announced too — except
+//!   under a bind that took EVERY address of the machine (`0.0.0.0`, `::`), which accepts a
+//!   connection at each of them and names none, so the one of them to announce is the address
+//!   THIS CALLER reached this emulator at
 //!   ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`] — the
 //!   address a forwarding front end states the client dialled, else the `Host` the client
-//!   wrote), where this process answers on the host it names (the interface the core binds its
-//!   listeners on,
+//!   wrote). The core reports such a bind as loopback, which reaches this emulator from the
+//!   machine it runs on and reaches the CALLER'S OWN loopback — nothing of this emulator — from
+//!   anywhere else: a container-external address, a hostname, a front end
+//!   ([`front_door_authority`]);
+//! * otherwise the EMULATOR'S OWN endpoint THIS REQUEST reached, whole, where this process
+//!   answers on the host it names (the interface the core binds its listeners on,
 //!   [`::service_common::data_plane_addressing::host_names_the_bound_interface`]). A process
 //!   that reports no served socket of its own has nothing better: the endpoint the call
 //!   arrived at is then the only evidence of where this emulator answers, and it beats the
@@ -34,11 +42,11 @@
 //!   ([`configured_authority`]) — a process answering on no socket that no request addressed
 //!   either, where neither reading above has anything to report.
 //!
-//! So nothing a request merely CARRIED is announced while this process reports a socket of its
-//! own. A carried authority is whatever the client was pointed at — a forwarding front end,
-//! one of AWS's own names, an endpoint of an earlier run, a port nothing here listens on — and
-//! announcing it as a relay sends the client to an address this process does not answer on,
-//! which is exactly the failure above.
+//! So no PORT a request merely CARRIED is announced while this process reports a socket of its
+//! own, and a carried HOST only where the bind itself leaves the host open. A carried authority
+//! is whatever the client was pointed at — a forwarding front end, one of AWS's own names, an
+//! endpoint of an earlier run, a port nothing here listens on — and announcing a port out of it
+//! sends the client to a socket this process does not hold, which is exactly the failure above.
 //!
 //! It is the emulator's OWN FRONT DOOR that is named, not the socket this service opens for
 //! a channel's peers ([`super::wss_endpoint`]): that one serves one protocol to a peer
@@ -67,20 +75,22 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// UDP and on TCP.
 const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), ("turns", "tcp")];
 
-/// The `host:port` the relay URIs of an issued credential set name: the socket THIS process
-/// answers on, by the reading this module's header states — `served_base`, the base
-/// [`::smithy_server_runtime::OperationContext::endpoint`] reports, else the emulator's own
-/// endpoint the request `parts` reached where this process answers on its host, else the
-/// address this emulator is configured to serve on.
+/// The `host:port` the relay URIs of an issued credential set name: the address the socket
+/// THIS process answers on is PUBLISHED at, by the reading this module's header states — the
+/// front door the core bound ([`front_door_authority`]), else the emulator's own endpoint the
+/// request `parts` reached where this process answers on its host, else the address this
+/// emulator is configured to serve on.
 ///
 /// The composition is written here rather than taken from
 /// [`::service_common::data_plane_addressing::announced_bound_emulator_authority`], which
-/// composes the same two readings the other way round, because what a client does with the two
-/// values differs: an announced URL is FETCHED at whatever authority it carries, so the
-/// endpoint the caller reached leads there, while a relay URI is DIALLED at exactly the port
-/// it names — and only the socket the core bound is a port this process listens on. The
-/// request's own endpoint is read only where this process reports no socket at all, and the
-/// configured address only where there is no request either.
+/// composes its two readings over the authority a request CARRIED, because what a client does
+/// with the two values differs: an announced URL is FETCHED at whatever authority it carries,
+/// so the endpoint the caller reached leads there, while a relay URI is DIALLED at exactly the
+/// port it names — and the only port this process listens on is the one the core BOUND. So a
+/// carried port is never announced while the core reports a bound socket: the request decides
+/// the HOST alone, and only where the bind itself leaves the host open (see
+/// [`front_door_authority`]). The request's own endpoint is read WHOLE only where this process
+/// reports no socket at all, and the configured address only where there is no request either.
 ///
 /// Reported with a port in every case, because an address a client DIALS a relay at names one:
 /// an authority stating NO port is dialled on the port `https` implies
@@ -90,9 +100,26 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 /// answers there — so the next reading is taken rather than a port nothing here serves.
 #[must_use]
 pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> String {
+    relay_authority_bound_on(
+        ::emulator_server::bind_address_from_env().ok(),
+        parts,
+        served_base,
+    )
+}
+
+/// [`relay_authority`] over the bind the core made — which the environment answers for a served
+/// process ([`::emulator_server::bind_address_from_env`]) and which is a PARAMETER here, so the
+/// composition can be read, and asserted, on its own.
+///
+/// `None` is a bind this emulator cannot read, which names no interface a request may move the
+/// announced host onto: the address the core published then stands as it is.
+fn relay_authority_bound_on(
+    bind: Option<IpAddr>,
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
     use ::service_common::data_plane_addressing as addressing;
-    addressing::served_endpoint_authority(served_base)
-        .and_then(|authority| dialable_authority(&authority))
+    front_door_authority(bind, parts, served_base)
         .or_else(|| {
             addressing::reached_emulator_endpoint_of_parts(parts)
                 .filter(|authority| addressing::host_names_the_bound_interface(authority))
@@ -101,13 +128,58 @@ pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> Str
         .unwrap_or_else(configured_authority)
 }
 
-/// `authority` as an address a client can DIAL a relay at: its host, and the port it states or
-/// the one `https` implies for an authority stating none.
+/// The address the socket this emulator serves its FRONT DOOR on is PUBLISHED at, for the
+/// request being answered: `served_base`, the base the core publishes POST-BIND
+/// ([`::smithy_server_runtime::OperationContext::endpoint`]), read as an address a client
+/// DIALS. `None` for a process that reports no socket of its own.
+///
+/// The PORT is that socket's, always: it is the one port a listener of this process holds, and
+/// a relay is dialled at exactly the port its URI names — so nothing a request or the
+/// environment merely NAMED is announced while the core reports a bound socket.
+///
+/// The HOST is the one the core bound, EXCEPT under a bind that took every address of the
+/// machine (`0.0.0.0`, `::`): such a bind accepts a connection at each of them and names none,
+/// so the one of them to announce is the address THIS caller reached this emulator at
+/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`], a
+/// forwarding front end's statement included). The core reports such a bind as loopback, which
+/// is this machine for a caller running on it and the CALLER'S OWN loopback — reaching nothing
+/// of this emulator — for one that reached it from anywhere else: a container-external
+/// address, a hostname, a front end. A caller that reached this emulator at no address of its
+/// own (one addressed to a host of AWS's own, an in-process call that dialled nothing) keeps
+/// the core's own reading, the address of this machine such a caller is handed everywhere else.
+///
+/// It is the reading the CORE applies to a listener it publishes for a resource
+/// ([`::service_common::data_plane_addressing::published_listener_authority`]: "a socket bound
+/// on ONE address accepts a connection at that address alone, so that address … is what is
+/// published … a bind that took EVERY address of the machine accepts a connection at each of
+/// them, and names none"), asked of the front-door socket — which no
+/// [`::emulator_server::ResourceListener`] handle of this crate names.
+fn front_door_authority(
+    bind: Option<IpAddr>,
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> Option<String> {
+    use ::service_common::data_plane_addressing as addressing;
+    let served = addressing::served_endpoint_authority(served_base)?;
+    let (bound_host, bound_port) = dialable_host_and_port(&served)?;
+    let answers_at_every_address = bind.is_some_and(|bound| bound.is_unspecified());
+    let host = match answers_at_every_address {
+        true => addressing::reached_emulator_endpoint_of_parts(parts)
+            .map(|reached| addressing::host_only(&reached).to_string())
+            .filter(|host| !host.is_empty())
+            .unwrap_or(bound_host),
+        false => bound_host,
+    };
+    Some(addressing::host_port_authority(&host, bound_port))
+}
+
+/// `authority` as the host and port a client DIALS a relay at: its host, and the port it states
+/// or the one `https` implies for an authority stating none.
 ///
 /// `None` for a value naming no host, and for one whose stated port no socket can hold —
 /// neither is an address of this process, so the next reading of where this emulator answers is
 /// taken instead.
-fn dialable_authority(authority: &str) -> Option<String> {
+fn dialable_host_and_port(authority: &str) -> Option<(String, u16)> {
     use ::service_common::data_plane_addressing as addressing;
     let host = addressing::host_only(authority);
     if host.is_empty() {
@@ -117,7 +189,15 @@ fn dialable_authority(authority: &str) -> Option<String> {
         None => addressing::IMPLICIT_HTTPS_PORT,
         Some(stated) => u16::try_from(stated).ok()?,
     };
-    Some(addressing::host_port_authority(host, port))
+    Some((host.to_string(), port))
+}
+
+/// [`dialable_host_and_port`] as the ONE value a URI carries.
+fn dialable_authority(authority: &str) -> Option<String> {
+    let (host, port) = dialable_host_and_port(authority)?;
+    Some(::service_common::data_plane_addressing::host_port_authority(
+        &host, port,
+    ))
 }
 
 /// The relay URIs an issued credential set is good for: one per entry of
@@ -366,6 +446,167 @@ mod tests {
                 ::service_common::data_plane_addressing::authority_names_a_bound_socket(&resolved),
                 "case {case:?}: the relay authority must name a socket of the interface this \
                  emulator is bound on, got {resolved:?}"
+            );
+        }
+    }
+
+    /// One row of the published-address rule: the bind the core made, how the request states
+    /// where it arrived, the base the core published post-bind, and the `host:port` every relay
+    /// URI must then name.
+    struct BoundRow {
+        case: &'static str,
+        /// The address the core's listeners were bound on, or `None` for a bind this emulator
+        /// cannot read.
+        bind: Option<IpAddr>,
+        /// The `Host` the request carries.
+        addressed: Option<&'static str>,
+        /// What a front end states about the address its client dialled it at.
+        forwarded: Option<&'static str>,
+        /// The base this process is served at, which the core sets from the data port's
+        /// post-bind address.
+        base: &'static str,
+        /// The `host:port` the relay URIs must name.
+        expected: &'static str,
+    }
+
+    /// RULE: the announced relay address is the address the socket this process answers on is
+    /// PUBLISHED at — the PORT the core bound in every case, and its HOST except under a bind
+    /// that took every address of the machine, where the address announced is the one THIS
+    /// caller reached this emulator at.
+    ///
+    /// The rows differ along the bind (a single loopback address, a routable address an
+    /// operator bound, both wildcard binds, a bind that cannot be read) and, under a wildcard
+    /// bind, along how the caller reached this emulator (a routable literal of this machine, the
+    /// same literal on a port nothing here binds, a front end's statement, this machine's own
+    /// loopback, a bracketed IPv6 literal, a host that names a service, one of AWS's own hosts,
+    /// no addressing at all).
+    #[test]
+    fn the_announced_relay_address_is_where_the_bound_socket_is_published() {
+        const IPV4_WILDCARD: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        const IPV6_WILDCARD: Option<IpAddr> = Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+        const LOOPBACK: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let rows: [BoundRow; 11] = [
+            BoundRow {
+                case: "a wildcard bind reached at a routable address of this machine",
+                bind: IPV4_WILDCARD,
+                addressed: Some("198.51.100.7:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "198.51.100.7:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind reached at a port nothing here binds keeps the bound one",
+                bind: IPV4_WILDCARD,
+                addressed: Some("198.51.100.7:18443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "198.51.100.7:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind behind a front end states the address its client dialled",
+                bind: IPV4_WILDCARD,
+                addressed: Some("127.0.0.1:9443"),
+                forwarded: Some("203.0.113.9:443"),
+                base: "https://127.0.0.1:9443",
+                expected: "203.0.113.9:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind reached over this machine's own loopback",
+                bind: IPV4_WILDCARD,
+                addressed: Some("127.0.0.1:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+            BoundRow {
+                case: "an IPv6 wildcard bind reached at a routable address of this machine",
+                bind: IPV6_WILDCARD,
+                addressed: Some("[2001:db8::7]:9443"),
+                forwarded: None,
+                base: "https://[::1]:9443",
+                expected: "[2001:db8::7]:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind reached at a host naming a service, which is no endpoint \
+                       of this process",
+                bind: IPV4_WILDCARD,
+                addressed: Some("front-door.example.net:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind addressed at one of AWS's own hosts",
+                bind: IPV4_WILDCARD,
+                addressed: Some("kinesisvideo.us-east-1.amazonaws.com"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+            BoundRow {
+                case: "a wildcard bind and a request carrying no addressing at all",
+                bind: IPV4_WILDCARD,
+                addressed: None,
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+            BoundRow {
+                case: "a single-address bind is the one address that socket accepts at",
+                bind: LOOPBACK,
+                addressed: Some("198.51.100.7:18443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+            BoundRow {
+                case: "a routable address an operator bound, reached by a loopback name",
+                bind: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))),
+                addressed: Some("localhost:9443"),
+                forwarded: None,
+                base: "https://198.51.100.7:9443",
+                expected: "198.51.100.7:9443",
+            },
+            BoundRow {
+                case: "a bind this emulator cannot read leaves the published address standing",
+                bind: None,
+                addressed: Some("198.51.100.7:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443",
+            },
+        ];
+        for BoundRow {
+            case,
+            bind,
+            addressed,
+            forwarded,
+            base,
+            expected,
+        } in rows
+        {
+            let parts = request_parts(addressed, forwarded);
+            let resolved = relay_authority_bound_on(bind, &parts, base);
+            assert_eq!(
+                resolved, expected,
+                "case {case:?}: expected the relay authority {expected:?}, got {resolved:?}"
+            );
+            // The port is the one the core BOUND in every row, whatever the request named:
+            // it is the only port a listener of this process holds.
+            let announced_port =
+                ::service_common::data_plane_addressing::addressed_port(Some(resolved.as_str()));
+            let bound_port = ::service_common::data_plane_addressing::addressed_port(Some(
+                ::service_common::data_plane_addressing::url_authority(base),
+            ));
+            assert_eq!(
+                announced_port, bound_port,
+                "case {case:?}: the relay authority must name the port the core bound \
+                 ({bound_port:?}), got {resolved:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&resolved),
+                "case {case:?}: the relay authority must not name an AWS endpoint, got \
+                 {resolved:?}"
             );
         }
     }
