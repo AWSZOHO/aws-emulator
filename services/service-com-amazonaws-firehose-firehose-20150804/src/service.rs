@@ -32,9 +32,11 @@
 //!   `@pattern` is reported as the expression a value must satisfy rather than as the
 //!   model's anchored string (see `constraint_clause` / `reported_pattern`), and a value
 //!   submitted as an element of a list of constrained strings is reported against the list
-//!   with that element's whole constraint set, and an enumerated type's value set is
+//!   with that element's whole constraint set, an enumerated type's value set is
 //!   listed in the order the table it is held in is walked, over the order this service's
-//!   own set is built in (`enum_value_sets`).
+//!   own set is built in (`enum_value_sets`), and the clauses of one refusal are stated in
+//!   the order the CONSTRAINT CLASS decides rather than the order the validating walk
+//!   collected them in (`clause_order`).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. EDITED HERE: a target naming this API and an operation
 //!   it does not publish is this endpoint's own unknown-operation refusal (`front_door`),
@@ -64,6 +66,7 @@
 //! is built in, for the one type this checkout's model declares in another order.
 
 mod authorization;
+mod clause_order;
 mod enum_value_sets;
 pub mod front_door;
 
@@ -352,12 +355,13 @@ fn top_level_alternatives(expression: &str) -> Vec<&str> {
 }
 
 /// The message a refusal states: the AWS envelope (`N validation error(s) detected: `)
-/// over one clause per violation.
+/// over one clause per violation, in the order this service states them
+/// ([`clause_order`]) rather than in the order the validating walk collected them.
 ///
 /// `None` declines the whole refusal — see [`constraint_clause`].
 fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = violations
-        .iter()
+    let clauses: Vec<String> = clause_order::as_this_service_states_them(violations)
+        .into_iter()
         .map(constraint_clause)
         .collect::<Option<Vec<String>>>()?;
     violation_envelope(&clauses)
@@ -1581,8 +1585,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Firehose states a constraint violation WITHOUT the value that violated it: the
         // message names the member path and the constraint only, and reports a `@pattern`
         // as the expression a value must satisfy rather than as the model's anchored
-        // string. The code stays the `ValidationException` (HTTP 400) the framework would
-        // have answered; only the wording changes.
+        // string. A request breaking several constraints at once is refused with one clause
+        // per violation, stated in the order this service states them ([`clause_order`])
+        // rather than in the order the walk collected them. The code stays the
+        // `ValidationException` (HTTP 400) the framework would have answered; only the
+        // wording changes.
         //
         // A role ARN is the exception: Firehose validates a `RoleARN` member itself, so a
         // value that is not shaped like an IAM role ARN is answered under the service's
