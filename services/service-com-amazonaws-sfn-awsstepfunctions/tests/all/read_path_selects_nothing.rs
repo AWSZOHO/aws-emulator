@@ -5,15 +5,16 @@
 //! `X-Amz-Target: AWSStepFunctions.<Operation>`) through the production
 //! `MultiServiceRouter`.
 //!
-//! ONE rule, asserted over a table: **reading a reference path applies nothing to the
-//! document, so a path that selects no value is the executing state's own `States.Runtime`
-//! failure — whatever the document along the path looks like** (a member of a value that
-//! carries no members, an index of a value that is no array, a place the document simply does
-//! not carry). The cause is the diagnosis the READING words — a `*Path` member naming that
-//! member, a `Choice` rule's condition naming the path it was written with — inside the
-//! sentence the executing state names itself and its entry event in. The step-conflict failure
-//! `States.ReferencePathConflict` belongs to a result being PLACED through a reference path,
-//! which `reference_path_conflict_is_terminal` spans.
+//! ONE rule, asserted over a table: **the `*Path` members and `Choice` conditions a state
+//! reads SEARCH the document for the place the path names, so a path that selects no value
+//! is the executing state's own `States.Runtime` failure — whatever the document along the
+//! path looks like** (a member of a value that carries no members, an index of a value that
+//! is no array, a place the document simply does not carry). The cause is the diagnosis the
+//! READING words — a `*Path` member naming that member, a `Choice` rule's condition naming
+//! the path it was written with — inside the sentence the executing state names itself and
+//! its entry event in. The step-conflict failure `States.ReferencePathConflict` belongs to a
+//! reference path being APPLIED to the document, which `reference_path_conflict_is_terminal`
+//! and `map_items_path_step_conflict` span.
 //!
 //! The rows differ along what the rule generalises over: WHICH reading evaluates the path (a
 //! `Wait` state's `SecondsPath` and `TimestampPath`, a `Choice` rule's `Variable`), the value

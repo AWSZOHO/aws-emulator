@@ -121,12 +121,13 @@ pub(super) fn expression(text: &str, input: &Value, context: &Value) -> Result<V
 ///
 /// A path the document does not carry a value for is the state's own failure, reported
 /// with [`no_results_for_path`] — which the state that evaluated it names itself
-/// around ([`diagnosed`]) — whatever the document along the path looks like: READING a
+/// around ([`diagnosed`]) — whatever the document along the path looks like: SEARCHING a
 /// path is not applying anything to the document, so a step that reached a value carrying
 /// no members selected nothing exactly as a step the document does not carry did. The
-/// conflict [`REFERENCE_PATH_CONFLICT_ERROR`] reports belongs to a result being PLACED
-/// through a reference path ([`set_at_reference_path`]), which is the only reading that
-/// applies a step to the document.
+/// conflict [`REFERENCE_PATH_CONFLICT_ERROR`] reports belongs to a reference path being
+/// APPLIED to the document — a result PLACED through one ([`set_at_reference_path`]) and
+/// the items a `Map` state READS through one ([`select_reference_path`]), each of which
+/// applies the path's steps rather than searching for them.
 pub(super) fn select(path: &str, input: &Value, context: &Value) -> Result<Value, Failure> {
     match select_optional(path, input, context)? {
         Some(value) => Ok(value),
@@ -175,6 +176,83 @@ pub(super) fn select_optional(
             "'{path}' is not a JSONPath: a path begins with '$'"
         ))),
     }
+}
+
+/// Read the value a REFERENCE PATH names, APPLYING the path's steps to the document one
+/// at a time.
+///
+/// A reference path is "a Path with syntax limited so that it can identify only a single
+/// node", and such a path is APPLIED to the document rather than searched in it: a MEMBER
+/// step is applied to an object and an INDEX step to an array, so a step that reaches a
+/// value of neither kind cannot be applied at all. That is the conflict
+/// [`REFERENCE_PATH_CONFLICT_ERROR`] reports — the same failure, worded the same way
+/// ([`unable_to_apply_step`]), as the step of a path a result is PLACED through
+/// ([`set_at_reference_path`]), and no retrier or catcher takes either over
+/// ([`super::errors_match`]).
+///
+/// A step that CAN be applied and names a place the document does not carry selected
+/// nothing instead, which is the reading failure [`select`] reports.
+pub(super) fn select_reference_path(
+    path: &str,
+    input: &Value,
+    context: &Value,
+) -> Result<Value, Failure> {
+    if let Some(conflict) = unappliable_step(path, input, context) {
+        return Err(named(REFERENCE_PATH_CONFLICT_ERROR, conflict));
+    }
+    select(path, input, context)
+}
+
+/// The conflict the first step of `path` that cannot be APPLIED to the value it reaches
+/// words, and `None` where every step of it applies — which includes a step naming a place
+/// the document does not carry and a text that is no reference path at all, each of them
+/// reported by the reading itself ([`select`]).
+///
+/// The document is the one the path is evaluated against, chosen exactly as
+/// [`select_optional`] chooses it: the context object for a path that begins with `$$`,
+/// the value of the variable a path names one of, and the state's own data for every
+/// other.
+fn unappliable_step(path: &str, input: &Value, context: &Value) -> Option<String> {
+    if let Some((name, into)) = variable_reference(path) {
+        // A variable nothing assigned carries no value at all, so no step of the path was
+        // applied to anything.
+        let value = scoped_variable(name)?;
+        return conflicted_step(&format!("${into}"), &value);
+    }
+    match is_context_path(path) {
+        true => conflicted_step(&path[1..], context),
+        false => conflicted_step(path, input),
+    }
+}
+
+/// [`unappliable_step`] against ONE document: the steps are followed from its root, and
+/// the first that names a member of a value that is not an object, or an index of a value
+/// that is not an array, is the one that could not be applied.
+///
+/// The walk is bounded by the path's own segments ([`MAX_PATH_SEGMENTS`], which
+/// [`reference_segments`] holds every path to) and reads the document without copying any
+/// of it.
+fn conflicted_step(expression: &str, root: &Value) -> Option<String> {
+    let segments = reference_segments(expression).ok()?;
+    let mut cursor = root;
+    for segment in &segments {
+        cursor = match segment {
+            Segment::Key(key) => match cursor.as_object() {
+                // The step applies: the value it named is where the next one is applied,
+                // and a place the object does not carry selected nothing.
+                Some(members) => members.get(key)?,
+                None => return Some(unable_to_apply_step(key, cursor)),
+            },
+            Segment::Index(index) => match cursor.as_array() {
+                Some(items) => items.get(*index)?,
+                None => return Some(unable_to_apply_step(&index.to_string(), cursor)),
+            },
+            // A reference path carries no selector over the members of a value, so none of
+            // these is a segment of one ([`reference_segments`], which refuses each).
+            Segment::Wildcard | Segment::Filter(_) | Segment::Descendant => return None,
+        };
+    }
+    None
 }
 
 /// Whether `path` is evaluated against the context object rather than against the

@@ -3258,7 +3258,11 @@ impl Interpreter<'_> {
             },
             None => match state.get("ItemsPath") {
                 None => effective.clone(),
-                Some(Value::String(path)) => select(path, effective, context)?,
+                // The member is a REFERENCE PATH, so it is APPLIED to the state's
+                // effective input step by step: a step that cannot be applied to the
+                // value it reaches ends the execution with the conflict that names it
+                // ([`select_reference_path`]).
+                Some(Value::String(path)) => select_reference_path(path, effective, context)?,
                 Some(other) => {
                     return Err(runtime(format!(
                         "'ItemsPath' must be a reference-path string, not {other}"

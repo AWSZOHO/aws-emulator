@@ -11,12 +11,11 @@
 //!    could not read its items, or could not build the document an iteration is handed,
 //!    records none: nothing was iterated for it, and the execution's own failure is what
 //!    reports it. A state whose ITERATION failed records the event as ever.
-//! 2. **a reference path a state READS is not applied to the document at all**, so a path
-//!    that selects no value — because the document does not carry the place it names, or
-//!    because a step of it reached a value carrying no members — is the service's own
-//!    `States.Runtime` no-results failure, which the state names itself around. (The
-//!    step-conflict failure `States.ReferencePathConflict` belongs to a result being PLACED
-//!    through a reference path, which `reference_path_conflict_is_terminal` spans.)
+//! 2. **a path that selects no value is the service's own `States.Runtime` no-results
+//!    failure**, which the state names itself around: a place the document does not carry
+//!    was searched for and not found. (A step of a state's `ItemsPath` that could not be
+//!    APPLIED to the value it reached is the step conflict instead, which
+//!    `map_items_path_step_conflict` spans.)
 //!
 //! The rows span what the rules generalise over: WHERE the failure was raised (the items
 //! source, an iteration's own input template, the iteration itself), the TYPE a step of the
@@ -99,38 +98,38 @@ async fn settled(emulator: &Emulator, case: &str, execution: &str) -> Value {
 }
 
 /// A `Map` state records `MapStateFailed` for the failure of its iterations alone, and a
-/// reference path it READS that selects no value is the service's own no-results failure.
+/// path it reads that selects no value is the service's own no-results failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_map_state_that_iterated_nothing_records_no_failure_of_its_iterations() {
-    /// The diagnosis a path that selected no value reports, which every reading of such a
-    /// path states whatever the document along it looks like.
-    const NO_RESULTS: &str = "Invalid path '$.items' : No results for path: $['items']";
+    /// The error a step of the items path that could not be APPLIED to the value it
+    /// reached reports, which `map_items_path_step_conflict` spans.
+    const CONFLICT: &str = "States.ReferencePathConflict";
     let rows = [
         Row {
             case: "an items path stepping into the array the input itself is",
             declared: json!({ "ItemsPath": "$.items" }),
             input: json!(["A", "A"]),
-            error: "States.Runtime",
-            cause: NO_RESULTS,
-            names_its_state: true,
+            error: CONFLICT,
+            cause: r#"Unable to apply step "items" to input ["A","A"]"#,
+            names_its_state: false,
             iteration_failed: false,
         },
         Row {
             case: "an items path stepping into a string",
             declared: json!({ "ItemsPath": "$.items" }),
             input: json!("just text"),
-            error: "States.Runtime",
-            cause: NO_RESULTS,
-            names_its_state: true,
+            error: CONFLICT,
+            cause: r#"Unable to apply step "items" to input "just text""#,
+            names_its_state: false,
             iteration_failed: false,
         },
         Row {
             case: "an items path whose SECOND step enters a number",
             declared: json!({ "ItemsPath": "$.batch.items" }),
             input: json!({ "batch": 7 }),
-            error: "States.Runtime",
-            cause: "Invalid path '$.batch.items' : No results for path: $['batch']['items']",
-            names_its_state: true,
+            error: CONFLICT,
+            cause: r#"Unable to apply step "items" to input 7"#,
+            names_its_state: false,
             iteration_failed: false,
         },
         Row {
