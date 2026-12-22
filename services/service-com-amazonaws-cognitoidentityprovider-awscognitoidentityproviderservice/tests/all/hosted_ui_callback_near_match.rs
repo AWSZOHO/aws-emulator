@@ -21,7 +21,8 @@
 //! is refused `invalid_client` with the status and the fixed `error_description` AWS states at
 //! the endpoint that refused it, at the revocation endpoint and at the token endpoint alike,
 //! and a refused revocation revokes nothing — the refresh token still mints tokens afterwards.
-//! A browser's own origin is permitted to read an answer, and a cross-site request is refused.
+//! A request is served whatever origin it states, and the answer permits that origin to read
+//! it.
 //!
 //! Every assertion names the case it asserts and reports the actual value.
 
@@ -53,6 +54,10 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
 /// The media type a form-encoded body travels in.
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
+
+/// The hidden field the sign-in page carries its anti-forgery token in, and the form echoes
+/// back.
+const CSRF_FIELD: &str = "_csrf";
 
 /// The `error_description` a refused app-client authentication carries, as AWS words it at
 /// each endpoint: the revocation endpoint names the credential pair, and the token endpoint
@@ -201,6 +206,23 @@ fn encoded(pairs: &[(&str, &str)]) -> String {
         serializer.append_pair(name, value);
     }
     serializer.finish()
+}
+
+/// The anti-forgery token the sign-in page at `path` carries: the hidden `_csrf` input that
+/// page renders, which its form echoes back. The page is rendered exactly as a browser renders
+/// it before submitting the form, and the field is read with the one reader of it this target
+/// holds (`crate::hosted_sign_in_form_token::hidden_input`).
+async fn page_token(router: &MultiServiceRouter, path: &str) -> String {
+    let page = send(router, "GET", path, &[], "").await;
+    assert_eq!(
+        page.status, 200,
+        "the sign-in page must be served, got {page:?}"
+    );
+    crate::hosted_sign_in_form_token::hidden_input(
+        "the sign-in page",
+        &String::from_utf8_lossy(&page.body),
+        CSRF_FIELD,
+    )
 }
 
 /// The authority, the path and the parameters of `url`, read as a browser would.
@@ -515,14 +537,17 @@ async fn a_grant_asked_for_at_the_slashed_callback_is_issued_and_exchanged_there
         ("scope", "openid email"),
         ("state", "slashed-state"),
     ]);
+    let login_url = format!("{}?{query}", hosted.under_domain("/login"));
+    let form_token = page_token(&router, &login_url).await;
     let submitted = post_form(
         &router,
-        &format!("{}?{query}", hosted.under_domain("/login")),
+        &login_url,
         &[],
         &[
             ("username", USERNAME),
             ("password", GOOD_PASSWORD),
             ("signInSubmitButton", "Sign in"),
+            (CSRF_FIELD, &form_token),
         ],
     )
     .await;
@@ -576,14 +601,17 @@ async fn refresh_token_of(router: &MultiServiceRouter, hosted: &Hosted) -> Strin
         ("scope", "openid email"),
         ("state", "fixture-state"),
     ]);
+    let login_url = format!("{}?{query}", hosted.under_domain("/login"));
+    let form_token = page_token(router, &login_url).await;
     let submitted = post_form(
         router,
-        &format!("{}?{query}", hosted.under_domain("/login")),
+        &login_url,
         &[],
         &[
             ("username", USERNAME),
             ("password", GOOD_PASSWORD),
             ("signInSubmitButton", "Sign in"),
+            (CSRF_FIELD, &form_token),
         ],
     )
     .await;
@@ -738,12 +766,12 @@ async fn a_wrong_client_secret_is_refused_and_revokes_nothing() {
 /// token endpoint answers it with, and the origin the answer permits to read it.
 type BrowserRow<'r> = (&'r str, Vec<(&'r str, &'r str)>, u16, Option<&'r str>);
 
-/// WHICH requests the OAuth2 endpoints treat as sent cross-site by a browser: every one whose
-/// browser-set headers say so under the core's same-origin-only posture, including a bare
-/// `Origin` of another site and the `null` origin — while a page of this endpoint's OWN origin
-/// is served, and its answer permits exactly that origin to read it.
+/// WHICH requests the OAuth2 endpoints serve: every one, whatever the browser-set headers it
+/// carries say about where it came from — a pool's authorization server admits a request on
+/// the credential the request itself presents — while the answer permits exactly the origin
+/// the request stated to read it.
 #[tokio::test]
-async fn the_token_endpoint_permits_its_own_origin_and_refuses_a_cross_site_request() {
+async fn the_token_endpoint_serves_a_request_whatever_origin_it_states_and_permits_that_origin() {
     let router = router();
     let hosted = hosted_pool(&router, "origin-pool", "origin-grant").await;
     let refresh_token = refresh_token_of(&router, &hosted).await;
@@ -754,8 +782,8 @@ async fn the_token_endpoint_permits_its_own_origin_and_refuses_a_cross_site_requ
         (
             "an origin of another site stated with no classification beside it",
             vec![("origin", "https://app.example.com")],
-            403,
-            None,
+            200,
+            Some("https://app.example.com"),
         ),
         (
             "a browser's own same-origin classification",
@@ -778,10 +806,10 @@ async fn the_token_endpoint_permits_its_own_origin_and_refuses_a_cross_site_requ
                 ("origin", "https://app.example.com"),
                 ("sec-fetch-site", "cross-site"),
             ],
-            403,
-            None,
+            200,
+            Some("https://app.example.com"),
         ),
-        ("the null origin", vec![("origin", "null")], 403, None),
+        ("the null origin", vec![("origin", "null")], 200, None),
     ];
 
     for (case, headers, expected, permitted) in rows {
@@ -807,12 +835,11 @@ async fn the_token_endpoint_permits_its_own_origin_and_refuses_a_cross_site_requ
             "case {case:?}: expected the answer to permit {permitted:?} to read it, got \
              {answered:?}"
         );
-        if expected == 403 {
-            assert_eq!(
-                answered.json()["error"].as_str(),
-                Some("invalid_request"),
-                "case {case:?}: expected the cross-site refusal, got {answered:?}"
-            );
-        }
+        assert!(
+            answered.json()["access_token"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty()),
+            "case {case:?}: expected the grant to be served, got {answered:?}"
+        );
     }
 }

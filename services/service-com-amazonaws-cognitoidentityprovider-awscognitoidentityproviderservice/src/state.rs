@@ -1967,6 +1967,14 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// BOUNDED and swept the same way, at the growth site in
     /// [`Self::start_hosted_session`].
     pub hosted_sessions: HashMap<String, HostedSession>,
+    /// The anti-forgery tokens the sign-in pages have minted and nothing has spent yet
+    /// ([`SignInFormToken`]), keyed by the value the page's form carries and a
+    /// submission echoes.
+    ///
+    /// BOUNDED and swept the same way, at the growth site in
+    /// [`Self::issue_sign_in_form_token`], and a submission spends the entry — a
+    /// rendered page is submitted once.
+    pub sign_in_form_tokens: HashMap<String, SignInFormToken>,
 }
 
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {

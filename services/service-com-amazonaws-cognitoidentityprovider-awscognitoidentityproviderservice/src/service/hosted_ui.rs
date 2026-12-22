@@ -18,7 +18,9 @@
 //!   with. A sign-in that completes establishes the browser's session and redirects to the
 //!   app client's callback with the grant the authorization request asked for: a single-use
 //!   `code` (RFC 6749 §4.1.2) or, for the implicit flow, the tokens themselves in the
-//!   fragment (RFC 6749 §4.2.2).
+//!   fragment (RFC 6749 §4.2.2). The page carries the anti-forgery token its own form echoes
+//!   back, and a submission that does not echo a token of a page THIS server rendered
+//!   completes no sign-in: it is answered with the page again.
 //! * **`GET /logout`** — the sign-out endpoint. It ends the browser's session and redirects
 //!   to exactly the `logout_uri` the app client registered.
 //! * **`GET /error`** — the page the authorization endpoint sends a browser to when the
@@ -48,9 +50,10 @@
 //! issuing one is what these endpoints DO — a visit that completes an authorization request
 //! records the grant it hands the browser ([`crate::state::AuthorizationCode`]), and a sign-in
 //! that completes establishes the browser's session. The sign-out endpoint ends that session,
-//! which is what signing out is. Nothing else of the pool is written: judging a request reads
-//! the app client's stored configuration and changes none of it, and the error page reads no
-//! state at all.
+//! which is what signing out is. Rendering the sign-in page mints the anti-forgery token that
+//! page carries, which is part of rendering the form. Nothing else of the pool is written:
+//! judging a request reads the app client's stored configuration and changes none of it, and
+//! the error page reads no state at all.
 //!
 //! ## What a refused request is answered with
 //!
@@ -128,6 +131,11 @@ const USERNAME_FIELD: &str = "username";
 const PASSWORD_FIELD: &str = "password";
 /// See [`USERNAME_FIELD`].
 const SUBMIT_FIELD: &str = "signInSubmitButton";
+/// The hidden field the sign-in page carries its anti-forgery token in, and the form
+/// echoes back: the pool's own sign-in form names it `_csrf`, and a submission that does
+/// not echo the token the page carried is not a submission of that page
+/// ([`crate::state::SignInFormToken`]).
+const CSRF_FIELD: &str = "_csrf";
 
 /// The cookie a browser carries its session of a pool's sign-in pages in: the session
 /// `/login` establishes, `/oauth2/authorize` reads and `/logout` ends.
@@ -436,8 +444,24 @@ fn login(
     // A `GET` of the page, and a submission that carries no credential at all, are both the
     // page itself: the form is rendered for the request to be completed with.
     let Some((username, password)) = credential else {
-        return sign_in_page(base, &requested, None);
+        return sign_in_page(state, base, user_pool_id, &requested, None, now);
     };
+    // The submission has to be one of THIS page: it echoes the anti-forgery token the page
+    // it was rendered as carried, which is spent here whatever the credential then proves.
+    // A submission echoing none, one this authorization server never minted, one already
+    // spent and one of another pool's page are all the same answer — the page again, for
+    // the request to be made from a page this server rendered.
+    let echoed = super::oauth2::field(fields, CSRF_FIELD).unwrap_or_default().to_string();
+    if !state.spend_sign_in_form_token(user_pool_id, &echoed, now) {
+        return sign_in_page(
+            state,
+            base,
+            user_pool_id,
+            &requested,
+            Some(STALE_FORM_NOTICE),
+            now,
+        );
+    }
     match state.hosted_password_sign_in(user_pool_id, &username, &password, now) {
         crate::state::HostedSignIn::Complete(stored_username) => {
             // The sign-in establishes the browser's session, which is what a later visit to
@@ -452,12 +476,22 @@ fn login(
             set_session_cookie(&mut answered, &session);
             answered
         }
-        crate::state::HostedSignIn::IncorrectCredentials => {
-            sign_in_page(base, &requested, Some(INCORRECT_CREDENTIALS_NOTICE))
-        }
-        crate::state::HostedSignIn::FurtherChallenge => {
-            sign_in_page(base, &requested, Some(FURTHER_CHALLENGE_NOTICE))
-        }
+        crate::state::HostedSignIn::IncorrectCredentials => sign_in_page(
+            state,
+            base,
+            user_pool_id,
+            &requested,
+            Some(INCORRECT_CREDENTIALS_NOTICE),
+            now,
+        ),
+        crate::state::HostedSignIn::FurtherChallenge => sign_in_page(
+            state,
+            base,
+            user_pool_id,
+            &requested,
+            Some(FURTHER_CHALLENGE_NOTICE),
+            now,
+        ),
     }
 }
 
@@ -601,10 +635,28 @@ const INCORRECT_CREDENTIALS_NOTICE: &str = "Incorrect username or password.";
 const FURTHER_CHALLENGE_NOTICE: &str =
     "This sign-in requires a further challenge that these pages do not serve.";
 
+/// The notice the sign-in page carries when the submission echoed no anti-forgery token of a
+/// page this authorization server rendered: the form is rendered again, carrying a token of
+/// its own, which is what the next submission echoes.
+const STALE_FORM_NOTICE: &str = "This sign-in form has expired. Sign in again.";
+
 /// The pool's sign-in page: the form the credential is submitted with, carrying the
 /// authorization request's own parameters so the submission completes the request the client
-/// made, and `notice` where a previous submission was not completed.
-fn sign_in_page(base: &str, requested: &Requested, notice: Option<&str>) -> RtResponse {
+/// made, the anti-forgery token the submission echoes, and `notice` where a previous
+/// submission was not completed.
+///
+/// Rendering a page MINTS that token ([`crate::state::SignInFormToken`]): the page is what
+/// carries it, so every rendering — the first visit, a refused credential and a stale
+/// submission alike — carries one the next submission can echo.
+fn sign_in_page(
+    state: &mut State,
+    base: &str,
+    user_pool_id: &str,
+    requested: &Requested,
+    notice: Option<&str>,
+    now: ::std::time::SystemTime,
+) -> RtResponse {
+    let form_token = state.issue_sign_in_form_token(user_pool_id, now);
     let action = format!(
         "{base}/{LOGIN_SEGMENT}?{}",
         authorization_query(requested)
@@ -618,6 +670,7 @@ fn sign_in_page(base: &str, requested: &Requested, notice: Option<&str>) -> RtRe
             "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\">\
              <title>Sign in</title></head>\n<body>\n<h1>Sign in</h1>\n{notice}\
              <form method=\"post\" action=\"{action}\">\n\
+             <input type=\"hidden\" name=\"{CSRF_FIELD}\" value=\"{form_token}\">\n\
              <label for=\"{USERNAME_FIELD}\">Username</label>\n\
              <input id=\"{USERNAME_FIELD}\" name=\"{USERNAME_FIELD}\" type=\"text\" \
              autocomplete=\"username\">\n\
@@ -626,7 +679,8 @@ fn sign_in_page(base: &str, requested: &Requested, notice: Option<&str>) -> RtRe
              autocomplete=\"current-password\">\n\
              <input name=\"{SUBMIT_FIELD}\" type=\"submit\" value=\"Sign in\">\n\
              </form>\n</body>\n</html>\n",
-            action = escaped(&action)
+            action = escaped(&action),
+            form_token = escaped(&form_token)
         ),
     )
 }

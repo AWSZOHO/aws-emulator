@@ -17,7 +17,8 @@
 //! * the sign-in page's credential redirects to the callback with a single-use `code` and the
 //!   `state`, which `POST .../oauth2/token` exchanges for the pool's tokens ONCE — a second
 //!   exchange, and one that does not satisfy the proof key the code was bound to, are
-//!   `invalid_grant`;
+//!   `invalid_grant`. The credential is submitted echoing the anti-forgery token the page it
+//!   was rendered as carried;
 //! * `GET .../logout` redirects to exactly a registered sign-out URL and ends the browser's
 //!   session, after which the authorization endpoint asks for the credential again.
 //!
@@ -67,6 +68,10 @@ const UNPERMITTED_SCOPE: &str = "profile";
 
 /// The media type a form-encoded body travels in.
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
+
+/// The hidden field the sign-in page carries its anti-forgery token in, and the form echoes
+/// back.
+const CSRF_FIELD: &str = "_csrf";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -212,6 +217,19 @@ async fn post_form(
         &encoded(fields),
     )
     .await
+}
+
+/// The anti-forgery token the sign-in page at `path` carries: the hidden `_csrf` input that
+/// page renders, which its form echoes back. The page is rendered exactly as a browser renders
+/// it before submitting the form, and the field is read with the one reader of it this target
+/// holds (`crate::hosted_sign_in_form_token::hidden_input`).
+async fn page_token(router: &MultiServiceRouter, host: &str, path: &str) -> String {
+    let page = send(router, "GET", host, path, &[], "").await;
+    assert_eq!(
+        page.status, 200,
+        "the sign-in page must be served, got {page:?}"
+    );
+    crate::hosted_sign_in_form_token::hidden_input("the sign-in page", &page.text(), CSRF_FIELD)
 }
 
 /// `pairs` as `application/x-www-form-urlencoded`, which is both a query and a form body.
@@ -878,15 +896,18 @@ async fn a_hosted_sign_in_hands_out_a_single_use_code_the_token_endpoint_exchang
             query.push(("code_challenge_method", method));
         }
         // The credential is submitted to the sign-in page the authorization endpoint sent the
-        // browser to, carrying the request it was sent with.
+        // browser to, carrying the request it was sent with and the token that page carried.
+        let login_url = format!("{}?{}", hosted.under_domain("/login"), encoded(&query));
+        let form_token = page_token(&router, LOCAL_HOST, &login_url).await;
         let submitted = post_form(
             &router,
             LOCAL_HOST,
-            &format!("{}?{}", hosted.under_domain("/login"), encoded(&query)),
+            &login_url,
             &[
                 ("username", USERNAME),
                 ("password", GOOD_PASSWORD),
                 ("signInSubmitButton", "Sign in"),
+                (CSRF_FIELD, &form_token),
             ],
         )
         .await;
@@ -1027,11 +1048,17 @@ async fn the_sign_out_endpoint_returns_to_a_registered_url_and_ends_the_session(
     ]);
 
     // A sign-in at the pool's pages establishes the browser's session.
+    let login_url = format!("/login?{authorize_query}");
+    let form_token = page_token(&router, LOCAL_HOST, &login_url).await;
     let submitted = post_form(
         &router,
         LOCAL_HOST,
-        &format!("/login?{authorize_query}"),
-        &[("username", USERNAME), ("password", GOOD_PASSWORD)],
+        &login_url,
+        &[
+            ("username", USERNAME),
+            ("password", GOOD_PASSWORD),
+            (CSRF_FIELD, &form_token),
+        ],
     )
     .await;
     assert_eq!(
@@ -1176,20 +1203,26 @@ async fn the_implicit_grant_hands_the_browser_its_tokens_in_the_fragment() {
         &[CALLBACK_URL],
     )
     .await;
+    let login_url = format!(
+        "/login?{}",
+        encoded(&[
+            ("client_id", hosted.client_id.as_str()),
+            ("response_type", "token"),
+            ("redirect_uri", CALLBACK_URL),
+            ("scope", "openid"),
+            ("state", "implicit-state"),
+        ])
+    );
+    let form_token = page_token(&router, LOCAL_HOST, &login_url).await;
     let submitted = post_form(
         &router,
         LOCAL_HOST,
-        &format!(
-            "/login?{}",
-            encoded(&[
-                ("client_id", hosted.client_id.as_str()),
-                ("response_type", "token"),
-                ("redirect_uri", CALLBACK_URL),
-                ("scope", "openid"),
-                ("state", "implicit-state"),
-            ])
-        ),
-        &[("username", USERNAME), ("password", GOOD_PASSWORD)],
+        &login_url,
+        &[
+            ("username", USERNAME),
+            ("password", GOOD_PASSWORD),
+            (CSRF_FIELD, &form_token),
+        ],
     )
     .await;
     assert_eq!(
@@ -1254,11 +1287,17 @@ async fn a_credential_the_pool_does_not_hold_completes_no_sign_in() {
         ("an empty password", USERNAME, ""),
     ];
     for (case, username, password) in rows {
+        let login_url = format!("/login?{query}");
+        let form_token = page_token(&router, LOCAL_HOST, &login_url).await;
         let answered = post_form(
             &router,
             LOCAL_HOST,
-            &format!("/login?{query}"),
-            &[("username", username), ("password", password)],
+            &login_url,
+            &[
+                ("username", username),
+                ("password", password),
+                (CSRF_FIELD, &form_token),
+            ],
         )
         .await;
         assert_eq!(

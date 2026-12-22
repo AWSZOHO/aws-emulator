@@ -706,11 +706,14 @@ async fn the_endpoints_the_document_announces_answer_at_the_paths_it_names() {
             "invalid_client",
         ),
         (
+            // The user-info endpoint authenticates its caller by the bearer access token, so
+            // a request presenting none is refused for the header it has to carry rather than
+            // for a credential it never presented (OpenID Connect Core §5.3.1, RFC 6750 §2.1).
             "a user-info request presenting no credential",
             &user_info_path,
             vec![],
-            401,
-            "invalid_token",
+            400,
+            "invalid_request",
         ),
     ];
     for (case, path, fields, status, code) in unnamed {
@@ -841,10 +844,36 @@ async fn the_token_endpoint_serves_the_client_credentials_grant() {
                     granted["access_token"].as_str().is_some(),
                     "case {case:?}: the grant must answer an access token, got {granted}"
                 );
+                // The scopes the grant authorized travel in the access token's own `scope`
+                // claim; the response body carries the token, its type and its lifetime and
+                // nothing else.
+                let access_token = granted["access_token"].as_str().unwrap_or_default();
+                let claimed = ::service_common::jwt::read(access_token)
+                    .map(|token| {
+                        token
+                            .claimed_scopes()
+                            .into_iter()
+                            .collect::<Vec<&str>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
                 assert_eq!(
-                    granted["scope"].as_str(),
-                    Some(expected),
-                    "case {case:?}: the grant must state the scopes it authorized, got {granted}"
+                    claimed, expected,
+                    "case {case:?}: the token must carry the scopes it authorized, got \
+                     {claimed:?} in {granted}"
+                );
+                let mut members: Vec<&str> = granted
+                    .as_object()
+                    .expect("the answer is a JSON object")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                members.sort_unstable();
+                assert_eq!(
+                    members,
+                    ["access_token", "expires_in", "token_type"],
+                    "case {case:?}: the answer carries the token, its type and its lifetime \
+                     and nothing else, got {granted}"
                 );
                 assert_eq!(
                     granted.get("refresh_token"),
@@ -955,8 +984,10 @@ async fn the_hosted_endpoints_refuse_a_request_they_cannot_serve() {
         );
     }
 
-    // The user-info endpoint refuses every credential it does not accept, and names the
-    // scheme it expected.
+    // The user-info endpoint refuses every credential it does not accept, naming the scheme it
+    // expected and the requirement the credential failed: a request presenting NONE is the
+    // `invalid_request` of the header it has to carry, and a value that is no access token of
+    // this pool is the `invalid_token` of RFC 6750 §3.1.
     let bearer_rows: [BearerRow<'_>; 3] = [
         ("a request presenting no credential", None),
         ("a bearer value that is no token of this pool", Some("Bearer not-a-token")),
@@ -970,9 +1001,13 @@ async fn the_hosted_endpoints_refuse_a_request_they_cannot_serve() {
             .map(|value| vec![("authorization", value)])
             .unwrap_or_default();
         let answered = send(&router, "GET", LOCAL_HOST, &user_info_path, &headers, "").await;
+        let expected = match header {
+            None => (400, "invalid_request"),
+            Some(_) => (401, "invalid_token"),
+        };
         assert_eq!(
             (answered.status, answered.error().as_str()),
-            (401, "invalid_token"),
+            expected,
             "case {case:?}: expected the credential to be refused, got {} with {}",
             answered.status,
             answered.json()

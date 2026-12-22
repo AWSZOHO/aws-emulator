@@ -126,12 +126,15 @@ const ADDRESSINGS: &[(&str, Addressed)] = &[
 /// `(case, method, path and query)`.
 ///
 /// The namespace is the first segment of each binding `smithy_query(query="digest")`
-/// reports — `GET /assignment/accounts`, `GET /assignment/roles`,
-/// `GET /federation/credentials`, `POST /logout` — so the rows differ along the ways a
-/// (method, path) pair inside it can bind nothing: an unbound sibling of a bound path in
-/// each family, a bound path under a deeper segment, a namespace segment addressed alone, a
-/// percent-encoded spelling of a bound path, an unbound path carrying a query string, and a
-/// bound path under a method it does not bind.
+/// reports that publishes a path space — `GET /assignment/accounts`, `GET /assignment/roles`,
+/// `GET /federation/credentials` — plus what lies BELOW the one-segment binding
+/// `POST /logout`, so the rows differ along the ways a (method, path) pair inside it can bind
+/// nothing: an unbound sibling of a bound path in each family, a bound path under a deeper
+/// segment, a namespace segment addressed alone, a percent-encoded spelling of a bound path,
+/// an unbound path carrying a query string, and a bound path under a method it does not bind.
+/// The bare `/logout` is NOT here: a one-segment binding publishes no path space of its own,
+/// and that path is another service's browser-facing sign-out endpoint on this emulator's one
+/// address (see `a_path_outside_this_services_namespace_is_claimed_only_on_its_own_endpoint`).
 const UNBOUND: &[(&str, Method, &str)] = &[
     (
         "an unbound sibling of a bound path in the assignment family",
@@ -172,11 +175,6 @@ const UNBOUND: &[(&str, Method, &str)] = &[
         "a bound path under a method it does not bind",
         Method::POST,
         "/assignment/accounts",
-    ),
-    (
-        "the logout binding's path under a method it does not bind",
-        Method::GET,
-        "/logout",
     ),
     (
         "a path under the logout segment that binds nothing",
@@ -328,7 +326,9 @@ async fn a_path_outside_this_services_namespace_is_claimed_only_on_its_own_endpo
 
     // Rows differ along the ways a path can fall outside the namespace: another service's
     // path space, a segment that merely starts with one of this service's, one of this
-    // service's segments in another case, the root, and a deeper path under none of them.
+    // service's segments in another case, the root, a deeper path under none of them, and the
+    // bare path of the one-segment binding under a method it does not bind — which publishes
+    // no path space of its own and is another service's browser-facing endpoint here.
     let outside: &[(&str, Method, &str)] = &[
         ("another service's path space", Method::GET, "/v1/token"),
         (
@@ -346,6 +346,11 @@ async fn a_path_outside_this_services_namespace_is_claimed_only_on_its_own_endpo
             "a deeper path under no segment of this service's",
             Method::POST,
             "/some/other/resource",
+        ),
+        (
+            "the logout binding's path under a method it does not bind",
+            Method::GET,
+            "/logout",
         ),
     ];
     let anonymous = Addressed::HostHeader("localhost:9297");

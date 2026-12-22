@@ -578,12 +578,16 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_answered_by_its
             NOT_FOUND,
         ),
         (
+            // The bare path of the one-segment binding, under a method it does not bind: that
+            // binding publishes no path space of its own, and the path is another service's
+            // browser-facing sign-out endpoint on this emulator's one address, so nothing
+            // attributes this request here.
             "a modelled path under a method it does not bind",
             Method::GET,
             "/logout",
             Some("localhost:9297"),
             &[],
-            NOT_FOUND,
+            UNKNOWN_SERVICE,
         ),
         (
             "a modelled path under another method it does not bind",

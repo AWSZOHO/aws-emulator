@@ -303,6 +303,20 @@ async fn follow(emulator: &MultiServiceRouter, case: &str, locator: &str) -> Ans
     send(emulator, &host, "GET", &path, &[]).await
 }
 
+/// The value of the hidden input `name` in `document`: what the pool's sign-in form echoes
+/// back when it is submitted.
+fn hidden_input(case: &str, document: &str, name: &str) -> String {
+    let marker = format!("name=\"{name}\" value=\"");
+    let start = document.find(&marker).unwrap_or_else(|| {
+        panic!("case {case:?}: the sign-in page carried no {name:?} input, got {document:?}")
+    });
+    let rest = &document[start + marker.len()..];
+    let end = rest.find('"').unwrap_or_else(|| {
+        panic!("case {case:?}: the {name:?} input carried no value, got {document:?}")
+    });
+    rest[..end].to_string()
+}
+
 /// Submit `fields` as a form to one absolute locator, the way a browser submits the pool's
 /// sign-in page.
 async fn submit(
@@ -741,6 +755,15 @@ async fn a_published_portal_gated_by_a_user_pool_serves_only_a_visitor_the_pool_
         "case {case:?}: the pool must carry the request to its sign-in page, got {}",
         to_sign_in.summary()
     );
+    // The sign-in page itself, which is what a browser renders before it submits the form: the
+    // credential is submitted echoing the anti-forgery token that page carries.
+    let sign_in_page = follow(&emulator, case, &location(case, &to_sign_in)).await;
+    assert_eq!(
+        sign_in_page.status, 200,
+        "case {case:?}: the pool must serve its sign-in page, got {}",
+        sign_in_page.summary()
+    );
+    let form_token = hidden_input(case, &sign_in_page.text, "_csrf");
     let signed_in = submit(
         &emulator,
         case,
@@ -749,6 +772,7 @@ async fn a_published_portal_gated_by_a_user_pool_serves_only_a_visitor_the_pool_
             ("username", USERNAME),
             ("password", PASSWORD),
             ("signInSubmitButton", "Sign in"),
+            ("_csrf", &form_token),
         ],
     )
     .await;

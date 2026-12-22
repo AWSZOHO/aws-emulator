@@ -49,10 +49,23 @@ pub const AUTHORIZATION_CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// signs in again.
 pub const HOSTED_SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
+/// How long the anti-forgery token a rendered sign-in page carries stays acceptable:
+/// the span a page this authorization server rendered may be submitted in.
+///
+/// A span this emulator chooses — no published value states it — long enough that a
+/// user filling the form in is not refused and short enough that the store of
+/// outstanding tokens turns over by itself.
+pub const SIGN_IN_FORM_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
 /// The most unredeemed authorization codes this emulator holds; the ones expiring
 /// soonest are evicted past it. One is recorded per hosted sign-in, and each is
 /// removed when it is redeemed.
 const MAX_AUTHORIZATION_CODES: usize = 10_000;
+
+/// The most outstanding sign-in form tokens this emulator holds, bounded and evicted
+/// exactly as the codes are: one is minted per rendered sign-in page, and each is
+/// removed when a submission spends it.
+const MAX_SIGN_IN_FORM_TOKENS: usize = 10_000;
 
 /// The most live hosted sessions this emulator holds, bounded for the same reason
 /// and evicted the same way.
@@ -103,6 +116,17 @@ pub struct AuthorizationCode {
     pub code_challenge_method: String,
     /// When the code was issued, and the instant the clock expires it at.
     pub issued_at: SystemTime,
+    pub expires_at: SystemTime,
+}
+
+/// One anti-forgery token a rendered sign-in page carries: what the page's own form
+/// echoes back, so the submission is one this authorization server's page made.
+#[derive(Debug, Clone)]
+pub struct SignInFormToken {
+    /// The pool whose sign-in page minted it: a token of one pool's page submits no
+    /// form of another's.
+    pub user_pool_id: String,
+    /// The instant the clock stops accepting it at.
     pub expires_at: SystemTime,
 }
 
@@ -215,6 +239,53 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ) -> Option<AuthorizationCode> {
         let held = self.authorization_codes.remove(code)?;
         (held.expires_at > now).then_some(held)
+    }
+
+    /// Mint the anti-forgery token the sign-in page of `user_pool_id` carries, and
+    /// record it as outstanding until a submission spends it or the clock ends it.
+    ///
+    /// The value is drawn from the store's own generator, exactly as an authorization
+    /// code and a session id are, so nothing about the page can be read out of it; the
+    /// tokens the clock has ended are swept first and the ones expiring soonest are
+    /// evicted at [`MAX_SIGN_IN_FORM_TOKENS`], so repeated visits to the page cannot
+    /// grow this store without limit.
+    pub fn issue_sign_in_form_token(&mut self, user_pool_id: &str, now: SystemTime) -> String {
+        self.sign_in_form_tokens
+            .retain(|_, held| held.expires_at > now);
+        evict_oldest_until(
+            &mut self.sign_in_form_tokens,
+            MAX_SIGN_IN_FORM_TOKENS.saturating_sub(1),
+            |held| held.expires_at,
+        );
+        let value = random_token(OPAQUE_VALUE_LENGTH);
+        self.sign_in_form_tokens.insert(
+            value.clone(),
+            SignInFormToken {
+                user_pool_id: user_pool_id.to_string(),
+                expires_at: now + SIGN_IN_FORM_TOKEN_LIFETIME,
+            },
+        );
+        value
+    }
+
+    /// Whether `token` is an outstanding anti-forgery token of the sign-in page of
+    /// `user_pool_id` as of `now`, SPENDING it.
+    ///
+    /// Spent whatever the rest of the submission proves: a rendered page is submitted
+    /// once, so the same value never authorizes a second submission, and a value this
+    /// authorization server minted for ANOTHER pool's page — or never minted at all —
+    /// authorizes none. A token the clock has ended authorizes nothing either, and is
+    /// taken out of the store with the same write, since the clock had already ended it.
+    pub fn spend_sign_in_form_token(
+        &mut self,
+        user_pool_id: &str,
+        token: &str,
+        now: SystemTime,
+    ) -> bool {
+        let Some(held) = self.sign_in_form_tokens.remove(token) else {
+            return false;
+        };
+        held.user_pool_id == user_pool_id && held.expires_at > now
     }
 
     /// Start `session` and answer the opaque id the browser carries it by, bounded and

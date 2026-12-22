@@ -539,7 +539,9 @@ async fn the_announced_cloud_front_endpoint_serves_the_pools_hosted_ui() {
             page.text()
         );
 
-        // The credential it is submitted with, and the grant that completes the request.
+        // The credential it is submitted with, echoing the anti-forgery token that page
+        // carried, read with the one reader of that field this target holds.
+        let form_token = crate::hosted_sign_in_form_token::hidden_input(case, &page.text(), "_csrf");
         let submitted = post_form(
             &router,
             host,
@@ -548,6 +550,7 @@ async fn the_announced_cloud_front_endpoint_serves_the_pools_hosted_ui() {
                 ("username", USERNAME),
                 ("password", GOOD_PASSWORD),
                 ("signInSubmitButton", "Sign in"),
+                ("_csrf", &form_token),
             ],
         )
         .await;

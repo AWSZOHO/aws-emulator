@@ -271,16 +271,14 @@ pub fn answer<Eng: Send + Sync + 'static>(
     if !endpoint.answers(req.method()) {
         return None;
     }
-    // A request a BROWSER sent from another site is refused before any of these endpoints
-    // acts on it. Two of them mint or revoke a credential from a form-encoded body, which a
-    // page may send cross-site with no preflight to stop it, and this seam is reached before
-    // the core applies that rule to the requests it serves itself — so the rule is applied
-    // here, read by the core's OWN classification of the headers a browser sets
-    // ([`::emulator_server::classify_browser_request`]) over the same same-origin-only
-    // posture, rather than by a second reading of those headers written out here.
-    if let Some(refused) = cross_site_browser(req) {
-        return Some(refused);
-    }
+    // Nothing of the BROWSER headers a request carries decides whether it is served here: a
+    // pool's authorization server is a public endpoint any client reaches, and each of these
+    // endpoints admits a request on the CREDENTIAL the request itself presents — the app
+    // client's own secret at the token and revocation endpoints (RFC 6749 §5.2), the
+    // single-use code and its proof key, the refresh token, and the bearer access token at
+    // the user-info endpoint (RFC 6750 §3.1) — none of which a page of another site holds.
+    // The origin a request states shapes only WHO MAY READ the answer
+    // ([`shared_with_the_stated_origin`]).
     let state = crate::state::service_state(engine)?;
     let now = ::std::time::SystemTime::now();
     let fields = fields_of(req);
@@ -309,7 +307,12 @@ pub fn answer<Eng: Send + Sync + 'static>(
                 });
                 match resolved {
                     Some(user_pool_id) => user_pool_id,
-                    None => return Some(unknown_client(endpoint)),
+                    None => {
+                        return Some(shared_with_the_stated_origin(
+                            req,
+                            unknown_client(endpoint, presented.as_deref()),
+                        ))
+                    }
                 }
             }
         }
@@ -325,13 +328,12 @@ pub fn answer<Eng: Send + Sync + 'static>(
 
 /// `answered` carrying the CORS permission for the origin `req` states, where it states one.
 ///
-/// A request that states an origin reaches this at all only when the cross-site guard in
-/// front of it ADMITTED it ([`cross_site_browser`], which keeps the core's same-origin-only
-/// posture), so the origin reflected here is one that posture admits — a page of this
-/// endpoint's own origin — and no origin it refuses is ever permitted to read an answer. The
-/// permission names THAT origin rather than the wildcard, which is the form an endpoint a
+/// The permission names THAT origin rather than the wildcard, which is the form an endpoint a
 /// request may carry a credential to states it in, and it is this endpoint's standing
-/// statement about the API it shares, so nothing of the request but the origin reaches it.
+/// statement about the API it shares, so nothing of the request but the origin reaches it. It
+/// decides only what a PAGE may read of the answer: whether the request is served at all is
+/// decided by the credential it presents ([`answer`]), exactly as a pool's own authorization
+/// server decides it.
 fn shared_with_the_stated_origin(req: &RtRequest, mut answered: RtResponse) -> RtResponse {
     let stated = req
         .headers()
@@ -405,35 +407,45 @@ fn addressed_pool(
 /// The refusal a request to one of these endpoints that names no app client and no token of
 /// this emulator earns: the credential each endpoint authenticates its caller by is the one
 /// that was not accepted — the app client's own at the token and revocation endpoints (RFC
-/// 6749 §5.2), the bearer access token at the user-info endpoint (RFC 6750 §3.1).
-fn unknown_client(endpoint: Endpoint) -> RtResponse {
+/// 6749 §5.2), the bearer access token at the user-info endpoint (RFC 6750 §3.1), whose
+/// refusal states which of that endpoint's own requirements the presented value failed
+/// ([`refused_bearer_credential`]), exactly as it does for a token of a pool the request did
+/// resolve.
+fn unknown_client(endpoint: Endpoint, presented: Option<&str>) -> RtResponse {
     match endpoint {
         Endpoint::Token | Endpoint::Revoke => error(400, INVALID_CLIENT, None),
-        Endpoint::UserInfo => error(401, INVALID_TOKEN, Some(AuthScheme::Bearer)),
+        Endpoint::UserInfo => refused_bearer_credential(presented, false),
     }
 }
 
-/// The refusal a request a browser sent from ANOTHER SITE earns on these endpoints, or `None`
-/// for one no browser sent cross-site.
+/// The refusal a request a browser sent from ANOTHER SITE earns on the BROWSER-FACING pages
+/// of the same authorization server ([`super::hosted_ui`]), or `None` for one no browser sent
+/// cross-site.
 ///
-/// A web page cannot be allowed to drive an authorization server running on the developer's
-/// own machine: a form-encoded `POST` is a request a page may send cross-site without a
-/// preflight, and the token and revocation endpoints act on it. The verdict is the CORE's own
-/// reading of the headers a browser sets (`Origin` and `Sec-Fetch-Site`), under the
-/// same-origin-only posture the core applies to every request it serves itself, so this seam
-/// cannot be a hole in that rule; a client that is no browser sets neither header and is
-/// served.
+/// A web page cannot be allowed to drive the sign-in pages of an authorization server running
+/// on the developer's own machine: the sign-in form is submitted with a `POST` a page may send
+/// cross-site without a preflight, and a visit to the authorization endpoint acts on the
+/// browser's own session cookie. The verdict is the CORE's own reading of the headers a
+/// browser sets (`Origin` and `Sec-Fetch-Site`), under the same-origin-only posture the core
+/// applies to every request it serves itself, so that plane cannot be a hole in that rule; a
+/// client that is no browser sets neither header and is served.
 ///
-/// `pub(super)` for the same reason [`addressed_domains`] is: the BROWSER-facing pages of the
-/// same authorization server ([`super::hosted_ui`]) are a form `POST` a page may send
-/// cross-site too, and they apply this one rule rather than a second reading of it.
+/// The OAuth2 endpoints beside those pages do NOT apply it: they admit a request on the
+/// credential it presents rather than on the headers it carries, which is how a pool's own
+/// authorization server admits one ([`answer`]).
 pub(super) fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
     let header = |name: &str| req.headers().get(name).map(str::trim).filter(|v| !v.is_empty());
-    let verdict = ::emulator_server::classify_browser_request(
+    // Read against the address the request was ADDRESSED to — its `Host`, which for a browser
+    // is the authority it dialled — through the tree's one reading of that question
+    // (`service_common::data_plane_addressing::self_origin_handshake_verdict`, which hands the
+    // core's classification both spellings of this emulator's own origin). The core's reading
+    // alone is handed no self-origin to compare with, so it refuses every stated origin,
+    // including a page of THIS endpoint's own; a request naming no host at all compares
+    // against no origin and so stays refused.
+    let verdict = ::service_common::data_plane_addressing::self_origin_handshake_verdict(
         header(ORIGIN_HEADER),
         header("sec-fetch-site"),
-        &::emulator_server::RemoteOrigins::SameOriginOnly,
-        false,
+        header("host").unwrap_or_default(),
     );
     match verdict {
         ::emulator_server::BrowserVerdict::Allow => None,
@@ -704,7 +716,7 @@ fn refresh_grant(
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(refresh_token) = field(fields, REFRESH_TOKEN_FIELD) else {
-        return error(400, INVALID_REQUEST, None);
+        return described_error(400, INVALID_REQUEST, INVALID_REFRESH_TOKEN_DESCRIPTION);
     };
     let Ok(refreshed) = state.resolve_refresh_token(user_pool_id, client_id, refresh_token, now)
     else {
@@ -743,9 +755,12 @@ fn refresh_grant(
 /// "`client_credentials` Issue the access token from the /oauth2/token endpoint directly to a
 /// non-person user" (`CreateUserPoolClient.AllowedOAuthFlows`), so an app client whose stored
 /// flows do not carry it does not serve this grant. The scopes are the ones the request asks
-/// for, which have to be ones the client was permitted — "the ... scopes that you want to
-/// permit your app client to authorize access with" (`AllowedOAuthScopes`) — and the client's
-/// own permitted scopes where the request asks for none.
+/// for that the client was permitted — "the ... scopes that you want to permit your app client
+/// to authorize access with" (`AllowedOAuthScopes`) — and the client's own permitted scopes
+/// where the request asks for none.
+///
+/// The granted scopes travel in the access token's own `scope` claim and NOT in the response
+/// body, which carries the access token, its type and its lifetime and nothing else.
 fn client_credentials_grant(
     state: &mut State,
     user_pool_id: &str,
@@ -777,16 +792,23 @@ fn client_credentials_grant(
         .filter(|scope| !scope.is_empty())
         .map(ToString::to_string)
         .collect();
-    let scopes = if requested.is_empty() {
+    // The grant is issued for the scopes the request asks for that the client MAY authorize,
+    // in the order the request asked for them: a request that over-asks is NARROWED to that
+    // intersection rather than refused, and a request that asks for none at all is granted
+    // the client's own permitted scopes. Only a request none of whose scopes the client may
+    // authorize asks for no grant this client can be issued, which is the `invalid_scope` of
+    // RFC 6749 §5.2.
+    let scopes: Vec<String> = if requested.is_empty() {
         granted
     } else {
-        if requested
-            .iter()
-            .any(|scope| !granted.iter().any(|permitted| permitted == scope))
-        {
+        let narrowed: Vec<String> = requested
+            .into_iter()
+            .filter(|scope| granted.iter().any(|permitted| permitted == scope))
+            .collect();
+        if narrowed.is_empty() {
             return error(400, INVALID_SCOPE, None);
         }
-        requested
+        narrowed
     };
     let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now) else {
         return error(400, INVALID_GRANT, None);
@@ -797,9 +819,6 @@ fn client_credentials_grant(
     }
     answered.insert("token_type".to_string(), BEARER_TOKEN_TYPE.into());
     answered.insert("expires_in".to_string(), result.expires_in.into());
-    if !scopes.is_empty() {
-        answered.insert("scope".to_string(), scopes.join(" ").into());
-    }
     answered_json(200, ::serde_json::Value::Object(answered))
 }
 
@@ -828,15 +847,15 @@ fn user_info(
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(access_token) = presented else {
-        return error(401, INVALID_TOKEN, Some(AuthScheme::Bearer));
+        return refused_bearer_credential(None, false);
     };
     let Some((pool, user)) = state.openid_claims_user(access_token, now) else {
-        return error(401, INVALID_TOKEN, Some(AuthScheme::Bearer));
+        return refused_access_token(state, access_token);
     };
     // The token has to be one of THIS pool's: a token of another pool of the same emulator
     // authorizes nothing on this domain.
     if pool.id != user_pool_id {
-        return error(401, INVALID_TOKEN, Some(AuthScheme::Bearer));
+        return refused_access_token(state, access_token);
     }
     let client = state
         .token(access_token)
@@ -857,6 +876,61 @@ fn user_info(
     // subject every OpenID Connect claim set carries.
     claims.insert("username".to_string(), user.username.clone().into());
     answered_json(200, ::serde_json::Value::Object(claims))
+}
+
+/// Which of this endpoint's requirements the presented bearer credential failed, as the
+/// refusal that says so: the `invalid_request` of a request presenting NONE (OpenID Connect
+/// Core §5.3.1 and RFC 6750 §2.1 require the credential), the `invalid_token` of RFC 6750
+/// §3.1 for a value that is not a token of this authorization server's FORM — every token a
+/// pool issues travels in compact JWS serialization — and, where `without_the_scope` says the
+/// token this pool issued carries none of the scopes claims are read under (OpenID Connect
+/// Core §5.3), the `invalid_token` that names that scope.
+///
+/// Anything else — a token this server never issued, one it has revoked, one the clock has
+/// expired, one of another pool — is refused as the token that does not authorize the request,
+/// with no further description: which of those it is says something about the state of this
+/// emulator that the holder of a token it does not accept is not told.
+fn refused_bearer_credential(presented: Option<&str>, without_the_scope: bool) -> RtResponse {
+    let Some(presented) = presented else {
+        return described_bearer_error(
+            400,
+            INVALID_REQUEST,
+            AUTHORIZATION_HEADER_MISSING_DESCRIPTION,
+        );
+    };
+    if ::service_common::jwt::read(presented).is_err() {
+        return described_bearer_error(401, INVALID_TOKEN, ACCESS_TOKEN_FORM_DESCRIPTION);
+    }
+    if without_the_scope {
+        return described_bearer_error(
+            401,
+            INVALID_TOKEN,
+            ACCESS_TOKEN_WITHOUT_OPENID_DESCRIPTION,
+        );
+    }
+    error(401, INVALID_TOKEN, Some(AuthScheme::Bearer))
+}
+
+/// The refusal an access token the user-info endpoint does not read claims for earns, read
+/// against the pool this request resolved: the classification above, with the token's own
+/// stored scopes deciding the `openid` case.
+fn refused_access_token(state: &State, presented: &str) -> RtResponse {
+    let without_the_scope = state.token(presented).is_some_and(|record| {
+        record.is_access_token()
+            && !record.scopes.iter().any(|scope| {
+                scope == crate::state::OPENID_SCOPE || scope == crate::state::USER_ADMIN_SCOPE
+            })
+    });
+    refused_bearer_credential(Some(presented), without_the_scope)
+}
+
+/// One refusal of the user-info endpoint: the code, the `error_description` that says which
+/// requirement the credential failed, and the `WWW-Authenticate` challenge naming the scheme
+/// the credential is presented under (RFC 6750 §3).
+fn described_bearer_error(status: u16, code: &str, description: &str) -> RtResponse {
+    let mut response = described_error(status, code, description);
+    set_header(&mut response, AUTHENTICATE_HEADER, AuthScheme::Bearer.stated());
+    response
 }
 
 /// The revocation endpoint's answer: the sign-in the presented refresh token belongs to is
@@ -946,6 +1020,29 @@ const INVALID_CLIENT_CREDENTIALS_DESCRIPTION: &str = "Invalid client credentials
 /// The `error_description` the TOKEN endpoint carries for the same refusal: fixed text naming
 /// the half of the credential that was not accepted.
 const INVALID_CLIENT_SECRET_DESCRIPTION: &str = "invalid_client_secret";
+
+/// The `error_description` the TOKEN endpoint carries for a `refresh_token` grant that states
+/// no refresh token to exchange: fixed text naming the token the grant was made without,
+/// beside the `invalid_request` of RFC 6749 §5.2.
+const INVALID_REFRESH_TOKEN_DESCRIPTION: &str = "invalid_refresh_token";
+
+/// The `error_description` the USER-INFO endpoint carries for a request that presents no
+/// bearer credential at all: fixed text naming the header the request has to carry (OpenID
+/// Connect Core §5.3.1, RFC 6750 §2.1).
+const AUTHORIZATION_HEADER_MISSING_DESCRIPTION: &str =
+    "Authorization header required, but missing from request";
+
+/// The `error_description` that endpoint carries for a credential that is not an access token
+/// of this authorization server's FORM at all — a value that is no compact JWS
+/// (`::service_common::jwt::read`), which is the serialization every token a pool issues
+/// travels in.
+const ACCESS_TOKEN_FORM_DESCRIPTION: &str = "Access token format is not valid";
+
+/// The `error_description` that endpoint carries for an access token of this pool that was
+/// issued without the scope the user-info endpoint reads claims under: "the UserInfo Endpoint
+/// ... Access Tokens" are the ones issued for the `openid` scope (OpenID Connect Core §5.3).
+const ACCESS_TOKEN_WITHOUT_OPENID_DESCRIPTION: &str =
+    "Access token does not contain the 'openid' scope";
 
 /// One refusal of these endpoints carrying the `error_description` that says WHICH part of
 /// the request was not accepted beside the code (RFC 6749 §5.2).

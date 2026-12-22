@@ -370,7 +370,7 @@ async fn a_path_no_binding_names_is_recognised_as_none_in_every_uri_form() {
             "another bound path under a method it does not bind",
             Method::GET,
             "/logout",
-            true,
+            false,
         ),
         (
             "a path under no segment this model publishes",

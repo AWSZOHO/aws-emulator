@@ -45,13 +45,23 @@ const SCHEMES: [&str; 2] = ["https", "http"];
 const DIALLED_SCHEME: &str = "https";
 
 /// Whether `path` is in the URI path space this service's model publishes: its first
-/// segment is the first segment of one of the `@http` bindings in [`super::ROUTES`].
+/// segment is the first segment of one of the `@http` bindings in [`super::ROUTES`] that
+/// publishes a path space — a binding of SEVERAL segments — or it lies BELOW a binding that
+/// is one segment long.
 ///
 /// A whole first segment, never a prefix of one, and never the deeper segments: `/assignment`
 /// is this service's namespace, so `/assignment/anything` is its request, while
 /// `/assignments` and `/Assignment` are segments of nobody's. What follows the first segment
 /// is deliberately unconstrained — that is the half the model binds, and a path inside the
 /// namespace that binds nothing is exactly the request [`not_found_response`] answers.
+///
+/// A binding of ONE segment publishes no path space of its own. `/logout` is a bare verb, and
+/// one this emulator serves for another service at the same address: it is the SIGN-OUT
+/// endpoint of every user pool's hosted authorization server, which answers a browser's `GET`
+/// there. Claiming that whole segment would make every such request one two services claim,
+/// which the router answers `500 AmbiguousService` — serving neither. So the bare path is
+/// claimed by its own `@http` binding alone (`super::serves_route`, which is `POST /logout`
+/// here) and what lies BELOW it is this service's, since no other service answers there.
 ///
 /// Both halves read the first segment through the tree's shared reading of it
 /// (`service_common::data_plane_addressing::first_segment`), so the namespace is the model's
@@ -60,9 +70,18 @@ pub(super) fn addresses_path_namespace(path: &str) -> bool {
     let Some(segment) = first_segment(path) else {
         return false;
     };
-    super::ROUTES
-        .iter()
-        .any(|(_, route, _)| first_segment(route) == Some(segment))
+    let below_its_segment = names_more_than_a_segment(path);
+    super::ROUTES.iter().any(|(_, route, _)| {
+        first_segment(route) == Some(segment)
+            && (names_more_than_a_segment(route) || below_its_segment)
+    })
+}
+
+/// Whether `path` names something BELOW its own first segment rather than that segment alone:
+/// what makes a binding publish a path space, and what makes a request address one.
+fn names_more_than_a_segment(path: &str) -> bool {
+    ::service_common::data_plane_addressing::first_segment(path)
+        .is_some_and(|(_, rest)| !rest.trim_matches('/').is_empty())
 }
 
 /// The first path segment of `path`, or `None` for a path that names none.
