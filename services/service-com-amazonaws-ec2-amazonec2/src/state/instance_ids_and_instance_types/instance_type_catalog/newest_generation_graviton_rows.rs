@@ -41,9 +41,11 @@
 //! narrowest sizes burst to 15 Gigabit and the two below the dedicated share to the 17 the
 //! `8xlarge` sustains.
 //!
-//! The two sizes that hold the host's own width — the `16xlarge`, a third of it, and the
-//! `48xlarge`, the whole of it — take their cores ALL at once, so the one core count each
-//! publishes is its default rather than every count up to it.
+//! The cores of this host are enabled a PAIR at a time from two pairs up, so the two sizes wide
+//! enough to hold more than one pair — the `16xlarge`, a third of the host, and the `48xlarge`,
+//! the whole of it — publish the even counts from four up to their own, which is the ladder the
+//! family's sibling with local NVMe devices publishes at those same widths: one host, one
+//! published way of enabling its cores.
 //!
 //! The ENA queue figures are that host's adapter's: an interface is given its own vCPUs' worth
 //! of queues by default up to the sixteen the adapter hands a size that SHARES the host, and the
@@ -56,9 +58,17 @@
 //! The NETWORK figure a size publishes is its share of that host's
 //! [`NEWEST_GENERATION_GRAVITON_HOST_GBPS`] Gigabit as the published column writes it: the share
 //! itself to one decimal place, a sub-Gigabit share to two, which is why a size whose exact
-//! share carries further digits publishes the rounded figure rather than the quotient.
+//! share carries further digits publishes the rounded figure rather than the quotient — and the
+//! narrowest size, the one vCPU whose share is the smallest fraction the ladder holds, publishes
+//! the figure of the host's own one-vCPU column rather than that fraction.
 
 use super::*;
+// The step this host enables its cores in, and where its published lists start, read from the
+// rows of the family carved out of the SAME host with local NVMe devices: one host, one published
+// way of enabling its cores rather than the same pair of figures written twice.
+use super::newest_generation_graviton_storage_compute_rows::{
+    GRAVITON_CORE_PAIR_STEP, GRAVITON_MINIMUM_PAIRED_CORES,
+};
 
 /// The published hardware facts of the newest generation AWS Graviton compute optimized
 /// family's instance types, one row per type.
@@ -72,7 +82,10 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(380, 2_500, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(0.52, 15.0)
+        // The figure the published column of a one-vCPU size of this host names under that
+        // ceiling, which is NOT the quotient its share of the host's Gigabit yields: the figure
+        // every family carved out of the host publishes at this width.
+        .network_bandwidth(0.55, 15.0)
         .interfaces(2)
         // The published "IP addresses per network interface per instance type" row of this
         // size, which is the one its `large` carries: the two narrowest sizes of this hardware
@@ -195,8 +208,10 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .network_bandwidth(34.0, 34.0)
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        // A third of the host, which takes its cores all at once.
-        .cores_all_at_once()
+        // A third of the host: wide enough to hold more than one of the core pairs this hardware
+        // enables at a time, so its published counts are the even ones from four up to its own.
+        .cores_in_steps_of(GRAVITON_CORE_PAIR_STEP)
+        .cores_from(GRAVITON_MINIMUM_PAIRED_CORES)
         .ena_queues(16)
         .ena_queue_limits(256, 64)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
@@ -227,8 +242,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     PublishedInstanceTypeFacts::of("c9g.48xlarge")
         .ebs(72_000, 288_000, 72_000, 288_000)
         .dedicated_ebs_attachments(128)
-        // The whole host, which takes its cores all at once.
-        .cores_all_at_once()
+        // The whole host, whose cores are enabled a pair at a time like every other size of it.
+        .cores_in_steps_of(GRAVITON_CORE_PAIR_STEP)
+        .cores_from(GRAVITON_MINIMUM_PAIRED_CORES)
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,

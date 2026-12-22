@@ -127,7 +127,7 @@ const CARD_ROWS: [CardRow; 12] = [
     CardRow {
         case: "the narrowest size of the newest Graviton compute family",
         instance_type: "c9g.medium",
-        baseline_gbps: 0.52,
+        baseline_gbps: 0.55,
         peak_gbps: 15.0,
         performance: "Up to 15 Gigabit",
         default_queues: "1",

@@ -19,9 +19,10 @@
 //!    the ceiling it bursts to while its share is below it, and the figure it sustains from the
 //!    dedicated share up — and the Gigabit figures its network card reports are that same
 //!    published pair.
-//! 4. `VCpuInfo$ValidCores` carries the core counts the type is offered: a size that takes the
-//!    cores of its share of the host ALL at once publishes the ONE count it has — its default —
-//!    while a narrower size publishes every count up to its own.
+//! 4. `VCpuInfo$ValidCores` carries the core counts the type is offered, the whole list of them:
+//!    a size wide enough to hold more than one of the core groups its host enables at a time
+//!    publishes every multiple of that group up to its own count, while a narrower size
+//!    publishes every count up to its own.
 //!
 //! The figures are the published "Amazon EBS optimized instance types" and "Network performance"
 //! rows of this hardware generation, which the catalog holds per type
@@ -381,31 +382,17 @@ async fn the_published_interface_counts_are_the_type_s_own() {
     }
 }
 
-/// Rule 4: the core counts a size of this hardware is offered — its default alone where it takes
-/// the cores of its share all at once, the even counts from four where they are enabled a pair at
-/// a time, and every count up to its own where they are enabled one by one.
+/// Rule 4: the core counts a size of this hardware is offered — the even counts from four where
+/// its width holds more than one of the core pairs the host enables at a time, and every count up
+/// to its own where they are enabled one by one.
 #[tokio::test]
-async fn the_sizes_that_take_their_cores_at_once_publish_one_count() {
+async fn the_wide_sizes_publish_every_core_count_their_pairs_offer() {
     let (router, _engine) = ec2_query::emulator();
-    let at_once: [(&str, &str, &str); 2] = [
-        ("a third of the host", "c9g.16xlarge", "64"),
-        ("the whole host", "c9g.48xlarge", "192"),
-    ];
-    for (case, instance_type, default_cores) in at_once {
-        let body = described_instance_type(case, &router, REGION, instance_type).await;
-        let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);
-        assert_eq!(
-            reported,
-            [default_cores],
-            "case {case:?}: expected {instance_type} to publish its default {default_cores} cores \
-             alone, got {reported:?}"
-        );
-    }
-
-    // The sizes of the family with local devices publish the even counts from four up to their
-    // own: a published list is a fact of the TYPE, so two sizes of one ladder — and the two
-    // families carved out of one host — need not publish the same shape of list.
-    let paired: [(&str, &str, i64); 2] = [
+    // One host, one published way of enabling its cores: the two widest sizes of BOTH families
+    // carved out of it publish the even counts from four up to their own.
+    let paired: [(&str, &str, i64); 4] = [
+        ("a third of the host", "c9g.16xlarge", 64),
+        ("the whole host", "c9g.48xlarge", 192),
         (
             "a third of the host of the family with local devices",
             "c9gd.16xlarge",
@@ -424,8 +411,8 @@ async fn the_sizes_that_take_their_cores_at_once_publish_one_count() {
         );
     }
 
-    // A narrower size of the same hardware is offered every count up to its own, so the one
-    // count above is a published fact of those two sizes rather than of the family.
+    // A narrower size of the same hardware is offered every count up to its own, so the paired
+    // list above is a published fact of those widths rather than of the family.
     let case = "a burst size of the same hardware, whose cores are enabled one at a time";
     let body = described_instance_type(case, &router, REGION, "c9g.4xlarge").await;
     let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);

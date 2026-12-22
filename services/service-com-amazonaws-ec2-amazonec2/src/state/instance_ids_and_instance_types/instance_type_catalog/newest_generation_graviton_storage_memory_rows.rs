@@ -59,9 +59,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS:
         .dedicated_ebs_attachments(32)
         .instance_store(1, 59)
         .network("Up to 15 Gigabit")
-        // The share of the host's bandwidth this size sustains under that ceiling, which the
-        // `Up to` of its column does not name.
-        .network_bandwidth(0.52, 15.0)
+        // The figure the published column of a one-vCPU size of this host names under that
+        // ceiling: the one every family carved out of the host publishes at this width.
+        .network_bandwidth(0.55, 15.0)
         .interfaces(2)
         // The published "IP addresses per network interface per instance type" row of this size,
         // which is the one its `large` carries: the two narrowest sizes of this hardware differ in

@@ -122,7 +122,7 @@ async fn a_card_serves_the_published_rate_and_queue_budget_of_its_own_hardware()
             performance: "Up to 15 Gigabit",
             interfaces: "2",
             additional_interfaces: Some("0"),
-            baseline_gbps: 0.52,
+            baseline_gbps: 0.55,
             peak_gbps: 15.0,
             // Two interfaces of the ONE queue a one-vCPU guest's adapter hands each of them.
             default_queues: "1",

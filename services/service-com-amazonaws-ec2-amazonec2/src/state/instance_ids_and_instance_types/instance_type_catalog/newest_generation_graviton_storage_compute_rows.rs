@@ -75,7 +75,7 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .network("Up to 15 Gigabit")
         // The share of the host's bandwidth this size sustains under that ceiling: the figure
         // its sibling without the `d` publishes at this size, the two being one host.
-        .network_bandwidth(0.52, 15.0)
+        .network_bandwidth(0.55, 15.0)
         .interfaces(2)
         // The published row of this size, which is the one its `large` carries: the two
         // narrowest sizes of this hardware differ in the interfaces they attach, not in the
