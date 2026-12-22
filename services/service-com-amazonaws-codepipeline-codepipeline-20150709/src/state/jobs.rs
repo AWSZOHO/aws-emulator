@@ -334,7 +334,10 @@ pub fn acknowledge(
 /// states is filed as the action's: both are what the worker says about the work it has
 /// done, so they are reported for a run still in progress as well as for one the result
 /// completed. The output variables are the exception — they are what the action
-/// PUBLISHED, so a run that has not finished publishing them records none.
+/// PUBLISHED, so a run that has not finished publishing them records none, and the same
+/// goes for the artifacts the action produced: a result that finishes the action
+/// publishes the objects the job was handed for its declared output artifacts as this
+/// execution's artifacts of those names.
 pub fn record_success(
     state: &mut State,
     job_id: &str,
@@ -380,6 +383,11 @@ pub fn record_success(
     // The token a result carried for a job CodePipeline DISPATCHED itself: nothing polls
     // for such a job, so the action's next step is a fresh dispatch carrying it.
     let mut continue_with: Option<String> = None;
+    // Where the artifacts this job was handed to PRODUCE are written, as `(name, bucket,
+    // key)` — taken from the job record itself, so they are the very locations
+    // `GetJobDetails` reported to the party performing the work
+    // ([`super::JobRecord::output_artifacts`]).
+    let handed_over: Vec<(String, String, String)>;
     let (execution_id, stage, action, pipeline_name, stage_name, action_name, by_worker) = {
         let job = held_job_mut(state, job_id, super::job_result_not_found_message)?;
         // The work this job was issued for is no longer wanted: the action it belonged
@@ -400,6 +408,7 @@ pub fn record_success(
             )));
         }
         let by_worker = worker_owns_external_id(job);
+        handed_over = job.produced_artifact_locations();
         let target = (
             job.pipeline_execution_id.clone(),
             job.stage,
@@ -550,6 +559,30 @@ pub fn record_success(
                 .variables_map
                 .insert(format!("{namespace}.{name}"), value);
         }
+    }
+
+    // What the action PRODUCED: the objects the pipeline allocated in its artifact store
+    // for the action's declared output artifacts and handed over with the work (the job's
+    // `data.outputArtifacts`). The work reported success, so each declared output artifact
+    // of this execution now IS the object at the location that work was told to write —
+    // which is what the action execution's `output.outputArtifacts` names
+    // ([`super::action_executions::action_execution_output`]) and what the execution's
+    // LATER actions resolve their input artifacts from. Every object of the execution
+    // lands in the one artifact store, so each carries the key that store declares, just
+    // as the locations the dispatch handed over do.
+    for (name, bucket, key) in handed_over {
+        record.artifacts.insert(
+            name,
+            super::ArtifactRef {
+                bucket,
+                key,
+                // The revision an artifact was produced FROM is the source revision the
+                // run that produced it resolved; a worker's result states the revision it
+                // WORKED ON, which is recorded as the action's own current revision above.
+                revision: None,
+                encryption: record.artifact_encryption_key.clone(),
+            },
+        );
     }
     Ok(())
 }

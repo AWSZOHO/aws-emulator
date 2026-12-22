@@ -252,6 +252,30 @@ impl JobRecord {
         !self.input_artifacts.is_empty() || !self.output_artifacts.is_empty()
     }
 
+    /// Where the artifacts this job is to PRODUCE are to be written, as
+    /// `(name, bucket, key)` per declared output artifact, in declaration order.
+    ///
+    /// These are the locations the job was handed over with — the ones
+    /// [`Self::to_data`] reports as `outputArtifacts` — read back off the job itself, so
+    /// the artifacts the action publishes once its work reports success
+    /// ([`super::jobs::record_success`]) are the very objects that work was told to
+    /// write. An entry naming no S3 location is skipped: there is no object to publish for
+    /// it.
+    pub fn produced_artifact_locations(&self) -> Vec<(String, String, String)> {
+        self.output_artifacts
+            .iter()
+            .filter_map(|artifact| {
+                let name = artifact.name.clone()?;
+                let location = artifact.location.as_ref()?.s3_location.as_ref()?;
+                Some((
+                    name,
+                    location.bucket_name.clone(),
+                    location.object_key.clone(),
+                ))
+            })
+            .collect()
+    }
+
     /// This job as `PollForJobs` reports it to the worker it was just handed to.
     pub fn to_job(&self) -> Job {
         Job {
