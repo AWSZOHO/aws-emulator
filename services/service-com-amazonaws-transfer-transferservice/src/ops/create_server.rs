@@ -354,6 +354,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // create provisions the server's service-managed log group below.
         let logging_role = st::configured_logging_role(input.logging_role);
 
+        // The server's HOST KEY, resolved once, here — BEFORE the configuration the
+        // request describes is judged for consistency, which is the order `UpdateServer`
+        // reads the same material in: material the emulator cannot read is a fault in a
+        // value the request SUPPLIED, and a caller told to reconcile its endpoint
+        // configuration first would fix that, retry, and only then be told about the key
+        // it sent. Every property the server reports about the key — the fingerprint, the
+        // algorithm a host-key reader reports and the public half a client connecting to
+        // the server is presented with — comes from REAL key material
+        // (`state::read_host_key` / `state::mint_host_key`), never from the request's text.
+        let supplied = match input.host_key.as_deref() {
+            Some(material) => match st::read_host_key(material) {
+                Some(key) => Some(key),
+                // Material the emulator cannot read is REFUSED rather than replaced by
+                // a key the caller did not supply: a server whose host key is not the
+                // one its create named serves a key no client of it expects. The text
+                // is the service's own fixed one for malformed key material, the same
+                // refusal `ImportHostKey` answers the same material with.
+                None => {
+                    return Err(CreateServerErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: st::INVALID_HOST_KEY_FORMAT.to_string(),
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
+
         // A configuration the service would never host is refused BEFORE the state
         // write, with the modelled `InvalidRequestException` (HTTP 400) the model
         // documents as "thrown when the client submits a malformed request" — so a
@@ -436,32 +465,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let now = ::std::time::Instant::now();
 
-        // The server's HOST KEY, resolved once, here — BEFORE the store is locked: the
-        // key the request supplied, or one generated for this server, as the service
-        // does for a server whose host key it manages. Every property the server reports
-        // about it — the fingerprint, the algorithm a host-key reader reports and the
-        // public half a client connecting to the server is presented with — comes from
-        // REAL key material (`state::read_host_key` / `state::mint_host_key`), never
-        // from the request's text.
-        let supplied = match input.host_key.as_deref() {
-            Some(material) => match st::read_host_key(material) {
-                Some(key) => Some(key),
-                // Material the emulator cannot read is REFUSED rather than replaced by
-                // a key the caller did not supply: a server whose host key is not the
-                // one its create named serves a key no client of it expects. The text
-                // is the service's own fixed one for malformed key material, the same
-                // refusal `ImportHostKey` answers the same material with.
-                None => {
-                    return Err(CreateServerErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: st::INVALID_HOST_KEY_FORMAT.to_string(),
-                        },
-                    )
-                    .into())
-                }
-            },
-            None => None,
-        };
+        // The key the server will serve with: the one the request supplied and this
+        // handler already read, or one generated for this server, as the service does for
+        // a server whose host key it manages.
+        //
         // Generating a host key is hundreds of milliseconds of CPU, so it runs on the
         // blocking pool with the store lock NOT YET taken: `spawn_blocking(..).await` is
         // a real await point, so one key cannot starve the worker that serves health

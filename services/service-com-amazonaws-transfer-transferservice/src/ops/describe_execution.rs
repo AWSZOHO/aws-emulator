@@ -9,7 +9,9 @@
 //! for an execution that is not in progress, or if the execution doesn't match the
 //! specified workflow ID, you receive a ResourceNotFound exception" — so a run whose
 //! custom-step callbacks have taken it to a terminal status is no longer described, and
-//! neither is one of another workflow. Everything reported comes off the stored record:
+//! neither is one of another workflow. The WORKFLOW is resolved before the run inside it,
+//! so a workflow the store does not hold is reported as the missing workflow. Everything
+//! reported comes off the stored record:
 //! the file the run started on, the session details of the upload that started it, the
 //! status its callbacks make due, one step result per custom step that has reported,
 //! and the execution role and logging role the SERVER the upload arrived on attaches
@@ -170,6 +172,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let guard = state.lock();
+
+        // The WORKFLOW is resolved first: this operation is addressed at a workflow and
+        // at one run INSIDE it, so a `WorkflowId` the store does not hold is reported as
+        // the missing WORKFLOW — carrying that identifier in `Resource` and the kind in
+        // `ResourceType` — rather than as a run of a workflow that does not exist. A
+        // client polling a run reads those two members to decide what to re-create and
+        // what to keep polling, and only the outermost resource it could not address can
+        // tell it to stop. The same precedence `ListExecutions` lists a workflow's runs
+        // under, and the same one every operation of this service addressed at a resource
+        // resolves by.
+        if !guard.workflows.contains_key(&input.workflow_id) {
+            return Err(st::not_found(
+                DescribeExecutionErrorModeled::ResourceNotFoundException(st::unknown_workflow(
+                    &input.workflow_id,
+                )),
+            ));
+        }
 
         // The run is addressed by the PAIR: a record under another workflow's id is not
         // this workflow's run, which is what "if the execution doesn't match the

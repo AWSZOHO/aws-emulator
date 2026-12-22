@@ -201,22 +201,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // imports of one key that differ only in trailing whitespace are one key.
         let ssh_public_key_body = st::stored_ssh_public_key_body(&input.ssh_public_key_body);
 
-        // A body the service does not accept as an SSH public key — an algorithm
-        // outside the key types it accepts, or material that is no base64 payload at
-        // all — is refused with the modelled `InvalidRequestException` (HTTP 400)
-        // before anything is stored, so a user's key set never holds a key that could
-        // not authenticate a session. The key MATERIAL itself is not parsed; see
-        // `crate::state::ssh_public_key_body`.
-        if let Some(message) = st::ssh_public_key_body::unsupported_key_body(&ssh_public_key_body)
-        {
-            return Err(ImportSshPublicKeyErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: message.to_string(),
-                },
-            )
-            .into());
-        }
-
         let state = st::service_state(&*self.engine).ok_or_else(|| {
             ImportSshPublicKeyErrorModeled::InternalServiceError(InternalServiceError {
                 message: "the transfer service state is unavailable".to_string(),
@@ -225,6 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
 
+        // The resources this import ADDRESSES are resolved first, outermost first — the
+        // server, then the user it holds — before the material the request carries is
+        // inspected, the same precedence `ImportHostKey` and `UpdateServer` apply: an
+        // identifier the store does not hold is reported as the resource that is MISSING,
+        // so a caller can tell "that user is not there" (create it, or retry) from "the
+        // key I sent is not one this service accepts" (fix the input).
         if !guard.servers.contains_key(&input.server_id) {
             return Err(st::not_found(
                 ImportSshPublicKeyErrorModeled::ResourceNotFoundException(st::unknown_server(
@@ -234,8 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let key = (input.server_id.clone(), input.user_name.clone());
-        // ONE borrow of the stored user answers both refusals, so what they are taken
-        // against is exactly the record the key is added to below.
+        // ONE borrow of the stored user answers the not-found refusal AND the two refusals
+        // below, so what they are taken against is exactly the record the key is added to.
         let Some(stored) = guard.users.get(&key) else {
             return Err(st::not_found(
                 ImportSshPublicKeyErrorModeled::ResourceNotFoundException(st::unknown_user(
@@ -258,6 +248,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // hold — and the capacity is released by `DeleteSshPublicKey`, all of it by
         // `DeleteUser`.
         let at_capacity = stored.ssh_public_keys.len() >= st::MAX_SSH_KEYS_PER_USER;
+
+        // A body the service does not accept as an SSH public key — an algorithm
+        // outside the key types it accepts, or material that is no base64 payload at
+        // all — is refused with the modelled `InvalidRequestException` (HTTP 400)
+        // before anything is stored, so a user's key set never holds a key that could
+        // not authenticate a session. It is inspected AFTER the resources this import
+        // addresses are resolved, and before what the resolved user already holds: the
+        // material is a fault in the request, and what the user holds is a fault in
+        // this import of it. The key MATERIAL itself is not parsed; see
+        // `crate::state::ssh_public_key_body`.
+        if let Some(message) = st::ssh_public_key_body::unsupported_key_body(&ssh_public_key_body)
+        {
+            return Err(ImportSshPublicKeyErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: message.to_string(),
+                },
+            )
+            .into());
+        }
 
         if already_held {
             // The service's fixed text for this condition; the user travels in

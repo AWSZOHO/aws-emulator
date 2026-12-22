@@ -423,7 +423,13 @@ fn refused_at_the_boundary(pattern: &'static str, value: &str) -> bool {
 /// Whether the boundary validator APPLIES `pattern`: whether the `regex` crate it validates
 /// with compiles the expression at all. One that does not compile is treated there as
 /// satisfied, which is the gap this module closes.
-fn applied_at_the_boundary(pattern: &'static str) -> bool {
+///
+/// `pub` so a service that decides the gap from the REQUEST rather than from a built input —
+/// one whose layer reads the values a body carries against the operation's own input schema —
+/// asks the same question this module's own collection asks, rather than restating what the
+/// boundary's engine compiles.
+#[must_use]
+pub fn applied_at_the_boundary(pattern: &'static str) -> bool {
     reading(pattern).boundary.is_some()
 }
 

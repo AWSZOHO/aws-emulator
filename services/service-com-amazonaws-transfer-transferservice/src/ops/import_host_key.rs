@@ -18,6 +18,10 @@
 //! material would live in; this emulator stores no such secret, so it keeps neither the
 //! material nor a `SecretId` and the key is encrypted by nothing it could name.
 //!
+//! The server is resolved BEFORE the material is read: this import is addressed at a
+//! stored server, and a request that is wrong in both ways is reported against the
+//! resource it could not address (see the handler body).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -177,6 +181,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
+        // `StorageType` is resolved once, by the write, so a reader reports the storage
+        // the key has rather than re-applying the default.
+        let storage_type = input
+            .storage_type
+            .clone()
+            .unwrap_or_else(|| st::DEFAULT_HOST_KEY_STORAGE_TYPE.to_string());
+
+        let state = st::service_state(&*self.engine).ok_or_else(|| {
+            ImportHostKeyErrorModeled::InternalServiceError(InternalServiceError {
+                message: "the transfer service state is unavailable".to_string(),
+            })
+        })?;
+        let region = st::request_region(ctx.parts());
+
+        let mut guard = state.lock();
+
+        // The server this import ADDRESSES is resolved FIRST, as `UpdateServer` resolves
+        // the server it addresses before it reads the host key material that request
+        // carries: a `ServerId` the store does not hold — never created, or already
+        // deleted — is this service's not-found refusal, reported for the resource that is
+        // MISSING, carrying that identifier in `Resource` and the kind in `ResourceType`.
+        // A client that creates a server and then imports a key tells that condition
+        // (retry, or create the server) from a fault in the material it sent (fix the
+        // input), and only the resource the request addresses can say which.
+        if !guard.servers.contains_key(&input.server_id) {
+            return Err(st::not_found(
+                ImportHostKeyErrorModeled::ResourceNotFoundException(st::unknown_server(
+                    &input.server_id,
+                )),
+            ));
+        }
+
         // The key's own properties come from the MATERIAL, read before anything is
         // persisted: a body the emulator cannot parse as a private key has no
         // fingerprint and no algorithm to report, and neither may be invented, so the
@@ -194,36 +230,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `StorageType` is resolved once, by the write, so a reader reports the storage
-        // the key has rather than re-applying the default — and `KmsKey`, which names
-        // the key that would encrypt the Secrets Manager secret holding the private
-        // material, is meaningful only where that resolved storage keeps the material in
-        // such a secret. Paired with service-managed storage the import is refused with
-        // the modelled `InvalidRequestException` (HTTP 400), before the store is reached
-        // at all, so nothing is written.
-        let storage_type = input
-            .storage_type
-            .clone()
-            .unwrap_or_else(|| st::DEFAULT_HOST_KEY_STORAGE_TYPE.to_string());
+        // `KmsKey` names the key that would encrypt the Secrets Manager secret holding
+        // the private material, so it is meaningful only where the storage this import
+        // resolved keeps the material in such a secret. Paired with service-managed
+        // storage the import is refused with the modelled `InvalidRequestException`
+        // (HTTP 400), before anything is written.
         if let Some(refusal) = st::kms_key_refusal(input.kms_key.as_deref(), &storage_type) {
             return Err(ImportHostKeyErrorModeled::InvalidRequestException(refusal).into());
-        }
-
-        let state = st::service_state(&*self.engine).ok_or_else(|| {
-            ImportHostKeyErrorModeled::InternalServiceError(InternalServiceError {
-                message: "the transfer service state is unavailable".to_string(),
-            })
-        })?;
-        let region = st::request_region(ctx.parts());
-
-        let mut guard = state.lock();
-
-        if !guard.servers.contains_key(&input.server_id) {
-            return Err(st::not_found(
-                ImportHostKeyErrorModeled::ResourceNotFoundException(st::unknown_server(
-                    &input.server_id,
-                )),
-            ));
         }
 
         // Key material the server already holds is not imported twice: the same

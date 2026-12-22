@@ -91,7 +91,11 @@ fn is_resource_arn(member: &Schema) -> bool {
 }
 
 /// The `@pattern` the model declares on `member`, as the model wrote it.
-fn declared_pattern(member: &Schema) -> Option<&'static str> {
+///
+/// Shared with the sibling layer that holds a value to an expression the framework's boundary
+/// declares and does not apply ([`super::unapplied_patterns`]), so the two cannot read a
+/// member's declared expression differently.
+pub(super) fn declared_pattern(member: &Schema) -> Option<&'static str> {
     let declared = member.traits()?.get(&PatternTrait::TRAIT_ID)?;
     Some(declared.as_any().downcast_ref::<PatternTrait>()?.regex)
 }
@@ -153,7 +157,10 @@ fn sentence(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> Option
 
 /// The name an awsJson body carries `member` under: its `@jsonName` where the model declares
 /// one, else the member name itself.
-fn wire_name(member: &'static Schema) -> &'static str {
+///
+/// Shared with the sibling layer that reads the same body against the same input schema
+/// ([`super::unapplied_patterns`]), so the two cannot look a member up under two names.
+pub(super) fn wire_name(member: &'static Schema) -> &'static str {
     member
         .json_name()
         .map_or_else(|| member.member_name().unwrap_or_default(), |json| json.value())

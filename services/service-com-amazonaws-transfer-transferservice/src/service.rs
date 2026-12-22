@@ -72,6 +72,7 @@ mod clause_order;
 mod error_message_member;
 mod input_schemas;
 mod resource_arn;
+mod unapplied_patterns;
 mod unreadable_values;
 
 use service_common::validation_message;
@@ -303,6 +304,23 @@ fn constraint_refusal(violations: &[Violation]) -> Option<Refused> {
     )
 }
 
+/// How this service states a set of constraint violations: the ARN envelope for a set that is
+/// all ARN-pattern violations, and the counted constraint envelope for every other set.
+///
+/// The ONE place that decision is made, so a clause stated for a violation the framework's own
+/// walk found and one stated for a violation a layer in front of the walk found
+/// ([`unapplied_patterns`], for an expression that walk cannot apply) are the same refusal,
+/// under the same code and in the same words.
+fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
+    match arn_constraint_envelope(violations) {
+        Some(message) => Some(Refused {
+            code: INVALID_REQUEST_EXCEPTION.to_string(),
+            message,
+        }),
+        None => constraint_refusal(violations),
+    }
+}
+
 /// The `com-amazonaws-transfer-transferservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -380,6 +398,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if resource_arn::refuses(self.definition(), req) {
             return Some(&resource_arn::INVALID_RESOURCE_ARN as &dyn ErasedOperation);
         }
+        // A value outside a modelled `@pattern` the framework's own constraint walk DECLARES
+        // and cannot apply — the walk finds no violation for an expression it could not
+        // compile, so there is nothing for the refusal seam to reword (see
+        // `unapplied_patterns`).
+        if unapplied_patterns::refuses(self.definition(), req) {
+            return Some(&unapplied_patterns::UNAPPLIED_PATTERNS as &dyn ErasedOperation);
+        }
         Some(&error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
 
@@ -408,13 +433,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // An authentication refusal is a different failure with its own code and
         // status, and nothing about it is this service's to word.
         match refusal {
-            Refusal::Invalid(violations) => match arn_constraint_envelope(violations) {
-                Some(message) => Some(Refused {
-                    code: INVALID_REQUEST_EXCEPTION.to_string(),
-                    message,
-                }),
-                None => constraint_refusal(violations),
-            },
+            Refusal::Invalid(violations) => stated_refusal(violations),
             _ => None,
         }
     }
