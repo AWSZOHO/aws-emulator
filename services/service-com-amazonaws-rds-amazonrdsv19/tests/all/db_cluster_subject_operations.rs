@@ -121,7 +121,10 @@ pub(crate) async fn create_member(
 
 /// "DBCluster &lt;named&gt; not found." — the wording the calls that REPORT a cluster, or
 /// stop it, answer the fault with.
-fn reported_not_found(named: &str) -> String {
+///
+/// `pub(crate)` beside [`cluster_arn`], so a sibling suite of this one test target reads the
+/// sentence from here rather than growing another copy of the template.
+pub(crate) fn reported_not_found(named: &str) -> String {
     format!("DBCluster {named} not found.")
 }
 

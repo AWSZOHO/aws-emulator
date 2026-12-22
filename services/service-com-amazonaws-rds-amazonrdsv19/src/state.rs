@@ -2435,59 +2435,52 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// no record yet gates on this, so a caller cannot open an unbounded number of them
     /// by naming a fresh region on each request.
     pub fn has_room_for_region(&self, region: &str) -> bool {
-        let known: BTreeSet<&str> = self
-            .db_instances
-            .keys()
-            .chain(self.db_snapshots.keys())
-            // A retained automated backup outlives the instance it was taken of, so its
-            // region is counted here too rather than only while that instance is stored.
-            .chain(self.db_instance_automated_backups.keys())
-            // And so do the automated backups replicated INTO a region, which outlive both
-            // the source instance and the replication that took them.
-            .chain(self.db_instance_automated_backup_replications.keys())
-            // A retained CLUSTER automated backup outlives the cluster it was taken of, for
-            // the same reason as the instance one above.
-            .chain(self.db_cluster_automated_backups.keys())
-            // An id whose backup a region no longer holds outlives every record of its
-            // cluster, so its region is counted here as well.
-            .chain(self.forgotten_cluster_automated_backups.keys())
-            .chain(self.db_cluster_snapshots.keys())
-            .chain(self.db_clusters.keys())
-            .chain(self.db_cluster_endpoints.keys())
-            .chain(self.db_cluster_parameter_groups.keys())
-            .chain(self.db_parameter_groups.keys())
-            .chain(self.event_subscriptions.keys())
-            .chain(self.option_groups.keys())
-            .chain(self.db_subnet_groups.keys())
-            .chain(self.db_security_groups.keys())
-            .chain(self.db_shard_groups.keys())
-            .chain(self.db_capacity_reservations.keys())
-            .chain(self.reserved_db_instances.keys())
-            .chain(self.blue_green_deployments.keys())
-            .chain(self.integrations.keys())
-            .chain(self.tenant_databases.keys())
-            .chain(self.db_proxies.keys())
-            .chain(self.export_tasks.keys())
-            .chain(self.custom_db_engine_versions.keys())
-            // A raised recommendation is about a resource of the same region, so its
-            // bucket is already counted; it is chained all the same, so no map of this
-            // store can hold a region the cap does not see.
-            .chain(self.db_recommendations.keys())
-            .map(|(stored, _)| stored.as_str())
-            .chain(self.certificate_overrides.keys().map(String::as_str))
-            // The event log outlives the records it is about — a deleted instance's events
-            // are still readable — so its regions are counted too, or a region whose
-            // records were all deleted would keep a bucket nothing bounds.
-            .chain(self.events.keys().map(String::as_str))
-            // The network the owner of subnets answered for a region is cached per region
-            // and outlives the records it was read for, so its keys are counted too: a
-            // read that caches one must not be able to open a bucket the cap cannot see.
-            .chain(
-                self.default_subnet_group_networks
-                    .keys()
-                    .map(String::as_str),
-            )
-            .collect();
+        let mut known: BTreeSet<&str> = BTreeSet::new();
+        note_regional_keys(&mut known, &self.db_instances);
+        note_regional_keys(&mut known, &self.db_snapshots);
+        // A retained automated backup outlives the instance it was taken of, so its
+        // region is counted here too rather than only while that instance is stored.
+        note_regional_keys(&mut known, &self.db_instance_automated_backups);
+        // And so do the automated backups replicated INTO a region, which outlive both
+        // the source instance and the replication that took them.
+        note_regional_keys(&mut known, &self.db_instance_automated_backup_replications);
+        // A retained CLUSTER automated backup outlives the cluster it was taken of, for
+        // the same reason as the instance one above.
+        note_regional_keys(&mut known, &self.db_cluster_automated_backups);
+        // An id whose backup a region no longer holds outlives every record of its
+        // cluster, so its region is counted here as well.
+        note_regional_keys(&mut known, &self.forgotten_cluster_automated_backups);
+        note_regional_keys(&mut known, &self.db_cluster_snapshots);
+        note_regional_keys(&mut known, &self.db_clusters);
+        note_regional_keys(&mut known, &self.db_cluster_endpoints);
+        note_regional_keys(&mut known, &self.db_cluster_parameter_groups);
+        note_regional_keys(&mut known, &self.db_parameter_groups);
+        note_regional_keys(&mut known, &self.event_subscriptions);
+        note_regional_keys(&mut known, &self.option_groups);
+        note_regional_keys(&mut known, &self.db_subnet_groups);
+        note_regional_keys(&mut known, &self.db_security_groups);
+        note_regional_keys(&mut known, &self.db_shard_groups);
+        note_regional_keys(&mut known, &self.db_capacity_reservations);
+        note_regional_keys(&mut known, &self.reserved_db_instances);
+        note_regional_keys(&mut known, &self.blue_green_deployments);
+        note_regional_keys(&mut known, &self.integrations);
+        note_regional_keys(&mut known, &self.tenant_databases);
+        note_regional_keys(&mut known, &self.db_proxies);
+        note_regional_keys(&mut known, &self.export_tasks);
+        note_regional_keys(&mut known, &self.custom_db_engine_versions);
+        // A raised recommendation is about a resource of the same region, so its
+        // bucket is already counted; it is read all the same, so no map of this
+        // store can hold a region the cap does not see.
+        note_regional_keys(&mut known, &self.db_recommendations);
+        note_region_keys(&mut known, &self.certificate_overrides);
+        // The event log outlives the records it is about — a deleted instance's events
+        // are still readable — so its regions are counted too, or a region whose
+        // records were all deleted would keep a bucket nothing bounds.
+        note_region_keys(&mut known, &self.events);
+        // The network the owner of subnets answered for a region is cached per region
+        // and outlives the records it was read for, so its keys are counted too: a
+        // read that caches one must not be able to open a bucket the cap cannot see.
+        note_region_keys(&mut known, &self.default_subnet_group_networks);
         known.contains(region) || known.len() < MAX_REGIONS
     }
 }
@@ -2498,6 +2491,26 @@ fn range_in<'a, T>(map: &'a BTreeMap<RegionalKey, T>, region: &str) -> Vec<&'a T
         .take_while(|((stored, _), _)| stored == region)
         .map(|(_, record)| record)
         .collect()
+}
+
+/// Note into `known` every region `map` opens a bucket for — the first half of its
+/// [`RegionalKey`] — for [`ComAmazonawsRdsAmazonrdsv19State::has_room_for_region`].
+///
+/// One call per map rather than one chained iterator over all of them: a chain that deep is a
+/// single nested type whose compiled walk is copied once per level, and this crate's library is
+/// linked into every binary of this workspace.
+fn note_regional_keys<'a, T>(known: &mut BTreeSet<&'a str>, map: &'a BTreeMap<RegionalKey, T>) {
+    for (stored, _) in map.keys() {
+        known.insert(stored.as_str());
+    }
+}
+
+/// [`note_regional_keys`] for a map keyed by the REGION alone, which is how the per-region
+/// caches and the event log are held.
+fn note_region_keys<'a, T>(known: &mut BTreeSet<&'a str>, map: &'a BTreeMap<String, T>) {
+    for stored in map.keys() {
+        known.insert(stored.as_str());
+    }
 }
 
 /// What the clock owes a record once its due instant passes.
