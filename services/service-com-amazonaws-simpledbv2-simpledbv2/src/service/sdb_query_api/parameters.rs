@@ -80,11 +80,53 @@ impl QueryParameters {
     /// The index is read as a number, so `Attribute.10` sorts after `Attribute.9` rather
     /// than between `Attribute.1` and `Attribute.2`. A member sent twice under one index
     /// keeps its first value, for the reason [`Self::value`] gives.
+    ///
+    /// This is [`Self::indexed_group`] — the one reading of an indexed group — kept to the
+    /// fields that carry a member segment, which is the shape of this group.
     pub fn indexed_members(&self, prefix: &str) -> Vec<(u32, BTreeMap<&str, &str>)> {
         let mut groups: BTreeMap<u32, BTreeMap<&str, &str>> = BTreeMap::new();
+        for ((index, member), value) in self.indexed_group(prefix) {
+            let Some(member) = member else {
+                continue;
+            };
+            groups.entry(index).or_default().insert(member, value);
+        }
+        groups.into_iter().collect()
+    }
+
+    /// The values of the indexed group `prefix` whose members are the values themselves:
+    /// for `AttributeName`, every `AttributeName.<N>` field, in index order, each paired
+    /// with its own index so a refusal can name the parameter the request actually sent —
+    /// exactly as [`Self::indexed_members`] pairs a group with its index.
+    ///
+    /// Exactly as, because it is the same reading ([`Self::indexed_group`]), kept here to
+    /// the fields whose index is their last segment, which is the shape of this group.
+    pub fn indexed_values(&self, prefix: &str) -> Vec<(u32, &str)> {
+        self.indexed_group(prefix)
+            .into_iter()
+            .filter(|((_, member), _)| member.is_none())
+            .map(|((index, _), value)| (index, value))
+            .collect()
+    }
+
+    /// The indexed group `prefix`, read ONCE by the rule this module states for every
+    /// indexed group of this wire, whichever shape the group takes.
+    ///
+    /// A field belongs to the group when its first segment is the group's prefix and its
+    /// second parses as a number — whatever the numbers are — and it is keyed by that
+    /// index together with the member segment that follows the index, which is `None` for
+    /// a field whose index is its last segment (the shape of a group whose members are the
+    /// values themselves). The index leads the key, so the map's own order IS the numeric
+    /// index order; the first occurrence of a key keeps the value, for the reason
+    /// [`Self::value`] gives; and a field of any other shape is simply not in the map.
+    ///
+    /// Both readers above are this one reading narrowed to the shape they report, so
+    /// neither can read a group by a rule the other does not.
+    fn indexed_group(&self, prefix: &str) -> BTreeMap<(u32, Option<&str>), &str> {
+        let mut group: BTreeMap<(u32, Option<&str>), &str> = BTreeMap::new();
         for (field, value) in &self.fields {
             let mut parts = field.split('.');
-            let (Some(name), Some(index), Some(member), None) =
+            let (Some(name), Some(index), member, None) =
                 (parts.next(), parts.next(), parts.next(), parts.next())
             else {
                 continue;
@@ -95,35 +137,9 @@ impl QueryParameters {
             if name != prefix {
                 continue;
             }
-            groups
-                .entry(index)
-                .or_default()
-                .entry(member)
-                .or_insert(value.as_str());
+            group.entry((index, member)).or_insert(value.as_str());
         }
-        groups.into_iter().collect()
-    }
-
-    /// The values of the indexed group `prefix` whose members are the values themselves:
-    /// for `AttributeName`, every `AttributeName.<N>` field, in index order, each paired
-    /// with its own index so a refusal can name the parameter the request actually sent —
-    /// exactly as [`Self::indexed_members`] pairs a group with its index.
-    pub fn indexed_values(&self, prefix: &str) -> Vec<(u32, &str)> {
-        let mut values: BTreeMap<u32, &str> = BTreeMap::new();
-        for (field, value) in &self.fields {
-            let mut parts = field.split('.');
-            let (Some(name), Some(index), None) = (parts.next(), parts.next(), parts.next()) else {
-                continue;
-            };
-            let Ok(index) = index.parse::<u32>() else {
-                continue;
-            };
-            if name != prefix {
-                continue;
-            }
-            values.entry(index).or_insert(value.as_str());
-        }
-        values.into_iter().collect()
+        group
     }
 }
 
