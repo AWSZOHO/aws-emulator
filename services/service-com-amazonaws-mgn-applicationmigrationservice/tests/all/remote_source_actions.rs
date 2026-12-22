@@ -7,7 +7,8 @@
 //! The rules under test:
 //!
 //! * A create mints a `remoteSourceActionID` in the modelled shape and the action's ARN,
-//!   stores every member the request supplied, and answers the stored record — which
+//!   stores every member the request supplied — and the service's default script timeout
+//!   where it supplied none — and answers the stored record, which
 //!   `ListRemoteSourceActions` reports unchanged afterwards, filtered by the request's
 //!   `filters` and cut into `maxResults`-sized pages a `nextToken` resumes.
 //! * `operatingSystem` is reported as the narrower `OperatingSystemString` the output
@@ -25,9 +26,18 @@
 //! `application_lifecycle.rs` defines.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mgn_applicationmigrationservice::state::DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS;
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
 use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
+
+/// The `timeoutSeconds` a create or update `request` must leave on the action: the time it
+/// named, or the service's default where it named none.
+fn stored_timeout(request: &Value) -> i64 {
+    request["timeoutSeconds"]
+        .as_i64()
+        .unwrap_or(i64::from(DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS))
+}
 
 /// `^rsa-[0-9a-zA-Z]{17}$` — the model's `RemoteSourceActionID` pattern (length 21..21).
 fn is_remote_source_action_id(value: &str) -> bool {
@@ -159,7 +169,7 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
              got {:?}",
             created["arn"]
         );
-        for echoed in ["name", "description", "ssmParameterName", "timeoutSeconds"] {
+        for echoed in ["name", "description", "ssmParameterName"] {
             assert_eq!(
                 created.get(echoed).cloned(),
                 request.get(echoed).cloned(),
@@ -167,13 +177,22 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
                 created[echoed]
             );
         }
-        // The `tags` container is always reported, as the empty map when the create
-        // named none.
+        // The action's script runs under a time limit either way: the time the request named,
+        // or the service's default where it named none.
+        assert_eq!(
+            created["timeoutSeconds"].as_i64(),
+            Some(stored_timeout(&request)),
+            "case {case:?}: timeoutSeconds must be {}, got {:?}",
+            stored_timeout(&request),
+            created["timeoutSeconds"]
+        );
+        // The create answers the tags the request asked for, so a create that named none is
+        // answered with no `tags` member at all.
         assert_eq!(
             created.get("tags").cloned(),
-            Some(request.get("tags").cloned().unwrap_or_else(|| json!({}))),
+            request.get("tags").cloned(),
             "case {case:?}: tags must be the stored tags, got {:?}",
-            created["tags"]
+            created.get("tags")
         );
         assert_eq!(
             created.get("operatingSystem").cloned(),
@@ -183,7 +202,10 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
             created["operatingSystem"]
         );
 
-        // The listing reports exactly the created record.
+        // The listing reports exactly the created record, with the stored action's tag
+        // container — the empty map for an action carrying no tags.
+        let mut listed_record = created.clone();
+        listed_record["tags"] = request.get("tags").cloned().unwrap_or_else(|| json!({}));
         let (status, listed) = mgn.call("ListRemoteSourceActions", &json!({})).await;
         assert_eq!(
             status, 200,
@@ -191,7 +213,7 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
         );
         assert_eq!(
             listed["items"].as_array().map(Vec::as_slice),
-            Some([created.clone()].as_slice()),
+            Some([listed_record].as_slice()),
             "case {case:?}: the listing must report the created action unchanged, got {listed:?}"
         );
 

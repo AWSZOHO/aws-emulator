@@ -270,7 +270,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             description: input.description.clone(),
             ssm_parameter_name: input.ssm_parameter_name.clone(),
-            timeout_seconds: input.timeout_seconds,
+            // A source action's script runs under a time limit, so a create that names none
+            // establishes the service's default rather than an action with no limit: the
+            // action HOLDS that time, and every read of it reports the same value.
+            timeout_seconds: Some(input.timeout_seconds.unwrap_or(
+                crate::state::DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS,
+            )),
             operating_system: input.operating_system.clone(),
             // Stored sorted, so the tags a read reports are in one stable order.
             tags: input.tags.clone().unwrap_or_default().into_iter().collect(),
@@ -311,7 +316,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ssm_parameter_name: created.ssm_parameter_name,
             timeout_seconds: created.timeout_seconds,
             operating_system: created.operating_system,
-            tags: created.tags,
+            // This answer states what the create itself made of the request, so `tags` is the
+            // tag set the request asked for and is absent when it asked for none — the same
+            // reading every other member of this answer gets, where a member no write supplied
+            // is the absence of the member. The tag CONTAINER of the stored action is what a
+            // read of the action reports (`RemoteSourceActionRecord::tags_shape`), so a caller
+            // that asked for no tags is never answered a tag set it did not ask for.
+            tags: created.tags.filter(|tags| !tags.is_empty()),
         })
     }
 }

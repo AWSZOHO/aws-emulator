@@ -22,6 +22,17 @@ use super::*;
 /// by varying the request's `accountID`.
 pub const REMOTE_SOURCE_ACTION_QUOTA: usize = 1_000;
 
+/// How long a source action's script may run on each source server when no write names a
+/// time: the service's own default, in seconds — 30 minutes.
+///
+/// A source action's script always runs under a time limit (the model's
+/// `RemoteSourceActionTimeoutSeconds`, `@range` 60..5400, documented "the maximum time, in
+/// seconds, that the script can run on each source server"), so an action created without one
+/// is created under this default rather than under no limit at all, and every read of the
+/// action reports it. `CreateRemoteSourceAction` is where it is established;
+/// `UpdateRemoteSourceAction` leaves the stored value where the request names none.
+pub const DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS: i32 = 1_800;
+
 /// The `remoteSourceActionID` prefix the model's `^rsa-[0-9a-zA-Z]{17}$` pattern
 /// requires.
 const REMOTE_SOURCE_ACTION_ID_PREFIX: &str = "rsa-";
@@ -53,9 +64,11 @@ pub struct RemoteSourceActionRecord {
     pub name: String,
     pub description: Option<String>,
     pub ssm_parameter_name: String,
-    /// The model's `RemoteSourceActionTimeoutSeconds` (range 60..5400), or absent when
-    /// no write named one. The range is a modelled constraint, refused at the request
-    /// boundary ahead of this store.
+    /// The model's `RemoteSourceActionTimeoutSeconds` (range 60..5400): the time the action's
+    /// script may run on each source server. A create establishes it — the time the request
+    /// named, or [`DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS`] when it named none — and an
+    /// update leaves it where the request names no new one. The range is a modelled
+    /// constraint, refused at the request boundary ahead of this store.
     pub timeout_seconds: Option<i32>,
     /// What a write supplied for `operatingSystem`: one of the model's
     /// `RemoteSourceActionOperatingSystem` values (`linux`, `windows`,

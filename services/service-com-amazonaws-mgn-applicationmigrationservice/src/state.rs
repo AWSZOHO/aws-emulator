@@ -4,10 +4,11 @@
 //!
 //! mgn is account-scoped: `InitializeService` initializes the account a request acts
 //! on, and an operation acting on an account this service is not initialized in refuses
-//! with `UninitializedAccountException` (HTTP 400). EVERY account — the one this emulator
-//! presents credentials for and the linked-account path an `accountID` member addresses
-//! alike — is onboarded only by an `InitializeService` CONCLUDED for it, so what the gate
-//! answers is derived from the onboardings this store records and from nothing else (see
+//! with `UninitializedAccountException` (HTTP 400). The account this emulator presents
+//! credentials for is initialized from the start — a client never has to onboard the
+//! account it is already using — while the linked-account path an `accountID` member
+//! addresses is onboarded only by an `InitializeService` CONCLUDED for it, so what the gate
+//! answers is derived from the onboardings this store holds and from nothing else (see
 //! [`InitializedAccounts`]). That record and the
 //! application records live in ONE store here, so every handler reads and writes the same
 //! state.
@@ -375,23 +376,22 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 /// account-gated operation reads consults
 /// ([`ComAmazonawsMgnApplicationmigrationserviceState::is_initialized`]).
 ///
-/// Its DEFAULT holds NO account at all. Initializing Application Migration Service in an
-/// account is a thing a client does ONCE for an account, before the migration work that
-/// account is used for — it creates the IAM resources the service's own machinery runs under
-/// (see [`establish_account_initialization`]) — and nothing but that initialization makes an
-/// account initialized. A store that has had no call therefore holds no onboarding of ANY
-/// account, including the one this emulator presents credentials for: a store holding no
-/// application, no source server and no connector holds no onboarding either, exactly as a
-/// fresh account holds none, so every account is in the position the modelled exception
-/// describes until an onboarding is recorded for it.
+/// Its DEFAULT holds exactly ONE account: the one this emulator presents credentials for
+/// ([`::engine::emulator_account_id`]). Initializing Application Migration Service in an
+/// account is a thing done ONCE for an account, before the migration work that account is
+/// used for — it creates the IAM resources the service's own machinery runs under (see
+/// [`establish_account_initialization`]) — so the account a client's own credentials speak
+/// for is one whose onboarding happened before any call a client makes: it is the account
+/// the service is already there for, and its gated operations answer by their own contract
+/// rather than by the account precondition. A client never has to onboard the account it is
+/// already using before it can use it.
 ///
-/// `InitializeService` is the sole writer: it establishes what an initialized account
-/// holds in the account's IAM ([`establish_account_initialization`]), answers the modelled
-/// failure when it could not, records the caller's account, and is
+/// `InitializeService` is the only writer that ADDS one: it establishes what an initialized
+/// account holds in the account's IAM ([`establish_account_initialization`]), answers the
+/// modelled failure when it could not, records the caller's account, and is
 /// idempotent — the record being a set membership, recording an account already in the set
 /// changes nothing. An onboarding that could not be established therefore still answers
-/// the modelled failure, and records nothing. So what opens the gate for any account is a
-/// RECORDED onboarding and never the contents a store came up with.
+/// the modelled failure, and records nothing new.
 ///
 /// An account OTHER than the one the caller's credentials speak for — the linked-account
 /// path an operation's `accountID` member addresses — is never put in the set by a call
@@ -402,10 +402,19 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 ///
 /// A set of account ids and nothing more, with the four operations this crate makes of it:
 /// [`Self::contains`], [`Self::insert`], [`Self::remove`] and [`Self::len`]. It is not a
-/// [`HashSet`] a caller can empty wholesale: nothing but a recorded initialization puts an
-/// account in it, and nothing but [`Self::remove`] takes one back out.
-#[derive(Debug, Default)]
+/// [`HashSet`] a caller can empty wholesale: nothing but this emulator's own account and a
+/// recorded initialization puts an account in it, and nothing but [`Self::remove`] takes one
+/// back out.
+#[derive(Debug)]
 pub struct InitializedAccounts(HashSet<String>);
+
+impl Default for InitializedAccounts {
+    /// The set a store comes up with: the account this emulator presents credentials for, and
+    /// no other — see the type's own documentation.
+    fn default() -> Self {
+        Self(HashSet::from([::engine::emulator_account_id().to_string()]))
+    }
+}
 
 impl InitializedAccounts {
     /// Whether this set holds `account_id`.
@@ -557,10 +566,11 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Whether the account `account_id` names is initialized for this service — the gate
     /// every operation whose model declares `UninitializedAccountException` reads.
     ///
-    /// The set it reads holds every account a concluded `InitializeService` recorded an
-    /// onboarding for, and no other — so an account nothing has onboarded is refused,
-    /// whether it is the one the request was signed for or one an `accountID` member names,
-    /// and so is one whose record was taken back out. See [`InitializedAccounts`].
+    /// The set it reads holds the account this emulator presents credentials for and every
+    /// account a concluded `InitializeService` recorded an onboarding for, and no other — so
+    /// an account nothing has onboarded, which is a LINKED account an `accountID` member
+    /// names, is refused, and so is one whose record was taken back out. See
+    /// [`InitializedAccounts`].
     pub fn is_initialized(&self, account_id: &str) -> bool {
         self.initialized_accounts.contains(account_id)
     }
@@ -2526,28 +2536,32 @@ mod account_gate_tests {
         ]
     }
 
-    /// RULE: the gate holds every account an onboarding was recorded for and NO other — so a
-    /// store that has just come up answers the gate `false` for every account, the one this
-    /// emulator's own credentials speak for included, recording one opens the gate for that
-    /// account alone, and taking a record back out closes it again.
+    /// RULE: the gate holds the account this emulator presents credentials for and every
+    /// account an onboarding was recorded for, and NO other — so a store that has just come
+    /// up answers the gate `true` for the served account and `false` for every LINKED
+    /// account, recording one opens the gate for that account alone, and taking a record
+    /// back out closes it again.
     #[test]
-    fn the_gate_holds_the_accounts_an_onboarding_recorded_and_no_other() {
+    fn the_gate_holds_the_served_account_and_the_accounts_an_onboarding_recorded() {
         let served = ::engine::emulator_account_id().to_string();
         let fresh = ComAmazonawsMgnApplicationmigrationserviceState::default();
         assert_eq!(
             fresh.initialized_accounts.len(),
-            0,
-            "a store that has just come up holds no onboarding at all, got {} account(s)",
+            1,
+            "a store that has just come up holds the served account's onboarding alone, got \
+             {} account(s)",
             fresh.initialized_accounts.len()
         );
-        for (case, account) in linked_account_forms()
-            .into_iter()
-            .chain([("the account this emulator serves", served.clone())])
-        {
+        assert!(
+            fresh.is_initialized(&served),
+            "case \"the account this emulator serves\": a store that has just come up must \
+             answer the gate true, got false"
+        );
+        for (case, account) in linked_account_forms() {
             assert!(
                 !fresh.is_initialized(&account),
-                "case {case:?}: an account nothing has onboarded must answer the gate false, \
-                 got true"
+                "case {case:?}: a linked account nothing has onboarded must answer the gate \
+                 false, got true"
             );
         }
 
@@ -2564,7 +2578,7 @@ mod account_gate_tests {
                 .into_iter()
                 .chain([("the account this emulator serves", served.clone())])
             {
-                let expected = account == recorded;
+                let expected = account == recorded || account == served;
                 assert_eq!(
                     store.is_initialized(&account),
                     expected,

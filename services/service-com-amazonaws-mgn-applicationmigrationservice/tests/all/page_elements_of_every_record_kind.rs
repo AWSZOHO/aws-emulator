@@ -12,7 +12,9 @@
 //!
 //! Grounded in the model: a record's `tags` targets `TagsMap`, a map of `@length` 0..50,
 //! so holding no entries is a legal container rather than no container
-//! (`smithy_query(query="shape",shape="com.amazonaws.mgn#TagsMap")`); an aggregated
+//! (`smithy_query(query="shape",shape="com.amazonaws.mgn#TagsMap")`), which is what every
+//! LISTING reports, while a create that states what it made of the request answers `tags`
+//! only when the request asked for tags (`reports_empty_tag_container` below); an aggregated
 //! status's `healthStatus` targets `ApplicationHealthStatus` / `WaveHealthStatus`
 //! (`…shape="com.amazonaws.mgn#ApplicationAggregatedStatus"`, `…#WaveAggregatedStatus`);
 //! and a connector's `ssmCommandConfig` targets `ConnectorSsmCommandConfig`, whose
@@ -44,7 +46,7 @@ use crate::application_lifecycle::{Mgn, EMULATOR_ACCOUNT};
 use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 use crate::materialised_members_on_every_answer::{
     answer, arn_of, assert_aggregated_health, assert_ssm_command_config, assert_tag_container,
-    defaulted_ssm_command_config, element_by_arn, every_page, page,
+    assert_tags_only_when_held, defaulted_ssm_command_config, element_by_arn, every_page, page,
 };
 
 /// One record kind this service pages: what creates a record of it, what lists them, and
@@ -60,6 +62,10 @@ struct PagedKind {
     aggregated_status: Option<&'static str>,
     /// Whether this kind reports an effective SSM command configuration.
     reports_command_config: bool,
+    /// Whether this kind's CREATE answers a `tags` container even while the record holds no
+    /// entry, or answers `tags` only for a create that asked for tags. Every LISTING reports
+    /// the stored record's container either way.
+    reports_empty_tag_container: bool,
     /// The request that creates this kind's `index`-th record, carrying every member the
     /// model requires and no tags — the suite adds the row's tag container.
     request: fn(usize) -> Value,
@@ -122,6 +128,7 @@ fn paged_kinds() -> Vec<PagedKind> {
             list: "ListApplications",
             aggregated_status: Some("applicationAggregatedStatus"),
             reports_command_config: false,
+            reports_empty_tag_container: true,
             request: application_request,
         },
         PagedKind {
@@ -130,6 +137,7 @@ fn paged_kinds() -> Vec<PagedKind> {
             list: "ListWaves",
             aggregated_status: Some("waveAggregatedStatus"),
             reports_command_config: false,
+            reports_empty_tag_container: true,
             request: wave_request,
         },
         PagedKind {
@@ -138,6 +146,7 @@ fn paged_kinds() -> Vec<PagedKind> {
             list: "ListConnectors",
             aggregated_status: None,
             reports_command_config: true,
+            reports_empty_tag_container: true,
             request: connector_request,
         },
         PagedKind {
@@ -146,6 +155,7 @@ fn paged_kinds() -> Vec<PagedKind> {
             list: "ListRemoteSourceActions",
             aggregated_status: None,
             reports_command_config: false,
+            reports_empty_tag_container: false,
             request: remote_source_action_request,
         },
         PagedKind {
@@ -154,6 +164,7 @@ fn paged_kinds() -> Vec<PagedKind> {
             list: "network-migration/ListNetworkMigrationDefinitions",
             aggregated_status: None,
             reports_command_config: false,
+            reports_empty_tag_container: true,
             request: network_migration_definition_request,
         },
     ]
@@ -177,7 +188,8 @@ fn tag_variants() -> Vec<(&'static str, Option<Value>)> {
 /// RULE: every element of every page of every listing carries the members this service
 /// always materialises for that record kind — the tag container (the empty map for a
 /// record created with none), the aggregated health where the kind has one, and the
-/// effective command configuration where it has one.
+/// effective command configuration where it has one. A create answers that container too,
+/// except for a kind whose create states the tags the request asked for and nothing else.
 #[tokio::test]
 async fn every_element_of_every_page_carries_the_materialised_members() {
     for kind in paged_kinds() {
@@ -196,7 +208,11 @@ async fn every_element_of_every_page_carries_the_materialised_members() {
             let created = answer(&mgn, &case, kind.create, &request, 201).await;
             let arn = arn_of(&case, &created);
             let tags = requested_tags.unwrap_or_else(|| json!({}));
-            assert_tag_container(&case, kind.create, &tags, &created);
+            if kind.reports_empty_tag_container {
+                assert_tag_container(&case, kind.create, &tags, &created);
+            } else {
+                assert_tags_only_when_held(&case, kind.create, &tags, &created);
+            }
             owed.insert(
                 arn.clone(),
                 json!({"tags": tags, "ssmCommandConfig": defaulted_ssm_command_config()}),

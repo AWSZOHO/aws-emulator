@@ -3,16 +3,22 @@
 //! WHAT WRITES the account-initialization record this service's gate reads, end to end over
 //! HTTP.
 //!
-//! THE RULE UNDER TEST: an account is initialized for this service only once
+//! THE RULE UNDER TEST: an account this service holds no onboarding of is initialized only once
 //! `InitializeService` — the sole onboarding operation
 //! (`smithy_query(query="operation",operation="InitializeService")`: no input or output
 //! members, `http` code 204) — has concluded for it. Nothing ELSE records an onboarding: not
-//! an operation this service serves without the gate, not one the gate refuses, not one the
-//! front end refuses on a member value, and not a store that has merely come up. So on a store
-//! nothing has onboarded every operation whose model declares `UninitializedAccountException`
+//! an operation this service serves without the gate, not one the gate refuses, and not one the
+//! front end refuses on a member value. So on a store holding no onboarding of the account the
+//! requests act on, every operation whose model declares `UninitializedAccountException`
 //! answers HTTP 400 with that shape and the fixed sentence `Account not initialized` however
 //! many other calls were made first, and the onboarding call is what turns the same request
 //! into the operation's own answer.
+//!
+//! A store that has merely come up holds the onboarding of the account this emulator presents
+//! credentials for — that account's onboarding happened before any call a client makes, which
+//! is `served_account_is_onboarded_without_a_call.rs` — so every row here starts by
+//! WITHDRAWING that record (`Mgn::withdraw_initialization`, the one seam this target uses for
+//! it), which is what puts the account in the position this rule is about.
 //!
 //! The rows differ along what the rule generalises over: WHICH call is made ahead of the probe
 //! (an un-gated operation this service serves, a gated create, a gated listing, a gated read
@@ -162,12 +168,14 @@ fn onboarding_is_recorded(mgn: &Mgn) -> bool {
 #[tokio::test]
 async fn no_call_but_the_onboarding_one_records_an_onboarding() {
     for call in preceding_calls() {
-        // A fresh emulator per row, with NOTHING called on it: the record the probe reads is
-        // the one this row's call did or did not write.
+        // A fresh emulator per row with the served account's own onboarding withdrawn and
+        // NOTHING else called on it: the record the probe reads is the one this row's call did
+        // or did not write.
         let mgn = Mgn::new();
+        mgn.withdraw_initialization();
         assert!(
             !onboarding_is_recorded(&mgn),
-            "case {:?}: a store nothing has called must hold no onboarding",
+            "case {:?}: a store whose onboarding was withdrawn must hold no onboarding",
             call.case
         );
 
@@ -233,6 +241,7 @@ async fn no_call_but_the_onboarding_one_records_an_onboarding() {
 async fn the_onboarding_call_is_what_records_it() {
     for call in preceding_calls() {
         let mgn = Mgn::new();
+        mgn.withdraw_initialization();
         let _ = mgn
             .call_http(call.method, call.path, Some(&call.body))
             .await;

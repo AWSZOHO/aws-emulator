@@ -94,6 +94,27 @@ pub(crate) fn assert_tag_container(case: &str, answered_by: &str, owed: &Value, 
     );
 }
 
+/// The record carries exactly the tags `owed`, and NO `tags` member at all when `owed` holds
+/// none — the reporting of a kind whose `tags` is one more optional member rather than a
+/// container always materialised (see `RemoteSourceActionRecord::tags_shape`).
+pub(crate) fn assert_tags_only_when_held(
+    case: &str,
+    answered_by: &str,
+    owed: &Value,
+    record: &Value,
+) {
+    let expected = owed
+        .as_object()
+        .filter(|pairs| !pairs.is_empty())
+        .map(|pairs| Value::Object(pairs.clone()));
+    assert_eq!(
+        record.get("tags").cloned(),
+        expected,
+        "case {case:?}: {answered_by} must report the tags {expected:?}, got {:?}",
+        record.get("tags")
+    );
+}
+
 /// The connector carries its effective command configuration, both `@required` booleans
 /// included, and it is `owed`.
 pub(crate) fn assert_ssm_command_config(
