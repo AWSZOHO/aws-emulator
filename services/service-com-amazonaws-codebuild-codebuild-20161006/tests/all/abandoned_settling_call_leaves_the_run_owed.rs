@@ -37,10 +37,10 @@
 //! honouring.
 //!
 //! The rows differ along what the rule generalises over: which reporting operation was
-//! abandoned, how many calls in a row went away, and what the build's own commands come to.
-//!
-//! The rows differ along what the rule generalises over: which reporting operation was
-//! abandoned, how many calls in a row went away, and what the build's own commands come to.
+//! abandoned, how many calls in a row went away, what the build's own commands come to, and
+//! HOW MANY builds the clock owed a run at the instant the call went away — a call claims every
+//! due build's run together, under one guard, so the builds it had not reached yet are claimed
+//! too, and each of them has to run as surely as the first.
 
 use std::future::Future as _;
 use std::sync::Arc;
@@ -61,7 +61,8 @@ use super::ecr_repository_policy_authorizes_a_build::{
     emulator_on, image_tags, privileged_environment,
 };
 use super::project_build_lifecycle::{
-    read_until_complete, COMPLETED_PHASE, LOOK_AGAIN_AFTER, SETTLE_DEADLINE,
+    create_project, read_until_complete, start_build, COMPLETED_PHASE, LOOK_AGAIN_AFTER,
+    SETTLE_DEADLINE,
 };
 
 /// The `StatusType` values a build below comes to rest in
@@ -159,8 +160,131 @@ async fn abandoned(
     drop(call);
 }
 
-/// One row: which call went away, how many times over, what the build's commands are and what
-/// the build must come to rest in.
+/// Drive one call as far as it gets before it first has to WAIT, and then DROP it — the
+/// several-builds form of [`abandoned`].
+///
+/// The assertion is the same precondition, asked of every build named: the call really did get
+/// as far as claiming the run of EVERY one of them before it had to wait, which is the position
+/// the rule is about. A claim is taken for every due build at once, so a call that is taken
+/// away holds claims on builds it had not begun to perform.
+async fn abandoned_claiming_every(
+    router: &MultiServiceRouter,
+    state: &ServiceState<CodeBuildState>,
+    case: &str,
+    ids: &[String],
+    operation: &str,
+    body: &Value,
+) {
+    let mut call = Box::pin(json_call(
+        router,
+        "codebuild",
+        CODEBUILD_TARGET,
+        operation,
+        body,
+    ));
+    let _ = call.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    for id in ids {
+        assert!(
+            run_is_claimed(state, id),
+            "case {case:?}: the {operation} call must hold the claim on the build {id}'s run by \
+             the time it first has to wait"
+        );
+    }
+    drop(call);
+}
+
+/// RULE: a call that goes away takes no build's run with it, HOWEVER MANY runs the clock owed
+/// when it went: the claims are taken for every due build together, so each of those builds
+/// ends — not only the one the call had begun to perform, and not only the ones the request
+/// happened to name.
+///
+/// The rows differ along what the rule generalises over: how many builds the clock owed a run
+/// at that instant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_build_the_clock_owed_runs_when_the_call_goes_away() {
+    // (case, how many builds of the project are due together)
+    let rows: [(&str, usize); 3] = [
+        ("one build, the control", 1),
+        ("two builds due together", 2),
+        ("five builds due together", 5),
+    ];
+
+    for (case, count) in rows {
+        // A store of its own per row: what a row proves must not depend on the row before it.
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = super::project_build_lifecycle::emulator_on(Arc::clone(&engine));
+        let state = service_state(&*engine).expect("the engine holds this service's store");
+        let project = format!("abandoned-queue-proj-{count}");
+        create_project(
+            &router,
+            &project,
+            json!({"source": {"type": "NO_SOURCE", "buildspec": buildspec(&["echo ran"])}}),
+        )
+        .await;
+
+        let mut ids = Vec::new();
+        for _ in 0..count {
+            let started = start_build(&router, json!({"projectName": project.clone()})).await;
+            ids.push(
+                started["id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: the start must report a build id"))
+                    .to_string(),
+            );
+        }
+
+        // The row's own precondition: the clock OWES every one of these builds its run, so the
+        // call that goes away next claims all of them. Looked for in the store, because asking
+        // an operation would be asking it to perform the runs.
+        let deadline = tokio::time::Instant::now() + CONDITION_DEADLINE;
+        while !ids.iter().all(|id| run_is_due(&state, id)) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "case {case:?}: the clock must come to owe every one of {ids:?} its run"
+            );
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        }
+
+        // The call that goes away, naming only the FIRST build: what it claims is every run the
+        // clock owes, not the runs of the builds the request asked about.
+        let body = json!({"ids": [ids[0].clone()]});
+        abandoned_claiming_every(&router, &state, case, &ids, "BatchGetBuilds", &body).await;
+
+        // THE RULE: every build whose run that call claimed reaches its outcome with no call
+        // driving it — read off the store, because asking an operation would be asking it to
+        // perform the run itself, which is exactly what the rule says is no longer needed.
+        let deadline = tokio::time::Instant::now() + CONDITION_DEADLINE;
+        for id in &ids {
+            while !has_ended(&state, id) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "case {case:?}: the build {id} must reach its outcome with no call driving \
+                     it; of {ids:?} the store has ended {:?}",
+                    ids.iter()
+                        .filter(|id| has_ended(&state, id))
+                        .collect::<Vec<_>>()
+                );
+                tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+            }
+        }
+
+        // And what a client is then told about each of them: the outcome its own commands came
+        // to, rather than a build that reports itself in flight for ever.
+        for id in &ids {
+            let settled = read_until_complete(&router, id).await;
+            assert_eq!(
+                (
+                    settled["buildStatus"].as_str(),
+                    settled["currentPhase"].as_str(),
+                    settled["buildComplete"].as_bool(),
+                ),
+                (Some(SUCCEEDED), Some(COMPLETED_PHASE), Some(true)),
+                "case {case:?}: expected the build {id} to come to rest {SUCCEEDED} at \
+                 {COMPLETED_PHASE}, got {settled}"
+            );
+        }
+    }
+}
 struct Row {
     /// The case, named in every assertion.
     case: &'static str,

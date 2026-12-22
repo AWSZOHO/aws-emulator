@@ -104,7 +104,9 @@ pub struct ClaimedRun {
 /// The guard lives in the RUN'S OWN task and not in the call that admitted the build, which is
 /// what keeps one build's run to one: a caller that stops waiting for its answer does not take
 /// the run with it ([`settle_due_builds`]), so nothing a caller does can start a second run of
-/// a build whose first one is still being performed, and what a run does happens once.
+/// a build whose first one is still being performed, and what a run does happens once. It is
+/// also why every run a pass claims is handed to its task before that call awaits anything: a
+/// claim that no task holds yet is a claim a caller can lose.
 struct HeldClaim<'a> {
     /// The store the claim lives in.
     state: &'a ::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
@@ -133,13 +135,15 @@ impl Drop for HeldClaim<'_> {
 /// the shared engine those services' own stores live in, which is what the verdicts a build's
 /// environment turns on are asked of ([`super::build_secrets`]).
 ///
-/// Each run is performed by a TASK OF ITS OWN, which the call then waits for: a caller that
-/// waits is told what the build came to, and a caller that goes away — an abandoned or
-/// timed-out request, whose future this service stops driving — leaves the run with the task,
-/// which still records it. The build therefore advances on the clock rather than inside the
-/// request that happened to read it, and it does so ONCE: the claim a run holds is resolved by
-/// the task that performs it ([`HeldClaim`]), so however many calls a client abandons, one
-/// build has one run.
+/// Each run is performed by a TASK OF ITS OWN, and every run this pass claimed is handed to
+/// its task BEFORE this call awaits anything: a caller that waits is told what each build came
+/// to, and a caller that goes away — an abandoned or timed-out request, whose future this
+/// service stops driving — leaves every run with its task, which still records it. The build
+/// therefore advances on the clock rather than inside the request that happened to read it, and
+/// it does so ONCE: the claim a run holds is resolved by the task that performs it
+/// ([`HeldClaim`]), so however many calls a client abandons, one build has one run — and no
+/// build is left holding a claim no task is honouring, which is the state a reader would report
+/// as `IN_PROGRESS` for ever.
 pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     callback: &EmbeddedEmulator,
     engine: &::std::sync::Arc<Eng>,
@@ -163,43 +167,61 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // runs below are performed, so the identity is on the record by the time this call reports
     // the build.
     super::build_network_interface::settle_build_network_interfaces(&**engine, state, region);
-    for run in due.runs {
-        let performing = ::tokio::spawn({
-            // What the run is performed with, held by the task rather than by the request:
-            // the store, the engine the services it calls live in, the emulator those calls
-            // are dispatched through, and the Region they are made in.
-            let callback = callback.clone();
-            let engine = ::std::sync::Arc::clone(engine);
-            let state = state.clone();
-            let region = region.to_string();
-            async move {
-                // The claim this run holds, given back only if this task dies before
-                // recording what the run answered ([`HeldClaim`]).
-                let mut claim = HeldClaim {
-                    state: &state,
-                    id: &run.id,
-                    recorded: false,
-                };
-                let recorded = perform(&callback, &*engine, &region, &run).await;
-                let completed: Vec<_> = state
-                    .lock()
-                    .record_build_run(&run, &region, recorded)
-                    .into_iter()
-                    .collect();
-                claim.recorded = true;
-                // What the build this run ENDED is metered by, and the state changes it
-                // materialised, are published by the task that performed it — so a build
-                // whose caller went away is metered and published exactly as one whose
-                // caller waited ([`super::build_metrics`], [`super::build_events`]).
-                super::build_metrics::publish_completed_builds(&*engine, &completed);
-                super::build_events::publish_build_state_changes(&callback, &state, &region)
-                    .await;
-            }
-        });
-        // A run this call is still waiting for is waited for here, so the answer this call
-        // gives is the one the build came to. A caller that is no longer waiting drops this
-        // future, and the task above goes on without it.
-        let _ = performing.await;
+    // EVERY run this pass claimed is handed to a task of its own HERE, before this call awaits
+    // anything at all. The claims were taken together, under the one guard
+    // ([`ComAmazonawsCodebuildCodebuild20161006State::due_builds`], which bounds how many one
+    // pass takes), so a run still waiting for
+    // its turn is a run some build is already claimed for: a call that stops being driven
+    // between two of them — a request past the deadline the server gives one, a client that
+    // went away — would leave each run it never reached claimed by NOBODY, and those builds
+    // would report `IN_PROGRESS` for ever however often they are read, which is the one state
+    // a claim may never be left in ([`ComAmazonawsCodebuildCodebuild20161006State::release_claimed_run`]).
+    // Spawning them all before the first await is what makes a claim and the task that honours
+    // it inseparable, and it is what the builds of an account do anyway: they run alongside
+    // each other rather than one after another.
+    let performing: Vec<_> = due
+        .runs
+        .into_iter()
+        .map(|run| {
+            ::tokio::spawn({
+                // What the run is performed with, held by the task rather than by the request:
+                // the store, the engine the services it calls live in, the emulator those calls
+                // are dispatched through, and the Region they are made in.
+                let callback = callback.clone();
+                let engine = ::std::sync::Arc::clone(engine);
+                let state = state.clone();
+                let region = region.to_string();
+                async move {
+                    // The claim this run holds, given back only if this task dies before
+                    // recording what the run answered ([`HeldClaim`]).
+                    let mut claim = HeldClaim {
+                        state: &state,
+                        id: &run.id,
+                        recorded: false,
+                    };
+                    let recorded = perform(&callback, &*engine, &region, &run).await;
+                    let completed: Vec<_> = state
+                        .lock()
+                        .record_build_run(&run, &region, recorded)
+                        .into_iter()
+                        .collect();
+                    claim.recorded = true;
+                    // What the build this run ENDED is metered by, and the state changes it
+                    // materialised, are published by the task that performed it — so a build
+                    // whose caller went away is metered and published exactly as one whose
+                    // caller waited ([`super::build_metrics`], [`super::build_events`]).
+                    super::build_metrics::publish_completed_builds(&*engine, &completed);
+                    super::build_events::publish_build_state_changes(&callback, &state, &region)
+                        .await;
+                }
+            })
+        })
+        .collect();
+    // The runs this call is still waiting for are waited for here, so the answer this call
+    // gives is the one each build came to. A caller that is no longer waiting drops this
+    // future, and the tasks above go on without it.
+    for performed in performing {
+        let _ = performed.await;
     }
     // The interface of every build the runs above FINISHED is torn down here, before this call
     // answers: a build that has finished runs nothing in its VPC any more, so a client that

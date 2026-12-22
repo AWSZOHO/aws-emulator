@@ -185,13 +185,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DeleteProject` beside it does — so a repeated delete answers 200 and the
         // store is left as the first one left it.
         //
-        // `deleteReports` selects whether the group's reports go with it. No operation
-        // this emulator implements mints a `Report`, so a stored group holds none and
-        // there is nothing for either setting to delete or to refuse on; the reports
-        // this flag governs arrive with the report operations that are still
-        // scaffolded, and the branch belongs here when they do.
-        let _ = input.delete_reports;
-        let held = state.lock().remove_report_group_by_arn(&input.arn);
+        // `deleteReports` selects whether the group's reports go with it: "If true,
+        // deletes any reports that belong to a report group before deleting the report
+        // group. If false, you must delete any reports in the report group. [...] If you
+        // call DeleteReportGroup for a report group that contains one or more reports, an
+        // exception is thrown." The reports a group holds are the runs the builds of a
+        // project whose buildspec declared that group minted, so a group a build has
+        // reported into is deleted only by a call that asked for its reports to go too;
+        // one that did not is refused, and the group and its reports are left as they
+        // were.
+        // Both halves are decided and taken under ONE guard, so a report a build mints while
+        // this call is being served cannot be deleted by a call that was refused on it, nor
+        // left behind by one that was not.
+        let deleted = {
+            let mut store = state.lock();
+            if store.report_group_by_arn(&input.arn).is_none() {
+                // Nothing of this account's is addressed, so there is nothing to delete and
+                // nothing to refuse on.
+                Some(false)
+            } else if !input.delete_reports
+                && !store.reports_of_report_group(&input.arn).is_empty()
+            {
+                None
+            } else {
+                store.remove_reports_of_report_group(&input.arn);
+                Some(store.remove_report_group_by_arn(&input.arn))
+            }
+        };
+        let Some(held) = deleted else {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.arn),
+            );
+            return Err(DeleteReportGroupErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::REPORT_GROUP_HOLDS_REPORTS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
 
         if held {
             // The lock is dropped before the audit record is written, so a log consumer

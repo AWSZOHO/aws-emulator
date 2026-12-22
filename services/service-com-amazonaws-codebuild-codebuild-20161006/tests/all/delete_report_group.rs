@@ -8,7 +8,9 @@
 //! nothing else, and because the operation models no not-found error a well-formed
 //! report-group ARN this account does not hold is a success that changes nothing — while
 //! a value that is not a report-group ARN of this service is refused with the
-//! operation's modelled `InvalidInputException` (HTTP 400).
+//! operation's modelled `InvalidInputException` (HTTP 400). What the group HOLDS is the
+//! other half of the same operation: `deleteReports` decides whether the reports a group
+//! holds go with it, and a call that does not ask for them is refused while it holds any.
 //!
 //! Every deletion is read back through `BatchGetReportGroups`, so what is asserted is
 //! the store rather than the deleting call's own answer.
@@ -23,7 +25,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The harness every suite in this test crate drives the service through: one router over
 // an engine this test holds, and one awsJson1_1 call signed for [`REGION`].
-use super::project_build_lifecycle::{call, emulator, emulator_on, error_type, REGION};
+use super::project_build_lifecycle::{
+    call, create_project, emulator, emulator_on, error_type, settled_build, REGION,
+};
 // The same `CreateReportGroup` body builder the write-end suite uses, so a group under
 // test here is seeded exactly as a client would seed it.
 use super::report_group_lifecycle::create_report_group_body;
@@ -115,10 +119,14 @@ struct DeleteCase {
     tags: usize,
 }
 
-/// RULE: `DeleteReportGroup` drops the one record its ARN names, whatever that group
-/// holds and whichever way `deleteReports` is given, and leaves every other group where
+/// RULE: `DeleteReportGroup` drops the one record its ARN names, whichever way
+/// `deleteReports` is given, and leaves every other group where
 /// it was; a repeated delete of the same ARN is a success that changes nothing, because
 /// the operation models no not-found error.
+///
+/// Every group here holds no report, so `deleteReports` has nothing to decide: what the
+/// member decides for a group that DOES hold reports is
+/// [`delete_reports_decides_what_becomes_of_the_reports_a_group_holds`].
 ///
 /// The table spans the classes the rule generalises over: both `ReportType` values, each
 /// `ReportExportConfigType` (S3 | NO_EXPORT) with each `ReportPackagingType` (ZIP |
@@ -330,6 +338,209 @@ async fn an_arn_that_is_not_a_report_group_arn_is_refused() {
             still_held,
             vec![held.clone()],
             "case {case:?}: a refused delete must persist nothing, got {still_held:?}"
+        );
+    }
+}
+
+/// The report-result document every build below writes: one case, which passed.
+const RESULT_DOCUMENT: &str =
+    "<testsuite name=\"suite\"><testcase classname=\"pkg.Case\" name=\"passes\" time=\"1\"/>\
+     </testsuite>";
+
+/// The file that document is written into, and the one file the group's section declares.
+const RESULT_FILE: &str = "junit.xml";
+
+/// What CodeBuild refuses a delete with when the group still holds reports and the call did
+/// not ask for them to go with it — pinned here as the literal sentence, so the wording is
+/// asserted rather than recomputed from the handler's own constant.
+const HOLDS_REPORTS_MESSAGE: &str = "Before you delete a report group, you must delete its reports";
+
+/// A buildspec whose build writes [`RESULT_DOCUMENT`] and declares it as `group_arn`'s raw
+/// data, so one build of it mints one report in that group.
+///
+/// Written in the JSON form a client that composes a specification programmatically sends —
+/// YAML 1.2 reads JSON — because the document carries quotes of its own.
+fn buildspec_reporting_into(group_arn: &str) -> String {
+    json!({
+        "version": 0.2,
+        "phases": {"build": {"commands": [
+            format!("printf '%s' '{RESULT_DOCUMENT}' > {RESULT_FILE}"),
+        ]}},
+        "reports": {group_arn: {
+            "files": [RESULT_FILE],
+            "file-format": "JUNITXML",
+        }},
+    })
+    .to_string()
+}
+
+/// Run `count` builds of a project whose buildspec declares `group_arn`, and hand back the
+/// ARN of the report each build minted.
+///
+/// Every report below is minted by a BUILD rather than seeded into the store: what the rule
+/// is about is a group that really holds reports.
+async fn reports_built_into(
+    router: &MultiServiceRouter,
+    case: &str,
+    project: &str,
+    group_arn: &str,
+    count: usize,
+) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    create_project(
+        router,
+        project,
+        json!({"source": {"type": "NO_SOURCE", "buildspec": buildspec_reporting_into(group_arn)}}),
+    )
+    .await;
+    let mut minted = Vec::with_capacity(count);
+    for index in 0..count {
+        let build = settled_build(router, project, json!({})).await;
+        let arns = build["reportArns"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            arns.len(),
+            1,
+            "case {case:?}: build {index} must mint one report for the group its buildspec \
+             declares, got {build}"
+        );
+        minted.push(arns[0].as_str().unwrap_or_default().to_string());
+    }
+    minted
+}
+
+/// Which of `arns` `BatchGetReports` still HOLDS, and which it reports as not found.
+async fn held_reports(
+    router: &MultiServiceRouter,
+    case: &str,
+    arns: &[String],
+) -> (Vec<String>, Vec<String>) {
+    if arns.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (status, body) = call(router, "BatchGetReports", json!({"reportArns": arns})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: BatchGetReports {arns:?} expected 200, got {status} with {body}"
+    );
+    let held = body["reports"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|report| report["arn"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let missing = body["reportsNotFound"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|arn| arn.as_str().unwrap_or_default().to_string())
+        .collect();
+    (held, missing)
+}
+
+/// RULE: `deleteReports` decides what becomes of the reports a group HOLDS. A call that asks
+/// for them deletes the reports with the group; a call that does not — the member left out,
+/// which is the model's `false` default, or stated `false` — is refused with the operation's
+/// modelled `InvalidInputException` (HTTP 400) and changes nothing at all, so the group and
+/// every report it holds are still there afterwards. A group that holds NO report is deleted
+/// whichever way the member is given, there being nothing for the rule to hold back.
+///
+/// The rows differ along what the rule generalises over: how `deleteReports` is given (absent,
+/// `false`, `true`) and how many reports the group holds (none, one, several).
+#[tokio::test]
+async fn delete_reports_decides_what_becomes_of_the_reports_a_group_holds() {
+    /// One row: the case, how `deleteReports` is given, how many reports the group holds, and
+    /// whether the delete is refused.
+    type Row = (&'static str, Option<bool>, usize, bool);
+
+    let rows: Vec<Row> = vec![
+        ("the member left out on an empty group", None, 0, false),
+        ("stated false on an empty group", Some(false), 0, false),
+        ("stated true on an empty group", Some(true), 0, false),
+        ("the member left out while one report is held", None, 1, true),
+        ("stated false while one report is held", Some(false), 1, true),
+        ("stated false while two reports are held", Some(false), 2, true),
+        ("stated true while one report is held", Some(true), 1, false),
+        ("stated true while two reports are held", Some(true), 2, false),
+    ];
+
+    for (index, (case, delete_reports, reports, refused)) in rows.into_iter().enumerate() {
+        // A store of its own per row: what a row proves must not depend on the row before it.
+        let router = emulator();
+        let group = create_report_group(
+            &router,
+            &format!("rg-holding-{index}"),
+            "TEST",
+            json!({"exportConfigType": "NO_EXPORT"}),
+            None,
+        )
+        .await;
+        let minted = reports_built_into(
+            &router,
+            case,
+            &format!("rg-holding-proj-{index}"),
+            &group,
+            reports,
+        )
+        .await;
+        let (held, _) = held_reports(&router, case, &minted).await;
+        assert_eq!(
+            held.len(),
+            reports,
+            "case {case:?}: the group must hold {reports} report(s) before the delete, got \
+             {held:?}"
+        );
+
+        let (status, body) = delete_report_group(&router, &group, delete_reports).await;
+        if refused {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 from DeleteReportGroup, got {status} with {body}"
+            );
+            assert_eq!(
+                error_type(&body),
+                "InvalidInputException",
+                "case {case:?}: CodeBuild states this as InvalidInputException, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str().unwrap_or_default(),
+                HOLDS_REPORTS_MESSAGE,
+                "case {case:?}: unexpected refusal wording, got {body}"
+            );
+            // A refused delete changes nothing: the group and its reports are both still there.
+            assert_eq!(
+                held_arns(&router, std::slice::from_ref(&group)).await,
+                vec![group.clone()],
+                "case {case:?}: the refused group must survive"
+            );
+            let (held, missing) = held_reports(&router, case, &minted).await;
+            assert_eq!(
+                (held, missing),
+                (minted.clone(), Vec::new()),
+                "case {case:?}: every report the group holds must survive a refused delete"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from DeleteReportGroup, got {status} with {body}"
+        );
+        let still_held = held_arns(&router, std::slice::from_ref(&group)).await;
+        assert!(
+            still_held.is_empty(),
+            "case {case:?}: the deleted group must be gone, got {still_held:?}"
+        );
+        // And its reports went with it: a report of a deleted group is a report this account
+        // no longer holds, raw data and all.
+        let (held, missing) = held_reports(&router, case, &minted).await;
+        assert_eq!(
+            (held, missing),
+            (Vec::new(), minted.clone()),
+            "case {case:?}: the group's reports must go with it"
         );
     }
 }

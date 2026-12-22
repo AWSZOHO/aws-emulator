@@ -808,6 +808,19 @@ pub const WEBHOOK_ALREADY_EXISTS_MESSAGE: &str = "Webhook already exists for thi
 /// [`provided_report_group_absent_message`].
 pub const REPORT_GROUP_NOT_FOUND_MESSAGE: &str = "Report group does not exist";
 
+/// What CodeBuild states as the reason a `DeleteReportGroup` that did not ask for the
+/// group's reports to go with it is refused: the group still holds reports.
+///
+/// The sentence is the rule the model itself states for the member that governs it
+/// (`DeleteReportGroupInput$deleteReports`: "If false, you must delete any reports in the
+/// report group. [...] If you call DeleteReportGroup for a report group that contains one or
+/// more reports, an exception is thrown", beside the operation's own "Before you delete a
+/// report group, you must delete its reports"). Fixed text, like this service's other
+/// report-group sentence ([`REPORT_GROUP_NOT_FOUND_MESSAGE`]): the condition is a property of
+/// the group the request already named, so nothing of the request is interpolated into it.
+pub const REPORT_GROUP_HOLDS_REPORTS_MESSAGE: &str =
+    "Before you delete a report group, you must delete its reports";
+
 /// What CodeBuild states as the reason a listing of ONE project's records names a project
 /// this account does not hold, carried by the modelled `ResourceNotFoundException`.
 ///
@@ -2259,6 +2272,22 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         self.report_groups.remove(&name);
         self.resource_policies.remove(arn);
         true
+    }
+
+    /// Drop every report that belongs to the report group `arn` names, with the raw data
+    /// each one carries, and answer how many went.
+    ///
+    /// A report's raw data — its test cases and its code coverage — is held WITH the report
+    /// ([`StoredReport`]), so removing the report removes what `DescribeTestCases` and
+    /// `DescribeCodeCoverages` read for it: a deleted report leaves nothing of itself behind
+    /// for a later reader to find. Membership is read off `Report$reportGroupArn`, the way
+    /// [`Self::reports_of_report_group`] reads it, so a report of a group in another
+    /// partition, region or account is left where it is.
+    pub fn remove_reports_of_report_group(&mut self, arn: &str) -> usize {
+        let before = self.reports.len();
+        self.reports
+            .retain(|_, stored| stored.report.report_group_arn.as_deref() != Some(arn));
+        before.saturating_sub(self.reports.len())
     }
 
     /// The report `arn` names, if this account holds it.

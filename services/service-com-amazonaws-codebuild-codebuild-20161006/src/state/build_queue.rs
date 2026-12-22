@@ -120,6 +120,18 @@ pub const MAX_BUILD_EXECUTION_MILLIS: i64 = 10_000;
 /// so no request this service accepts carries less.
 pub const MIN_QUEUED_TIMEOUT_MINUTES: i32 = 5;
 
+/// How many builds ONE pass over the queue admits onto a machine at once.
+///
+/// This emulator's own ceiling, not an AWS quota. Every run a pass CLAIMS is handed to a task
+/// of its own and performed there ([`super::build_run::settle_due_builds`]), so the number
+/// claimed in one pass is the number of builds whose commands, uploads and log deliveries are
+/// in flight at the same instant — and the builds a client has started are a list only the
+/// client bounds. A build this pass does not admit is one the clock still OWES a run: it stays
+/// unclaimed and in its `QUEUED` phase, exactly as a build waiting for capacity is, and the
+/// next pass admits it — so the ceiling delays a run and wedges none. Far above the builds a
+/// realistic client has in flight at one instant.
+const MAX_ADMITTED_PER_PASS: usize = 32;
+
 /// How long a build whose wait in the queue is `minutes` is held before that wait runs out.
 ///
 /// The documented wait itself, unscaled: `Build$queuedTimeoutInMinutes` is "the number of
@@ -545,6 +557,13 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
             let Some(stored) = builds.get(&id) else {
                 continue;
             };
+            // What one pass admits is bounded ([`MAX_ADMITTED_PER_PASS`]): a build past the
+            // ceiling is left unclaimed and still waiting for a machine, which is a run the
+            // clock goes on owing it, so the next pass admits it. Checked before the
+            // placement below, because placing a build is what TAKES a machine of its fleet.
+            if due.runs.len() >= MAX_ADMITTED_PER_PASS {
+                continue;
+            }
             let fleet_arn = build_fleet_arn(&stored.build).map(str::to_string);
             let placement = place_on_fleet(fleets, &mut taken, fleet_arn.as_deref());
             let Some(stored) = builds.get_mut(&id) else {
