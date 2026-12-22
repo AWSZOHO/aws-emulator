@@ -84,28 +84,60 @@ pub fn metered_elsewhere(
         })
 }
 
+/// How one refusal spells the API stage both usage plans would meter the key on.
+///
+/// Recorded behaviour, and it is not ONE spelling across the writes: a write that names the
+/// stage the way an `apiStages` ENTRY is keyed — a key added to a plan, a row of an import
+/// naming the plans a key is to be metered by — closes the sentence on `<apiId>:<stageName>`,
+/// while the PATCH that adds a stage to a plan closes it on `<apiId>/<stageName>`. Each write
+/// states the spelling its own refusal carries, so a caller parsing the trailing pair splits
+/// it on the separator that operation really sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiStageSpelling {
+    /// `<apiId>:<stageName>`, as an `apiStages` entry is addressed by
+    /// ([`no_such_api_stage`]).
+    Colon,
+    /// `<apiId>/<stageName>`, the pair's other published spelling.
+    Slash,
+}
+
+impl ApiStageSpelling {
+    /// What stands between the API and its stage in this spelling.
+    fn separator(self) -> char {
+        match self {
+            Self::Colon => ':',
+            Self::Slash => '/',
+        }
+    }
+}
+
 /// The refusal for a write that would have one API key metered by two usage plans on ONE
 /// API stage.
 ///
-/// Fixed text around the values the request and the store supply: the API key — named by its
-/// identifier, never by its value, which is a secret, and named at all only where the write
-/// has one to name (a row of an import that creates its own key names none) — and the API
-/// stage both plans would meter that key on, spelled `<apiId>:<stageName>` as an `apiStages`
-/// entry is addressed by ([`no_such_api_stage`]).
+/// Fixed text around the values the request and the store supply: the API key — named by what
+/// the write knows it by and never by its value, which is a secret — and the API stage both
+/// plans would meter that key on, spelled as [`ApiStageSpelling`] says that write spells it.
+///
+/// `api_key` is the identifier the WRITE has for the key: the key id where the request names a
+/// stored key, and the NAME a row declares where an import is creating the key that row
+/// carries, because the id of a key the caller has not been told about yet names nothing it
+/// could match its payload against. A write with no key of its own to name names none.
 ///
 /// This is what every write that would break the invariant states, behind the plan that could
 /// not be added ([`usage_plan_cannot_be_added`]): the plan the key would then be metered by
 /// twice on that stage — the plan a create adds, the plan a row of an import names, and the
 /// plan an update adds the stage to.
 pub fn api_key_references_multiple_usage_plans(
-    key_id: Option<&str>,
+    api_key: Option<&str>,
     api_id: &str,
     stage_name: &str,
+    spelling: ApiStageSpelling,
 ) -> String {
-    let key = key_id.map_or_else(String::new, |key_id| format!(" {key_id}"));
+    let key = api_key.map_or_else(String::new, |api_key| format!(" {api_key}"));
+    let separator = spelling.separator();
     format!(
         "API Key{key} cannot reference multiple Usage Plans with the same API Stage: \
-         {api_id}:{stage_name}"
+         {api_id}{separator}{stage_name}"
     )
 }
 
@@ -119,13 +151,14 @@ pub fn api_key_references_multiple_usage_plans(
 /// could then not be added for that stage.
 pub fn usage_plan_cannot_be_added(
     usage_plan_id: &str,
-    key_id: Option<&str>,
+    api_key: Option<&str>,
     api_id: &str,
     stage_name: &str,
+    spelling: ApiStageSpelling,
 ) -> String {
     format!(
         "Usage Plan {usage_plan_id} cannot be added because {}",
-        api_key_references_multiple_usage_plans(key_id, api_id, stage_name)
+        api_key_references_multiple_usage_plans(api_key, api_id, stage_name, spelling)
     )
 }
 
@@ -288,18 +321,85 @@ mod tests {
                 "target",
                 Some(&found.key_id),
                 &found.api_id,
-                &found.stage_name
+                &found.stage_name,
+                ApiStageSpelling::Colon,
             ),
             "Usage Plan target cannot be added because API Key key-one cannot reference \
              multiple Usage Plans with the same API Stage: api-one:blue",
             "case the sentence a write adding a usage plan is refused with"
         );
         assert_eq!(
-            api_key_references_multiple_usage_plans(None, &found.api_id, &found.stage_name),
+            api_key_references_multiple_usage_plans(
+                None,
+                &found.api_id,
+                &found.stage_name,
+                ApiStageSpelling::Colon,
+            ),
             "API Key cannot reference multiple Usage Plans with the same API Stage: \
              api-one:blue",
             "case the sentence a write with no key of its own to name is refused with"
         );
+    }
+
+    /// RULE: the key is named by what the WRITE knows it by, and the conflicting API stage is
+    /// spelled the way that write spells the pair.
+    #[test]
+    fn the_refusal_names_the_key_the_write_knows_and_spells_the_stage_that_write_spells() {
+        // Rows differ along both variable parts of the sentence: how the key is named (an id,
+        // a name a payload row declares, and a write with none to name) and which spelling of
+        // the pair the write carries.
+        type Row = (&'static str, Option<&'static str>, ApiStageSpelling, &'static str);
+        let rows: [Row; 6] = [
+            (
+                "a key named by its id, the entry spelling",
+                Some("bq6o0izdxf"),
+                ApiStageSpelling::Colon,
+                "Usage Plan plan-two cannot be added because API Key bq6o0izdxf cannot \
+                 reference multiple Usage Plans with the same API Stage: api-one:live",
+            ),
+            (
+                "a key named by its id, the path spelling",
+                Some("bq6o0izdxf"),
+                ApiStageSpelling::Slash,
+                "Usage Plan plan-two cannot be added because API Key bq6o0izdxf cannot \
+                 reference multiple Usage Plans with the same API Stage: api-one/live",
+            ),
+            (
+                "a key named by the name a row declares, the entry spelling",
+                Some("payroll-key"),
+                ApiStageSpelling::Colon,
+                "Usage Plan plan-two cannot be added because API Key payroll-key cannot \
+                 reference multiple Usage Plans with the same API Stage: api-one:live",
+            ),
+            (
+                "a key named by the name a row declares, the path spelling",
+                Some("payroll-key"),
+                ApiStageSpelling::Slash,
+                "Usage Plan plan-two cannot be added because API Key payroll-key cannot \
+                 reference multiple Usage Plans with the same API Stage: api-one/live",
+            ),
+            (
+                "no key to name, the entry spelling",
+                None,
+                ApiStageSpelling::Colon,
+                "Usage Plan plan-two cannot be added because API Key cannot reference \
+                 multiple Usage Plans with the same API Stage: api-one:live",
+            ),
+            (
+                "no key to name, the path spelling",
+                None,
+                ApiStageSpelling::Slash,
+                "Usage Plan plan-two cannot be added because API Key cannot reference \
+                 multiple Usage Plans with the same API Stage: api-one/live",
+            ),
+        ];
+        for (case, api_key, spelling, expected) in rows {
+            let actual = usage_plan_cannot_be_added("plan-two", api_key, "api-one", "live", spelling);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a plan meters the stages its entries NAME, and an entry missing either half

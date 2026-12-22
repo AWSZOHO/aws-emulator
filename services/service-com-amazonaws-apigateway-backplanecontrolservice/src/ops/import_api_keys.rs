@@ -82,7 +82,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::state::ApiKeyEntry;
 
@@ -651,9 +651,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The identifier each surviving row's key is known by: the key the row's value
-        // already names, else one drawn for the record this import will write. Drawn HERE,
-        // before the associations below are resolved, so a warning about a row can name the
-        // key that row carries; drawn through the store's own batch minter
+        // already names, else one drawn for the record this import will write. Drawn
+        // through the store's own batch minter
         // ([`crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState::reserve_ids`]),
         // so the ids one call assigns to several records are distinct.
         let mut drawn = store
@@ -698,8 +697,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            // One cell may name a plan twice; a key is metered by a plan at most once.
-            for plan_id in key.usage_plan_ids.iter().collect::<BTreeSet<&String>>() {
+            // One cell may name a plan twice and a key is metered by a plan at most once,
+            // so each named plan is resolved once — in the order the ROW names them, which
+            // is the order `usageplanIds` is read in and the order that decides which of two
+            // plans covering ONE stage can be added: the first the row names is carried over
+            // and the later one is the plan the row is reported for.
+            let mut named: Vec<&String> = Vec::new();
+            for plan_id in &key.usage_plan_ids {
+                if !named.contains(&plan_id) {
+                    named.push(plan_id);
+                }
+            }
+            for plan_id in named {
                 let Some(plan) = store.usage_plans.get(plan_id) else {
                     warnings.push((
                         key.row,
@@ -740,17 +749,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The row asks for a key reaching one API stage through two usage
                     // plans, which is state no write of this service holds: the plan is
                     // not added, and the row is reported with the sentence every write
-                    // that would break the invariant states.
+                    // that would break the invariant states, on its own.
+                    //
+                    // Not a SKIPPED record ([`skipped_record`]), because the row's key is
+                    // created and only the plan is left out — and the key is named by the
+                    // NAME the row declares, which is the identifier of it the caller
+                    // holding the payload can match the report against: the id this import
+                    // mints for a new record is a value that caller has never seen.
                     warnings.push((
                         key.row,
-                        skipped_record(
-                            key.row,
-                            &crate::state::usage_plan_cannot_be_added(
-                                plan_id,
-                                row_key_ids.get(index).map(String::as_str),
-                                &api_id,
-                                &stage_name,
-                            ),
+                        crate::state::usage_plan_cannot_be_added(
+                            plan_id,
+                            key.name.as_deref(),
+                            &api_id,
+                            &stage_name,
+                            // The stage, as THIS operation spells the pair: the way an
+                            // `apiStages` entry is keyed.
+                            crate::state::ApiStageSpelling::Colon,
                         ),
                     ));
                     continue;

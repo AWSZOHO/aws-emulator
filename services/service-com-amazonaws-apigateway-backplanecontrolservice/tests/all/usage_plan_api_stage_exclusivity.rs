@@ -19,6 +19,9 @@
 //!   does not have is refused 400 before anything is stored, by the create and by the
 //!   update's patch path alike — and a limit stated for a method that DOES exist is applied
 //!   to that method and to no other when the stage serves a request.
+//! * A throttle pair a plan STATES is the rate the calls it covers are admitted at at every
+//!   value the pair can take, zero included: a pair of zeros admits none of them, while an
+//!   absent pair admits every one.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -237,7 +240,7 @@ async fn an_api_key_reaches_one_api_stage_through_one_usage_plan_only() {
         Some(
             format!(
                 "Usage Plan {reaching} cannot be added because API Key {key} cannot reference \
-                 multiple Usage Plans with the same API Stage: {api}:blue"
+                 multiple Usage Plans with the same API Stage: {api}/blue"
             )
             .as_str()
         ),
@@ -274,26 +277,34 @@ async fn an_import_row_naming_two_plans_over_one_stage_adds_only_one_of_them() {
     ];
     let disjoint = plan_over(&gateway, "import-three", api_stage(&api, "next")).await;
 
-    // Rows differ along the plans ONE row names: two plans over one stage (refused), two
-    // plans over different stages, and one plan on its own (both admitted).
-    let rows: [(&str, [&str; 2], bool); 3] = [
+    // Rows differ along the plans ONE row names and along the ORDER it names them: two
+    // plans over one stage, the same two the other way round, two plans over different
+    // stages, and one plan named twice. `None` is an admitted row; `Some(plan)` the plan the
+    // row is reported for — the LATER of the two the row names, because a row's plans are
+    // carried over in the order the row names them.
+    let rows: [(&str, [&str; 2], Option<&str>); 4] = [
         (
             "two plans over one stage",
             [overlapping[0].as_str(), overlapping[1].as_str()],
-            false,
+            Some(overlapping[1].as_str()),
+        ),
+        (
+            "the same two plans the other way round",
+            [overlapping[1].as_str(), overlapping[0].as_str()],
+            Some(overlapping[0].as_str()),
         ),
         (
             "two plans over different stages",
             [overlapping[0].as_str(), disjoint.as_str()],
-            true,
+            None,
         ),
         (
-            "one plan on its own",
+            "one plan named twice",
             [overlapping[1].as_str(), overlapping[1].as_str()],
-            true,
+            None,
         ),
     ];
-    for (index, (case, plans, admitted)) in rows.into_iter().enumerate() {
+    for (index, (case, plans, refused_plan)) in rows.into_iter().enumerate() {
         let value = key_value(&format!("imported-{index}-"));
         let document = format!(
             "key,name,usageplanIds\n{value},imported-{index},\"{}\"\n",
@@ -306,39 +317,40 @@ async fn an_import_row_naming_two_plans_over_one_stage_adds_only_one_of_them() {
             answer.status, answer.body
         );
         let warnings = warnings_of(&answer.body, case);
-        if admitted {
+        let Some(refused_plan) = refused_plan else {
             assert!(
                 warnings.is_empty(),
                 "case {case:?}: expected no warning, got {warnings:?}"
             );
             continue;
-        }
-        // The reported row names the plan the import could not add, the key the row
-        // carries and the API stage both plans cover; which of the two plans could not be
-        // added depends on the order their ids sort in, so either sentence is the one
-        // report.
+        };
+        // The reported row names the plan the import could not add, the key the row carries
+        // — by the NAME the row declares, which is what the caller sent — and the API stage
+        // both plans cover.
         let created = imported_ids(&answer.body, case);
         let key_id = created
             .first()
             .unwrap_or_else(|| panic!("case {case:?}: expected the row's key id"));
-        let named = |plan: &str| {
-            format!(
-                "Skipped invalid record: 1. Usage Plan {plan} cannot be added because API Key \
-                 {key_id} cannot reference multiple Usage Plans with the same API Stage: \
-                 {api}:live"
-            )
-        };
-        let expected = [named(&overlapping[0]), named(&overlapping[1])];
-        assert!(
-            warnings.len() == 1 && expected.contains(&warnings[0]),
-            "case {case:?}: expected one of {expected:?}, got {warnings:?}"
+        let expected = format!(
+            "Usage Plan {refused_plan} cannot be added because API Key imported-{index} cannot \
+             reference multiple Usage Plans with the same API Stage: {api}:live"
+        );
+        assert_eq!(
+            warnings,
+            vec![expected.clone()],
+            "case {case:?}: expected {expected:?}, got {warnings:?}"
         );
         // Only ONE of the two plans meters the row's key: the overlap is what the import
-        // did not write, so the key reaches the stage through one plan and no more.
+        // did not write, so the key reaches the stage through one plan and no more — the
+        // first the row named, never the one the warning reports.
         let mut metered = 0usize;
         for plan in plans {
             if metered_keys(&gateway, plan, case).await.contains(key_id) {
                 metered += 1;
+                assert_ne!(
+                    plan, refused_plan,
+                    "case {case:?}: expected the reported plan to meter no key"
+                );
             }
         }
         assert_eq!(
@@ -357,28 +369,41 @@ async fn an_import_row_naming_two_plans_over_one_stage_adds_only_one_of_them() {
     let refused = import(&gateway, &document, true).await;
     assert_failure(&refused, 400, BAD_REQUEST, "the import refused on warnings");
     // The row's key is still created — an import is not transactional, so `failOnWarnings`
-    // gates the ANSWER — and the refusal names that key, the plan it could not add and the
-    // API stage both plans cover.
+    // gates the ANSWER — and the refusal names the key by the row's own Name column, the
+    // plan it could not add and the API stage both plans cover.
     let listed = gateway
         .call("GET", "/apikeys?includeValues=true", None)
         .await;
-    let key_id = page_items(&listed.body, "the refused payload")
+    let created_key = page_items(&listed.body, "the refused payload")
         .iter()
         .find(|item| item["value"].as_str() == Some(value.as_str()))
         .map(|item| string_member(item, "id", "the refused payload"))
         .unwrap_or_else(|| panic!("the refused payload's key was not created: {:?}", listed.body));
-    let named = |plan: &str| {
-        format!(
-            "Warnings found during import:\n\tSkipped invalid record: 1. Usage Plan {plan} \
-             cannot be added because API Key {key_id} cannot reference multiple Usage Plans \
-             with the same API Stage: {api}:live"
-        )
-    };
-    let expected = [named(&overlapping[0]), named(&overlapping[1])];
-    let message = refused.body["message"].as_str().unwrap_or_default().to_string();
     assert!(
-        expected.contains(&message),
-        "case the import refused on warnings: expected one of {expected:?}, got {message:?}"
+        !created_key.is_empty(),
+        "case the import refused on warnings: expected the row's key to carry an id"
+    );
+    // The key the warning names is the row's Name column and NOT the id the import minted,
+    // which is a value the caller holding the payload has never seen.
+    assert!(
+        !refused.body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&created_key),
+        "case the import refused on warnings: expected the minted key id {created_key:?} to be \
+         absent from {:?}",
+        refused.body
+    );
+    let expected = format!(
+        "Warnings found during import:\n\tUsage Plan {} cannot be added because API Key \
+         imported-refused cannot reference multiple Usage Plans with the same API Stage: \
+         {api}:live",
+        overlapping[1]
+    );
+    let message = refused.body["message"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        message, expected,
+        "case the import refused on warnings: expected {expected:?}, got {message:?}"
     );
 }
 
@@ -425,6 +450,17 @@ async fn mock_method(gateway: &Gateway, api: &str, root: &str, path_part: &str) 
 
 /// One unsigned GET of `path` on `api`'s own invoke endpoint, presenting `key_value`.
 async fn invoke(gateway: &Gateway, api: &str, path: &str, key_value: &str) -> u16 {
+    invoke_answer(gateway, api, path, key_value).await.0
+}
+
+/// The same call, read in full: the status, the `x-amzn-ErrorType` the endpoint reported and
+/// the body it answered, which is what says WHICH answer a metered call got.
+async fn invoke_answer(
+    gateway: &Gateway,
+    api: &str,
+    path: &str,
+    key_value: &str,
+) -> (u16, Option<String>, String) {
     let host = format!("{api}.execute-api.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("GET")
@@ -433,7 +469,15 @@ async fn invoke(gateway: &Gateway, api: &str, path: &str, key_value: &str) -> u1
         .header("x-api-key", key_value)
         .body(Bytes::new())
         .expect("the invoke request is well formed");
-    gateway.send(request).await.status().as_u16()
+    let response = gateway.send(request).await;
+    let status = response.status().as_u16();
+    let error = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = String::from_utf8_lossy(&response.into_body()).into_owned();
+    (status, error, body)
 }
 
 #[tokio::test]
@@ -585,5 +629,130 @@ async fn a_per_method_throttle_names_a_method_the_api_has_and_limits_that_method
             "case call {round} of the method the throttle does not name: expected 200, got \
              {spared}"
         );
+    }
+}
+
+/// The body the endpoint answers a call its plan sheds at this instant with: fixed text.
+const THROTTLED_BODY: &str = r#"{"message":"Too Many Requests"}"#;
+
+/// The class the endpoint reports for such a call, in `x-amzn-ErrorType`.
+const TOO_MANY_REQUESTS: &str = "TooManyRequestsException";
+
+/// One row of the metering table: what a failing assertion calls it, the plan's own
+/// `throttle`, the per-method `throttle` map of its one `apiStages` entry, and the status
+/// each of the stage's two methods then answers.
+type Metering = (
+    &'static str,
+    Option<Value>,
+    Option<Value>,
+    u16,
+    u16,
+);
+
+#[tokio::test]
+async fn a_usage_plan_throttle_meters_at_every_pair_it_states_and_a_pair_of_zeros_admits_none() {
+    let gateway = Gateway::new();
+
+    let (api, root) = create_api(&gateway, "usage-plan-throttle-limits").await;
+    mock_method(&gateway, &api, &root, "metered").await;
+    mock_method(&gateway, &api, &root, "spared").await;
+    create_deployed_stage(&gateway, &api, "live").await;
+
+    // Rows differ along the pair a plan STATES and along where it states it: a per-method
+    // pair of zeros, a per-method pair whose burst alone is zero, a per-method pair the
+    // stage can serve, the plan's OWN pair of zeros (which covers every method of the stage,
+    // the per-method map naming none), and a plan stating no throttle at all.
+    //
+    // Every rate stated below is either far under one request per second or far over the
+    // calls the row makes, so no bucket refills into — or runs out inside — a row however
+    // slowly the host runs it.
+    let generous = json!({ "burstLimit": 10_000, "rateLimit": 10_000.0 });
+    let rows: [Metering; 5] = [
+        (
+            "a per-method pair of zeros, which closes that method",
+            Some(generous.clone()),
+            Some(json!({ "/metered/GET": { "burstLimit": 0, "rateLimit": 0.0 } })),
+            429,
+            200,
+        ),
+        (
+            "a per-method burst of zero beside a rate, which closes it too",
+            Some(generous.clone()),
+            Some(json!({ "/metered/GET": { "burstLimit": 0, "rateLimit": 5.0 } })),
+            429,
+            200,
+        ),
+        (
+            "a per-method pair the stage can serve",
+            Some(generous.clone()),
+            Some(json!({ "/metered/GET": { "burstLimit": 50, "rateLimit": 0.001 } })),
+            200,
+            200,
+        ),
+        (
+            "the plan's own pair of zeros, which closes every method of the stage",
+            Some(json!({ "burstLimit": 0, "rateLimit": 0.0 })),
+            None,
+            429,
+            429,
+        ),
+        ("a plan stating no throttle at all", None, None, 200, 200),
+    ];
+
+    for (index, (case, throttle, per_method, metered, spared)) in rows.into_iter().enumerate() {
+        // One key and one plan per row: an API key reaches an API stage through at most one
+        // usage plan, so a row cannot reuse the key the row before it metered.
+        let tag = format!("metered-{index}");
+        let key = api_key(&gateway, &tag).await;
+        let mut stage = json!({ "apiId": api, "stage": "live" });
+        if let Some(map) = per_method {
+            stage["throttle"] = map;
+        }
+        let mut request = json!({ "name": format!("plan-{tag}"), "apiStages": [stage] });
+        if let Some(limits) = throttle {
+            request["throttle"] = limits;
+        }
+        let plan = string_member(
+            &create_usage_plan(&gateway, &tag, request).await,
+            "id",
+            &tag,
+        );
+        let added = create_usage_plan_key(&gateway, &plan, &key, API_KEY_TYPE).await;
+        assert_eq!(
+            added.status, 201,
+            "case {case:?}: expected the key to be metered, got {} with {:?}",
+            added.status, added.body
+        );
+
+        // Each leg is called more than once and the legs alternate: a closed method stays
+        // closed however often it is called, and a served one keeps serving after its
+        // sibling was shed.
+        let presented = key_value(&tag);
+        for round in 0..2 {
+            for (leg, expected) in [("metered", metered), ("spared", spared)] {
+                let path = format!("/live/{leg}");
+                let (status, error, body) = invoke_answer(&gateway, &api, &path, &presented).await;
+                assert_eq!(
+                    status, expected,
+                    "case {case:?}: round {round} of /{leg}: expected {expected}, got {status} \
+                     with {error:?} and {body:?}"
+                );
+                if expected == 429 {
+                    assert_eq!(
+                        (error.as_deref(), body.as_str()),
+                        (Some(TOO_MANY_REQUESTS), THROTTLED_BODY),
+                        "case {case:?}: round {round} of /{leg}: expected the shed call's class \
+                         and body"
+                    );
+                } else {
+                    assert_eq!(
+                        (error.as_deref(), body.as_str()),
+                        (None, format!("{{\"served\":\"{leg}\"}}").as_str()),
+                        "case {case:?}: round {round} of /{leg}: expected the integration's own \
+                         answer"
+                    );
+                }
+            }
+        }
     }
 }

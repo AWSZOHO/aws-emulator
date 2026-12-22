@@ -1538,17 +1538,26 @@ pub type ThrottleLimits = ::service_common::token_bucket::Limits;
 /// request rather than on a bucket frozen at the old ones.
 pub type ThrottleBucket = ::service_common::token_bucket::Bucket;
 
-/// The limits a usage plan's `throttle` declares, or `None` when it declares none that
-/// limits anything.
+/// The limits a usage plan's `throttle` declares, or `None` when it declares none at all.
 ///
-/// A limit that is not POSITIVE is no limit: both "must be numeric and greater than zero"
-/// ([`INVALID_THROTTLE_SETTINGS`]), so a plan whose throttle sets neither (the structure's
-/// own zeroes) throttles nothing rather than refusing everything.
+/// A pair the caller STATED is a limit at every value it can take, zero included: a rate of no
+/// requests per second and a burst of no requests admit nothing, which is how a plan — or one
+/// method of one of its API stages ([`api_stage_method_limits`]) — is closed outright, and the
+/// arithmetic of that is the shared bucket's own (a pair admitting nothing still admits
+/// nothing, [`::service_common::token_bucket`]). Reading a stored zero as "no throttle" instead
+/// would make the one pair that blocks the one pair that meters nothing. The same reading a
+/// stage's own method settings get ([`method_setting_limits`]).
+///
+/// What meters nothing is an ABSENT throttle: a plan carrying no `throttle` member, and a
+/// per-method map stating no entry for the called method. Neither limit can be stored as
+/// anything but a finite, non-negative number ([`bound_throttle_settings`]), so a pair that is
+/// no request rate at all meters nothing either.
 pub fn declared_throttle_limits(throttle: Option<&ThrottleSettings>) -> Option<ThrottleLimits> {
     let throttle = throttle?;
     let burst = f64::from(throttle.burst_limit);
     let rate = throttle.rate_limit;
-    (burst > 0.0 && rate.is_finite() && rate > 0.0).then_some(ThrottleLimits { burst, rate })
+    (accepts_throttle_burst(throttle.burst_limit) && accepts_throttle_rate(rate))
+        .then_some(ThrottleLimits { burst, rate })
 }
 
 /// The `BadRequestException` message for a `keyType` that is not [`USAGE_PLAN_KEY_TYPE`].

@@ -17,8 +17,11 @@ use super::*;
 
 /// The method reference a plan's api-stage `throttle` map states a limit for the method
 /// `http_method` of `resource_path` under, with the limits it states — `None` for a stage
-/// whose map states nothing for that method, or whose entry limits nothing at all
-/// ([`declared_throttle_limits`]).
+/// whose map states nothing for that method.
+///
+/// An entry the map DOES state is a limit at every value it can take, zero included
+/// ([`declared_throttle_limits`]): a per-method pair of zeros is how one method of a stage is
+/// closed while the rest keep serving.
 ///
 /// An entry is matched on the method its key DENOTES rather than on the key's spelling, the
 /// way a stage's own method settings are resolved ([`method_settings_in_force`]), so a limit
@@ -184,11 +187,14 @@ mod tests {
             Some("/pets/*".to_string()),
             "case the resource's wildcard beside the whole-stage one"
         );
-        let unlimited = api_stage(&[("/pets/GET", 0, 0.0)]);
+        // An entry stating a pair of zeros is the pair that CLOSES the method: it meters
+        // the method at no requests at all rather than metering nothing.
+        let closed = api_stage(&[("/pets/GET", 0, 0.0)]);
         assert_eq!(
-            api_stage_method_limits(&unlimited, "/pets", "GET"),
-            None,
-            "case an entry whose limits limit nothing"
+            api_stage_method_limits(&closed, "/pets", "GET")
+                .map(|(key, limits)| (key, limits.burst, limits.rate)),
+            Some(("/pets/GET".to_string(), 0.0, 0.0)),
+            "case an entry whose limits close the method"
         );
         let none = ApiStage {
             api_id: Some("api-one".to_string()),

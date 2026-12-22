@@ -477,6 +477,10 @@ fn apply_api_stage_patch(
                         Some(&elsewhere.key_id),
                         &elsewhere.api_id,
                         &elsewhere.stage_name,
+                        // The stage, as THIS operation spells the pair: with the separator
+                        // a path of the api's own resources carries, not the one an
+                        // `apiStages` entry is keyed by.
+                        crate::state::ApiStageSpelling::Slash,
                     ),
                 ));
             }

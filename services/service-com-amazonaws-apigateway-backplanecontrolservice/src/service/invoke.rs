@@ -3414,7 +3414,7 @@ fn api_key_admission(
                 key_value: key.value.clone(),
                 // Every associating plan, with the throttle limits it declares: a plan
                 // that declares none still meters the request against its quota, and a
-                // plan with neither limit admits every request it associates.
+                // plan declaring no throttle at all admits every request it associates.
                 plans: associating,
             })
         })
@@ -3480,8 +3480,8 @@ fn plans_associating(
 struct MeteringPlan {
     /// The plan whose quota the call counts against.
     usage_plan_id: String,
-    /// The limits the call's rate is held to, absent for a plan that declares none that
-    /// limits anything.
+    /// The limits the call's rate is held to, absent for a plan that declares no throttle
+    /// for it at all.
     limits: Option<crate::state::ThrottleLimits>,
     /// The method reference those limits were stated for, when they came from the api
     /// stage's per-method map rather than from the plan's own `throttle`: the call is then

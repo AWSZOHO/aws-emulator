@@ -267,6 +267,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         Some(&elsewhere.key_id),
                         &elsewhere.api_id,
                         &elsewhere.stage_name,
+                        // The stage, as THIS operation spells the pair: the way an
+                        // `apiStages` entry is keyed.
+                        crate::state::ApiStageSpelling::Colon,
                     )),
                 },
             )
