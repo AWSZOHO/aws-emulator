@@ -2491,12 +2491,15 @@ pub fn stale_create_timestamp_message(name: &str) -> String {
 /// These operations do not report an application miss the way the application readers do —
 /// they refuse it as a parameter that is not a valid argument, and state the account the
 /// name was resolved in, because a snapshot request is resolved against the snapshots of
-/// one application in one account. One wording for every snapshot operation that looks an
-/// application up by name, so two of them cannot report the same absent application
-/// differently.
+/// one application in one account. NEITHER value is quoted, the account is named as the
+/// `accountId` it is, and the sentence carries no closing period: this is a template of its
+/// own, distinct from the snapshot miss's ([`missing_snapshot_message`]), so collapsing the
+/// two into one quoted form would leave a client unable to match either. One wording for
+/// every snapshot operation that looks an application up by name, so two of them cannot
+/// report the same absent application differently.
 pub fn missing_application_in_account_message(name: &str) -> String {
     format!(
-        "Application '{name}' does not exist under account '{}'.",
+        "Application {name} does not exist under accountId {}",
         ::engine::emulator_account_id()
     )
 }
@@ -2639,9 +2642,19 @@ pub fn application_name_from_arn(resource_arn: &str) -> Option<&str> {
 }
 
 /// How this service words a `NextToken` that is not a pagination token it issued: the
-/// value the caller sent, quoted, and the fact that it names no page to resume from.
+/// value the caller sent, quoted, the account it was supplied for — a token names a page of
+/// one account's resources — and the fact that it names no page to resume from.
+///
+/// The account is named as the `accountId` it is, unquoted, the way this service states an
+/// account everywhere a refusal has to name one
+/// ([`missing_application_in_account_message`]), and the sentence carries no closing period.
+/// One wording for every paginated reader of this service, so two of them cannot report the
+/// same unusable token differently.
 pub fn invalid_next_token_message(next_token: &str) -> String {
-    format!("The NextToken '{next_token}' is not valid.")
+    format!(
+        "NextToken '{next_token}' provided for account {} is invalid",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// The type of resource an application's ARN names, the `application` of

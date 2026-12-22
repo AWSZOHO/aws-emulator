@@ -193,7 +193,7 @@ async fn a_delete_that_identifies_no_stored_snapshot_is_refused() {
                 "SnapshotCreationTimestamp": timestamp,
             }),
             "InvalidArgumentException",
-            format!("Application 'never-created' does not exist under account '{ACCOUNT}'."),
+            format!("Application never-created does not exist under accountId {ACCOUNT}"),
         ),
         (
             "never-minted-snapshot",
@@ -310,8 +310,8 @@ async fn a_delete_that_identifies_no_stored_snapshot_is_refused() {
 /// The rows span the four operations that resolve a request against one application's
 /// snapshots and the forms `ApplicationName` admits (len 1..128, `^[a-zA-Z0-9_.-]+$`), and
 /// one application IS stored first, so what is asserted is absence and not a blanket
-/// refusal. `CreateApplicationSnapshot` words the same refusal its own way, so its row
-/// carries its own sentence.
+/// refusal. All four word the miss with the one sentence this service states for it: neither
+/// the name nor the account is quoted, and there is no closing period.
 #[tokio::test]
 async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argument() {
     let router = router();
@@ -339,12 +339,12 @@ async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argu
             (
                 "ListApplicationSnapshots",
                 json!({"ApplicationName": name}),
-                format!("Application '{name}' does not exist under account '{ACCOUNT}'."),
+                format!("Application {name} does not exist under accountId {ACCOUNT}"),
             ),
             (
                 "DescribeApplicationSnapshot",
                 json!({"ApplicationName": name, "SnapshotName": "snap-1"}),
-                format!("Application '{name}' does not exist under account '{ACCOUNT}'."),
+                format!("Application {name} does not exist under accountId {ACCOUNT}"),
             ),
             (
                 "DeleteApplicationSnapshot",
@@ -353,7 +353,7 @@ async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argu
                     "SnapshotName": "snap-1",
                     "SnapshotCreationTimestamp": 1_767_225_600_i64,
                 }),
-                format!("Application '{name}' does not exist under account '{ACCOUNT}'."),
+                format!("Application {name} does not exist under accountId {ACCOUNT}"),
             ),
         ];
 

@@ -200,10 +200,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Names that begin with SYSTEMSNAPSHOT are reserved"
         // (`CreateSnapshotRequest$SnapshotName`): a name out of that space is not a valid
         // argument whatever the store holds, so it is judged before anything is looked up.
+        // The refusal names the operation the request made, not the name it rejected.
         if snapshot_name.starts_with(crate::state::RESERVED_SNAPSHOT_NAME_PREFIX) {
             return Err(CreateSnapshotErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
-                    message: Some(crate::state::reserved_snapshot_name_message(&snapshot_name)),
+                    message: Some(crate::state::reserved_snapshot_name_message(Self::NAME)),
                 },
             )
             .into());
@@ -211,16 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A list of one or more tags to assign to the snapshot" is held to the same
         // user-tag ceiling as an application's tags (`crate::state::MAX_USER_TAGS`), which is
-        // the service's own rule rather than the modelled `Tags` bound.
+        // the service's own rule rather than the modelled `Tags` bound. It is a quota on the
+        // snapshot this call would take OF an application, so it is applied only once that
+        // application has been resolved (below): a request naming an application this account
+        // holds no record of is refused about the application, whatever its tags carry.
         let tags = input.tags.clone().unwrap_or_default();
-        if tags.len() > crate::state::MAX_USER_TAGS {
-            return Err(CreateSnapshotErrorModeled::TooManyTagsException(
-                TooManyTagsException {
-                    message: Some(crate::state::too_many_tags_message(tags.len())),
-                },
-            )
-            .into());
-        }
 
         let mut store = state.lock();
         // Reporting the clock's work, not mutating: settling materialises only the status
@@ -244,16 +240,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The snapshot's own tag ceiling, now that the application it would be taken of is in
+        // hand.
+        if tags.len() > crate::state::MAX_USER_TAGS {
+            return Err(CreateSnapshotErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(crate::state::too_many_tags_message(tags.len())),
+                },
+            )
+            .into());
+        }
+
         // "The application must be in the RUNNING status, use Apache Flink version 1.20 or
         // later, and use the ENHANCED_SNAPSHOTS snapshot mode" — this operation's own doc.
         // The three conditions are judged in that order of generality: the RUNTIME decides
         // whether this call could ever be served for the application
         // (`UnsupportedOperationException`, which tells a client to skip the capability
-        // rather than correct its request), its CONFIGURATION decides whether the
-        // application was set up to take this kind of snapshot
-        // (`InvalidApplicationConfigurationException`), and its STATUS decides whether there
-        // is running state to capture right now (`ResourceInUseException`, since this
-        // operation models no `InvalidRequestException`). All three are read off the STORED
+        // rather than correct its request), while its CONFIGURATION and its STATUS are both
+        // reported as the application not being configured as this call needs it
+        // (`InvalidApplicationConfigurationException`). All three are read off the STORED
         // application, never off the request.
         if !crate::state::runtime_takes_enhanced_snapshots(&application.runtime_environment) {
             return Err(
@@ -279,16 +284,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // "The application must be in the RUNNING status" — this operation's own doc. There
+        // is no running state to capture in any other status, which the ENHANCED surface
+        // reports as something about the application's configuration as it stands
+        // (`InvalidApplicationConfigurationException`) rather than as a resource in use, in a
+        // sentence naming neither the application nor the status it is in
+        // (`crate::state::enhanced_snapshot_requires_running_message`). The status is read off
+        // the STORED application, never off the request.
         if application.status != crate::state::STATUS_RUNNING {
-            return Err(CreateSnapshotErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(crate::state::snapshot_requires_running_message(
-                        &application_name,
-                        &application.status,
-                    )),
-                },
-            )
-            .into());
+            return Err(
+                CreateSnapshotErrorModeled::InvalidApplicationConfigurationException(
+                    InvalidApplicationConfigurationException {
+                        message: Some(
+                            crate::state::enhanced_snapshot_requires_running_message(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // What the snapshot records about the application it is taken from, read off the

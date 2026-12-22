@@ -199,11 +199,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same reserved name space a created snapshot is held to
         // (`CreateSnapshotRequest$SnapshotName`): an imported snapshot is a snapshot of this
-        // account under the same names, so one rule governs both ways of making one.
+        // account under the same names, so one rule governs both ways of making one. The
+        // refusal names the operation the request made, not the name it rejected.
         if snapshot_name.starts_with(crate::state::RESERVED_SNAPSHOT_NAME_PREFIX) {
             return Err(ImportSnapshotErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
-                    message: Some(crate::state::reserved_snapshot_name_message(&snapshot_name)),
+                    message: Some(crate::state::reserved_snapshot_name_message(Self::NAME)),
                 },
             )
             .into());

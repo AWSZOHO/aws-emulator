@@ -862,7 +862,7 @@ async fn the_enhanced_snapshot_mode_gate_decides_which_applications_take_one() {
             code: true,
             create: (200, ""),
             running: false,
-            snapshot: (400, "ResourceInUseException"),
+            snapshot: (400, "InvalidApplicationConfigurationException"),
         },
         ModeRow {
             case: "one generation below the bound selecting the enhanced mode",

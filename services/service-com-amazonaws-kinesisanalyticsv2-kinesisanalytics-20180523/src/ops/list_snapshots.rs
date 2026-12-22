@@ -171,20 +171,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify only one of the following filters in a request:
         // SourceApplicationName, SnapshotInitiator, SnapshotInitiatorOperation, or
         // SnapshotStatus. If you specify more than one filter, InvalidArgumentException is
-        // returned" — this operation's own doc, judged on the request alone.
-        let filters = [
+        // returned" — this operation's own doc, judged on the request alone. The members the
+        // REQUEST carried are read in the order this operation enumerates them
+        // ([`FILTER_MEMBERS`]), so the refusal names the offending ones back to the caller in
+        // one order whatever order the body happened to write them in.
+        let specified: Vec<&str> = [
             input.source_application_name.as_deref(),
+            input.snapshot_status.as_deref(),
             input.snapshot_initiator.as_deref(),
             input.snapshot_initiator_operation.as_deref(),
-            input.snapshot_status.as_deref(),
-        ];
-        if filters.iter().filter(|filter| filter.is_some()).count() > 1 {
+        ]
+        .iter()
+        .zip(FILTER_MEMBERS)
+        .filter_map(|(value, member)| value.map(|_| member))
+        .collect();
+        if specified.len() > 1 {
             return Err(ListSnapshotsErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
-                    message: Some(format!(
-                        "You can specify only one of the following filters in a request: {}.",
-                        FILTER_MEMBERS.join(", ")
-                    )),
+                    message: Some(one_filter_per_request_message(&specified)),
                 },
             )
             .into());
@@ -277,11 +281,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (`smithy_query(query="shape",shape="ListSnapshotsLimit")`).
 const MAX_LIMIT: i32 = 50;
 
-/// The filter members this operation admits one of, named as the request spells them, for
-/// the refusal of a request that names more than one.
+/// The filter members this operation admits one of, named as the request spells them and in
+/// the order this operation's refusal enumerates them, which is neither the model's member
+/// order nor a lexicographic one.
 const FILTER_MEMBERS: [&str; 4] = [
     "SourceApplicationName",
+    "SnapshotStatus",
     "SnapshotInitiator",
     "SnapshotInitiatorOperation",
-    "SnapshotStatus",
 ];
+
+/// How this operation words a request that named more than one filter: the members the
+/// request ACTUALLY carried, named back to the caller, then the whole admissible set.
+///
+/// Naming the offending members is the actionable half — with four filters to choose from a
+/// caller cannot tell which one to drop from the admissible set alone — so `specified` is
+/// taken from the request, in [`FILTER_MEMBERS`] order, and the closing enumeration is that
+/// same fixed set. `ListSnapshotOperations`, which admits one of only two, words the same
+/// rule as fixed text (`crate::ops::list_snapshot_operations`).
+fn one_filter_per_request_message(specified: &[&str]) -> String {
+    format!(
+        "ListSnapshots accepts one filter per request, but this request specified {}. \
+         Specify only one of {}, or {}.",
+        conjoined(specified),
+        FILTER_MEMBERS[..FILTER_MEMBERS.len() - 1].join(", "),
+        FILTER_MEMBERS[FILTER_MEMBERS.len() - 1],
+    )
+}
+
+/// `members` as one English list: the last joined to the rest with `and`, the rest separated
+/// by commas, with the serial comma before `and` once there are more than two. Two members
+/// read `A and B`, the form a request naming the fewest filters it can break the one-filter
+/// rule with earns; three or more read `A, B, and C`.
+fn conjoined(members: &[&str]) -> String {
+    match members.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, [only])) => format!("{only} and {last}"),
+        Some((last, rest)) => format!("{}, and {last}", rest.join(", ")),
+    }
+}

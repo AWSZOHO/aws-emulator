@@ -105,13 +105,27 @@ const STATED_BY_THE_SERVICE: &service_common::validation_message::StatedEnumValu
 ];
 
 /// `refusal` with every enumerated value set stated as this service states it
-/// ([`as_stated`]) and everything else — the member paths, the values echoed, every other
-/// requirement — untouched.
+/// ([`as_stated`]) and every EMPTY collection quoted as the value it is, and everything else
+/// — the member paths, every other value echoed, every requirement — untouched.
 fn as_stated_refusal(refusal: &Refusal) -> Refusal {
     let Refusal::Invalid(violations) = refusal else {
         return refusal.clone();
     };
-    Refusal::Invalid(violations.iter().map(as_stated).collect())
+    Refusal::Invalid(
+        violations
+            .iter()
+            .map(as_stated)
+            // A COLLECTION member's clause quotes the collection the request carried, and a
+            // collection carrying NO element is determined completely by the walk's own
+            // `<n> items`/`<n> entries` summary where that `<n>` is zero — an empty list is
+            // `[]` and an empty map `{}` — so the clause states it without reading the request
+            // back
+            // (`service_common::validation_message::quoting_an_empty_submitted_collection`).
+            // This seam is handed the violations and not the request they were found in, so a
+            // collection WITH elements in it keeps the framework's own value half.
+            .map(service_common::validation_message::quoting_an_empty_submitted_collection)
+            .collect(),
+    )
 }
 
 /// One violation as this service states it: an enumerated member's admissible set is the set

@@ -170,14 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation reports a name it holds no application for as
         // `InvalidArgumentException` — the application named is not a valid argument to
         // take a snapshot of — and says which account the lookup was made in, which is
-        // the emulator's own.
+        // the emulator's own. One wording for every snapshot operation that resolves an
+        // application by name (`crate::state::missing_application_in_account_message`).
         let Some(application) = store.applications.get(&application_name) else {
             return Err(
                 CreateApplicationSnapshotErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(format!(
-                            "Application {application_name} does not exist under accountId {}",
-                            ::engine::emulator_account_id()
+                        message: Some(crate::state::missing_application_in_account_message(
+                            &application_name,
                         )),
                     },
                 )

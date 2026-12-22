@@ -181,11 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ListSnapshotOperationsErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(format!(
-                            "You can specify only one of the following filters in a request: \
-                             {}.",
-                            FILTER_MEMBERS.join(", ")
-                        )),
+                        message: Some(one_filter_per_request_message()),
                     },
                 )
                 .into(),
@@ -203,11 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // status in force now.
         store.settle_snapshot_named(&input.snapshot_name);
 
+        // The snapshot is the enclosing scope this listing walks rather than the resource the
+        // request addresses, so its absence is stated the short way the snapshot-OPERATION
+        // surface words it (`crate::state::missing_snapshot_for_operation_message`), with no
+        // account clause.
         let Some(snapshot) = store.snapshots_v2.get(&input.snapshot_name) else {
             return Err(
                 ListSnapshotOperationsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::missing_enhanced_snapshot_message(
+                        message: Some(crate::state::missing_snapshot_for_operation_message(
                             &input.snapshot_name,
                         )),
                     },
@@ -280,3 +280,18 @@ const MAX_LIMIT: i32 = 50;
 /// The filter members this operation admits one of, named as the request spells them, for
 /// the refusal of a request that names both.
 const FILTER_MEMBERS: [&str; 2] = ["SnapshotOperation", "SnapshotOperationStatus"];
+
+/// How this operation words a request that named more than one of its filters: the two
+/// members it admits one of, as a parenthesised either-or, and nothing taken from the
+/// request.
+///
+/// Both members are named whatever the request carried, because with exactly two filters
+/// naming BOTH is the only way to break the rule — so the sentence is entirely fixed text.
+/// `ListSnapshots`, which admits one of four, words the same rule its own way and names the
+/// offending members back (`crate::ops::list_snapshots`).
+fn one_filter_per_request_message() -> String {
+    format!(
+        "Only one filter ({} or {}) may be specified at a time",
+        FILTER_MEMBERS[0], FILTER_MEMBERS[1]
+    )
+}

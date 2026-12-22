@@ -192,6 +192,9 @@ pub fn snapshot_mode_not_reversible_message(application: &str) -> String {
 /// How this service words a sentence about one ENHANCED snapshot: the snapshot the request
 /// named, quoted, and what is true of it, over the account it was resolved in — the scope a
 /// snapshot that is not scoped to an application is unique within.
+///
+/// The ABSENCE of one is worded per surface and does not come through here
+/// ([`missing_enhanced_snapshot_message`], [`missing_snapshot_for_operation_message`]).
 fn enhanced_snapshot_message(snapshot: &str, fact: &str) -> String {
     format!(
         "Snapshot '{snapshot}' {fact} under account '{}'.",
@@ -200,9 +203,32 @@ fn enhanced_snapshot_message(snapshot: &str, fact: &str) -> String {
 }
 
 /// An enhanced snapshot this account holds no record of, for the operations that read or act
-/// on one by name.
+/// on the SNAPSHOT itself by name (`DescribeSnapshot`, `DeleteSnapshot`, `ExportSnapshot`).
+///
+/// The snapshot surface states the account the name was resolved in — a snapshot's "name must
+/// be unique among the snapshots in your account and Region"
+/// (`CreateSnapshotRequest$SnapshotName`), so the account IS the scope the lookup missed in —
+/// and the sentence stops at that clause rather than closing with a period. The
+/// snapshot-OPERATION surface words the same absence the shorter way
+/// ([`missing_snapshot_for_operation_message`]), which is why the two are separate sentences
+/// here rather than one.
 pub fn missing_enhanced_snapshot_message(snapshot: &str) -> String {
-    enhanced_snapshot_message(snapshot, "does not exist")
+    format!(
+        "Snapshot '{snapshot}' does not exist for account '{}'",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// The same absence as [`missing_enhanced_snapshot_message`], worded as the
+/// snapshot-OPERATION surface words it: the snapshot the request named, quoted, and the fact
+/// that it does not exist, as a sentence ending in a period and naming no account.
+///
+/// `DescribeSnapshotOperation` and `ListSnapshotOperations` resolve an operation WITHIN a
+/// snapshot, so the snapshot is the enclosing scope of the lookup rather than the resource
+/// being addressed, and the refusal states only that it is absent — the sentence shape
+/// [`super::missing_application_message`] uses for an application.
+pub fn missing_snapshot_for_operation_message(snapshot: &str) -> String {
+    format!("Snapshot '{snapshot}' does not exist.")
 }
 
 /// How this service words a name this account already holds an enhanced snapshot under, for
@@ -220,12 +246,31 @@ pub fn missing_snapshot_operation_message(operation_id: &str, snapshot: &str) ->
     format!("Snapshot operation '{operation_id}' does not exist for snapshot {snapshot}.")
 }
 
-/// How this service words a name whose prefix the service reserves for its own snapshots.
-pub fn reserved_snapshot_name_message(snapshot: &str) -> String {
+/// How this service words a name whose prefix the service reserves for its own snapshots: the
+/// reserved prefix, the operation the request made, and what to do about it.
+///
+/// The rejected NAME is not part of it — the refusal states which prefix is reserved and for
+/// which operation, not which name the caller sent, since the request already carries that —
+/// and `operation` is the operation as the API spells it, so one sentence answers every
+/// operation that mints a snapshot under a name the caller chose.
+pub fn reserved_snapshot_name_message(operation: &str) -> String {
     format!(
-        "The snapshot name '{snapshot}' is not valid. Names that begin with \
-         {RESERVED_SNAPSHOT_NAME_PREFIX} are reserved."
+        "{RESERVED_SNAPSHOT_NAME_PREFIX} prefix is not allowed to be used as snapshot name \
+         for {operation} operation. please retry with a different name."
     )
+}
+
+/// How the ENHANCED snapshot surface words a create refused because the application is not
+/// RUNNING: entirely fixed text, naming neither the application nor the status it is in.
+///
+/// "The application must be in the RUNNING status" (`CreateSnapshot`'s own doc): the enhanced
+/// surface reports this as something about the application's CONFIGURATION as it stands
+/// rather than as a resource in use, and its sentence states only the status the operation
+/// needs and the retry it asks for — a different template from the legacy surface's
+/// ([`super::snapshot_requires_running_message`]), which names both.
+pub fn enhanced_snapshot_requires_running_message() -> String {
+    "Application is not in Running state. Please retry when the application is running."
+        .to_string()
 }
 
 /// How this service words a snapshot operation refused because the snapshot is not in a

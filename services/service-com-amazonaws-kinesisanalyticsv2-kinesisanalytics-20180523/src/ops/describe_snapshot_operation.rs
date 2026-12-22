@@ -167,11 +167,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of an asynchronous snapshot operation through this reader means.
         store.settle_snapshot_named(&input.snapshot_name);
 
+        // The snapshot is the enclosing scope this operation is read within rather than the
+        // resource the request addresses, so its absence is stated the short way the
+        // snapshot-OPERATION surface words it
+        // (`crate::state::missing_snapshot_for_operation_message`), with no account clause.
         let Some(snapshot) = store.snapshots_v2.get(&input.snapshot_name) else {
             return Err(
                 DescribeSnapshotOperationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::missing_enhanced_snapshot_message(
+                        message: Some(crate::state::missing_snapshot_for_operation_message(
                             &input.snapshot_name,
                         )),
                     },
