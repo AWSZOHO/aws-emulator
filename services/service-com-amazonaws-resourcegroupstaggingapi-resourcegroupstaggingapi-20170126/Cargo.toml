@@ -74,6 +74,14 @@ service-com-amazonaws-mq-mq = { workspace = true }
 # set, which is why a group tagged through this API reports that tag from CloudWatch Logs'
 # own `ListTagsForResource` and is discoverable through `GetResources`.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# An Amazon CloudWatch alarm (and the dashboards, metric streams and Contributor Insights
+# rules that service also tags) carries the tag set this API reads and writes for the
+# `cloudwatch` namespace: `TagResource`/`UntagResource` there and `TagResources`/
+# `UntagResources` here edit ONE set, which is why an alarm tagged through this API reports
+# that tag from CloudWatch's own `ListTagsForResource`, an alarm ARN that service holds no
+# alarm for is reported with ITS not-found code instead of being tagged, and an alarm
+# created with `Tags` is discoverable through `GetResources`.
+service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
 # An EventBridge Scheduler schedule group carries the tag set this API reads and writes for
 # the `scheduler` namespace: `TagResource`/`UntagResource` there and `TagResources`/
 # `UntagResources` here edit ONE set, which is why a group tagged through this API reports

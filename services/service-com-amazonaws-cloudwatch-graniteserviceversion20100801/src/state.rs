@@ -224,6 +224,11 @@ pub mod metric_data_query_definitions;
 
 pub use metric_data_query_definitions::*;
 
+/// What a CROSS-SERVICE reader of this account's tagged resources needs from this service:
+/// every record it holds a tag set for, under the ARN this service addresses that record by.
+/// Its own file, because it is the one surface another crate reads.
+pub mod tag_index;
+
 /// The dashboard document this store holds for a dashboard — the submitted body completed with
 /// the top-level members the service defaults — and how many bytes it holds, which is the size a
 /// dashboard is listed with. Re-exported below, so a handler reaches it as `crate::state::…`
@@ -2713,6 +2718,17 @@ pub fn alarm_arn(region: &str, alarm_name: &str) -> String {
 /// A metric stream's ARN: `arn:aws:cloudwatch:<region>:<account>:metric-stream/<Name>`.
 pub fn metric_stream_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn("cloudwatch", region, &format!("metric-stream/{name}"))
+}
+
+/// A Contributor Insights rule's ARN:
+/// `arn:aws:cloudwatch:<region>:<account>:insight-rule/<RuleName>`.
+///
+/// "The ARN format of a Contributor Insights rule is
+/// arn:aws:cloudwatch:Region:account-id:insight-rule/insight-rule-name"
+/// (`TagResourceInput$ResourceARN`) — no read of a rule reports it, so it is minted where a
+/// rule has to be named by ARN ([`tag_index`]) rather than stored on the record.
+pub fn insight_rule_arn(region: &str, name: &str) -> String {
+    ::engine::emulator_arn("cloudwatch", region, &format!("insight-rule/{name}"))
 }
 
 /// A dashboard's ARN: `arn:aws:cloudwatch::<account>:dashboard/<DashboardName>`.

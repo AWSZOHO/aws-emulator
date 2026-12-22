@@ -57,6 +57,12 @@
 //! here, a tag written here is reported by its own `DescribeTags`, and an ARN of
 //! that namespace naming a resource it holds nothing for is that service's own
 //! not-found per-resource failure rather than a row in this crate's store.
+//!
+//! Amazon CloudWatch is linked in both halves the same way: an alarm, a dashboard, a
+//! metric stream or a Contributor Insights rule carries ONE tag set, that service's
+//! own, so a tag written here is what its `ListTagsForResource` reports, a tag written
+//! there is what `GetResources` discovers, and an ARN of a kind it tags naming a
+//! resource it holds none of is ITS not-found per-resource failure.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -65,6 +71,7 @@ use std::time::SystemTime;
 // declared `{ workspace = true }` in this crate's `Cargo.toml`, so the path the
 // workspace resolves them at stays in one place.
 use service_com_amazonaws_apigateway_backplanecontrolservice as owner_apigateway;
+use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as owner_cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328 as owner_logs;
 use service_com_amazonaws_connecthealth_connecthealth as owner_connecthealth;
 use service_com_amazonaws_dynamodb_dynamodb_20120810 as owner_dynamodb;
@@ -163,8 +170,16 @@ fn absent(code: &str, message: String) -> Resolution {
 /// failure", so a service whose refusal carries none leaves it unset rather than having
 /// this API invent prose the owning service never wrote.
 fn absent_stating(code: &str, message: Option<String>) -> Resolution {
+    absent_worded(400, code, message)
+}
+
+/// The same per-resource failure for an owning service that answers this fault with BOTH its
+/// own HTTP status and no message at all — the two halves of [`absent_stating`] and
+/// [`absent_with_status`] together, `FailureInfo` carrying "the HTTP status code of the common
+/// error" beside that service's own code and whatever message accompanies it.
+fn absent_worded(status_code: i32, code: &str, message: Option<String>) -> Resolution {
     Resolution::Absent(FailureInfo {
-        status_code: 400,
+        status_code,
         error_code: Some(code.to_string()),
         error_message: message,
     })
@@ -175,11 +190,7 @@ fn absent_stating(code: &str, message: Option<String>) -> Resolution {
 /// common error" beside "any valid error code returned by the … service that hosts
 /// the resource", so both fields are that service's own.
 fn absent_with_status(status_code: i32, code: &str, message: String) -> Resolution {
-    Resolution::Absent(FailureInfo {
-        status_code,
-        error_code: Some(code.to_string()),
-        error_message: Some(message),
-    })
+    absent_worded(status_code, code, Some(message))
 }
 
 /// Read, and optionally change, a tag list whose entries carry an OPTIONAL key
@@ -266,6 +277,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
 ) -> Resolution {
     match arn.service.as_str() {
         "apigateway" => apigateway(engine, arn, change),
+        "cloudwatch" => cloudwatch(engine, arn, change),
         "health-agent" => health_agent(engine, arn, change),
         "sqs" => sqs(engine, arn, change),
         "dynamodb" => dynamodb(engine, arn, change),
@@ -308,6 +320,19 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
         for (arn, tags) in owner_apigateway::state::tag_index::tagged_resources(&state.lock(), region)
         {
             record(arn, tags);
+        }
+    }
+
+    if let Some(state) = owner_cloudwatch::state::service_state(engine) {
+        // Every resource that service holds a tag set for, read off its OWN projection of
+        // them — so a resource created with `Tags` or tagged through its `TagResource` is in
+        // this one at once, and one it no longer holds is out of it. Each row is keyed by
+        // the ARN that service addresses the resource by, which carries the Region the
+        // resource was written in (a dashboard being global and carrying none, which every
+        // regional endpoint reports).
+        let state = state.lock();
+        for (arn, tags) in owner_cloudwatch::state::tag_index::tagged_resources(&state, region) {
+            record(arn, cloudwatch_pairs(&tags));
         }
     }
 
@@ -1528,6 +1553,116 @@ fn kms<Eng: Send + Sync + 'static>(
     Resolution::Present {
         tags: Some(key.tags.clone()),
     }
+}
+
+/// Amazon CloudWatch: the resources that service holds a tag set for — an alarm (metric,
+/// composite or log), a dashboard, a metric stream and a Contributor Insights rule — whose
+/// tags are the resource's own.
+///
+/// The ARN is read by the SAME resolution that service's own `TagResource`, `UntagResource`
+/// and `ListTagsForResource` read a `ResourceARN` with
+/// ([`owner_cloudwatch::state::resolve_taggable_arn`], then the one tag set that resource's
+/// record holds), so there is ONE tag set per resource: a tag written here is what its
+/// `ListTagsForResource` reports, a tag written there is what `GetResources` discovers, and
+/// an alarm deleted through that service takes its tags with it.
+///
+/// An ARN of a kind that service tags, naming a resource it holds none of, is that ARN's own
+/// per-resource failure carrying ITS not-found identity — never a resource this API brings
+/// into being. A `cloudwatch` ARN naming anything else of that service (a resource type it
+/// does not tag, a name no resource of that type can carry) addresses no tag set of its and
+/// stays [`Resolution::Unowned`], the answer every value no linked owner addresses gets, so
+/// [`crate::state`]'s own store stays its tag home.
+fn cloudwatch<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_cloudwatch::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    // Whether the ARN addresses a taggable resource of that service at all is that
+    // service's own test, so the kinds this API resolves are the kinds it tags.
+    let Ok(resource) = owner_cloudwatch::state::resolve_taggable_arn(&arn.arn) else {
+        return Resolution::Unowned;
+    };
+    let mut store = state.lock();
+    // The tags the resource holds now, read and then released, so the write below asks the
+    // store for the record rather than holding one borrow of it across both.
+    let Some(held) = store.resource_tags(&resource).map(cloudwatch_pairs) else {
+        return cloudwatch_absent(&arn.arn, resource);
+    };
+    let Some(change) = change else {
+        return Resolution::Present { tags: Some(held) };
+    };
+
+    // Merged into a copy first, so a change that would take the resource past the tags it may
+    // carry leaves its stored set untouched. The cap is that service's own, which a write
+    // through this API is held to exactly as a write through its own `TagResource` is.
+    let mut merged = held;
+    if change.apply(&mut merged).is_err()
+        || merged.len() > owner_cloudwatch::state::MAX_TAGS_PER_RESOURCE
+    {
+        return cloudwatch_tag_ceiling();
+    }
+    // Applied through that service's OWN editors, which is what keeps one tag set per
+    // resource: a key the change does not name keeps the exact value and the position that
+    // service stored it at.
+    let Some(stored) = store.resource_tags_mut(&resource) else {
+        // Unreachable: the same resource resolved above, under this one acquisition of the
+        // lock.
+        return cloudwatch_absent(&arn.arn, resource);
+    };
+    match change {
+        Change::Upsert { tags: upserts, .. } => {
+            let updates: Vec<owner_cloudwatch::ops::types::Tag> = upserts
+                .iter()
+                .map(|(key, value)| owner_cloudwatch::ops::types::Tag {
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+                .collect();
+            owner_cloudwatch::state::merge_tags(stored, &updates);
+        }
+        Change::Remove(keys) => owner_cloudwatch::state::remove_tags(stored, keys),
+    }
+    Resolution::Present { tags: Some(merged) }
+}
+
+/// The [`Tags`] of a CloudWatch resource's own tag list, whose key and value are both
+/// REQUIRED members of the record that service stores.
+fn cloudwatch_pairs(tags: &[owner_cloudwatch::ops::types::Tag]) -> Tags {
+    tags.iter()
+        .map(|tag| (tag.key.clone(), tag.value.clone()))
+        .collect()
+}
+
+/// The per-resource failure for a CloudWatch ARN of a taggable kind that service holds no
+/// resource under: the `ResourceNotFoundException` its own tagging operations refuse such an
+/// ARN with ([`owner_cloudwatch::state::unknown_taggable_resource`]), reported under the code
+/// and the HTTP status its wire carries that error at — `ResourceNotFoundException` at 404
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")` on the CloudWatch model
+/// reports that `awsQueryError`) — and with the message that refusal itself carries, which is
+/// none: this crate words no part of another service's refusal.
+fn cloudwatch_absent(
+    arn: &str,
+    resource: owner_cloudwatch::state::TaggableResource<'_>,
+) -> Resolution {
+    let refusal = owner_cloudwatch::state::unknown_taggable_resource(arn, resource);
+    absent_worded(404, "ResourceNotFoundException", refusal.message)
+}
+
+/// The per-resource failure for a write that would take ONE CloudWatch resource past the tags
+/// it may carry ([`owner_cloudwatch::state::MAX_TAGS_PER_RESOURCE`]): that service's own
+/// parameter-value fault, as its wire carries it — the code `InvalidParameterValue` at HTTP
+/// 400 (`smithy_query(query="shape",shape="InvalidParameterValueException")` on the CloudWatch
+/// model reports that `awsQueryError`) — and that code ALONE: the per-resource entry recorded
+/// for this cause carries no `ErrorMessage` member at all, so none is set here rather than the
+/// sentence that service's own `TagResource` words the same cause with being repeated into a
+/// field the recording leaves empty. Only the named resource is refused, and its stored tags
+/// are left exactly as they were, so replacing the value of a key it already holds, which
+/// raises its tag count by nothing, is accepted.
+fn cloudwatch_tag_ceiling() -> Resolution {
+    absent_worded(400, "InvalidParameterValue", None)
 }
 
 /// Amazon CloudWatch Logs: the resources that service holds a tag set for — a log group,
