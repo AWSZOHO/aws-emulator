@@ -659,6 +659,13 @@ async fn published_to_log_group(
 
 /// The value a destination member names, or `None` when it names nothing: every member of the
 /// three destination shapes is optional, and a blank value names no resource either.
+///
+/// WHAT COUNTS AS BLANK is not decided here: a destination member targets `NonEmptyString`, so
+/// the question is the form that shape admits, and this crate states that form once
+/// ([`crate::ops::types::member_form::is_non_empty_string`]) — the same predicate a request
+/// bound to such a member is held to on the way IN. Asking it here is what keeps the two sides
+/// from disagreeing, so a value this service refuses as carrying no content can never be read
+/// as naming a topic, stream or log group on the way OUT.
 fn named(value: Option<&str>) -> Option<&str> {
-    value.filter(|named| !named.trim().is_empty())
+    value.filter(|candidate| crate::ops::types::member_form::is_non_empty_string(candidate))
 }
