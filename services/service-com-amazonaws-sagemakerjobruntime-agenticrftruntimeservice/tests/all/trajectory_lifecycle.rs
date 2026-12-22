@@ -2390,6 +2390,172 @@ async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
     }
 }
 
+/// The identifier the reward submission of a scored row is made under.
+///
+/// Each rollout-lifecycle operation binds its OWN `@idempotencyToken`, so a trajectory
+/// that has taken both transitions carries two recorded identifiers and a later seal can
+/// quote either one of them.
+const REWARD_TOKEN: &str = "tok-rewarded";
+
+/// One row of the scored-trajectory table: a trajectory sealed `ready` and then scored,
+/// and ONE later `CompleteRollout` driven against the status that left it in.
+struct SealAfterReward {
+    case: &'static str,
+    trajectory_id: String,
+    /// The scores the reward submission carries — one per captured turn, which is how many
+    /// turns the row samples.
+    rewards: Vec<f64>,
+    /// The `Status` the later seal asks for, omitted from its body when `None`.
+    asks_for: Option<&'static str>,
+    /// The `ClientToken` the later seal carries, omitted when `None`.
+    token: Option<&'static str>,
+    /// The status the later seal would move the trajectory to, which the refusal is worded
+    /// from beside the status the trajectory holds.
+    target: &'static str,
+}
+
+fn seal_after_reward_rows() -> Vec<SealAfterReward> {
+    // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
+    let at_max_id = "w".repeat(256);
+    vec![
+        SealAfterReward {
+            case: "the sealing identifier asking for the status it sealed with",
+            // The trajectory id at its modelled 1-character minimum (`@length` 1..256).
+            trajectory_id: "t".to_string(),
+            rewards: vec![0.5],
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            target: "ready",
+        },
+        SealAfterReward {
+            case: "the rewarding identifier asking for the other terminal status",
+            trajectory_id: "traj-rewarded".to_string(),
+            rewards: vec![1.0, -2.5],
+            asks_for: Some("failed"),
+            token: Some(REWARD_TOKEN),
+            target: "failed",
+        },
+        SealAfterReward {
+            case: "a seal omitting the Status under a fresh identifier",
+            trajectory_id: at_max_id,
+            rewards: vec![0.0, 0.25, 3.0],
+            asks_for: None,
+            target: "ready",
+            token: Some(FRESH_TOKEN),
+        },
+        SealAfterReward {
+            case: "a seal carrying no identifier at all",
+            trajectory_id: "traj-scored".to_string(),
+            rewards: vec![7.5],
+            asks_for: Some("failed"),
+            token: None,
+            target: "failed",
+        },
+    ]
+}
+
+/// RULE: the one lifecycle predicate admits a seal out of the in-progress status alone, so
+/// a trajectory that has moved ON from a seal — one whose scores `UpdateReward` has
+/// recorded — admits no `CompleteRollout` either: every such call is refused
+/// `400 ValidationException`, naming the error shape in `x-amzn-errortype` and carrying the
+/// sentence the lifecycle words such a refusal with, whichever of the identifiers the
+/// trajectory's own transitions were made under the call quotes, and it writes nothing.
+///
+/// This is the fourth stored status the rule ranges over; the terminal statuses a seal
+/// itself leaves are spanned by
+/// `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`. Rows differ along
+/// the trajectory id's length (both modelled bounds), how many turns were captured and
+/// scored, the `Status` the later seal asks for (both modelled values and the omitted
+/// form), and which identifier it carries — the one the seal was made under, the one the
+/// reward was made under, one no call of this trajectory used, and none at all.
+#[tokio::test]
+async fn a_scored_trajectory_admits_no_further_seal() {
+    for row in seal_after_reward_rows() {
+        let case = row.case;
+        let (engine, router) = mounted_service();
+        let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "scored-run");
+        create_job(&engine, &arn);
+        for turn in 0..row.rewards.len() {
+            assert_eq!(
+                sample(&router, &arn, &row.trajectory_id, &chat_payload("go"), false)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding Sample {turn} to answer 200"
+            );
+        }
+
+        let sealed = complete_rollout(
+            &router,
+            &arn,
+            &row.trajectory_id,
+            Some("ready"),
+            RECORDED_TOKEN,
+        )
+        .await;
+        assert_eq!(
+            (sealed.status, sealed.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected the seal to answer 200, got {} {:?} / {}",
+            sealed.status,
+            sealed.error_type,
+            sealed.text()
+        );
+        let scored = update_reward(
+            &router,
+            &arn,
+            &row.trajectory_id,
+            &row.rewards,
+            REWARD_TOKEN,
+        )
+        .await;
+        assert_eq!(
+            (scored.status, scored.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected the reward submission to answer 200, got {} {:?} / {}",
+            scored.status,
+            scored.error_type,
+            scored.text()
+        );
+
+        let before = recorded(&engine, &arn, &row.trajectory_id);
+        assert_eq!(
+            before.status, "reward_received",
+            "case {case:?}: expected the scored trajectory to hold the reward-received \
+             status, got {before:?}"
+        );
+
+        for attempt in 1..=LATER_ATTEMPTS {
+            let reply =
+                complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
+                    .await;
+            let sentence = seal_refusal_sentence(&row.trajectory_id, row.target, before.status);
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (400, "ValidationException", sentence.as_str()),
+                "case {case:?} (attempt {attempt}): expected 400 \"ValidationException\" \
+                 {sentence:?}, got {} {:?} / {}",
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+
+            // The refused seal wrote nothing: the trajectory the next caller reads is the
+            // one the reward submission left.
+            let after = recorded(&engine, &arn, &row.trajectory_id);
+            assert_eq!(
+                after, before,
+                "case {case:?} (attempt {attempt}): expected the store to still hold \
+                 {before:?}, got {after:?}"
+            );
+        }
+    }
+}
+
 /// One row of the retried-reward table: a trajectory sealed `ready` and scored once, and
 /// ONE later `UpdateReward` driven against it.
 struct RewardRetry {
