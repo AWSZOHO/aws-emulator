@@ -105,7 +105,7 @@ pub fn task_run_security_configuration_defect(
     let name = encryption?.task_run_security_configuration_name.as_deref()?;
     let stored = configurations.get(name)?;
     (!names_a_kms_key(&stored.encryption_configuration))
-        .then(|| messages::task_run_security_configuration_without_a_key(name))
+        .then(|| messages::TASK_RUN_SECURITY_CONFIGURATION_WITHOUT_A_KEY.to_string())
 }
 
 /// Whether an encryption configuration names a KMS key to encrypt with in ANY of its settings.

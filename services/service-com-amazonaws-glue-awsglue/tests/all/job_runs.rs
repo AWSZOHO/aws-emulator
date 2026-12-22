@@ -1667,3 +1667,31 @@ async fn a_run_records_only_the_arguments_its_own_start_sent() {
         );
     }
 }
+
+/// The concurrency refusal's words are FIXED text for that error class: it names neither the job,
+/// nor the runs in flight, nor the ceiling they reached — so a job whose own name spells those
+/// words, and whose ceiling is reached, is refused with exactly that one sentence, which a message
+/// built from the request would have echoed the name or the counts into.
+///
+/// The rows differ along the shape of the name the refusal could have echoed: the refusal's own
+/// words with a count after them, a name carrying a figure of its own, and the plainest name a job
+/// can have.
+#[tokio::test]
+async fn the_concurrency_refusal_echoes_nothing_of_the_job_it_refused() {
+    let (router, engine) = emulator_with_engine();
+
+    for (case, name) in [
+        ("a job named after the refusal itself", "Concurrent runs exceeded 7"),
+        ("a job whose name carries a figure", "runs-2-of-5"),
+        ("the plainest name a job can have", "j"),
+    ] {
+        // One run in flight is the documented default's whole ceiling ("the default is 1"), so
+        // the next start is the one the refusal answers. Its due instants are moved into the
+        // future, so the slot stays held however fast the host runs.
+        ok(&router, "CreateJob", &job_body(name, json!({}))).await;
+        let admitted = vec![start_run(&router, &json!({ "JobName": name })).await];
+        set_due_instant(&engine, name, far_future());
+
+        assert_start_refused_for_concurrency(&router, case, name, &admitted).await;
+    }
+}

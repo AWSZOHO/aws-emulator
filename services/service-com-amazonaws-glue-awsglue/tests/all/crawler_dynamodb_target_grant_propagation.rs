@@ -27,7 +27,9 @@
 //! policy, a customer-managed policy attached to the role, the table's own resource policy),
 //! WHEN it lands (before the create, or after a refusal), WHICH half withholds the read (the
 //! role's documents, or an explicit deny in the table's policy), WHICH of the two reads a crawl
-//! makes is the one withheld, and the Region the whole exchange is served in.
+//! makes is the one withheld, the FORM the grant is written in (the calls named one by one, a
+//! wildcard over the table service's actions, every resource, a wildcarded ARN scope, a
+//! name-prefix wildcard) and the Region the whole exchange is served in.
 //!
 //! Nothing here sleeps for a span: every wait is for the CONDITION it is about — the table's
 //! status, the create's answer once a grant has settled — looked at again until it holds or a
@@ -885,5 +887,167 @@ async fn an_explicit_deny_in_the_tables_policy_refuses_a_granted_role() {
             &catalog_table_name(table_name),
         )
         .await;
+    }
+}
+
+/// A grant is a document a caller writes however IAM's grammar lets it, so the FORM it takes is
+/// no part of what admits the crawl: the create is admitted whenever the documents in force cover
+/// both reads — the two named one by one, a wildcard over the table service's actions, every
+/// resource, a Region- and account-wildcarded ARN, a name-prefix wildcard — and wherever that
+/// document lives, while a grant covering only part of the crawl leaves the identical create
+/// refused, naming the read still withheld.
+#[tokio::test]
+async fn a_grant_admits_the_crawl_in_every_form_iam_writes_one() {
+    /// The prefix every table below is named with, so the row granting a NAME-PREFIX wildcard
+    /// writes its grant over the family its own target belongs to.
+    const TABLE_PREFIX: &str = "grant_form_";
+
+    /// One row: the case, the suffix of the table it crawls, the grant document written from that
+    /// table's name and the ARN the store minted for it, whether the grant reaches the role as a
+    /// customer-managed policy rather than as an inline one, and the read the create must still be
+    /// refused for (`None` when the grant admits the whole crawl).
+    struct FormRow {
+        case: &'static str,
+        label: &'static str,
+        grant: fn(&str, &str) -> Value,
+        attached: bool,
+        still_withheld: Option<&'static str>,
+    }
+
+    let rows = [
+        FormRow {
+            // The recorded form: the two calls and the table's own ARN, spelled out.
+            case: "the two reads named one by one on the table's own ARN",
+            label: "exact",
+            grant: |_table, arn| allow(&TABLE_READS, arn),
+            attached: false,
+            still_withheld: None,
+        },
+        FormRow {
+            case: "a wildcard over the table service's actions",
+            label: "actionwild",
+            grant: |_table, arn| allow(&["dynamodb:*"], arn),
+            attached: false,
+            still_withheld: None,
+        },
+        FormRow {
+            case: "the two reads on every resource",
+            label: "anyresource",
+            grant: |_table, _arn| allow(&TABLE_READS, "*"),
+            attached: false,
+            still_withheld: None,
+        },
+        FormRow {
+            case: "the two reads on a Region- and account-wildcarded table ARN",
+            label: "scopewild",
+            grant: |table, _arn| {
+                allow(&TABLE_READS, &format!("arn:aws:dynamodb:*:*:table/{table}"))
+            },
+            attached: false,
+            still_withheld: None,
+        },
+        FormRow {
+            case: "the two reads on a name-prefix wildcard of the table ARN",
+            label: "prefixwild",
+            grant: |_table, _arn| {
+                allow(
+                    &TABLE_READS,
+                    &format!("arn:aws:dynamodb:*:{ACCOUNT_ID}:table/{TABLE_PREFIX}*"),
+                )
+            },
+            attached: false,
+            still_withheld: None,
+        },
+        FormRow {
+            case: "the two reads in a customer-managed policy attached to the role",
+            label: "managed",
+            grant: |_table, arn| allow(&TABLE_READS, arn),
+            attached: true,
+            still_withheld: None,
+        },
+        FormRow {
+            // The crawl gets past the definition read, so the scan is the call the answer names.
+            case: "a grant of the definition read alone",
+            label: "halfgrant",
+            grant: |_table, arn| allow(&[TABLE_READS[0]], arn),
+            attached: false,
+            still_withheld: Some(TABLE_READS[1]),
+        },
+    ];
+
+    let region = "us-west-2";
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let (router, _engine) = emulator();
+        let client = dynamodb(&router, region);
+        let table = format!("{TABLE_PREFIX}{}", row.label);
+        let table_arn = given_table(&client, &table, None).await;
+        glue_ok(
+            &router,
+            region,
+            "CreateDatabase",
+            &json!({ "DatabaseInput": { "Name": DATABASE } }),
+        )
+        .await;
+
+        let role_name = format!("grant-form-role-{index}");
+        let role = given_role(&router, &role_name).await;
+        attach_policy(&router, &role_name, GLUE_SERVICE_ROLE_POLICY).await;
+        let document = (row.grant)(&table, &table_arn);
+        if row.attached {
+            let policy_arn =
+                create_policy(&router, &format!("grant-form-policy-{index}"), &document).await;
+            attach_policy(&router, &role_name, &policy_arn).await;
+        } else {
+            put_role_policy(&router, &role_name, &document).await;
+        }
+
+        let crawler = format!("grant-form-crawler-{index}");
+        let (status, body) = glue(
+            &router,
+            region,
+            "CreateCrawler",
+            &crawler_body(&crawler, &role, &table),
+        )
+        .await;
+        match row.still_withheld {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the documents in force cover both reads, so the create must \
+                     be admitted, got {status} with {body}"
+                );
+                let read =
+                    glue_ok(&router, region, "GetCrawler", &json!({ "Name": crawler })).await;
+                assert_eq!(
+                    read.pointer("/Crawler/Targets/DynamoDBTargets/0/Path")
+                        .and_then(Value::as_str),
+                    Some(table.as_str()),
+                    "case {case:?}: the stored crawler carries the target the create named, got \
+                     {read}"
+                );
+            }
+            Some(action) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: a read the grant does not cover backs no crawler, got \
+                     {status} with {body}"
+                );
+                assert!(
+                    error_code(&body).ends_with("InvalidInputException"),
+                    "case {case:?}: expected InvalidInputException, got {}",
+                    error_code(&body)
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    without_request_id(case, &message),
+                    relayed_denial(&role_name, action, &table_arn, &no_policy_allows(action)),
+                    "case {case:?}: expected the answer to name the read still withheld, got \
+                     {message:?}"
+                );
+                assert_nothing_stored(&router, region, case, &crawler, &catalog_table_name(&table))
+                    .await;
+            }
+        }
     }
 }

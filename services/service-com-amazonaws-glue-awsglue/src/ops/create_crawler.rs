@@ -42,9 +42,10 @@
 //! crawl can read a target is decided by the crawl (see `crate::state::crawl`).
 //!
 //! The policies a create states have to be able to hold at once: a recrawl behaviour that
-//! crawls only the folders added since the last run beside a schema-change policy that writes
-//! what the crawl finds into the catalog's tables is refused with `InvalidInputException` and
-//! nothing persisted (see [`crate::state::incremental_crawl_rewrites_tables`]).
+//! crawls only the folders added since the last run beside a schema-change policy that states
+//! any behaviour other than LOG — applying what the crawl finds to the catalog's tables rather
+//! than recording it — is refused with `InvalidInputException` and nothing persisted (see
+//! [`crate::state::incremental_crawl_rewrites_tables`]).
 //!
 //! ## Shape of an operation
 //!
@@ -283,8 +284,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The two policies a crawler is written with have to be able to hold at once: an
         // incremental crawl reads only what appeared since the last run, so it is no source
-        // for a table's schema and cannot be combined with a schema-change policy that writes
-        // what it finds into the catalog's tables
+        // for a table's schema and for no verdict that a table's data is gone, and its
+        // schema-change policy can therefore only RECORD a change rather than apply it
         // ([`crate::state::incremental_crawl_rewrites_tables`]). Such a create is refused
         // rather than stored as a crawler whose later crawls could follow neither setting.
         if crate::state::incremental_crawl_rewrites_tables(

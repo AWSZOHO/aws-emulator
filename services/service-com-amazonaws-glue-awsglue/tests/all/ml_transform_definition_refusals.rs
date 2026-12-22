@@ -265,7 +265,7 @@ async fn a_create_names_a_task_run_security_configuration_that_holds_a_key() {
                 case,
                 &name,
                 extra,
-                &messages::task_run_security_configuration_without_a_key(&configuration),
+                messages::TASK_RUN_SECURITY_CONFIGURATION_WITHOUT_A_KEY,
             )
             .await;
             continue;

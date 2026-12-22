@@ -3,12 +3,12 @@
 //! Which pairs of crawler policies `CreateCrawler` will register.
 //!
 //! RULE: an incremental crawl reads "only folders that were added since the last crawler run"
-//! (`RecrawlPolicy$RecrawlBehavior`), so it sees a fraction of the dataset and cannot be the
-//! source of a table's schema: a create stating that recrawl behaviour together with a
-//! schema-change policy that writes what the crawl finds into the catalog's tables
-//! (`UpdateBehavior` `UPDATE_IN_DATABASE`) asks for two settings that exclude each other and is
-//! refused with the operation's modelled `InvalidInputException`, registering nothing — while
-//! either setting beside any other value of the other one is registered and read back.
+//! (`RecrawlPolicy$RecrawlBehavior`), so it sees a fraction of the dataset and is the source of
+//! neither a table's schema nor of the verdict that a table's data is gone: a create stating
+//! that recrawl behaviour together with a schema-change policy that states ANY behaviour other
+//! than `LOG` — for either `UpdateBehavior` or `DeleteBehavior` — asks for two settings that
+//! exclude each other and is refused with the operation's modelled `InvalidInputException`,
+//! registering nothing, while every other pair is registered and read back.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -41,9 +41,9 @@ const RECRAWL_BEHAVIORS: [&str; 3] = [
 const UPDATE_BEHAVIORS: [&str; 2] = ["LOG", "UPDATE_IN_DATABASE"];
 
 /// Every `DeleteBehavior` the model publishes. Source: the generated `DELETE_BEHAVIOR_VALUES`
-/// (`smithy_query shape=DeleteBehavior`). The delete behaviour is no part of the rule, so each
-/// row of the table below pairs its update behaviour with one of these in turn, which is what
-/// shows the refusal turns on the UPDATE behaviour alone.
+/// (`smithy_query shape=DeleteBehavior`). Each row of the table below pairs its update behaviour
+/// with one of these in turn, which is what shows the refusal turns on EITHER behaviour the
+/// policy states being something other than `LOG`.
 const DELETE_BEHAVIORS: [&str; 3] = ["DELETE_FROM_DATABASE", "DEPRECATE_IN_DATABASE", "LOG"];
 
 /// A `CreateCrawler` body naming the required members, plus whatever `extra` adds.
@@ -92,8 +92,8 @@ async fn a_create_states_a_recrawl_behaviour_its_schema_change_policy_can_hold()
                 let name = format!("policy-crawler-{index}");
                 index += 1;
                 let body = crawler_body(&name, policies(recrawl, update, delete));
-                let excluded =
-                    recrawl == "CRAWL_NEW_FOLDERS_ONLY" && update == "UPDATE_IN_DATABASE";
+                let excluded = recrawl == "CRAWL_NEW_FOLDERS_ONLY"
+                    && (update != "LOG" || delete != "LOG");
 
                 if excluded {
                     let (status, answer) = call(&router, "CreateCrawler", &body).await;
@@ -167,9 +167,16 @@ async fn a_create_stating_one_policy_alone_is_registered() {
             json!({ "SchemaChangePolicy": { "UpdateBehavior": "UPDATE_IN_DATABASE" } }),
         ),
         (
-            "the incremental recrawl behaviour beside a delete behaviour alone",
+            "the incremental recrawl behaviour beside the recording delete behaviour alone",
             json!({
                 "RecrawlPolicy": { "RecrawlBehavior": "CRAWL_NEW_FOLDERS_ONLY" },
+                "SchemaChangePolicy": { "DeleteBehavior": "LOG" },
+            }),
+        ),
+        (
+            "a delete behaviour that removes tables beside another recrawl behaviour",
+            json!({
+                "RecrawlPolicy": { "RecrawlBehavior": "CRAWL_EVERYTHING" },
                 "SchemaChangePolicy": { "DeleteBehavior": "DELETE_FROM_DATABASE" },
             }),
         ),

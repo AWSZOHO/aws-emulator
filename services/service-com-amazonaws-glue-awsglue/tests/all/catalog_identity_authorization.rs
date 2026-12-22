@@ -119,6 +119,21 @@ pub(crate) async fn query(
     action: &str,
     params: &[(&str, String)],
 ) -> String {
+    query_in_region(router, REGION, signing_name, version, action, params).await
+}
+
+/// The same call through `region`'s endpoint of that service, for a suite that reads ONE
+/// account-global record through several Regions' endpoints
+/// (`tests/all/jobs_are_regional_while_their_role_is_global.rs`): only the credential scope's
+/// Region changes, which is the Region the service serves the request in.
+pub(crate) async fn query_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    signing_name: &str,
+    version: &str,
+    action: &str,
+    params: &[(&str, String)],
+) -> String {
     let mut body = format!("Action={action}&Version={version}");
     for (name, value) in params {
         body.push('&');
@@ -133,7 +148,7 @@ pub(crate) async fn query(
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential={ACCOUNT_KEY}/20260101/{REGION}/{signing_name}/\
+                "AWS4-HMAC-SHA256 Credential={ACCOUNT_KEY}/20260101/{region}/{signing_name}/\
                  aws4_request, SignedHeaders=host, Signature=0000"
             ),
         )

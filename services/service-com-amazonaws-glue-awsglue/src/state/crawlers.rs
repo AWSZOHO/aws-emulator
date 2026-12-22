@@ -103,15 +103,17 @@ pub(super) fn stated_recrawl_policy(stated: Option<&RecrawlPolicy>) -> RecrawlPo
 }
 
 /// Whether a crawler write asks for an INCREMENTAL crawl and, in the same breath, for a
-/// schema-change policy that writes what such a crawl finds into the catalog's tables.
+/// schema-change policy that APPLIES what such a crawl finds to the catalog's tables.
 ///
 /// The two exclude each other: an incremental crawl reads "only folders that were added since
 /// the last crawler run" (`RecrawlPolicy$RecrawlBehavior`), so it sees a fraction of the
-/// dataset and cannot be the source of a table's schema — Glue admits it only beside a
-/// schema-change policy that RECORDS a change instead of applying it
-/// ([`UPDATE_BEHAVIOR_LOG`]). Both halves are read off what the write itself STATED: a write
-/// that states no schema-change policy asks for no behaviour of its own, and takes the one the
-/// service applies to a crawler that states none ([`stated_schema_change_policy`]).
+/// dataset and can be the source of neither a table's schema nor of the verdict that a table's
+/// data is gone — the schema-change policy of such a crawl "can have only LOG DeleteBehavior
+/// value and LOG UpdateBehavior value", so EITHER behaviour it states other than
+/// [`UPDATE_BEHAVIOR_LOG`]/[`DELETE_BEHAVIOR_LOG`] asks the crawl to apply a change it cannot
+/// have established. Both halves are read off what the write itself STATED: a write that states
+/// no behaviour asks for none of its own, and takes the one the service applies to a crawler
+/// that states none ([`stated_schema_change_policy`]).
 pub fn incremental_crawl_rewrites_tables(
     recrawl_policy: Option<&RecrawlPolicy>,
     schema_change_policy: Option<&SchemaChangePolicy>,
@@ -119,10 +121,17 @@ pub fn incremental_crawl_rewrites_tables(
     let incremental = recrawl_policy
         .and_then(|policy| policy.recrawl_behavior.as_deref())
         == Some(RECRAWL_BEHAVIOR_CRAWL_NEW_FOLDERS_ONLY);
-    let rewrites_tables = schema_change_policy
-        .and_then(|policy| policy.update_behavior.as_deref())
-        == Some(UPDATE_BEHAVIOR_UPDATE_IN_DATABASE);
-    incremental && rewrites_tables
+    let applies_changes = schema_change_policy.is_some_and(|policy| {
+        policy
+            .update_behavior
+            .as_deref()
+            .is_some_and(|behavior| behavior != UPDATE_BEHAVIOR_LOG)
+            || policy
+                .delete_behavior
+                .as_deref()
+                .is_some_and(|behavior| behavior != DELETE_BEHAVIOR_LOG)
+    });
+    incremental && applies_changes
 }
 
 /// The `LineageConfiguration` a crawler REPORTS, from the one its write stated: the setting

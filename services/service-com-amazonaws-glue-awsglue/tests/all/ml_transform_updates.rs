@@ -5,9 +5,10 @@
 //! RULE: an update addresses one transform by the `TransformId` its create minted and is a
 //! PATCH over the stored definition — every member the request carries replaces the stored
 //! one, every member it omits is preserved, and a later read reports the merged record and
-//! the instant of the write; the three capacity members are resolved together by the rule
-//! the create uses ("when the `WorkerType` field is set to a value other than `Standard`,
-//! the `MaxCapacity` field is set automatically and becomes read-only"), and an id this
+//! the instant of the write; the `Parameters` are patched member-wise (so tuning one
+//! find-matches parameter keeps the rest, and the immutable primary key column cannot be
+//! moved), the three capacity members are resolved together by the rule the create uses (the
+//! DPU figure and the worker configuration are mutually exclusive sizings), and an id this
 //! account holds no transform under is refused with the operation's modelled
 //! `EntityNotFoundException` rather than creating anything.
 //!
@@ -194,14 +195,16 @@ async fn an_update_replaces_the_members_it_names_and_preserves_the_rest() {
         ),
         (
             // "Call this operation to tune the algorithm parameters to achieve better
-            // results" (`UpdateMLTransform`): the tuned parameters replace the stored ones.
+            // results" (`UpdateMLTransform`): the tuned parameters are merged into the stored
+            // ones, and the key column the create named is the one named here, so it moves
+            // nowhere. The merge of a PARTIAL tuning has its own suite below.
             "only the algorithm parameters",
             Value::Null,
             json!({
                 "Parameters": {
                     "TransformType": TRANSFORM_TYPE,
                     "FindMatchesParameters": {
-                        "PrimaryKeyColumnName": "customer_id",
+                        "PrimaryKeyColumnName": "id",
                         "PrecisionRecallTradeoff": 0.8,
                         "AccuracyCostTradeoff": 0.4,
                         "EnforceProvidedLabels": true,
@@ -212,7 +215,7 @@ async fn an_update_replaces_the_members_it_names_and_preserves_the_rest() {
                 "Parameters": {
                     "TransformType": TRANSFORM_TYPE,
                     "FindMatchesParameters": {
-                        "PrimaryKeyColumnName": "customer_id",
+                        "PrimaryKeyColumnName": "id",
                         "PrecisionRecallTradeoff": 0.8,
                         "AccuracyCostTradeoff": 0.4,
                         "EnforceProvidedLabels": true,
@@ -235,38 +238,53 @@ async fn an_update_replaces_the_members_it_names_and_preserves_the_rest() {
             json!({ "MaxCapacity": 48.0, "WorkerType": Value::Null }),
         ),
         (
-            // "When the WorkerType field is set to a value other than Standard, the
-            // MaxCapacity field is set automatically": a `G.2X` worker "maps to 2 DPU"
-            // (`CreateJob$WorkerType`), so three of them are 6.
+            // "MaxCapacity is a mutually exclusive option with NumberOfWorkers and
+            // WorkerType": an update that sizes the transform in workers takes it OFF the DPU
+            // figure it carried, which it then reports no member for.
             "a worker configuration over a DPU figure",
             json!({ "MaxCapacity": 48.0 }),
             json!({ "WorkerType": "G.2X", "NumberOfWorkers": 3 }),
-            json!({ "WorkerType": "G.2X", "NumberOfWorkers": 3, "MaxCapacity": 6.0 }),
+            json!({
+                "WorkerType": "G.2X",
+                "NumberOfWorkers": 3,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
-            // The same sentence's other half: with a worker type other than `Standard` set,
-            // `MaxCapacity` "becomes read-only", so a figure sent against it moves nothing.
+            // The same rule's other half: with a worker configuration in force `MaxCapacity`
+            // "becomes read-only", so a figure sent against it moves nothing and the transform
+            // still reports none.
             "a DPU figure against a worker configuration",
             json!({ "WorkerType": "G.1X", "NumberOfWorkers": 5 }),
             json!({ "MaxCapacity": 99.0 }),
-            json!({ "WorkerType": "G.1X", "NumberOfWorkers": 5, "MaxCapacity": 5.0 }),
+            json!({
+                "WorkerType": "G.1X",
+                "NumberOfWorkers": 5,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
-            // The worker count alone, over a worker type already stored: five `G.1X`
-            // workers are 5 DPUs, two of them are 2.
+            // The worker count alone, over a worker type already stored.
             "a smaller worker count on the stored worker type",
             json!({ "WorkerType": "G.1X", "NumberOfWorkers": 5 }),
             json!({ "NumberOfWorkers": 2 }),
-            json!({ "WorkerType": "G.1X", "NumberOfWorkers": 2, "MaxCapacity": 2.0 }),
+            json!({
+                "WorkerType": "G.1X",
+                "NumberOfWorkers": 2,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
-            // `Standard` is the one worker type the model gives no per-worker DPU figure
-            // for, so it is excepted from the sentence above and its DPU figure is the one
-            // the request names.
+            // The worker type the model publishes no per-worker DPU figure for is sized the
+            // same way: by its workers, and by no figure of its own.
             "a DPU figure on the Standard worker type",
             json!({ "WorkerType": "Standard", "NumberOfWorkers": 2 }),
             json!({ "MaxCapacity": 30.0 }),
-            json!({ "WorkerType": "Standard", "NumberOfWorkers": 2, "MaxCapacity": 30.0 }),
+            json!({
+                "WorkerType": "Standard",
+                "NumberOfWorkers": 2,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
             "every member the update can name",
@@ -282,7 +300,7 @@ async fn an_update_replaces_the_members_it_names_and_preserves_the_rest() {
                 "NumberOfWorkers": 2,
                 "Parameters": {
                     "TransformType": TRANSFORM_TYPE,
-                    "FindMatchesParameters": { "PrimaryKeyColumnName": "order_id" },
+                    "FindMatchesParameters": { "PrimaryKeyColumnName": "id" },
                 },
             }),
             json!({
@@ -294,11 +312,11 @@ async fn an_update_replaces_the_members_it_names_and_preserves_the_rest() {
                 "MaxRetries": 7,
                 "WorkerType": "G.4X",
                 "NumberOfWorkers": 2,
-                // A `G.4X` worker "maps to 4 DPU" (`CreateJob$WorkerType`).
-                "MaxCapacity": 8.0,
+                // Sized by workers, so no DPU figure is reported.
+                "MaxCapacity": Value::Null,
                 "Parameters": {
                     "TransformType": TRANSFORM_TYPE,
-                    "FindMatchesParameters": { "PrimaryKeyColumnName": "order_id" },
+                    "FindMatchesParameters": { "PrimaryKeyColumnName": "id" },
                 },
             }),
         ),

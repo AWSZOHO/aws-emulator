@@ -66,6 +66,11 @@ pub const DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE: &str = "DEPRECATE_IN_DATABASE";
 /// data the crawl no longer found.
 pub const DELETE_BEHAVIOR_DELETE_FROM_DATABASE: &str = "DELETE_FROM_DATABASE";
 
+/// See [`DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE`]: the behaviour that leaves the stored table
+/// exactly as it is and only RECORDS that the data behind it is gone, the delete counterpart of
+/// [`UPDATE_BEHAVIOR_LOG`].
+pub const DELETE_BEHAVIOR_LOG: &str = "LOG";
+
 /// The table parameter a crawl stamps every table it wrote with, holding the name of the
 /// crawler that wrote it. It is how a later crawl of the same crawler tells the tables it
 /// owns from the ones a client or another crawler created, which is what the delete

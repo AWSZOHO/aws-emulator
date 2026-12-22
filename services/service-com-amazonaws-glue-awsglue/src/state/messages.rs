@@ -206,15 +206,14 @@ pub const CRAWLER_TARGETS_NOT_DEFINED: &str = "Targets are not defined";
 /// schema-change policy asks for what that crawl finds to be written into the catalog's
 /// tables ([`super::incremental_crawl_rewrites_tables`]).
 ///
-/// NOT recorded, so what is pinned is the behaviour — 400 with the create's modelled
-/// `InvalidInputException` and nothing persisted — and the sentence is worded as this service
-/// words two settings that exclude each other, the form the machine learning transform create
-/// states its own such refusal in ([`TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS`]): the two
-/// settings in the spelling the request itself sends them in, with no trailing period and
-/// nothing of the crawler the request asked for.
+/// RECORDED constant, and the whole message: the service states the rule itself — which
+/// `SchemaChangePolicy` an incremental crawl admits — as one FIXED sentence, naming the recrawl
+/// behaviour by the words the console shows it under and closing with a full stop. It carries
+/// no variable part at all: neither the crawler the request asked for nor the behaviour it
+/// sent, so a client recognises this refusal by its wording whichever behaviour tripped it.
 pub const INCREMENTAL_CRAWL_CANNOT_REWRITE_TABLES: &str =
-    "Cannot set RecrawlBehavior CRAWL_NEW_FOLDERS_ONLY and SchemaChangePolicy UpdateBehavior \
-     UPDATE_IN_DATABASE at the same time";
+    "The SchemaChangePolicy for \"Crawl new folders only\" Amazon S3 target can have only LOG \
+     DeleteBehavior value and LOG UpdateBehavior value.";
 
 /// `CreateCrawler` for a name already taken. NOT recorded: inferred from the
 /// recorded `CreateDatabase` duplicate, whose already-exists wording states the
@@ -3039,15 +3038,13 @@ pub const WORKFLOW_NOT_FOUND: &str = "Entity not found";
 /// A workflow WRITE (`CreateWorkflow`, `UpdateWorkflow`) whose `MaxConcurrentRuns` admits no
 /// run at all ([`super::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]).
 ///
-/// NOT recorded, so what is pinned is the behaviour — 400 with the write's modelled
-/// `InvalidInputException` and nothing written — and the sentence is worded as this service
-/// words a value it will not take: one terse clause naming the member as the request spells it
-/// and the bound it has to clear, with no trailing period, as
-/// [`TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS`] and
-/// [`FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN`] are worded. It echoes nothing of the stored
-/// workflow: a write refused for its ceiling is refused before the store is read at all.
+/// RECORDED constant, and the whole message: the sentence is FIXED, including its trailing
+/// full stop, and states the bound INCLUSIVELY — the member as the request spells it, the least
+/// value it may carry, and the clause that says the member may also be left out entirely. It
+/// echoes nothing of the stored workflow: a write refused for its ceiling is refused before the
+/// store is read at all.
 pub const WORKFLOW_MAX_CONCURRENT_RUNS_BELOW_MINIMUM: &str =
-    "MaxConcurrentRuns should be greater than 0";
+    "MaxConcurrentRuns should be greater than or equal to 1 if present.";
 
 /// `StartWorkflowRun` for a workflow no trigger can begin a run of. RECORDED
 /// template: the sentence is fixed and its one variable part is the workflow the
@@ -3317,6 +3314,16 @@ pub const FIND_MATCHES_PARAMETERS_NOT_SET: &str = "Find Matches parameters have 
 pub const FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN: &str =
     "A primary key must be specified in Find Matches parameters";
 
+/// `UpdateMLTransform` whose find-matches parameters name a DIFFERENT column to identify rows
+/// by than the one the transform is defined over
+/// ([`super::ml_transform_parameters_change_defect`]).
+///
+/// RECORDED constant, and the whole message: entirely fixed text with no variable part —
+/// neither the stored column nor the one the request sent — stating that the column cannot be
+/// moved, with no trailing period. The refusal is the update's modelled
+/// `InvalidInputException`, with the stored parameters left exactly as they were.
+pub const FIND_MATCHES_PRIMARY_KEY_IS_IMMUTABLE: &str = "Cannot change primary key column name";
+
 /// `CreateMLTransform` asking for its capacity BOTH ways: "MaxCapacity is a mutually exclusive
 /// option with NumberOfWorkers and WorkerType" (`CreateMLTransform$MaxCapacity`).
 ///
@@ -3332,14 +3339,12 @@ pub const TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS: &str =
 /// configuration this account holds that names no KMS key
 /// ([`super::task_run_security_configuration_defect`]).
 ///
-/// NOT recorded, so what is pinned is the behaviour — 400 with the create's modelled
-/// `InvalidInputException` and no transform registered — and the sentence states, in one terse
-/// clause, what the configuration has to carry, of its one variable part: the configuration the
-/// request itself named, which is the whole address of a security configuration, exactly as the
-/// miss of that record states it ([`security_configuration_not_found`]).
-pub fn task_run_security_configuration_without_a_key(name: &str) -> String {
-    format!("Security configuration {name} does not specify a KMS key")
-}
+/// RECORDED constant, and the whole message: entirely FIXED text with no variable part —
+/// neither the configuration the request named nor the transform it would have registered —
+/// stating the member of an encryption configuration the key is looked for on. A client
+/// recognises the refusal by its wording alone.
+pub const TASK_RUN_SECURITY_CONFIGURATION_WITHOUT_A_KEY: &str =
+    "SecurityConfiguration does not have a valid key in any S3Encryption";
 
 /// `StartImportLabelsTaskRun` for an object the store serves that holds no byte at all
 /// ([`super::LabelImportDefect`]).
@@ -3865,14 +3870,12 @@ pub fn security_configuration_not_found(name: &str) -> String {
 /// naming a security configuration this account holds that was not created with the data
 /// quality encryption option ([`super::data_quality_encryption_defect`]).
 ///
-/// NOT recorded, so what is pinned is the behaviour — 400 with the write's modelled
-/// `InvalidInputException` and nothing stored — and the sentence states, in one terse clause,
-/// the option the member asks for ("the security configuration created with the data quality
-/// encryption option") of its one variable part: the name the request itself sent, which is the
+/// RECORDED template: the fixed text `Security configuration with name ` and ` has encryption
+/// mode disabled` around its one variable part — the name the request itself sent, which is the
 /// whole address of a security configuration, exactly as the miss of that record states it
-/// ([`security_configuration_not_found`]).
+/// ([`security_configuration_not_found`]). No trailing full stop, as recorded.
 pub fn data_quality_encryption_not_enabled(name: &str) -> String {
-    format!("Security configuration {name} is not enabled for data quality encryption")
+    format!("Security configuration with name {name} has encryption mode disabled")
 }
 
 /// A resource-policy read or delete (`GetResourcePolicy`, `DeleteResourcePolicy`) for

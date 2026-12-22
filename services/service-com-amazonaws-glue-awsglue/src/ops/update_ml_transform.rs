@@ -8,9 +8,16 @@
 //! later `GetMLTransform` reports the merged record. The write moves the transform's
 //! `LastModifiedOn`; a request naming no member to change writes nothing.
 //!
-//! The three capacity members are resolved together, by the rule the create uses: "when
-//! the `WorkerType` field is set to a value other than `Standard`, the `MaxCapacity` field
-//! is set automatically and becomes read-only".
+//! `Parameters` are patched rather than replaced: "call this operation to tune the algorithm
+//! parameters", so the find-matches parameters the request carries are merged member-wise into
+//! the stored ones and the column the algorithm identifies rows by is immutable — an update
+//! naming a different one is refused with `InvalidInputException` and writes nothing (see
+//! [`crate::state::merged_transform_parameters`],
+//! [`crate::state::ml_transform_parameters_change_defect`]).
+//!
+//! The three capacity members are resolved together, by the rule the create uses: the DPU
+//! figure and the worker configuration are mutually exclusive sizings, so a transform the
+//! update sizes in workers reports no `MaxCapacity` of its own.
 //!
 //! An id this account holds no transform under is this operation's `EntityNotFoundException`
 //! rather than a silently created transform. Its `AccessDeniedException` is not reachable:
@@ -278,6 +285,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The column the algorithm identifies rows by is what the transform was learned over,
+        // so it is fixed for the life of the transform: an update naming a DIFFERENT one
+        // describes another transform altogether and is refused, leaving the stored parameters
+        // as they are (see [`crate::state::ml_transform_parameters_change_defect`]). Judged
+        // before anything is written, so a refused update moves no member at all.
+        if let Some(message) = crate::state::ml_transform_parameters_change_defect(
+            &entry.parameters,
+            input.parameters.as_ref(),
+        ) {
+            return Err(UpdateMLTransformErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // A request that names no member to change asks for no change, so nothing is
         // written and the transform's `LastModifiedOn` stays where the last write that did

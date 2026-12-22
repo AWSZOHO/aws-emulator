@@ -97,7 +97,7 @@ async fn created_crawlers_are_read_back_from_the_store() {
                 "TablePrefix": "curated_",
                 "SchemaChangePolicy": {
                     "UpdateBehavior": "LOG",
-                    "DeleteBehavior": "DEPRECATE_IN_DATABASE",
+                    "DeleteBehavior": "LOG",
                 },
                 "RecrawlPolicy": { "RecrawlBehavior": "CRAWL_NEW_FOLDERS_ONLY" },
                 "LineageConfiguration": { "CrawlerLineageSettings": "ENABLE" },

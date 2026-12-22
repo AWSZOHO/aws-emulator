@@ -93,10 +93,14 @@ async fn a_created_transform_reads_back_under_the_id_the_create_minted() {
             "a worker configuration",
             "workers",
             json!({ "WorkerType": "G.1X", "NumberOfWorkers": 5 }),
-            // "When the WorkerType field is set to a value other than Standard, the
-            // MaxCapacity field is set automatically": a `G.1X` worker "maps to 1 DPU"
-            // (`CreateMLTransform$WorkerType`), so five of them are 5.
-            json!({ "WorkerType": "G.1X", "NumberOfWorkers": 5, "MaxCapacity": 5.0 }),
+            // "MaxCapacity is a mutually exclusive option with NumberOfWorkers and WorkerType"
+            // (`CreateMLTransform$MaxCapacity`): a worker-sized transform reports its workers
+            // and no DPU figure at all.
+            json!({
+                "WorkerType": "G.1X",
+                "NumberOfWorkers": 5,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
             "a DPU figure of its own",

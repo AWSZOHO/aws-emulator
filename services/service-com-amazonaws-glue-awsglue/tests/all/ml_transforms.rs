@@ -325,13 +325,18 @@ async fn a_listed_transform_carries_the_create_and_the_documented_defaults() {
             }),
         ),
         (
-            "a worker configuration sets the capacity automatically",
+            "a worker configuration is the transform's whole sizing",
             "bbb-workers",
             json!({ "WorkerType": "G.2X", "NumberOfWorkers": 4 }),
-            // "When the WorkerType field is set to a value other than Standard, the
-            // MaxCapacity field is set automatically": each `G.2X` worker "maps to 2 DPU"
-            // (`CreateMLTransform$WorkerType`), so four of them are 8.
-            json!({ "WorkerType": "G.2X", "NumberOfWorkers": 4, "MaxCapacity": 8.0 }),
+            // "MaxCapacity is a mutually exclusive option with NumberOfWorkers and WorkerType"
+            // (`CreateMLTransform$MaxCapacity`), and with workers in force the DPU figure "is
+            // set automatically and becomes read-only" — the service's own accounting, which a
+            // worker-sized transform reports no member for.
+            json!({
+                "WorkerType": "G.2X",
+                "NumberOfWorkers": 4,
+                "MaxCapacity": Value::Null,
+            }),
         ),
         (
             "a worker type the model publishes no DPU figure for",
@@ -344,10 +349,10 @@ async fn a_listed_transform_carries_the_create_and_the_documented_defaults() {
             }),
         ),
         (
-            // The sentence quoted above excepts `Standard`, which the model gives no
-            // per-worker figure, so a transform sized in those workers reports no figure of
-            // its own: `MaxCapacity` cannot be sent beside them
-            // (`crate::ml_transform_definition_refusals`).
+            // The same rule for the one worker type the model publishes no per-worker DPU
+            // figure for: `MaxCapacity` cannot be sent beside a worker configuration
+            // (`crate::ml_transform_definition_refusals`), so a worker-sized transform reports
+            // no figure whichever worker type sized it.
             "a worker type with no DPU figure",
             "ccc-standard-sized",
             json!({ "WorkerType": "Standard", "NumberOfWorkers": 2 }),

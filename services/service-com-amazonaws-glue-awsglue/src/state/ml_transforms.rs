@@ -141,6 +141,76 @@ pub fn transform_parameters_defect(parameters: &TransformParameters) -> Option<S
     }
 }
 
+/// The `Parameters` a transform is left defined by once an UPDATE's are applied to the stored
+/// ones: the parameters the request carries MERGED, member by member, into what is stored.
+///
+/// "Call this operation to tune the algorithm parameters to achieve better results"
+/// (`UpdateMLTransform`): tuning is stated per parameter, so a member the request carries
+/// replaces its stored counterpart and a member it omits keeps the value the transform already
+/// carries — a request that tunes one tradeoff therefore cannot silently clear the column the
+/// algorithm identifies rows by, which is a member it is not even allowed to move
+/// ([`ml_transform_parameters_change_defect`]). `TransformType` is `@required` on the shape, so
+/// the request always states it; find-matches parameters the request does not carry at all
+/// state no tuning, leaving the stored ones exactly as they were.
+pub fn merged_transform_parameters(
+    stored: &TransformParameters,
+    requested: &TransformParameters,
+) -> TransformParameters {
+    let find_matches_parameters = match (
+        stored.find_matches_parameters.as_ref(),
+        requested.find_matches_parameters.as_ref(),
+    ) {
+        (Some(stored), Some(requested)) => Some(FindMatchesParameters {
+            primary_key_column_name: requested
+                .primary_key_column_name
+                .clone()
+                .or_else(|| stored.primary_key_column_name.clone()),
+            precision_recall_tradeoff: requested
+                .precision_recall_tradeoff
+                .or(stored.precision_recall_tradeoff),
+            accuracy_cost_tradeoff: requested
+                .accuracy_cost_tradeoff
+                .or(stored.accuracy_cost_tradeoff),
+            enforce_provided_labels: requested
+                .enforce_provided_labels
+                .or(stored.enforce_provided_labels),
+        }),
+        (stored, requested) => requested.or(stored).cloned(),
+    };
+    TransformParameters {
+        transform_type: requested.transform_type.clone(),
+        find_matches_parameters,
+    }
+}
+
+/// Why the service refuses the `Parameters` an `UpdateMLTransform` states against the ones the
+/// transform is already defined by, as the `Message` of the refusal, or `None` when the update
+/// states a tuning it will take.
+///
+/// The column the algorithm identifies rows by is what the transform was LEARNED over — "a
+/// column that uniquely identifies rows in the source table"
+/// (`FindMatchesParameters$PrimaryKeyColumnName`) — so it is fixed for the life of the
+/// transform: an update naming a DIFFERENT column describes another transform altogether and is
+/// refused with the update's modelled `InvalidInputException`, leaving the stored parameters as
+/// they were ([`messages::FIND_MATCHES_PRIMARY_KEY_IS_IMMUTABLE`]). An update that names the
+/// column it is already defined over, or names none at all, moves nothing and is taken.
+pub fn ml_transform_parameters_change_defect(
+    stored: &TransformParameters,
+    requested: Option<&TransformParameters>,
+) -> Option<String> {
+    let requested = requested?
+        .find_matches_parameters
+        .as_ref()?
+        .primary_key_column_name
+        .as_deref()?;
+    let stored = stored
+        .find_matches_parameters
+        .as_ref()?
+        .primary_key_column_name
+        .as_deref()?;
+    (requested != stored).then(|| messages::FIND_MATCHES_PRIMARY_KEY_IS_IMMUTABLE.to_string())
+}
+
 /// The separator between the parts of a sorted listing's ordering key (and so of its
 /// `NextToken`): the sorted value and then the record's own id.
 ///
@@ -350,8 +420,14 @@ impl MlTransformEntry {
     /// that addresses the transform. The three capacity members are resolved TOGETHER,
     /// through the one rule the create uses ([`ml_transform_capacity`]), from the ones the
     /// request names falling back on the ones already stored — so a request that moves the
-    /// worker configuration moves the DPU figure with it, and one that names no capacity
-    /// member at all leaves the stored figure where it was.
+    /// transform onto a worker configuration moves it off the DPU figure with it, and one that
+    /// names no capacity member at all leaves the stored sizing where it was.
+    ///
+    /// `Parameters` are the one member an update PATCHES rather than replaces: "call this
+    /// operation to tune the algorithm parameters" (`UpdateMLTransform`), and tuning one
+    /// parameter states nothing about the others, so the find-matches parameters the request
+    /// carries are merged member-wise into the stored ones
+    /// ([`merged_transform_parameters`]).
     ///
     /// The members `UpdateMLTransformRequest` has NO member for are not this request's to
     /// change: the minted `TransformId`, the creation instant, the status, the label count,
@@ -366,7 +442,7 @@ impl MlTransformEntry {
             self.description = Some(description.clone());
         }
         if let Some(parameters) = input.parameters.as_ref() {
-            self.parameters = parameters.clone();
+            self.parameters = merged_transform_parameters(&self.parameters, parameters);
         }
         if let Some(role) = input.role.as_ref() {
             self.role = role.clone();
@@ -586,15 +662,16 @@ impl MlTransformEntry {
 /// number_of_workers, max_capacity)`, resolved from the three capacity members a request
 /// asks for.
 ///
-/// `MaxCapacity` and the worker configuration are two spellings of one quantity, and the
-/// worker configuration wins where the request names one: "When the `WorkerType` field is
-/// set to a value other than `Standard`, the `MaxCapacity` field is set automatically and
-/// becomes read-only" (`CreateMLTransform$WorkerType`), so the figure reported is the DPUs
-/// those workers map to ([`dpu_per_worker`]). That sentence excepts `Standard`, which the
-/// model gives no per-worker figure at all, so a worker configuration this emulator cannot
-/// convert leaves the figure the REQUEST named — nothing the client sent is discarded, and
-/// nothing is derived where the service documents no conversion. Where the request names
-/// no capacity at all the documented default applies ([`DEFAULT_ML_TRANSFORM_DPUS`]).
+/// `MaxCapacity` and the worker configuration are the two MUTUALLY EXCLUSIVE ways of sizing a
+/// transform: "MaxCapacity is a mutually exclusive option with NumberOfWorkers and WorkerType.
+/// If either NumberOfWorkers or WorkerType is set, then MaxCapacity cannot be set"
+/// (`CreateMLTransform$MaxCapacity`), and with a worker configuration in force the DPU figure
+/// "is set automatically and becomes read-only" (`CreateMLTransform$WorkerType`) — set by the
+/// service's own accounting and not published on the transform. So a worker-sized transform
+/// carries NO `MaxCapacity` at all: nothing is derived from its workers, which is what keeps a
+/// read of it round-trippable into a write (a transform reporting both sizings could not be
+/// sent back). Where the request names no worker member the figure is the one it asked for,
+/// else the documented default ([`DEFAULT_ML_TRANSFORM_DPUS`]).
 ///
 /// Taken as three values rather than as one request so that the create, which resolves
 /// them from the request alone, and an UPDATE, which resolves them from the members the
@@ -608,17 +685,9 @@ pub fn ml_transform_capacity(
     max_capacity: Option<f64>,
 ) -> (Option<String>, Option<i32>, Option<f64>) {
     match (worker_type, number_of_workers) {
-        (Some(worker_type), workers) => (
-            Some(worker_type.to_string()),
-            workers,
-            dpu_per_worker(worker_type)
-                .zip(workers)
-                .map(|(per_worker, workers)| per_worker * f64::from(workers))
-                .or(max_capacity),
-        ),
-        // A worker count with no worker type names no DPU figure this emulator could
-        // derive, so only what the request itself named is reported.
-        (None, Some(workers)) => (None, Some(workers), max_capacity),
+        // Sized by workers: the DPU figure is the service's own and is not reported.
+        (Some(worker_type), workers) => (Some(worker_type.to_string()), workers, None),
+        (None, Some(workers)) => (None, Some(workers), None),
         (None, None) => (
             None,
             None,
