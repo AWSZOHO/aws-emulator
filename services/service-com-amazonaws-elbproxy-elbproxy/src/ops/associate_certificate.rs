@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateCertificate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateCertificate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateCertificate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! A MUTATION of two resources' relationship, neither of which this service invents: the
+//! proxy `proxyIdentifier` names is resolved in
+//! [`crate::state::ComAmazonawsElbproxyElbproxyState`] and the certificate
+//! `certificateIdentifier` names is resolved by ASKING the service that holds certificates
+//! ([`crate::state::certificate_is_absent`]) — either one the account does not hold is a
+//! `ResourceNotFoundException`. An association that is made is stored on the proxy's record,
+//! recorded in the shared directory the service that holds the certificate reads
+//! ([`crate::state::record_certificate_consumers`]), and reported back from that stored
+//! record, with its status derived against the clock.
 //!
 //! ## Shape of an operation
 //!
@@ -94,11 +95,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `AssociateCertificateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#AssociateCertificate")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#AssociateCertificate",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum AssociateCertificateErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
@@ -156,18 +165,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateCertificate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateCertificateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateCertificate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AssociateCertificateErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // The proxy is this service's own resource, so it is resolved here — and the lock is
+        // released again before the hop below, because no store of this service is held
+        // across a call into another one.
+        if !state.lock().proxies.contains_key(&input.proxy_identifier) {
+            return Err(AssociateCertificateErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                },
+            )
+            .into());
+        }
+
+        // The certificate is NOT: it is the resource of the service that holds certificates,
+        // which is asked whether the account has one under the ARN at all
+        // (`crate::state::certificate_is_absent`). There is nothing to associate a proxy
+        // with when it has none.
+        if crate::state::certificate_is_absent(ctx, &input.certificate_identifier).await {
+            return Err(AssociateCertificateErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::certificate_not_found_message(
+                        &input.certificate_identifier,
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // Resolved again under the write lock: the proxy could have been deleted while the
+        // service that holds certificates was being asked.
+        let Some(proxy) = store.proxy_mut(&input.proxy_identifier) else {
+            return Err(AssociateCertificateErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                },
+            )
+            .into());
+        };
+        // What one proxy may hold is bounded: past the ceiling an association is refused
+        // rather than growing the record further.
+        if proxy.certificate_ceiling_reached(&input.certificate_identifier) {
+            return Err(
+                AssociateCertificateErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::certificates_per_proxy_message(
+                            crate::state::MAX_CERTIFICATES_PER_PROXY,
+                        ),
+                        resource_id: Some(input.proxy_identifier.clone()),
+                        resource_type: Some("proxy".to_string()),
+                        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+                        ..Default::default()
+                    },
+                )
+                .into(),
+            );
+        }
+        // Stored first and reported from the stored record, so this call can never report an
+        // association a later read would not. `@idempotent`: a certificate the proxy already
+        // presents is answered with the record the first call made.
+        let association = proxy
+            .associate_certificate(input.certificate_identifier, now)
+            .to_wire(now);
+        // The proxy now PRESENTS this certificate, which is a fact the service that HOLDS it
+        // has to know: it protects and reports a certificate while something is using it and
+        // cannot see this store.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &store,
+            &input.proxy_identifier,
+            now,
+        );
+        Ok(AssociateCertificateOutput {
+            certificate_association: association,
+        })
     }
 }

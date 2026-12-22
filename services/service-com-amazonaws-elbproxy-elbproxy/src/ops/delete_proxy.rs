@@ -168,8 +168,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one it deleted: either way the answer is the identity STATE carries for that
         // identifier, which is what makes a repeat of this `@idempotent` call report the
         // same proxy as the first.
-        if let Some(deleted) = store.delete_proxy(&input.proxy_identifier, now) {
-            return Ok(deleted.to_delete_output(now));
+        let deleted = store
+            .delete_proxy(&input.proxy_identifier, now)
+            .map(|deleted| deleted.to_delete_output(now));
+        if let Some(output) = deleted {
+            // The record went, and with it every certificate the proxy presented: the
+            // service that HOLDS those certificates protects one while something is using
+            // it and cannot see this store, so the references this proxy gave up are given
+            // up in the shared directory too.
+            crate::state::record_certificate_consumers(
+                &*self.engine,
+                &store,
+                &input.proxy_identifier,
+                now,
+            );
+            return Ok(output);
         }
 
         // An identifier this account has never held a proxy for places this call on no

@@ -10,7 +10,7 @@
 //! reported is the value every later read reports, and a value no read reports was
 //! never stored.
 //!
-//! Four things are DERIVED on every read rather than frozen at create time, because the
+//! These are DERIVED on every read rather than frozen at create time, because the
 //! clock, a later write or the address the request reached move them:
 //!
 //! * a proxy's [`ProxyStatus`] — a create hands back a proxy that is still being built, and
@@ -22,16 +22,24 @@
 //!   than this service's (`network_placement`);
 //! * the host a proxy publishes as its `dnsName`, which is the address THIS emulator answers
 //!   on for the request being served rather than a name stored on the record
-//!   (`published_dns_name`).
+//!   (`published_dns_name`);
+//! * the status of each certificate a proxy presents, which the clock owes `active` the same
+//!   span after the call that made the association (`certificate_associations`).
 //!
 //! The `configurationMetadata` a read reports is derived too, from the configuration the
 //! proxy HOLDS ([`Proxy::configuration_metadata`]): each hash is taken over the bytes the
 //! reads serve and each instant is the one those bytes were stored at, so a rewrite is
 //! reported by every read.
 
+mod certificate_associations;
+mod certificate_consumers;
+mod certificate_holder;
 mod network_placement;
 mod published_dns_name;
 
+pub use certificate_associations::*;
+pub use certificate_consumers::*;
+pub use certificate_holder::*;
 pub use network_placement::*;
 pub use published_dns_name::*;
 
@@ -40,7 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    CertificateAssociation, ConfigurationMetadata, CreateProxyOutput, DeleteProxyOutput,
+    ConfigurationMetadata, CreateProxyOutput, DeleteProxyOutput,
     GetProxyConfigurationContentsOutput, GetProxyOutput, ProxyNetworkConfiguration, ProxyStatus,
     ProxySummary, UpdateProxyNetworkConfigurationOutput,
 };
@@ -342,9 +350,8 @@ pub struct Page<T> {
 /// page however large the collection is.
 /// The returned token is already encoded, and the last page carries none.
 ///
-/// Shared by every list operation of this service, so the two lists still scaffolded
-/// (`ListCertificateAssociations` and `ListProxyUpdates`) page the same way when they are
-/// written.
+/// Shared by every list operation of this service, so the one list still scaffolded
+/// (`ListProxyUpdates`) pages the same way when it is written.
 pub fn page<V, T>(
     source: &BTreeMap<String, V>,
     start: Option<&str>,
@@ -521,9 +528,10 @@ pub struct Proxy {
     /// The proxy's tags, by key, for the tagging operations to read and write when they are
     /// written. Removed with the proxy by [`ComAmazonawsElbproxyElbproxyState::delete_proxy`].
     pub tags: BTreeMap<String, String>,
-    /// The certificates associated with this proxy, by certificate ARN, for
-    /// `AssociateCertificate` and its siblings. Removed with the proxy too.
-    pub certificate_associations: BTreeMap<String, CertificateAssociation>,
+    /// The certificates associated with this proxy, by certificate ARN, as
+    /// `AssociateCertificate` stored them (`certificate_associations`). Removed with the
+    /// proxy too.
+    pub certificate_associations: BTreeMap<String, CertificateAssociationRecord>,
     /// The `@idempotencyToken` the create carried, so a replay of that same call can be
     /// recognised ([`Proxy::is_replay_of`]).
     pub client_token: Option<String>,

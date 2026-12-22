@@ -55,6 +55,17 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # mounts it beside this service, because "no OTHER service claims this request" can only be
 # asked with both mounted. TEST-ONLY.
 service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7 = { workspace = true }
+# The service that HOLDS certificates, mounted beside this one in
+# `tests/all/certificate_associations.rs`: whether the account holds the certificate an
+# association names is that service's fact, so the suite mints every certificate through its
+# own API and reads back what it reports about the ones a proxy presents. TEST-ONLY.
+service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# The AWS SDK for that service, driven over the router's own in-process callback, so the
+# suite creates and reads certificates the way a client does. TEST-ONLY.
+aws-sdk-acm = { version = "1", default-features = false }
+# The key material one case brings into Certificate Manager through its `ImportCertificate`,
+# so a certificate the CLIENT supplied is one of the rows. TEST-ONLY.
+rcgen = "0.13"
 
 [lints]
 workspace = true
