@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-workspaces-workspacesse
 #[derive(Debug, Clone, Default)]
 pub struct RestoreWorkspaceInput {
     pub workspace_id: String,
+    pub selected_snapshot_timestamp: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#RestoreWorkspaceResult")]

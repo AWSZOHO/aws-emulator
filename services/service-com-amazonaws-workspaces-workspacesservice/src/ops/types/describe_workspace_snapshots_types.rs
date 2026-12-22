@@ -28,5 +28,39 @@ pub struct DescribeWorkspaceSnapshotsOutput {
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub snapshot_time: Option<::aws_smithy_types::DateTime>,
+    pub expiration_time: Option<::aws_smithy_types::DateTime>,
+    pub snapshot_properties: Option<SnapshotProperties>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#SnapshotProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotProperties {
+    pub property_differences: Option<Vec<SnapshotPropertyDifference>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#SnapshotPropertyDifference")]
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotPropertyDifference {
+    pub property_name: Option<String>,
+    pub details: Option<SnapshotPropertyDifferenceDetails>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#SnapshotPropertyDifferenceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotPropertyDifferenceDetails {
+    pub installed_applications: Option<InstalledApplicationsDifference>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#InstalledApplicationsDifference")]
+#[derive(Debug, Clone, Default)]
+pub struct InstalledApplicationsDifference {
+    pub removed_applications: Option<Vec<WorkSpaceApplicationSummary>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#WorkSpaceApplicationSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkSpaceApplicationSummary {
+    pub application_id: String,
+    pub display_name: Option<String>,
 }
 

@@ -67,6 +67,7 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400) — The user is not authorized to access a resource.
 //! * `OperationNotSupportedException` (HTTP 400) — This operation is not supported.
 
 #[allow(unused_imports)]
@@ -86,6 +87,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-workspaces-workspacesse
 #[smithy_macros::operation_error("com.amazonaws.workspaces#RebuildWorkspaces")]
 #[derive(Debug)]
 pub enum RebuildWorkspacesErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     OperationNotSupportedException(OperationNotSupportedException),
 }
 
@@ -153,5 +155,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not "bad request". Modeled constraints are already refused BEFORE this
         // handler runs, so reaching here means the input satisfies every one of them.
         Err(crate::scaffolded::Scaffolded::not_implemented("RebuildWorkspaces"))
+    }
+}
+
+#[cfg(test)]
+mod modeled_errors {
+    //! This operation's TOP-LEVEL error channel, checked against the model that declares
+    //! it rather than against a list written out here.
+    //!
+    //! The rule, stated over the whole error set the model gives this operation rather
+    //! than over any one of them: the channel carries a variant for EVERY error the model
+    //! declares and for no other, and each renders with the wire error code the model
+    //! names it by and the HTTP status the model gives it — its own `httpError` where it
+    //! carries one, otherwise the default for its fault kind. A model refresh that adds,
+    //! removes or re-statuses an error of this operation is what this fails on.
+
+    use serde_json::Value;
+    use smithy_server_runtime::OperationError;
+
+    use super::*;
+
+    /// The published model snapshot this operation is generated from, READ FROM THE CRATE'S
+    /// OWN DIRECTORY rather than embedded: an include would put the model's bytes into the
+    /// read-only data of this crate, and the channel is compared with the model itself either
+    /// way.
+    fn snapshot() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("smithy-model")
+            .join("com-amazonaws-workspaces-workspacesservice.json");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("the model snapshot at {path:?} is readable: {error}"))
+    }
+
+    /// The shape id of this operation in that snapshot.
+    const OPERATION_SHAPE: &str = "com.amazonaws.workspaces#RebuildWorkspaces";
+
+    /// One error per variant this operation's channel carries, each built the way a
+    /// handler builds one: the modeled payload lifted through the channel's `From`.
+    fn carried() -> Vec<RebuildWorkspacesError> {
+        vec![
+            RebuildWorkspacesErrorModeled::AccessDeniedException(AccessDeniedException::default())
+                .into(),
+            RebuildWorkspacesErrorModeled::OperationNotSupportedException(
+                OperationNotSupportedException::default(),
+            )
+            .into(),
+        ]
+    }
+
+    /// The local name of a shape id (`ns#Name` -> `Name`).
+    fn local_name(shape_id: &str) -> &str {
+        shape_id.split('#').next_back().unwrap_or(shape_id)
+    }
+
+    /// The status the model gives an error shape: its own `httpError` when it declares
+    /// one, otherwise the default for its fault kind — 500 for a server fault, 400 for a
+    /// client one.
+    fn modeled_status(shapes: &Value, shape_id: &str) -> u16 {
+        let shape = shapes
+            .get(shape_id)
+            .unwrap_or_else(|| panic!("case {shape_id}: the model declares this error shape"));
+        let traits = &shape["traits"];
+        assert!(
+            traits.get("smithy.api#error").is_some(),
+            "case {shape_id}: expected an error shape, got {shape:?}"
+        );
+        if let Some(status) = traits["smithy.api#httpError"].as_u64() {
+            return status as u16;
+        }
+        match traits["smithy.api#error"].as_str() {
+            Some("server") => 500,
+            _ => 400,
+        }
+    }
+
+    #[test]
+    fn carries_every_modeled_error_with_the_models_code_and_status() {
+        let model: Value = serde_json::from_str(&snapshot()).expect("the model snapshot parses");
+        let shapes = &model["shapes"];
+        let declared: Vec<&str> = shapes[OPERATION_SHAPE]["errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{OPERATION_SHAPE} declares an error list"))
+            .iter()
+            .map(|entry| {
+                entry["target"]
+                    .as_str()
+                    .expect("each declared error names a target shape")
+            })
+            .collect();
+        assert!(
+            !declared.is_empty(),
+            "case {OPERATION_SHAPE}: the model declares at least one error for this operation"
+        );
+
+        let carried = carried();
+
+        // Every error the model declares reaches the wire, with the model's own status.
+        for shape_id in &declared {
+            let name = local_name(shape_id);
+            let error = carried
+                .iter()
+                .find(|error| error.shape_name() == name)
+                .unwrap_or_else(|| {
+                    panic!("case {shape_id}: the error channel carries no variant rendering as {name:?}")
+                });
+            let expected = modeled_status(shapes, shape_id);
+            assert_eq!(
+                error.http_status(),
+                expected,
+                "case {shape_id}: expected HTTP {expected}, got {:?}",
+                error.http_status()
+            );
+        }
+
+        // And nothing the model does not declare for this operation.
+        let declared_names: Vec<&str> = declared.iter().map(|id| local_name(id)).collect();
+        for error in &carried {
+            let name = error.shape_name();
+            assert!(
+                declared_names.contains(&name),
+                "case {name}: the model declares only {declared_names:?} for this operation, \
+                 got a channel variant rendering as {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scaffold_signal_is_not_one_of_them() {
+        let not_implemented: RebuildWorkspacesError =
+            crate::scaffolded::Scaffolded::not_implemented("RebuildWorkspaces");
+        assert_eq!(
+            not_implemented.http_status(),
+            501,
+            "case NotImplemented: expected HTTP 501, got {:?}",
+            not_implemented.http_status()
+        );
+        assert_eq!(
+            not_implemented.shape_name(),
+            "NotImplemented",
+            "case NotImplemented: expected the synthetic scaffold code, got {:?}",
+            not_implemented.shape_name()
+        );
     }
 }

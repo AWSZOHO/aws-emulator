@@ -241,15 +241,12 @@ pub struct OperatingSystem {
     pub r#type: Option<String>,
 }
 
-// `WorkspaceProperties` is NOT declared here: it is declared once, in
-// `src/ops/types/workspace_properties_types.rs`, against the overlay model beside
-// the snapshot — AWS answers with a member this module's own model declares
-// neither the member nor the shape of (`smithy-model/LOCAL-ADDITIONS.md`), so a
-// declaration rendered into this module cannot compile. The re-export is what
-// keeps every module rendered against the snapshot — `WorkspaceRequest`,
-// `Workspace` and `ModifyWorkspacePropertiesRequest` all reach the shape —
-// resolving the one declaration through `types/mod.rs`, as
-// `crate::ops::types::WorkspaceProperties`.
+// `WorkspaceProperties` is NOT declared here. AWS answers with one member the
+// model snapshot this module is rendered against does not declare, so the shape is
+// declared once, from the overlay model beside the snapshot, in
+// `workspace_properties_types.rs` (see `smithy-model/LOCAL-ADDITIONS.md`). Only a
+// re-export stands here, so every module rendered against the snapshot still
+// resolves the type through `types/mod.rs`.
 pub use crate::service::types_local::workspace_properties_types::WorkspaceProperties;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#GlobalAcceleratorForWorkSpace")]
@@ -834,6 +831,10 @@ pub const SAML_STATUS_ENUM_VALUES: &[&str] = &["DISABLED", "ENABLED", "ENABLED_W
 
 /// The values `SessionConnectionState` accepts on the wire.
 pub const SESSION_CONNECTION_STATE_VALUES: &[&str] = &["CONNECTED", "NOT_CONNECTED"];
+
+
+/// The values `SnapshotPropertyName` accepts on the wire.
+pub const SNAPSHOT_PROPERTY_NAME_VALUES: &[&str] = &["FIRMWARE_COMPATIBILITY", "INSTALLED_APPLICATIONS", "PROTOCOL_COMPATIBILITY"];
 
 
 /// The values `StandbyWorkspaceRelationshipType` accepts on the wire.

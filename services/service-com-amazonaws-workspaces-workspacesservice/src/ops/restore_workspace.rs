@@ -59,6 +59,10 @@
 //!
 //! * `WorkspaceId` (WorkspaceId, pattern ^ws-[0-9a-z]{8,63}$) **required** — The identifier
 //!   of the WorkSpace.
+//! * `SelectedSnapshotTimestamp` (Timestamp) — The time of the snapshot to restore the WorkSpace
+//!   from. Use a SnapshotTime value from RestoreSnapshots in the DescribeWorkspaceSnapshots
+//!   response. If you don't specify a time, WorkSpaces restores the WorkSpace to its last known
+//!   healthy state.
 //!
 //! ## Errors
 //!

@@ -699,7 +699,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Input:** `RebuildWorkspaceRequests` (list<RebuildRequest>, len 1..1, required)
 - **Output:** `FailedRequests` (list<FailedWorkspaceChangeRequest>)
-- **Errors:** `OperationNotSupportedException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 400)`, `OperationNotSupportedException (HTTP 400)`
 
 ## RegisterWorkspaceDirectory
 
@@ -715,7 +715,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## RestoreWorkspace
 
-- **Input:** `WorkspaceId` (string, pattern ^ws-[0-9a-z]{8,63}$, required)
+- **Input:** `WorkspaceId` (string, pattern ^ws-[0-9a-z]{8,63}$, required), `SelectedSnapshotTimestamp` (timestamp)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `InvalidParameterValuesException (HTTP 400)`, `OperationNotSupportedException (HTTP 400)`, `ResourceNotFoundException (HTTP 400)`
 

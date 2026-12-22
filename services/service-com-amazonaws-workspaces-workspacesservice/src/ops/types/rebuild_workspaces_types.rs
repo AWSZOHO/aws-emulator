@@ -21,6 +21,7 @@ pub struct RebuildWorkspacesInput {
 #[derive(Debug, Clone, Default)]
 pub struct RebuildRequest {
     pub workspace_id: String,
+    pub selected_snapshot_timestamp: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#RebuildWorkspacesResult")]
