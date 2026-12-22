@@ -8,11 +8,13 @@
 //! RULE: the values the request carries are judged BEFORE the instance it addresses is
 //! resolved, and a value the service accepts never shortens that walk — so a filter value
 //! this service serves reaches the lookup and is answered 404 when the instance does not
-//! exist, while a value outside the accepted set is answered 400 in the validation envelope,
-//! which names the member and the accepted set and NOT the value the caller sent. The
-//! accepted `Status` set is `crate::state::TEST_CASE_EXECUTION_STATUS_VALUES`, which is wider
-//! than the model's own enum; both members this operation judges carry `skip_validation` in
-//! `super::types`.
+//! exist, while a value outside the accepted set or past the bound this plane applies is
+//! answered 400 in the validation envelope, which names the member and the rule it broke and
+//! NOT the value the caller sent. The accepted `Status` set is
+//! `crate::state::TEST_CASE_EXECUTION_STATUS_VALUES`, which is wider than the model's own enum,
+//! and the `TestCaseId` bound is `crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, which is
+//! narrower than the one its member publishes; both members this operation judges carry
+//! `skip_validation` in `super::types`.
 //!
 //! ## Shape of an operation
 //!
@@ -178,12 +180,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The member-level checks the request boundary hands over, in the order the input
-        // declares the members, and ahead of every lookup: a value outside the set its member
-        // admits is stated in the validation envelope, which names the member path the request
-        // carried the value under — its `@httpQuery` name — and the accepted set, and quotes
-        // nothing the caller sent. That envelope is the layer in front of the handlers, whose
-        // own validation shape it names, so it travels through the channel for a refusal this
-        // model declares no shape for rather than as one of this operation's modelled errors.
+        // declares the members, and ahead of every lookup: a value outside the set or the bound
+        // its member admits is stated in the validation envelope, which names the member path the
+        // request carried the value under — its `@httpQuery` name — and the accepted set or the
+        // rule it broke, and quotes nothing the caller sent. That envelope is the layer in front
+        // of the handlers, whose own validation shape it names, so it travels through the channel
+        // for a refusal this model declares no shape for rather than as one of this operation's
+        // modelled errors.
+        //
+        // The identifier of the test case the listing filters by is held to the bound this plane
+        // APPLIES to it (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower than the one
+        // its member publishes), the same bound the START beside this operation applies to the
+        // identifier it addresses (`crate::ops::start_test_case_execution`): the bound is the
+        // plane's rather than the operation's, so one filter value is judged the same wherever
+        // the plane reads it.
+        if let Some(test_case_id) = input.test_case_id.as_deref() {
+            if crate::state::test_case_id_past_its_bound(test_case_id) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::constraint_violation(
+                        crate::state::TEST_CASE_ID_PARAMETER,
+                        &crate::state::length_at_most_rule(
+                            crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH,
+                        ),
+                    ),
+                ));
+            }
+        }
         if let Some(status) = input.status.as_deref() {
             if !crate::state::is_test_case_execution_status(status) {
                 return Err(crate::scaffolded::Scaffolded::validation(

@@ -2668,6 +2668,7 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 mod tests {
     use super::*;
 
+
     /// The retirement record remembers the identifiers a delete retired, newest kept: it
     /// never holds more than the bound, and once it is full the oldest identifier is the
     /// one that leaves.

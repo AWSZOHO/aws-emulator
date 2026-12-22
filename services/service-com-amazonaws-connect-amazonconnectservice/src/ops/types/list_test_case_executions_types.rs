@@ -11,9 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// `skip_validation` names the two members this operation judges itself, because the
-// boundary's generic walk cannot state either refusal the way this service's wire does:
+// `skip_validation` names the three members this operation judges itself, because the
+// boundary's generic walk cannot state any of their refusals the way this service's wire does:
 //
+// * `TestCaseId` is held to the bound this PLANE applies to a test-case identifier
+//   (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`), which is narrower than the one its member
+//   publishes, so the boundary would state the wrong bound for the values between the two and
+//   quote the rejected identifier back; the handler states the plane's bound for every value
+//   past it, as the START beside this operation does for the identifier it addresses;
 // * `Status` targets an enum whose on-disk value set is STALE — the recorded service accepts
 //   and enumerates `PROCESSING` as well (see
 //   `crate::state::TEST_CASE_EXECUTION_STATUS_VALUES`) — so the boundary would refuse a value
@@ -23,11 +28,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectse
 //   (`crate::state::max_results_below_minimum` / `max_results_above_maximum`), not with the
 //   validation envelope, and a value past either end is REFUSED rather than trimmed to it.
 //
-// Both are checked in the handler ahead of any lookup, in that order, so a request that
-// breaks one is refused 400 and one that breaks neither reaches the instance it addresses.
+// All three are checked in the handler ahead of any lookup, in the order the input declares
+// them, so a request that breaks one is refused 400 and one that breaks none reaches the
+// instance it addresses.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#ListTestCaseExecutionsRequest",
-    skip_validation = ["Status", "MaxResults"]
+    skip_validation = ["TestCaseId", "Status", "MaxResults"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListTestCaseExecutionsInput {

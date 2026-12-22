@@ -321,8 +321,11 @@ async fn a_stop_withdraws_the_published_processor_and_a_start_arms_it_again() {
 
 /// RULE: a request this operation cannot act on starts nothing. A parameter it cannot act
 /// without is named in the refusal; a contact that cannot be resolved is the missing resource
-/// it is, reported by TYPE and never by quoting the identifier the caller sent; a processor ARN
-/// that names no Lambda function names no processor, and the refusal names that member.
+/// it is, reported by the TYPE of what resolved to nothing — the request MEMBER for an
+/// identifier this service could never have minted, and the kind of resource for a contact of
+/// that form the addressed instance does not hold — and never by quoting the identifier the
+/// caller sent; a processor ARN that names no Lambda function names no processor, and the
+/// refusal names that member.
 #[tokio::test]
 async fn a_request_that_breaks_a_rule_starts_no_processing() {
     let connect = Connect::new();
@@ -490,6 +493,18 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             404,
             "ResourceNotFoundException",
             "Resource not found of Type: CONTACT".to_string(),
+        ),
+        (
+            "a contact that is not an identifier this service mints",
+            json!({
+                "InstanceId": instance_id,
+                "ContactId": "pats-chat",
+                "ProcessorArn": processor,
+                "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: ContactId".to_string(),
         ),
         (
             "a failure mode the enum does not carry",

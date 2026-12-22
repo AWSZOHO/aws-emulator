@@ -8,10 +8,11 @@
 //! could not resolve as a 404 `ResourceNotFoundException` (`Resource not found of Type:
 //! <type>`) — the member's own modelled `@length` bound is NOT enforced at the request boundary
 //! ahead of that lookup, so an identifier no contact could carry is still answered as a missing
-//! resource rather than as a malformed request; that bound decides only WHICH type the refusal
-//! names: the input member for a value no contact could carry, and the KIND of resource for a
-//! value that was looked up and not found. `ContactId` carries `skip_validation` in
-//! `super::types` for exactly that reason.
+//! resource rather than as a malformed request. Which name that type carries follows each
+//! identifier's own FORM: the input MEMBER for a value this service could never have minted an
+//! identifier of, because no resource of that kind could carry it whatever any instance holds,
+//! and the KIND of resource for a contact of that form the addressed instance does not hold.
+//! `ContactId` carries `skip_validation` in `super::types` for exactly that reason.
 //!
 //! ## Shape of an operation
 //!
@@ -190,19 +191,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // The CONTACT the request names, resolved inside the instance that holds it, and the
-        // TYPE of what could not be resolved is what the refusal reports — never the
-        // identifier the caller sent:
+        // TYPE of what could not be resolved is what the refusal reports — never the identifier
+        // the caller sent. Which name that type carries follows the identifier's FORM:
         //
-        // * a value that could name no resource of that member's kind at all reports the
-        //   MEMBER's own type: an `InstanceId` that is not an identifier of the form this
-        //   service mints (`crate::state::is_resource_id`), or a `ContactId` outside the bound
-        //   its member admits (`ContactId`, `@length` 1..256);
-        // * any other value is LOOKED UP, and a contact the addressed instance does not hold
-        //   reports the KIND of resource that was looked for.
-        //
-        // The instance is not reported for being absent: it is where the contact is looked
-        // for, so an instance of the right form that this account does not hold is a contact
-        // that could not be resolved.
+        // * a value that is not an identifier of the form this service mints
+        //   (`crate::state::is_resource_id`) could name no resource of that member's kind at
+        //   all, whatever any instance holds, so the refusal reports THAT member's type — the
+        //   `InstanceId` first, then the `ContactId`;
+        // * a value of that form is LOOKED UP, and a contact the addressed instance does not
+        //   hold reports the KIND of resource that was looked for — the lookup in an instance
+        //   this account does not hold included, since the instance is only where the contact is
+        //   looked for.
         if !crate::state::is_resource_id(instance_id) {
             return Err(
                 StopContactMediaProcessingErrorModeled::ResourceNotFoundException(
@@ -211,8 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        let contact_length = contact_id.chars().count();
-        if !(CONTACT_ID_MIN_LENGTH..=CONTACT_ID_MAX_LENGTH).contains(&contact_length) {
+        if !crate::state::is_resource_id(contact_id) {
             return Err(
                 StopContactMediaProcessingErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found_of_type(CONTACT_ID_MEMBER_TYPE),
@@ -258,23 +256,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// one at all — a value that is not an identifier of the form it mints
 /// (`crate::state::is_resource_id`): the name of the shape that member targets
 /// (`smithy_query(query="operation",operation="StopContactMediaProcessing")` -> `InstanceId`).
+/// It is also the member name a missing-parameter refusal spells, in the model's own casing.
 const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
 
 /// The resource type this operation reports for a `ContactId` the service could not read as one
-/// at all: the name of the shape that member targets (same citation, -> `ContactId`), which is
-/// what a refusal names when the value — rather than the account's contents — is why no contact
-/// could be resolved.
+/// at all — a value that is not an identifier of the form it mints
+/// (`crate::state::is_resource_id`), so no contact could carry it whatever any instance holds:
+/// the name of the shape that member targets (same citation, -> `ContactId`).
 const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
 
 /// The resource type this operation reports for a contact that was LOOKED UP and not found: the
-/// kind of resource, not the member, because the value was one a contact could carry and the
+/// KIND of resource, not the member, because the value was one a contact could carry and the
 /// lookup is what came back empty.
 const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
 
-/// The modelled `@length` bounds of `com.amazonaws.connect#ContactId`
-/// (`smithy_query(query="shape",shape="ContactId")` -> length min 1 max 256): the bound a value
-/// has to be inside to name a contact at all. It is NOT enforced at the request boundary (see
-/// `skip_validation` in `super::types`) — it decides which TYPE this operation's 404 reports.
-const CONTACT_ID_MIN_LENGTH: usize = 1;
-/// See [`CONTACT_ID_MIN_LENGTH`].
-const CONTACT_ID_MAX_LENGTH: usize = 256;

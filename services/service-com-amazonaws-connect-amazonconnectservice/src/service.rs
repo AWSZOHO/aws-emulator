@@ -53,6 +53,11 @@ pub mod wire;
 /// rest of its wire.
 mod unreadable_body;
 
+/// The requests that gateway refuses for a request PARAMETER they do not carry, which the
+/// framework's own route lookup withholds a route from. Its own file because it is one concern of
+/// its own, and the one this service answers before any operation is named.
+pub mod absent_required_query_parameter;
+
 /// The type modules this crate writes by hand rather than rendering from the model.
 ///
 /// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
@@ -241,12 +246,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // routing table resolved it.
+        //
+        // RULE: a request whose method and path are the ones an operation of this service binds
+        // IS that operation's request, so a parameter that operation requires in the QUERY
+        // STRING and the request does not carry is a refusal of the REQUEST — the gateway in
+        // front of this service naming the absent parameters — rather than the framework's
+        // report that no operation was named. The framework's route lookup withholds the route
+        // of such a request, which is why this is the seam that answers it; see
+        // [`absent_required_query_parameter`], where the rule and its reasons live. Every other
+        // unrouted request keeps the protocol-correct default this service's envelope renders
+        // (rest -> 501).
+        absent_required_query_parameter::refusal_response(self, req)
     }
 
     fn override_framework_error(

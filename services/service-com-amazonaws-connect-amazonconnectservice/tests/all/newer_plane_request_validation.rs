@@ -68,9 +68,13 @@ const TEST_CASE_ID_MAX_LENGTH: usize = 500;
 /// nothing: the kind of resource.
 const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
 
-/// The type that same 404 names for a value no contact could carry: the input member, whose
-/// own bound is what the value broke.
+/// The type that same 404 names for a value this service could never have minted an identifier
+/// of, so no contact could carry it: the input member.
 const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
+
+/// The type that same 404 names for an `InstanceId` this service could never have minted: that
+/// input member, because no instance could carry such a value whatever the account holds.
+const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
 
 /// The error type the layer in front of this service's handlers names in `x-amzn-errortype`
 /// when it refuses a value in the validation envelope: that layer's own validation shape, in the
@@ -203,9 +207,10 @@ fn media_processing_stopped(connect: &Connect, instance_id: &str, contact_id: &s
 /// RULE (resolution before the edge): `StopContactMediaProcessing` resolves the contact its
 /// members name and reports the TYPE of what it could not resolve, whatever the length or form
 /// of the identifier the request carried — so a `ContactId` past its modelled bound is a 404,
-/// not a 400 quoting the 257 characters back. Which type the 404 names follows that bound: a
-/// value no contact could carry names the input MEMBER, and a value that was looked up and
-/// found nothing names the KIND of resource.
+/// not a 400 quoting the 257 characters back. Which name that type carries follows the
+/// identifier's FORM: the input MEMBER for a value this service could never have minted an
+/// identifier of, and the KIND of resource for a contact of that form the addressed instance
+/// does not hold — an instance the account does not hold included.
 ///
 /// The rows span what the rule generalises over: the contact that EXISTS, an identifier of the
 /// minted form that names none, both ends of the modelled `@length` bound (1 and 256
@@ -253,19 +258,19 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             "one character, the modelled minimum",
             instance_id.clone(),
             "c".to_string(),
-            CONTACT_RESOURCE_TYPE,
+            CONTACT_ID_MEMBER_TYPE,
         ),
         (
             "256 characters, the modelled maximum",
             instance_id.clone(),
             "k".repeat(CONTACT_ID_MAX_LENGTH),
-            CONTACT_RESOURCE_TYPE,
+            CONTACT_ID_MEMBER_TYPE,
         ),
         (
             "a name, not an identifier",
             instance_id.clone(),
             "pats-chat".to_string(),
-            CONTACT_RESOURCE_TYPE,
+            CONTACT_ID_MEMBER_TYPE,
         ),
         (
             "the contact of this instance in upper case",
@@ -278,6 +283,12 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             ABSENT_ID.to_string(),
             contact_id.clone(),
             CONTACT_RESOURCE_TYPE,
+        ),
+        (
+            "a contact of a value naming no instance this service could have minted",
+            "not-an-instance".to_string(),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER_TYPE,
         ),
         (
             "257 characters, one past the modelled maximum",
@@ -886,7 +897,8 @@ async fn the_failure_text_travels_in_the_member_the_operation_carries_it_in() {
 /// then the resource inside it — and never as a malformed request. The one member this plane
 /// measures first is the `TestCaseId`, held to the bound the plane APPLIES to it rather than the
 /// wider one its member publishes, and refused in the validation envelope naming the member path
-/// and that bound.
+/// and that bound — wherever the plane reads one, whether a start ADDRESSES the test case or a
+/// listing FILTERS by it, and ahead of the instance either way.
 ///
 /// The rows span both ends of each published bound, one past each, the bound the plane applies
 /// where it is narrower, and an instance this account holds beside one it does not.
@@ -1020,6 +1032,84 @@ async fn an_identifier_past_its_bound_is_resolved_rather_than_measured() {
         );
         assert!(
             !answer.body.to_string().contains("tttt") && !answer.body.to_string().contains("iiii"),
+            "case {case:?}: no refusal quotes the identifier it refused, got {}",
+            answer.body
+        );
+    }
+
+    // The same bound, on the same plane, where a LISTING carries that identifier as a filter
+    // rather than as the resource it addresses: `(case, the instance addressed, the filter, the
+    // status, the sentence)`. An empty sentence is a served page, which is what a filter the
+    // plane accepts earns once the instance resolves.
+    let listings: Vec<(&str, String, Option<String>, u16, String)> = vec![
+        (
+            "no filter at all, of an instance this account does not hold",
+            ABSENT_ID.to_string(),
+            None,
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a filter at the bound this plane applies, of an instance it does not hold",
+            ABSENT_ID.to_string(),
+            Some("t".repeat(TEST_CASE_ID_APPLIED_MAX_LENGTH)),
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a filter one past that bound, of an instance it does not hold",
+            ABSENT_ID.to_string(),
+            Some("t".repeat(TEST_CASE_ID_APPLIED_MAX_LENGTH + 1)),
+            400,
+            applied_test_case_id_envelope(),
+        ),
+        (
+            "a filter at the maximum its member publishes, past the applied one",
+            instance_id.clone(),
+            Some("t".repeat(TEST_CASE_ID_MAX_LENGTH)),
+            400,
+            applied_test_case_id_envelope(),
+        ),
+        (
+            "a filter far past the maximum its member publishes",
+            instance_id.clone(),
+            Some("t".repeat(TEST_CASE_ID_MAX_LENGTH * 4)),
+            400,
+            applied_test_case_id_envelope(),
+        ),
+        (
+            "a filter at the bound this plane applies, of an instance it holds",
+            instance_id.clone(),
+            Some("t".repeat(TEST_CASE_ID_APPLIED_MAX_LENGTH)),
+            200,
+            String::new(),
+        ),
+    ];
+    for (case, instance, filter, status, sentence) in listings {
+        let query = filter
+            .as_ref()
+            .map(|value| format!("?testCaseId={value}"))
+            .unwrap_or_default();
+        let answer = list_executions(&connect, &instance, &query).await;
+        let actual = sentence_of(&answer.body);
+        assert_eq!(
+            answer.status, status,
+            "case {case:?}: expected HTTP {status}, got {} {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            actual, sentence,
+            "case {case:?}: expected {sentence:?}, got {actual:?}"
+        );
+        if status == 400 {
+            assert_eq!(
+                answer.error_code, VALIDATION_ERROR_TYPE,
+                "case {case:?}: expected {VALIDATION_ERROR_TYPE:?}, got {:?} {}",
+                answer.error_code, answer.body
+            );
+        }
+        assert!(
+            !answer.body.to_string().contains("tttt"),
             "case {case:?}: no refusal quotes the identifier it refused, got {}",
             answer.body
         );
