@@ -88,6 +88,8 @@ use crate::state::{
 };
 /// Where a `GeoMatchStatement` says a request came from, and the labels it adds for it.
 mod geo;
+/// What a `DataProtectionConfig` leaves of a request's components in the data WAF keeps.
+mod data_protection;
 /// What a `Captcha` or `Challenge` interception serves a client that asked for HTML.
 mod interstitial;
 /// The placeholders a custom response's header values carry, and what they resolve to.
@@ -986,7 +988,22 @@ fn decided<Eng: Send + Sync + 'static>(
         now,
         checked_rate: &checked,
     };
-    let (decision, recorded, counted) = evaluation.run(&entry.web_acl);
+    let (decision, mut recorded, counted) = evaluation.run(&entry.web_acl);
+
+    // What the web ACL's `DataProtectionConfig` leaves of the request's components, built
+    // ONCE for every store the decided request reaches ([`data_protection`]): the
+    // evaluation above inspected the request as it ARRIVED, and what WAF keeps about it is
+    // this projection. A web ACL protecting nothing keeps the request as it arrived.
+    let stored_request = data_protection::stored(
+        entry.web_acl.data_protection_config.as_ref(),
+        request,
+    );
+    if !recorded.samples.is_empty() {
+        let shown = stored_request.sampled();
+        for record in &mut recorded.samples {
+            record.sample.request = shown.clone();
+        }
+    }
 
     // PHASE 3, under an exclusive lock: the bookkeeping WAF keeps about the requests it
     // evaluated. Written here, once, for the request that has just been decided —
@@ -1019,7 +1036,7 @@ fn decided<Eng: Send + Sync + 'static>(
         // report are what that analysis produced over the traffic the web ACL saw
         // ([`super::api_security`]). Written here, with the rest of the bookkeeping of
         // a request that has just been decided, and never on a read.
-        super::api_security::observe(&mut store, &entry, protected_resource, request, now);
+        super::api_security::observe(&mut store, &entry, protected_resource, &stored_request, now);
     }
 
     // PHASE 4, with this service's store released: the CloudWatch counters of every
@@ -1047,13 +1064,17 @@ fn decided<Eng: Send + Sync + 'static>(
     // PHASE 5, under the same discipline: what the web ACL's logging configuration logs
     // about this request ([`super::logs`]). The record is composed here, by the
     // evaluation that knows what the web ACL did, and carried on the decision for the
-    // protected resource's own service to deliver once it has answered the request.
+    // protected resource's own service to deliver once it has answered the request. It is
+    // composed from the request as the web ACL's data protection leaves it, like every
+    // other store this request reaches: "the data protection that you configure for the
+    // web ACL alters the data that's available for any other data collection activity,
+    // including your WAF logging" (`DataProtectionConfig`).
     let mut decision = decision;
     decision.log_record = super::logs::logged(
         &entry,
         logging.as_ref(),
         protected_resource,
-        request,
+        &stored_request,
         &decision,
         &recorded.non_terminating,
         &recorded.rule_groups,
@@ -1480,7 +1501,6 @@ impl Evaluation<'_> {
             body_limit: self.body_limit,
             region: &self.region,
             labels: Vec::new(),
-            rule_labels: Vec::new(),
             match_details: ::std::cell::RefCell::new(Vec::new()),
         };
         let mut inserted: Vec<(String, String)> = Vec::new();
@@ -1525,7 +1545,7 @@ impl Evaluation<'_> {
                     group.overridden_action.clone(),
                     group.inner_rule.clone(),
                     &inserted,
-                    &cx.rule_labels,
+                    &cx.labels,
                 );
                 report_response_code(
                     &mut recorded.samples,
@@ -1582,7 +1602,7 @@ impl Evaluation<'_> {
             None,
             None,
             &inserted,
-            &cx.rule_labels,
+            &cx.labels,
         );
         report_response_code(
             &mut recorded.samples,
@@ -1702,7 +1722,7 @@ impl Evaluation<'_> {
                     None,
                     None,
                     inserted,
-                    &cx.rule_labels,
+                    &cx.labels,
                 );
             }
         }
@@ -1792,7 +1812,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.rule_labels,
+                    &cx.labels,
                 );
             }
         }
@@ -1891,7 +1911,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.rule_labels,
+                    &cx.labels,
                 );
             }
         }
@@ -2148,6 +2168,13 @@ impl Evaluation<'_> {
     /// The response code the request was answered with is reported by
     /// [`report_response_code`] once the evaluation has settled on one, because every
     /// sample recorded here is of the SAME request.
+    ///
+    /// `labels` is every label the request carries at the moment this dimension acted —
+    /// the ones the rules that have run applied AND the ones WAF's own inspections added
+    /// (a geo match statement's country and region, the token inspection's verdict) —
+    /// because `SampledHTTPRequest$Labels` is "labels applied to the web request", which
+    /// is what the log record of the same request reports as well
+    /// ([`MatchContext::labels`]).
     #[allow(clippy::too_many_arguments)]
     fn record_outcome(
         &self,
@@ -2867,15 +2894,13 @@ struct MatchContext<'a> {
     region: &'a str,
     /// Every fully qualified label the request carries so far, whatever added it: what a
     /// `LabelMatchStatement` matches against ("labels that have been added to the web
-    /// request by rules that have already run in the web ACL").
+    /// request by rules that have already run in the web ACL"), and what a sample of the
+    /// request reports (`SampledHTTPRequest$Labels`, "labels applied to the web request",
+    /// whose own example is a label one of WAF's own inspections applies rather than a
+    /// `RuleLabels` entry) — the same set the log record of the request carries
+    /// ([`super::logs`]), so the two readers of one evaluation cannot differ on what the
+    /// request was labelled with.
     labels: Vec<String>,
-    /// The labels among them a matching RULE added, which is the set a sample of the
-    /// request reports: `SampledHTTPRequest$Labels` is "labels applied to the web request
-    /// by matching rules… the concatenation of a label namespace and a RULE label\", so a
-    /// label an INSPECTION added — the geographic labels of a geo match statement, the
-    /// token labels of an intelligent-threat group — is not one of them, however it is
-    /// matched against afterwards.
-    rule_labels: Vec<String>,
     /// What the injection detection of the rule being evaluated has found in the request
     /// so far ([`MatchDetail`]), which the record of a request that rule TERMINATES
     /// reports ([`EdgeDecision::terminating_match_details`]).
@@ -2959,16 +2984,15 @@ impl MatchContext<'_> {
         }
     }
 
-    /// Add ONE label a matching rule specifies, to the labels the request carries and to
-    /// the ones a sample of it reports ([`Self::rule_labels`]).
+    /// Add ONE label a matching rule specifies, to the labels the request carries
+    /// ([`Self::labels`]).
     fn add_rule_label(&mut self, namespace: &str, name: &str) {
         add_label(&mut self.labels, namespace, name);
-        add_label(&mut self.rule_labels, namespace, name);
     }
 
-    /// Add ONE fully qualified label an INSPECTION added: carried by the request, and so
-    /// matched against by the rules that run after it, but not reported as a label a
-    /// matching rule applied ([`Self::rule_labels`]).
+    /// Add ONE fully qualified label an INSPECTION added — a geographic label of a geo
+    /// match statement, a token label of WAF's own token inspection — which the request
+    /// carries exactly as one a rule applied ([`Self::labels`]).
     fn add_inspection_label(&mut self, qualified: &str) {
         if !self.labels.iter().any(|carried| carried == qualified) {
             self.labels.push(qualified.to_string());
@@ -3184,11 +3208,16 @@ impl MatchContext<'_> {
             // country of the address it reads is one of them. The LABELS it adds are added
             // whether or not it matches, by the rule walk that reaches it
             // ([`geo::labels_of`]).
-            let Some(location) = geo::located(self.request, self.region, geo_match) else {
-                // The statement read no address to locate at all, which is the case its own
-                // `ForwardedIPConfig`'s `FallbackBehavior` decides; a Region this emulator
-                // states no location for is no country among the codes either.
-                return geo::fallback_matches(geo_match);
+            let location = match geo::located(self.request, self.region, geo_match) {
+                // The position the statement reads holds nothing it can judge the request
+                // by — no address at all, or an address whose country could not be
+                // determined — so the statement's own `FallbackBehavior` decides the match
+                // status, and the country it DID label the request with is what a rule
+                // keyed on the label acts on ([`geo::fallback_matches`]).
+                geo::Geolocation::NoAddress | geo::Geolocation::Undetermined => {
+                    return geo::fallback_matches(geo_match)
+                }
+                geo::Geolocation::At(location) => location,
             };
             return geo_match
                 .country_codes

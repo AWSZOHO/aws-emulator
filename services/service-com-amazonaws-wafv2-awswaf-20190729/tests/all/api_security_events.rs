@@ -647,45 +647,56 @@ async fn the_api_pattern_is_the_normalized_request_it_addressed() {
 /// Whether a web ACL's traffic is analysed at all is its `AnalyticsConfig`, whose
 /// defaults the member documents per namespace — and the configuration itself round
 /// trips through a read, saved either way.
+///
+/// The documented default decides what the SERVICE DOES with a web ACL that configures
+/// nothing; it is not a value the save writes onto the web ACL, so a read of one that
+/// configured nothing reports no `AnalyticsConfig` member at all.
 #[tokio::test]
 async fn security_analytics_decides_whether_the_traffic_is_analysed() {
     let (waf, engine) = Waf::sharing_engine();
 
     // `(case, scope, the configured Mode, the Mode a read reports, events reported)`.
-    let cases: &[(&str, &str, Option<&str>, &str, bool)] = &[
+    type AnalyticsCase = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        bool,
+    );
+    let cases: &[AnalyticsCase] = &[
         (
             "a regional web ACL that configures nothing",
             REGIONAL,
             None,
-            DISABLED,
+            None,
             false,
         ),
         (
             "a regional web ACL that enables analytics",
             REGIONAL,
             Some(CROSS_REGION),
-            CROSS_REGION,
+            Some(CROSS_REGION),
             true,
         ),
         (
             "a regional web ACL that disables analytics",
             REGIONAL,
             Some(DISABLED),
-            DISABLED,
+            Some(DISABLED),
             false,
         ),
         (
             "a global web ACL that configures nothing",
             "CLOUDFRONT",
             None,
-            CROSS_REGION,
+            None,
             true,
         ),
         (
             "a global web ACL that disables analytics",
             "CLOUDFRONT",
             Some(DISABLED),
-            DISABLED,
+            Some(DISABLED),
             false,
         ),
     ];
@@ -694,15 +705,15 @@ async fn security_analytics_decides_whether_the_traffic_is_analysed() {
         let name = format!("analytics-{row}");
         let web_acl_arn = create_web_acl(&waf, scope, &name, *configured).await;
 
-        // The member round trips: a read reports the mode the save named, or the
-        // documented default of the namespace when the save named none.
+        // The member round trips: a read reports the mode the save named, and nothing at
+        // all when the save named none.
         let stored = waf
             .ok("GetWebACL", json!({ "Scope": scope, "ARN": web_acl_arn }))
             .await;
         assert_eq!(
             stored["WebACL"]["AnalyticsConfig"]["Mode"].as_str(),
-            Some(*reported),
-            "case {case:?}: expected AnalyticsConfig.Mode {reported}, got {stored}"
+            *reported,
+            "case {case:?}: expected AnalyticsConfig.Mode {reported:?}, got {stored}"
         );
 
         // The traffic: a global web ACL is named by the distribution in front of it

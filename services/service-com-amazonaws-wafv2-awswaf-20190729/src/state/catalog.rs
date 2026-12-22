@@ -871,10 +871,21 @@ pub(super) const COMMON_RULE_SET_RETIRED_VERSIONS: &[ManagedRuleGroupRelease] = 
 /// catalogue publishes as that version's last update — stable per version, and
 /// ordered with the list — because a vendor's own update instants are not
 /// something this emulator can know.
+///
+/// A vendor keeps releasing, so the ladder does not stop at the version that opened a
+/// major series: the guide's version history for THIS group carries the revisions it
+/// published after `Version_3.0` within the same series (`Version_3.1`, `Version_3.2`),
+/// and the newest rung is what a caller discovering the catalogue pins
+/// ([`ManagedRuleGroupDescriptor::current_default_version`]). Source for the names: the
+/// guide's "AWS Managed Rules rule groups list" version history for this group, the same
+/// source the rungs below it are taken from; their instants are this catalogue's, as
+/// above.
 pub(super) const BOT_CONTROL_VERSIONS: &[ManagedRuleGroupRelease] = &[
     release("Version_1.0", "2021-02-09T00:00:00Z"),
     release("Version_2.0", "2022-09-21T00:00:00Z"),
     release("Version_3.0", "2023-10-24T00:00:00Z"),
+    release("Version_3.1", "2024-07-17T00:00:00Z"),
+    release("Version_3.2", "2025-03-19T00:00:00Z"),
 ];
 
 /// The versions offered of `AWSManagedRulesATPRuleSet`: the one its vendor has not
@@ -1121,6 +1132,21 @@ pub(super) const fn block_matching(name: &'static str, label: &'static str) -> P
     }
 }
 
+/// [`block_adding`] for a rule that CHALLENGES what it matches rather than blocking it:
+/// the vendor's rule list states a challenge action for it, and the label its own
+/// detection adds to a matching request is published all the same.
+pub(super) const fn challenge_adding(
+    name: &'static str,
+    label: &'static str,
+) -> PublishedManagedRule {
+    PublishedManagedRule {
+        name,
+        action: PublishedRuleAction::Challenge,
+        published_label: Some(label),
+        matched_label: None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The rules each published group runs
 // ---------------------------------------------------------------------------
@@ -1310,6 +1336,23 @@ pub(super) const ANONYMOUS_IP_RULES: &[PublishedManagedRule] = &[
 /// This group's rules act on the bot labels its own detection adds — a category rule
 /// on the category it names, a signal rule on the signal it names — so each of those
 /// labels is published in both the group's available and its consumed list.
+///
+/// The group runs rules at two protection levels: the COMMON ones above, which every
+/// configuration of the group runs, and the TARGETED ones below, which it runs at
+/// `AWSManagedRulesBotControlRuleSet$InspectionLevel` `TARGETED` ("the targeted level
+/// includes the common level protections and adds targeted protections"). A targeted
+/// rule's label is the one its OWN detection adds to a matching request, under the
+/// group's `targeted:` namespace, so it is published in the group's available labels
+/// and not in its consumed ones. The targeted rules verify the client rather than
+/// refusing it outright, which is why their published action is a challenge; the
+/// machine-learning rules that only report coordinated activity count it.
+///
+/// This is the group's rule inventory as ONE list, which is what a catalogue entry holds
+/// and therefore what every version of the group describes
+/// ([`ManagedRuleGroupDescriptor::rules`]): the guide publishes a version HISTORY per
+/// group but no per-version rule list, so which rung first published a given rule is not
+/// something this catalogue states, and a describe of an older rung reports the group's
+/// inventory rather than that rung's own.
 pub(super) const BOT_CONTROL_RULES: &[PublishedManagedRule] = &[
     count_matching("CategoryAdvertising", "bot:category:advertising"),
     count_matching("CategoryArchiver", "bot:category:archiver"),
@@ -1327,6 +1370,40 @@ pub(super) const BOT_CONTROL_RULES: &[PublishedManagedRule] = &[
     block_matching("SignalAutomatedBrowser", "signal:automated_browser"),
     count_matching("SignalKnownBotDataCenter", "signal:known_bot_data_center"),
     block_matching("SignalNonBrowserUserAgent", "signal:non_browser_user_agent"),
+    challenge_adding(
+        "TGT_VolumetricIpTokenAbsent",
+        "targeted:aggregate:volumetric:ip:token_absent",
+    ),
+    // The rule that acts on a request presenting no WAF token at all. The label it is
+    // keyed on is WAF's own token verdict rather than one of this group's
+    // (`awswaf:managed:token:absent`), which the group publishes among its token labels
+    // ([`CLIENT_TOKEN_LABELS`]), so the rule itself publishes no label of its own.
+    challenge("TGT_TokenAbsent"),
+    challenge_adding(
+        "TGT_VolumetricSession",
+        "targeted:aggregate:volumetric:session",
+    ),
+    challenge_adding(
+        "TGT_SignalAutomatedBrowser",
+        "targeted:signal:automated_browser",
+    ),
+    challenge_adding(
+        "TGT_SignalBrowserInconsistency",
+        "targeted:signal:browser_inconsistency",
+    ),
+    challenge_adding("TGT_TokenReuseIp", "targeted:signal:token_reuse:ip"),
+    count_adding(
+        "TGT_ML_CoordinatedActivityLow",
+        "targeted:aggregate:coordinated_activity:low",
+    ),
+    count_adding(
+        "TGT_ML_CoordinatedActivityMedium",
+        "targeted:aggregate:coordinated_activity:medium",
+    ),
+    count_adding(
+        "TGT_ML_CoordinatedActivityHigh",
+        "targeted:aggregate:coordinated_activity:high",
+    ),
 ];
 
 /// The rules of `AWSManagedRulesATPRuleSet`.

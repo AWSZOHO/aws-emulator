@@ -29,7 +29,10 @@
 //! documented defaults decide for a web ACL that configures nothing: "for regional web
 //! ACLs, security analytics is disabled by default when you omit this configuration. For
 //! web ACLs that protect CloudFront distributions (global web ACLs), security analytics
-//! is enabled by default."
+//! is enabled by default." That default decides what the SERVICE DOES with a web ACL
+//! that configures nothing; it is not written onto the stored web ACL, which keeps the
+//! configuration the save stated and none when the save stated none
+//! ([`crate::state::apply_web_acl_defaults`]).
 //!
 //! # What is reported, and what cannot be
 //!
@@ -541,22 +544,12 @@ impl EventActorRecord {
 /// configuration", and "for web ACLs that protect CloudFront distributions (global web
 /// ACLs), security analytics is enabled by default". So an absent configuration is read
 /// as the default of its namespace, and a present one as the mode it names.
+/// `analytics_enabled`'s own reading of an ABSENT configuration is what the documented
+/// default decides, so nothing materialises one onto a stored web ACL.
 pub fn analytics_enabled(scope: &str, analytics_config: Option<&AnalyticsConfig>) -> bool {
     match analytics_config {
         Some(config) => config.mode == ANALYTICS_MODE_CROSS_REGION,
         None => scope == SCOPE_CLOUDFRONT,
-    }
-}
-
-/// The `AnalyticsConfig` a saved web ACL in `scope` carries when the save named none:
-/// the documented default of its namespace ([`analytics_enabled`]).
-pub fn default_analytics_config(scope: &str) -> AnalyticsConfig {
-    AnalyticsConfig {
-        mode: if scope == SCOPE_CLOUDFRONT {
-            ANALYTICS_MODE_CROSS_REGION.to_string()
-        } else {
-            ANALYTICS_MODE_DISABLED.to_string()
-        },
     }
 }
 

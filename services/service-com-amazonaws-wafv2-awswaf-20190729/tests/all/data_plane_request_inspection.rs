@@ -415,8 +415,8 @@ async fn the_header_order_field_is_the_colon_joined_lower_cased_names() {
 
 /// A geo match rule LABELS every request it inspects, whether or not its own criterion
 /// matches, and a label-match rule keyed on the namespace those labels live in acts on
-/// every request so labelled. The labels an inspection added are not labels a matching rule
-/// applied, so a sample of the request does not report them.
+/// every request so labelled. A sample of the request reports every label it carries,
+/// the ones an inspection added among them.
 #[tokio::test]
 async fn a_geo_match_rule_labels_every_request_it_inspects() {
     /// What one row's geo rule matches against, and what the acting rule is keyed on.
@@ -502,14 +502,22 @@ async fn a_geo_match_rule_labels_every_request_it_inspects() {
             case.case,
             decision.labels
         );
-        // `SampledHTTPRequest$Labels` is "labels applied to the web request by matching
-        // rules", and no rule of this web ACL specifies a `RuleLabels` entry, so a sample
-        // of the request reports none — the geographic labels are the inspection's.
-        let reported = sampled_labels(&waf, &web_acl_arn, "label-by-country").await;
+        // `SampledHTTPRequest$Labels` is "labels applied to the web request", so whichever
+        // dimension SETTLED the request reports every label the request carried, the
+        // geographic ones the inspection added among them — the acting rule where it
+        // blocked, and the web ACL's own `DefaultAction` dimension where nothing did.
+        let settled_metric = if case.blocked {
+            "act-on-the-label".to_string()
+        } else {
+            name.clone()
+        };
+        let reported = sampled_labels(&waf, &web_acl_arn, &settled_metric).await;
         assert!(
-            reported.is_empty(),
-            "case {:?}: expected the sample to report no label a matching rule applied, \
-             got {reported:?}",
+            reported
+                .iter()
+                .any(|label| label == "awswaf:clientip:geo:country:US"),
+            "case {:?}: expected the sample under {settled_metric:?} to report the country \
+             label the inspection added, got {reported:?}",
             case.case
         );
     }

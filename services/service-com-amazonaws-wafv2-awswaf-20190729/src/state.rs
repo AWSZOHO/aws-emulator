@@ -3903,18 +3903,22 @@ pub fn apply_rule_defaults(rules: &mut [Rule]) {
 ///   than omitting the member; `Rules` is "the Rule statements used to identify the
 ///   web requests that you want to manage", and a web ACL with none has an empty
 ///   collection of them, not an unknown one.
-/// * `OnSourceDDoSProtectionConfig` — [`DEFAULT_ALB_LOW_REPUTATION_MODE`].
-/// * `AnalyticsConfig` — the documented default of the namespace the web ACL lives in,
-///   which is why the scope is passed in ([`default_analytics_config`]): "for regional
-///   web ACLs, security analytics is disabled by default when you omit this
-///   configuration. For web ACLs that protect CloudFront distributions (global web
-///   ACLs), security analytics is enabled by default."
+/// * `OnSourceDDoSProtectionConfig` — [`DEFAULT_ALB_LOW_REPUTATION_MODE`], the value
+///   `ALBLowReputationMode` states as its own `Default:`, so the member carries a value
+///   the save left to WAF rather than a configuration nobody asked for.
 /// * `Capacity` — [`web_acl_capacity`] of the stored rules, which is why it is
 ///   computed AFTER the rule defaults are applied. `rule_group_capacities` prices
 ///   the rule-group references the tree carries; see [`web_acl_capacity`].
+///
+/// An OPTIONAL configuration the save did not state is NOT materialised here: a save
+/// replaces the web ACL's configuration wholesale, so a member the request omitted is
+/// stored absent and read back absent. Where the model documents what WAF does for an
+/// omitted configuration — security analytics, "disabled by default when you omit this
+/// configuration" for a regional web ACL and enabled by default for a global one — that
+/// default governs the SERVICE's behaviour ([`analytics_enabled`]) rather than what a
+/// read reports.
 pub fn apply_web_acl_defaults(
     web_acl: &mut WebACL,
-    scope: &str,
     rule_group_capacities: &HashMap<String, i64>,
 ) {
     web_acl.description = stored_description(web_acl.description.take());
@@ -3930,12 +3934,6 @@ pub fn apply_web_acl_defaults(
             .unwrap_or_else(|| OnSourceDDoSProtectionConfig {
                 alb_low_reputation_mode: DEFAULT_ALB_LOW_REPUTATION_MODE.to_string(),
             }),
-    );
-    web_acl.analytics_config = Some(
-        web_acl
-            .analytics_config
-            .take()
-            .unwrap_or_else(|| default_analytics_config(scope)),
     );
 }
 
