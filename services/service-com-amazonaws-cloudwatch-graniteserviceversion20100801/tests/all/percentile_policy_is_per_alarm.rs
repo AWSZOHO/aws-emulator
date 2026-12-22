@@ -144,6 +144,11 @@ fn percentile(
     }
 }
 
+/// The `DatapointsToAlarm` every row configures — "the number of data points that must be
+/// breaching to trigger the alarm" (`MetricAlarm$DatapointsToAlarm`), and so the number of periods
+/// the ALARM each row reaches RESTS ON, whatever its look-back covers.
+const DATAPOINTS_TO_ALARM: i64 = 1;
+
 /// The alarm `name` this row configures over its own series.
 fn alarm_request(name: &str, row: &Row) -> Value {
     let mut request = json!({
@@ -153,7 +158,7 @@ fn alarm_request(name: &str, row: &Row) -> Value {
         "Dimensions": [{"Name": SERIES_DIMENSION, "Value": row.series.label}],
         "Period": PERIOD_SECS,
         "EvaluationPeriods": row.evaluation_periods,
-        "DatapointsToAlarm": 1,
+        "DatapointsToAlarm": DATAPOINTS_TO_ALARM,
         "Threshold": THRESHOLD,
         "ComparisonOperator": "GreaterThanThreshold",
         "TreatMissingData": "missing",
@@ -374,10 +379,9 @@ async fn the_low_sample_policy_is_read_off_each_alarm_rather_than_off_the_series
             .unwrap_or_default();
         assert_eq!(
             i64::try_from(evaluated.len()).ok(),
-            Some(row.evaluation_periods),
-            "case {case:?}: the document names one entry per period this alarm graded ({}), got \
-             {document}",
-            row.evaluation_periods
+            Some(DATAPOINTS_TO_ALARM),
+            "case {case:?}: the document names the {DATAPOINTS_TO_ALARM} breaching period this \
+             alarm's ALARM rests on, got {document}"
         );
         for entry in &evaluated {
             assert_eq!(

@@ -523,11 +523,19 @@ async fn recorded_states(router: &MultiServiceRouter, name: &str) -> Vec<String>
     states
 }
 
-/// How many periods the record of `row` names: one per period the evaluation graded, which is
-/// the alarm's own `EvaluationPeriods` — the document reports the window it evaluated, while the
-/// sentence beside it cites the subset the verdict rests on.
+/// How many periods the record of `row` names: the periods the verdict RESTS ON — the alarm's own
+/// `DatapointsToAlarm` for a state the breaching buckets decided, and
+/// `EvaluationPeriods - DatapointsToAlarm + 1` for one the non-breaching ones decided — while the
+/// window the evaluation graded is what `recentDatapoints` beside it reports.
 fn cited_count(row: &Row) -> usize {
-    usize::try_from(row.evaluation_periods).unwrap_or(0)
+    let periods = usize::try_from(row.evaluation_periods).unwrap_or(0);
+    let to_alarm = usize::try_from(row.datapoints_to_alarm.unwrap_or(row.evaluation_periods))
+        .unwrap_or(0);
+    if row.state == ALARM {
+        to_alarm
+    } else {
+        periods.saturating_sub(to_alarm) + 1
+    }
 }
 
 #[tokio::test]
@@ -576,12 +584,12 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
             "case {case:?}: the record must report one value per evaluation period, got {record}"
         );
 
-        // The periods the record names: one per period the evaluation graded.
+        // The periods the record names: the ones the verdict rests on.
         let cited = cited_datapoints(case, &record);
         assert_eq!(
             cited.len(),
             cited_count(row),
-            "case {case:?}: expected the record to name {} graded periods, got {record}",
+            "case {case:?}: expected the record to name {} deciding periods, got {record}",
             cited_count(row)
         );
 
@@ -643,9 +651,10 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
             );
         }
         // THE RULE's comparison over the named buckets: the state rests on the minimum of its own
-        // direction, so an ALARM's window holds at least `DatapointsToAlarm` buckets whose
-        // statistic breaches, and an OK's holds at least the complement of that minimum in
-        // buckets whose statistic does not.
+        // direction, so an ALARM names exactly `DatapointsToAlarm` buckets whose statistic
+        // breaches, and an OK names exactly the complement of that minimum in buckets whose
+        // statistic does not — every named bucket on the side of the comparison the state stands
+        // for.
         let to_alarm = usize::try_from(row.datapoints_to_alarm.unwrap_or(row.evaluation_periods))
             .unwrap_or(0);
         let breaching = cited
@@ -654,8 +663,8 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
             .count();
         if row.state == ALARM {
             assert!(
-                breaching >= to_alarm,
-                "case {case:?}: an ALARM rests on at least {to_alarm} buckets whose {} breaches \
+                breaching == cited.len() && breaching == to_alarm,
+                "case {case:?}: an ALARM rests on exactly {to_alarm} buckets whose {} breaches \
                  {}, got {breaching} of {} in {record}",
                 row.percentile,
                 row.threshold,
@@ -663,10 +672,13 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
             );
         } else {
             let clean = cited.len() - breaching;
-            let to_ok = cited.len().saturating_sub(to_alarm) + 1;
+            let to_ok = usize::try_from(row.evaluation_periods)
+                .unwrap_or(0)
+                .saturating_sub(to_alarm)
+                + 1;
             assert!(
-                clean >= to_ok,
-                "case {case:?}: an OK rests on at least {to_ok} buckets whose {} does not breach \
+                clean == cited.len() && clean == to_ok,
+                "case {case:?}: an OK rests on exactly {to_ok} buckets whose {} does not breach \
                  {}, got {clean} of {} in {record}",
                 row.percentile,
                 row.threshold,

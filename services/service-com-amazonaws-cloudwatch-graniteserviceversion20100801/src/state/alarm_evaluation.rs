@@ -2422,6 +2422,7 @@ impl State {
                 predicate.fixed_threshold(),
                 now_secs,
                 &evaluated,
+                verdict,
             ),
         })
     }
@@ -3004,7 +3005,7 @@ fn transition_minimum(minimum: usize, state: &str) -> String {
 /// as [`MAX_EVALUATED_PERIODS`] and each datapoint renders a value of its own width. The
 /// datapoints past the bound are left out rather than the sentence truncated, because the
 /// counts and the threshold are what the state was decided on and `StateReasonData` carries
-/// every evaluated datapoint anyway.
+/// the window of values beside the periods the verdict rests on anyway.
 const MAX_CITED_DATAPOINT_CHARS: usize = 700;
 
 /// The datapoints an evaluation's verdict RESTS ON, newest first, each as the value the
@@ -3016,7 +3017,7 @@ const MAX_CITED_DATAPOINT_CHARS: usize = 700;
 /// the last `<m>` datapoints `[…]` were not greater than the threshold" for `OK`, and "were
 /// greater than the threshold" for `ALARM` — so a datapoint on the other side would be cited as
 /// having read the way it did not. The count the sentence opens with is of those same datapoints
-/// ([`state_reason`]), and `StateReasonData` carries every datapoint the window held
+/// ([`state_reason`]), and `recentDatapoints` carries every value the window held
 /// ([`state_reason_data`]), so nothing the evaluation graded is lost by naming only these.
 ///
 /// Empty when the verdict rests on no measured datapoint at all — a slot the missing-data
@@ -3150,9 +3151,34 @@ fn document_seconds(secs: f64) -> Value {
     Value::from(secs)
 }
 
+/// The periods ONE verdict RESTS ON, newest first: the slots that read the way the state being
+/// recorded reads, cut to the number of them that direction needed.
+///
+/// A graded state is reached because enough periods of the window read ONE way — `DatapointsToAlarm`
+/// of them breaching for `ALARM` ("The number of data points that must be breaching to trigger the
+/// alarm", `MetricAlarm$DatapointsToAlarm`), and `EvaluationPeriods - DatapointsToAlarm + 1` of
+/// them not breaching for `OK`, the count that makes that many breaches impossible inside the
+/// window ([`Verdict::minimum`]). The justification of a state is exactly that many periods, all of
+/// them on the side of the comparison the state stands for: a period that read the other way is no
+/// part of why the state was reached, and a period past the minimum is not needed to reach it. The
+/// newest ones are the ones that made the verdict due, so the cut is taken from the newest end.
+///
+/// A state NO direction decided — insufficient data — rests on no such subset: there is no
+/// satisfied predicate to justify, so the periods the evaluation graded are what it has to report.
+fn justifying_periods(evaluated: &[Evaluated], verdict: Option<Verdict>) -> Vec<&Evaluated> {
+    let Some(verdict) = verdict else {
+        return evaluated.iter().collect();
+    };
+    evaluated
+        .iter()
+        .filter(|slot| slot.datapoint == verdict.satisfying)
+        .take(verdict.minimum)
+        .collect()
+}
+
 /// The `StateReasonData` an evaluated state reports: the query the evaluation made, the values
-/// of the window it graded, and EVERY period of that window — one entry per period the
-/// evaluation graded, oldest first like the window of values beside it, each named by the
+/// of the window it graded, and the periods its verdict RESTS ON — the justification
+/// ([`justifying_periods`]), oldest first like the window of values beside it, each named by the
 /// instant of the period it stands for, with the value the statistic took over it and how many
 /// observations that period held.
 ///
@@ -3192,7 +3218,7 @@ fn document_seconds(secs: f64) -> Value {
 /// The members are stated in the order a decision record of this service states them — the
 /// version, the query the evaluation made, the unit it selected the series by, the statistic,
 /// the width of a period, the window of
-/// values, the threshold, and last the periods it graded — because a document is
+/// values, the threshold, and last the periods its verdict rests on — because a document is
 /// read as the text it is: a consumer that diffs two records, or a schema that round-trips one,
 /// sees the order the members were written in.
 fn state_reason_data(
@@ -3202,6 +3228,7 @@ fn state_reason_data(
     threshold: Option<f64>,
     now_secs: f64,
     evaluated: &[Evaluated],
+    verdict: Option<Verdict>,
 ) -> String {
     let GradedWindows { grid, period, .. } = windows;
     let mut document = Map::new();
@@ -3246,7 +3273,8 @@ fn state_reason_data(
     // The values the evaluation really had, oldest first — the order they were observed in.
     // `evaluated` is newest first and holds a slot for every period the alarm evaluates, so
     // the slots a missing-data treatment filled contribute no value here: this list reports
-    // the values the window HELD, and `evaluatedDatapoints` below reports every period of it.
+    // the values the window HELD, while `evaluatedDatapoints` below reports the periods of it
+    // the verdict rests on.
     let recent: Vec<Value> = evaluated
         .iter()
         .rev()
@@ -3261,15 +3289,12 @@ fn state_reason_data(
         document.insert("threshold".to_string(), Value::from(threshold));
     }
     let mut datapoints: Vec<Value> = Vec::new();
-    // EVERY period of the window the evaluation graded, OLDEST FIRST — the order the periods were
-    // observed in, which is the order the window of values above is written in, so position `i`
-    // of each list describes the same period and a reader joins a value to the period it was
-    // measured over by position. The list reports the periods the evaluation EVALUATED rather
-    // than a subset chosen by the verdict, so a window graded under an "M out of N" alarm names
-    // all N of its periods, including the ones that read against the direction the state was
-    // decided in — the sentence beside the document is where the deciding ones alone are cited
-    // ([`cited_datapoints`]).
-    for slot in evaluated.iter().rev() {
+    // The periods the verdict RESTS ON, OLDEST FIRST — the justification, not the window: only
+    // the periods that read the way the state being recorded reads, and only as many of them as
+    // that direction needed ([`justifying_periods`]). A reader joins an entry to the period it
+    // was measured over by the instant the entry names, since the window of values above reports
+    // every period the evaluation graded while this list reports the ones that decided it.
+    for slot in justifying_periods(evaluated, verdict).into_iter().rev() {
         let mut entry = Map::new();
         // WHICH period the entry stands for, named by that period's own start on the grid
         // the evaluation graded: the one thing every entry carries, whether a datapoint was
@@ -3306,8 +3331,144 @@ fn state_reason_data(
 
 #[cfg(test)]
 mod tests {
-    use super::{State, FORCED_STATE_SECS};
+    use super::{
+        justifying_periods, Datapoint, Evaluated, State, Verdict, FORCED_STATE_SECS,
+    };
     use crate::ops::types::MetricAlarm;
+
+    /// One slot of a graded window: the period it stands for, what was measured over it (and
+    /// `None` for a period a missing-data arm stood in for) and how it reads against the
+    /// threshold.
+    fn slot(period: usize, value: Option<f64>, datapoint: Datapoint) -> Evaluated {
+        Evaluated {
+            period,
+            value,
+            sample_count: value.map(|_| 1.0),
+            threshold: None,
+            datapoint,
+        }
+    }
+
+    /// One case of the table below: a graded window, the verdict over it and the periods the
+    /// record must name.
+    struct Case {
+        /// What this case varies, named by its assertion.
+        case: &'static str,
+        /// The slots of the window, newest first.
+        evaluated: Vec<Evaluated>,
+        /// The verdict the state was decided by, and `None` for a state no direction decided.
+        verdict: Option<Verdict>,
+        /// The periods the record must name, in the order it names them.
+        names: Vec<usize>,
+    }
+
+    /// WHICH periods of a graded window a decision record names, over the shapes an "M out of N"
+    /// predicate takes.
+    ///
+    /// The rule: the record names the periods the verdict RESTS ON — as many as the direction the
+    /// state was decided in needed (`DatapointsToAlarm` breaching periods for `ALARM`, and
+    /// `EvaluationPeriods - DatapointsToAlarm + 1` non-breaching ones for `OK`), every one of them
+    /// on the side of the comparison the state stands for, taken from the newest end of the
+    /// window; while a state no direction decided rests on no such subset and is left with the
+    /// periods the evaluation graded.
+    ///
+    /// The rows differ along what the rule generalises over: which direction decided the state,
+    /// how many periods the window holds, how many of them satisfied that direction (exactly the
+    /// minimum, and more than it), whether they are consecutive, and whether a period was measured
+    /// or stood in for by the missing-data treatment.
+    #[test]
+    fn a_record_names_the_minimum_of_the_direction_the_state_was_decided_in() {
+        let breaching = Datapoint::Breaching;
+        let clear = Datapoint::NotBreaching;
+        let cases = vec![
+            Case {
+                case: "a 2-of-3 ALARM whose two breaches straddle an in-range period",
+                evaluated: vec![
+                    slot(0, Some(90.0), breaching),
+                    slot(1, Some(10.0), clear),
+                    slot(2, Some(90.0), breaching),
+                ],
+                verdict: Some(Verdict {
+                    satisfying: breaching,
+                    minimum: 2,
+                }),
+                names: vec![0, 2],
+            },
+            Case {
+                case: "an ALARM over a window holding more breaches than its M",
+                evaluated: vec![
+                    slot(0, Some(90.0), breaching),
+                    slot(1, Some(90.0), breaching),
+                    slot(2, Some(90.0), breaching),
+                ],
+                verdict: Some(Verdict {
+                    satisfying: breaching,
+                    minimum: 2,
+                }),
+                names: vec![0, 1],
+            },
+            Case {
+                case: "a 2-of-2 OK over two periods that both read within the threshold",
+                evaluated: vec![slot(0, Some(50.0), clear), slot(1, Some(50.0), clear)],
+                verdict: Some(Verdict {
+                    satisfying: clear,
+                    minimum: 1,
+                }),
+                names: vec![0],
+            },
+            Case {
+                case: "a 3-of-5 OK whose three clear periods are the oldest of the window",
+                evaluated: vec![
+                    slot(0, Some(99.0), breaching),
+                    slot(1, Some(99.0), breaching),
+                    slot(2, Some(1.0), clear),
+                    slot(3, Some(1.0), clear),
+                    slot(4, Some(1.0), clear),
+                ],
+                verdict: Some(Verdict {
+                    satisfying: clear,
+                    minimum: 3,
+                }),
+                names: vec![2, 3, 4],
+            },
+            Case {
+                case: "an ALARM a missing-data arm substituted the deciding periods for",
+                evaluated: vec![
+                    slot(0, Some(1.0), clear),
+                    slot(1, None, breaching),
+                    slot(2, None, breaching),
+                ],
+                verdict: Some(Verdict {
+                    satisfying: breaching,
+                    minimum: 2,
+                }),
+                names: vec![1, 2],
+            },
+            Case {
+                case: "a state no direction decided",
+                evaluated: vec![slot(0, Some(90.0), breaching), slot(1, Some(10.0), clear)],
+                verdict: None,
+                names: vec![0, 1],
+            },
+        ];
+
+        for Case {
+            case,
+            evaluated,
+            verdict,
+            names,
+        } in &cases
+        {
+            let named: Vec<usize> = justifying_periods(evaluated, *verdict)
+                .iter()
+                .map(|slot| slot.period)
+                .collect();
+            assert_eq!(
+                &named, names,
+                "case {case:?}: expected the record to name the periods {names:?}, got {named:?}"
+            );
+        }
+    }
 
     /// How long a forced state stands, over the cadences an alarm may be evaluated on: "valid
     /// values are 10, 20, 30, and any multiple of 60" (`PutMetricAlarmInput$Period`), plus an

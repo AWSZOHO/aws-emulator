@@ -87,8 +87,9 @@ struct Verdict {
     /// evaluation really had".
     recent: &'static [f64],
     /// The values the SENTENCE cites, the ones the verdict rests on: the datapoints that
-    /// satisfied the direction the state was decided in, as many as that direction needed. The
-    /// decision document names the whole window it graded instead ([`Verdict::recent`]).
+    /// satisfied the direction the state was decided in, as many as that direction needed — the
+    /// same periods the decision document names, while the whole window it graded is
+    /// [`Verdict::recent`].
     rests_on: &'static [f64],
 }
 
@@ -569,7 +570,8 @@ fn assert_verdict(case: &str, stage: &str, alarm: &Value, verdict: &Verdict) {
         .to_string();
     // The explanation cites the datapoints the verdict RESTS ON: the sentence states the
     // comparison as the direction the state stands for reads it, so the values it names are the
-    // ones on that side of it. The whole window it graded is in the decision document below.
+    // ones on that side of it. The whole window it graded is `recentDatapoints` in the decision
+    // document below.
     for value in verdict.rests_on {
         assert!(
             reason.contains(&format!("{} (", decimal(*value))),
@@ -585,13 +587,16 @@ fn assert_verdict(case: &str, stage: &str, alarm: &Value, verdict: &Verdict) {
         "case {case:?}: expected {stage} to report recentDatapoints {:?}, got {document}",
         verdict.recent
     );
-    // The decision document names every period the evaluation graded, in the order the window of
-    // values beside it is written in, so the values its entries carry are that window's own.
+    // The decision document names the periods the verdict RESTS ON, the same datapoints the
+    // sentence cites, and not the whole window — which is what `recentDatapoints` above reports.
+    let mut named = evaluated_values(&document);
+    let mut deciding = verdict.rests_on.to_vec();
+    named.sort_by(f64::total_cmp);
+    deciding.sort_by(f64::total_cmp);
     assert_eq!(
-        evaluated_values(&document),
-        verdict.recent.to_vec(),
-        "case {case:?}: expected {stage} to name the graded periods {:?}, got {document}",
-        verdict.recent
+        named, deciding,
+        "case {case:?}: expected {stage} to name the deciding periods {:?}, got {document}",
+        verdict.rests_on
     );
 }
 

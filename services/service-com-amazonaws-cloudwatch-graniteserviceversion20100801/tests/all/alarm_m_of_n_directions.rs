@@ -12,9 +12,10 @@
 //! `EvaluationPeriods` "is the N") put it in `OK`; a window the datapoints present reach neither
 //! minimum over decides nothing, so the alarm reports `INSUFFICIENT_DATA`. The `StateReason`
 //! counts the datapoints that satisfied the direction being reported and closes with that
-//! direction's minimum, and `StateReasonData` reports the window the evaluation graded: one
-//! datapoint per evaluated period, each with the instant of the `Period`-second bucket it was
-//! aggregated out of.**
+//! direction's minimum, and `StateReasonData` reports the window the evaluation graded under
+//! `recentDatapoints` beside the periods the verdict RESTS ON under `evaluatedDatapoints`: that
+//! direction's minimum many datapoints, every one of them on the side of the comparison the state
+//! stands for, each with the instant of the `Period`-second bucket it was aggregated out of.**
 //!
 //! The rows differ along what the rule generalises over: the length of the period (10, 20, 30
 //! and 60 seconds — the high-resolution cadences and the regular one), N, M, which direction the
@@ -96,9 +97,10 @@ struct Row {
     /// state the alarm already reports changes nothing, so a window that decides nothing leaves
     /// a newly created alarm exactly as its creation left it.
     writes_record: bool,
-    /// How many datapoints `StateReasonData.evaluatedDatapoints` must name: ONE per period the
-    /// evaluation graded, which is the alarm's `EvaluationPeriods` — the record reports the
-    /// window it evaluated, not the subset the verdict rests on, which the sentence cites.
+    /// How many datapoints `StateReasonData.evaluatedDatapoints` must name: the periods the
+    /// verdict RESTS ON — the alarm's `DatapointsToAlarm` for a state the breaching periods
+    /// decided, and `EvaluationPeriods - DatapointsToAlarm + 1` for one the non-breaching ones
+    /// decided — and not the whole window, which `recentDatapoints` beside it reports.
     graded_datapoints: usize,
     /// Whether those datapoints are REAL and consecutive, so each one names the instant of its
     /// own `Period`-second bucket and the buckets are exactly one period apart.
@@ -179,7 +181,9 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        graded_datapoints: 5,
+        // The OK direction's minimum over this window: the three clean datapoints, and not the
+        // two breaching ones beside them.
+        graded_datapoints: 3,
         named_instants: true,
     },
     Row {
@@ -203,7 +207,8 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        graded_datapoints: 5,
+        // The ALARM direction's minimum: the three breaching datapoints that reached M.
+        graded_datapoints: 3,
         named_instants: true,
     },
     Row {
@@ -227,7 +232,9 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        graded_datapoints: 5,
+        // One clean datapoint is the whole justification of this alarm's OK, however many clean
+        // periods the window beside it held.
+        graded_datapoints: 1,
         named_instants: true,
     },
     Row {
@@ -245,7 +252,8 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 2,
         writes_record: true,
-        graded_datapoints: 2,
+        // The one breaching bucket that reached this alarm's M, and not the clean one beside it.
+        graded_datapoints: 1,
         named_instants: true,
     },
     Row {
@@ -268,7 +276,8 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 4,
         writes_record: true,
-        graded_datapoints: 4,
+        // The two breaching buckets that reached M, and not the two clean ones.
+        graded_datapoints: 2,
         named_instants: true,
     },
     Row {
@@ -290,10 +299,10 @@ const ROWS: &[Row] = &[
         ],
         recent_datapoints: 1,
         writes_record: true,
-        // The record names every period of the look-back: the one a clean datapoint was measured
-        // over and the two the arm substituted a datapoint for, which report no measurement at
-        // all because nothing was measured over them.
-        graded_datapoints: 3,
+        // The record names the periods the verdict rests on: the two the arm substituted a
+        // breaching datapoint for, which report no measurement at all because nothing was
+        // measured over them, and not the period the clean datapoint was measured over.
+        graded_datapoints: 2,
         named_instants: false,
     },
 ];
@@ -500,7 +509,7 @@ async fn an_alarm_is_decided_by_the_minimum_of_the_direction_it_reports() {
         assert_eq!(
             evaluated.len(),
             row.graded_datapoints,
-            "case {case:?}: the record must name the {} periods the evaluation graded, got \
+            "case {case:?}: the record must name the {} periods the verdict rests on, got \
              {record}",
             row.graded_datapoints
         );

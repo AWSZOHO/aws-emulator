@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `MetricAlarm$StateReasonData.evaluatedDatapoints` names: the WINDOW the evaluation
-//! graded, one entry per period of it, oldest first.
+//! What `MetricAlarm$StateReasonData` names: the WINDOW the evaluation graded under
+//! `recentDatapoints`, and the periods its verdict RESTS ON under `evaluatedDatapoints`, oldest
+//! first.
 //!
 //! `MetricAlarm$StateReasonData` is "An explanation for the alarm state, in JSON format."
 //! (`smithy_query(query="shape",shape="MetricAlarm")`), so the model fixes no member of the
 //! document and what a client parses out of it is recorded behaviour. The rule this suite pins:
 //!
-//! * the document names ONE entry per period the evaluation graded — the alarm's
-//!   `EvaluationPeriods`, "The number of periods over which data is compared to the specified
-//!   threshold" — and not a subset chosen by the verdict, so an "M out of N" alarm's record
-//!   covers all N of its periods, including the ones that read against the direction the state
-//!   was decided in (the `StateReason` SENTENCE beside the document is where the deciding
-//!   datapoints alone are cited);
+//! * the document names the periods the verdict RESTS ON — the alarm's `DatapointsToAlarm`
+//!   breaching periods for a state the breaching ones decided ("The number of data points that
+//!   must be breaching to trigger the alarm"), and `EvaluationPeriods - DatapointsToAlarm + 1`
+//!   non-breaching ones for a state the non-breaching ones decided — and not the whole window, so
+//!   an "M out of N" alarm's record names M of its periods and leaves out the ones that read
+//!   against the direction the state was decided in;
 //! * the entries are written OLDEST FIRST, the order the window of values beside them
-//!   (`recentDatapoints`) is written in, so position by position the two lists describe the same
-//!   periods and the first entry carries the instant the span the record opens at (`startDate`)
-//!   begins with;
+//!   (`recentDatapoints`) is written in, each one period apart and all of them inside the span the
+//!   record opens at (`startDate`);
 //! * an entry for a period a datapoint was measured over carries the value the statistic took and
 //!   the observations it folded, and an entry for a period the series held nothing over carries
 //!   neither — nothing was measured over it to report;
@@ -86,9 +86,14 @@ struct Row {
     published: &'static [(i64, f64)],
     /// The state the row's evaluation must reach.
     state: &'static str,
-    /// The values the window HELD, oldest first — what `recentDatapoints` must report, and the
-    /// values the record's entries must carry in the same order.
+    /// The values the window HELD, oldest first — what `recentDatapoints` must report.
     window: &'static [f64],
+    /// How many entries `evaluatedDatapoints` must hold: the minimum of the direction the state
+    /// was decided in, counting the periods a missing-data arm stood in for among them.
+    deciding: usize,
+    /// The values those entries carry, oldest first — empty where every period the verdict rests
+    /// on was stood in for by the missing-data arm, which measured nothing to report.
+    names: &'static [f64],
 }
 
 /// The table: one row per shape the rule generalises over.
@@ -103,10 +108,15 @@ const ROWS: &[Row] = &[
         published: &[(2, BREACHING), (1, BREACHING), (0, BREACHING)],
         state: "ALARM",
         window: &[BREACHING, BREACHING, BREACHING],
+        // A 3-of-3 alarm needs all three of its periods to breach, so all three are its
+        // justification.
+        deciding: 3,
+        names: &[BREACHING, BREACHING, BREACHING],
     },
     Row {
-        // The M-of-N case: ONE breaching period reaches an M of one, and the record still covers
-        // all three periods the evaluation graded, the two clean ones included.
+        // The M-of-N case: ONE breaching period reaches an M of one, and that single period is
+        // the whole justification of the state — the two clean ones are no part of why it was
+        // reached.
         case: "a 1-of-3 window with one breaching period",
         configured_on: "Statistic",
         statistic: "Maximum",
@@ -116,10 +126,13 @@ const ROWS: &[Row] = &[
         published: &[(2, CLEAN), (1, CLEAN), (0, BREACHING)],
         state: "ALARM",
         window: &[CLEAN, CLEAN, BREACHING],
+        deciding: 1,
+        names: &[BREACHING],
     },
     Row {
         // The other direction over a mixed window: one period breaches and the alarm needs all
-        // three to, so it reports OK — over the same three periods.
+        // three to, so it reports OK — on the one clean period that makes three breaches
+        // impossible inside the window.
         case: "a 3-of-3 window one breaching period short",
         configured_on: "Statistic",
         statistic: "Minimum",
@@ -129,6 +142,8 @@ const ROWS: &[Row] = &[
         published: &[(2, CLEAN), (1, BREACHING), (0, CLEAN)],
         state: "OK",
         window: &[CLEAN, BREACHING, CLEAN],
+        deciding: 1,
+        names: &[CLEAN],
     },
     Row {
         // A percentile over a window the series only partly filled: the arm substitutes a
@@ -143,6 +158,10 @@ const ROWS: &[Row] = &[
         published: &[(0, BREACHING)],
         state: "ALARM",
         window: &[BREACHING],
+        // Every one of the three periods reads as breaching — one measured, two substituted — and
+        // a 3-of-3 alarm rests on all three.
+        deciding: 3,
+        names: &[BREACHING],
     },
     Row {
         // The reported case: a look-back the series held NOTHING over, decided by the arm alone.
@@ -155,6 +174,10 @@ const ROWS: &[Row] = &[
         published: &[],
         state: "ALARM",
         window: &[],
+        // Three substituted breaching periods are the whole justification, and none of them
+        // measured anything to report.
+        deciding: 3,
+        names: &[],
     },
     Row {
         // A two-period window, so the rule is not read off one width alone.
@@ -167,6 +190,8 @@ const ROWS: &[Row] = &[
         published: &[(0, BREACHING)],
         state: "ALARM",
         window: &[BREACHING],
+        deciding: 2,
+        names: &[BREACHING],
     },
 ];
 
@@ -258,7 +283,7 @@ fn entry_instants(case: &str, entries: &[Value]) -> Vec<f64> {
 }
 
 #[tokio::test]
-async fn a_decision_record_names_every_period_the_evaluation_graded_oldest_first() {
+async fn a_decision_record_names_the_periods_its_verdict_rests_on_oldest_first() {
     // Every row needs its datapoints and the evaluation they owe to land in the window it placed
     // them relative to, so the suite starts with room left in the current period.
     #[allow(clippy::cast_precision_loss)]
@@ -289,20 +314,20 @@ async fn a_decision_record_names_every_period_the_evaluation_graded_oldest_first
             "case {case:?}: expected the statistic under {member}, got {record}"
         );
 
-        // ONE entry per period the evaluation graded.
+        // ONE entry per period the verdict rests on.
         let entries = record
             .get("evaluatedDatapoints")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_else(|| panic!("case {case:?}: expected evaluatedDatapoints, got {record}"));
         assert_eq!(
-            i64::try_from(entries.len()).ok(),
-            Some(row.evaluation_periods),
-            "case {case:?}: expected one entry per evaluated period ({}), got {record}",
-            row.evaluation_periods
+            entries.len(),
+            row.deciding,
+            "case {case:?}: expected one entry per deciding period ({}), got {record}",
+            row.deciding
         );
 
-        // Oldest first, one period apart, opening at the instant the span opens at.
+        // Oldest first, one period apart, and inside the span the record opens at.
         let instants = entry_instants(case, &entries);
         for pair in instants.windows(2) {
             let [older, newer] = pair else { continue };
@@ -322,13 +347,14 @@ async fn a_decision_record_names_every_period_the_evaluation_graded_oldest_first
             .copied()
             .unwrap_or_else(|| panic!("case {case:?}: expected a first entry, got {record}"));
         assert!(
-            (oldest - start_date).abs() < INSTANT_TOLERANCE_SECS,
-            "case {case:?}: the first entry must carry the instant the span opens at \
+            oldest - start_date > -INSTANT_TOLERANCE_SECS,
+            "case {case:?}: every entry sits inside the span the record opens at \
              ({start_date}), got {oldest} in {record}"
         );
 
-        // The window of values and the entries describe the same periods in the same order: the
-        // values the entries carry, in the order they are written, are that window.
+        // The window of values is what the evaluation HELD, while the entries carry the values of
+        // the periods the verdict rests on — a sub-list of that window, in the same oldest-first
+        // order.
         let recent: Vec<f64> = record
             .get("recentDatapoints")
             .and_then(Value::as_array)
@@ -345,9 +371,10 @@ async fn a_decision_record_names_every_period_the_evaluation_graded_oldest_first
             .filter_map(|entry| entry.get("value").and_then(Value::as_f64))
             .collect();
         assert_eq!(
-            measured, recent,
-            "case {case:?}: the entries must carry the window's values in the same order, got \
-             {record}"
+            measured,
+            row.names.to_vec(),
+            "case {case:?}: the entries must carry the deciding values {:?}, got {record}",
+            row.names
         );
 
         // A period a datapoint was measured over reports what was measured; a period the series
