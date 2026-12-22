@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A step scaling movement on an ECS service SETTLES: the scaling activity it recorded reaches
-//! its terminal status once Amazon ECS is running the count the movement set.
+//! its terminal status once Amazon ECS holds the count the movement set.
 //!
 //! RULE: setting a capacity and that capacity being applied are two things. Application Auto
 //! Scaling sets `Service$desiredCount` — "the desired number of instantiations of the task
 //! definition to keep running on the service" — and the activity it records says it is
-//! "Waiting for change to be fulfilled by ecs." until Amazon ECS is RUNNING that count
+//! "Waiting for change to be fulfilled by ecs." until Amazon ECS is serving that count; at that
+//! instant the activity reaches `Successful` and is stamped with an `EndTime`. What Amazon ECS
+//! then does with the tasks the count asks for is its own work, reported where it lives
 //! (`Service$runningCount`: "the number of tasks in the cluster that are in the RUNNING
-//! state"); at that instant the activity reaches `Successful` and is stamped with an `EndTime`.
-//! So a service whose containers stay up is a service whose scaled count is reached, and the
-//! movement that set it ENDS — a client that waits for the activity to end before measuring a
-//! cooldown, or before making its next adjustment, gets its answer.
+//! state"), so a service whose containers stay up runs the scaled count too — and these rows
+//! read both, because a client that waits for the activity to end before measuring a cooldown,
+//! or before making its next adjustment, gets its answer either way.
 //!
 //! Why this suite is here rather than beside one service's own: the chain spans five services
 //! over one engine — Amazon EC2 holds the network the tasks are placed in and IAM the execution

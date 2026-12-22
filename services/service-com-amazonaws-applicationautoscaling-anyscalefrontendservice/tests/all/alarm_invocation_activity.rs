@@ -6,13 +6,13 @@
 //! The rule under test: an invocation of a scaling policy that ISSUES a capacity change records
 //! exactly ONE activity — the movement itself, described by the capacity it set (`Setting <scaling
 //! property> to <N>.`), caused by the alarm that moved into `ALARM` and the policy its action list
-//! named, and reaching its terminal status once the service that OWNS the scaled resource has that
-//! capacity in effect. The fixed text that names the trigger instead of a capacity goes on no
+//! named, and reaching its terminal status once the service that OWNS the scaled resource HOLDS
+//! that capacity. The fixed text that names the trigger instead of a capacity goes on no
 //! record of such a change: it is the `Description` of a decision that moved NOTHING, the record
 //! carrying `NotScaledReasons` (`crate::not_scaled_activities`). So a client counting scaling
 //! events counts one per capacity change, and the record it reads to learn what the target did
-//! always names a capacity — even on an estate whose owning service can never realise it, where
-//! that one record stays in flight.
+//! always names a capacity — on an estate whose owning service can place the work the capacity
+//! asks for and on one that cannot alike.
 //!
 //! The rows span what the rule generalises over rather than one recorded call: the POLICY TYPE
 //! whose invocation issues the change (a step scaling policy driven by a customer alarm, and a
@@ -44,10 +44,8 @@ use crate::emulator::{
     alarm_triggered_cause, describes_the_trigger, resource_id_for, Emulator, PolicyAlarm,
 };
 
-/// The terminal status the movement reaches once the owning service has its capacity in effect.
+/// The terminal status the movement reaches once the owning service holds its capacity.
 const SUCCESSFUL: &str = "Successful";
-/// The status a movement carries until the owning service has its capacity in effect.
-const IN_PROGRESS: &str = "InProgress";
 
 /// How long a row polls for what the clock performs: well past the quarter-second the in-process
 /// clock waits between passes and the span a movement is given, with generous room for a loaded
@@ -104,9 +102,10 @@ struct Row {
     /// in and the property phrasing its movements are described by.
     dimension: &'static str,
     /// Whether the estate the resource lives on can RUN what the capacity asks for — for `ecs`,
-    /// whether its cluster has a container instance to place the tasks on. A row whose cluster has
-    /// none is short of the tasks its count asks for for ever, so its movement never ends, which
-    /// is the estate the one record has to go on naming its capacity on all the same.
+    /// whether its cluster has a container instance to place the tasks on. Placing the work is the
+    /// owning service's own business and not what the change waits on, so a row whose cluster has
+    /// none settles its one record just the same — which is the estate the one record has to go on
+    /// naming its capacity on all the same.
     runs_work: bool,
     /// What drives the invocation.
     invoked: Invoked,
@@ -139,8 +138,8 @@ const CATALOG: &[Row] = &[
         property: "desired count",
     },
     // The estate of the recorded scenario: a cluster with no container instance, where the EC2
-    // launch type has nowhere to run a task, so the movement never ends — and goes on naming the
-    // capacity it set regardless.
+    // launch type has nowhere to run a task, so the count is held with none of its tasks placed —
+    // and the one record goes on naming the capacity it set.
     Row {
         case: "a step scale out on an ECS cluster with no container instance",
         dimension: "ecs:service:DesiredCount",
@@ -184,7 +183,7 @@ const CATALOG: &[Row] = &[
         property: "read capacity units",
     },
     // The other policy TYPE, whose own control loop decides the capacity: 2 * 150 / 50 = 6, on
-    // the estate that can never realise it.
+    // the estate that can place none of the tasks it asks for.
     Row {
         case: "a target-tracking scale out on an ECS cluster with no container instance",
         dimension: "ecs:service:DesiredCount",
@@ -287,28 +286,9 @@ async fn drive(row: &Row) {
         ),
     }
 
-    if !row.runs_work {
-        // The estate has nowhere to run what the new capacity asks for, so the owning service
-        // never realises it and the movement is still in flight with no `EndTime` — and goes on
-        // naming the capacity it set rather than being joined by a second, settled record.
-        assert_eq!(
-            movements[0]["StatusCode"],
-            json!(IN_PROGRESS),
-            "case {case:?}: expected a movement the owning service cannot realise to stay \
-             {IN_PROGRESS}, got {:?}",
-            movements[0]
-        );
-        assert_eq!(
-            movements[0]["EndTime"],
-            Value::Null,
-            "case {case:?}: expected a movement that has not ended to carry no EndTime, got {:?}",
-            movements[0]
-        );
-        return;
-    }
-
-    // On an estate that CAN run the work, that same one record settles: the owning service has the
-    // capacity in effect, so the movement reports its terminal status with the instant it ended.
+    // That same one record settles: the owning service holds the capacity the change set, so the
+    // movement reports its terminal status with the instant it ended — on an estate that can run
+    // the work the capacity asks for and on one that can place none of it alike.
     let settled = awaited_settled_movement(&emulator, &target, case).await;
     assert_eq!(
         settled["ActivityId"], movements[0]["ActivityId"],
