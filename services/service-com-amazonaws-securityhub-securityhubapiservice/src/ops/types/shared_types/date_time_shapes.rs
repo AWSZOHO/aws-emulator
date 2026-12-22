@@ -7,7 +7,7 @@
 //! `@timestampFormat` on a member schema, and the member schema's own format is the single
 //! thing the JSON codec reads to decide a timestamp's rendering, so a derived `date-time`
 //! member goes onto this service's restJson1 wire as a bare epoch NUMBER instead of the
-//! modelled RFC 3339 string — see `crate::service::types_local::date_time_wire`, which
+//! modelled RFC 3339 string — see `crate::service::date_time_wire`, which
 //! holds the macros that emit what the derive emits plus that one chain call. The three
 //! shapes below are the shapes of [`super`] that have such a member, so each is declared
 //! here against those macros rather than against the derive.

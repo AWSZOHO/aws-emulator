@@ -40,7 +40,7 @@ pub struct GetAutomationRuleV2Output {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
-crate::securityhub_schema_and_codec!(
+crate::securityhub_schema_and_serializer!(
     GetAutomationRuleV2Output,
     GET_AUTOMATION_RULE_V2_OUTPUT_SCHEMA,
     "com.amazonaws.securityhub#GetAutomationRuleV2Response",

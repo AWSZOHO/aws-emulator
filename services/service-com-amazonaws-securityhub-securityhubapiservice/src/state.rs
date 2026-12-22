@@ -68,6 +68,14 @@ mod aggregators_v2;
 
 pub use aggregators_v2::*;
 
+/// The Extended plan auto-deployment plane — the provider tenants of this account and the
+/// provider deployments inside them — kept beside the hub below rather than inside it,
+/// because a tenant registers the ORGANIZATION with a product's provider and has its own
+/// ARN and its own lifecycle.
+mod provider_auto_deployment;
+
+pub use provider_auto_deployment::*;
+
 /// The hub resource is one per account and Region, named `hub/default`.
 pub type HubKey = (String, String);
 
@@ -374,6 +382,13 @@ pub struct ComAmazonawsSecurityhubSecurityhubapiserviceState {
     /// Region, exactly like the hub whose findings the control's checks produce.
     pub security_control_customizations:
         HashMap<SecurityControlCustomizationKey, SecurityControlCustomization>,
+    /// The provider tenants of each account/Region, keyed by that account and Region plus
+    /// the `AutoDeploymentResourceId` `CreateProviderTenant` minted
+    /// ([`AutoDeploymentKey`]).
+    pub provider_tenants: HashMap<AutoDeploymentKey, ProviderTenant>,
+    /// The provider deployments of each account/Region, keyed the same way: a deployment is
+    /// its own resource with its own ARN, and names the tenant it belongs to.
+    pub provider_deployments: HashMap<AutoDeploymentKey, ProviderDeployment>,
     /// Source of [`StoredFinding::imported_seq`] / [`StoredFinding::updated_seq`]
     /// and of [`AutomationRule::created_seq`].
     pub write_seq: u64,

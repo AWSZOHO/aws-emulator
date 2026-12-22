@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The declaration of this service's HAND-AUTHORED type modules.
+//! The module `ops/types/mod.rs` reaches this crate's hand-authored types through.
 //!
-//! WHY THIS MODULE EXISTS. One of this crate's `types/` modules is written by hand rather
+//! WHY THIS MODULE IS EMPTY. One of this crate's `types/` modules is written by hand rather
 //! than rendered from the model snapshot:
 //!
-//! * [`date_time_wire`] — the schema and codec macros a structure needs when a member of it
-//!   carries `@timestampFormat("date-time")`, which the vendored derive cannot express.
+//! * `types/date_time_wire.rs` — the schema and codec macros a structure needs when a member
+//!   of it carries `@timestampFormat("date-time")`, which the vendored derive cannot express.
 //!
-//! What cannot live in `types/mod.rs` is their DECLARATION. That file carries `@generated`:
-//! a model update rewrites it from the model and lists exactly the modules the generator
-//! rendered, so a refresh drops a hand-authored module's `mod` line from it and the crate
-//! stops building — which is what the update this module was added for did. The `mod` lines
-//! live here instead, in a module the generator does not write, declared from
-//! `src/service.rs`: the one file this crate's scaffold emits once and never regenerates.
+//! Every macro that module defines is `#[macro_export]`ed, so it is named by an absolute
+//! `crate::` path from the `types/` structures that use one — and an exported macro may be
+//! declared only ONCE in the crate, under a module path that is not itself macro-expanded:
 //!
-//! Each module keeps its file where it is (a file at a generated path without the
-//! `@generated` marker is hand-written, and an update neither overwrites nor deletes one),
-//! so the `#[path]` line below points back into `types/`.
-
-/// The schema and codec macros for a structure with a `date-time` member. Every macro in it
-/// is exported to the crate root, so the `types/` structures that use one name it by its
-/// absolute `crate::` path rather than through textual `#[macro_use]` scope, which only the
-/// `@generated` `types/mod.rs` could have given them.
-#[path = "../types/date_time_wire.rs"]
-pub mod date_time_wire;
+//! * `ops/types/mod.rs` is reached through the `include!` in `src/ops/mod.rs`, under which a
+//!   `macro_rules!` counts as macro-expanded and cannot be named by an absolute path
+//!   (rust-lang #52234), so the declaration cannot live anywhere beneath it — this module
+//!   included, since `ops/types/mod.rs` declares it as `mod local`.
+//! * `src/service.rs` is the one file this crate's scaffold emits once and never
+//!   regenerates, and it is NOT reached through that `include!`.
+//!
+//! So `src/service.rs` declares `date_time_wire` directly, and this module declares nothing:
+//! a second declaration here would be a second definition of every exported macro (`E0428`).
+//! The file itself stays, because the `@generated` `ops/types/mod.rs` renders a
+//! `#[path = "../types_local/mod.rs"] mod local;` line for it that a model update rewrites
+//! from the model, so the path has to keep resolving. Anything hand-authored that does NOT
+//! export a macro may be declared here.

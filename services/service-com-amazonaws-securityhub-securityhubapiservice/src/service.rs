@@ -78,11 +78,13 @@
 /// sets from here rather than keeping a second copy of them.
 pub mod authorization;
 
-/// The hand-authored type modules of this service, declared from here because
-/// `ops/types/mod.rs` carries `@generated` and a model update rewrites it from the model,
-/// dropping any `mod` line the generator did not render. See `src/ops/types_local/mod.rs`.
-#[path = "ops/types_local/mod.rs"]
-pub mod types_local;
+/// The hand-authored type module of this service, declared from here rather than from
+/// `ops/types/`: a `macro_rules!` reached through the `include!` in `src/ops/mod.rs` counts
+/// as macro-expanded, so its exported macros cannot be named by an absolute path
+/// (rust-lang #52234), and `ops/types/mod.rs` carries `@generated`, so a model update
+/// rewrites it. See `src/ops/types/date_time_wire.rs` and `src/ops/types_local/mod.rs`.
+#[path = "ops/types/date_time_wire.rs"]
+pub mod date_time_wire;
 
 /// How this service answers a request refused for a value outside a constraint its model
 /// declares.
@@ -213,6 +215,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             create_finding_aggregator::CreateFindingAggregator,
             create_insight::CreateInsight,
             create_members::CreateMembers,
+            create_provider_deployment::CreateProviderDeployment,
+            create_provider_tenant::CreateProviderTenant,
             create_ticket_v2::CreateTicketV2,
             decline_invitations::DeclineInvitations,
             delete_action_target::DeleteActionTarget,
@@ -225,6 +229,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_insight::DeleteInsight,
             delete_invitations::DeleteInvitations,
             delete_members::DeleteMembers,
+            delete_provider_deployment::DeleteProviderDeployment,
+            delete_provider_tenant::DeleteProviderTenant,
             describe_action_targets::DescribeActionTargets,
             describe_hub::DescribeHub,
             describe_organization_configuration::DescribeOrganizationConfiguration,
@@ -267,6 +273,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_invitations_count::GetInvitationsCount,
             get_master_account::GetMasterAccount,
             get_members::GetMembers,
+            get_provider_deployment::GetProviderDeployment,
+            get_provider_tenant::GetProviderTenant,
             get_recommended_policy_v2::GetRecommendedPolicyV2,
             get_remediations_v2::GetRemediationsV2,
             get_resources_statistics_v2::GetResourcesStatisticsV2,
@@ -292,13 +300,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             list_invitations::ListInvitations,
             list_members::ListMembers,
             list_organization_admin_accounts::ListOrganizationAdminAccounts,
+            list_provider_deployments::ListProviderDeployments,
+            list_provider_tenants::ListProviderTenants,
             list_security_control_definitions::ListSecurityControlDefinitions,
             list_standards_control_associations::ListStandardsControlAssociations,
             list_tags_for_resource::ListTagsForResource,
+            put_provider_parameters::PutProviderParameters,
             register_connector_v2::RegisterConnectorV2,
             start_configuration_policy_association::StartConfigurationPolicyAssociation,
             start_configuration_policy_disassociation::StartConfigurationPolicyDisassociation,
             start_export_job_v2::StartExportJobV2,
+            start_provider_deployment::StartProviderDeployment,
             tag_resource::TagResource,
             untag_resource::UntagResource,
             update_action_target::UpdateActionTarget,
@@ -311,6 +323,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_findings::UpdateFindings,
             update_insight::UpdateInsight,
             update_organization_configuration::UpdateOrganizationConfiguration,
+            update_provider_deployment::UpdateProviderDeployment,
+            update_provider_tenant::UpdateProviderTenant,
             update_security_control::UpdateSecurityControl,
             update_security_hub_configuration::UpdateSecurityHubConfiguration,
             update_security_hub_v2::UpdateSecurityHubV2,

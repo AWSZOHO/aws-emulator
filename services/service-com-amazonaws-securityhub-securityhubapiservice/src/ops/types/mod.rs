@@ -39,6 +39,8 @@ pub mod create_connector_v2_types;
 pub mod create_finding_aggregator_types;
 pub mod create_insight_types;
 pub mod create_members_types;
+pub mod create_provider_deployment_types;
+pub mod create_provider_tenant_types;
 pub mod create_ticket_v2_types;
 pub mod decline_invitations_types;
 pub mod delete_action_target_types;
@@ -51,6 +53,8 @@ pub mod delete_finding_aggregator_types;
 pub mod delete_insight_types;
 pub mod delete_invitations_types;
 pub mod delete_members_types;
+pub mod delete_provider_deployment_types;
+pub mod delete_provider_tenant_types;
 pub mod describe_action_targets_types;
 pub mod describe_hub_types;
 pub mod describe_organization_configuration_types;
@@ -93,6 +97,8 @@ pub mod get_insights_types;
 pub mod get_invitations_count_types;
 pub mod get_master_account_types;
 pub mod get_members_types;
+pub mod get_provider_deployment_types;
+pub mod get_provider_tenant_types;
 pub mod get_recommended_policy_v2_types;
 pub mod get_remediations_v2_types;
 pub mod get_resources_statistics_v2_types;
@@ -118,14 +124,18 @@ pub mod list_free_trial_statuses_v2_types;
 pub mod list_invitations_types;
 pub mod list_members_types;
 pub mod list_organization_admin_accounts_types;
+pub mod list_provider_deployments_types;
+pub mod list_provider_tenants_types;
 pub mod list_security_control_definitions_types;
 pub mod list_standards_control_associations_types;
 pub mod list_tags_for_resource_types;
+pub mod put_provider_parameters_types;
 pub mod register_connector_v2_types;
 pub mod shared_types;
 pub mod start_configuration_policy_association_types;
 pub mod start_configuration_policy_disassociation_types;
 pub mod start_export_job_v2_types;
+pub mod start_provider_deployment_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_action_target_types;
@@ -138,6 +148,8 @@ pub mod update_finding_aggregator_types;
 pub mod update_findings_types;
 pub mod update_insight_types;
 pub mod update_organization_configuration_types;
+pub mod update_provider_deployment_types;
+pub mod update_provider_tenant_types;
 pub mod update_security_control_types;
 pub mod update_security_hub_configuration_types;
 pub mod update_security_hub_v2_types;
@@ -194,6 +206,10 @@ pub use create_insight_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_members_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_provider_deployment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_provider_tenant_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_ticket_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use decline_invitations_types::*;
@@ -217,6 +233,10 @@ pub use delete_insight_types::*;
 pub use delete_invitations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_members_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_provider_deployment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_provider_tenant_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_action_targets_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -302,6 +322,10 @@ pub use get_master_account_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_members_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_provider_deployment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_provider_tenant_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_recommended_policy_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_remediations_v2_types::*;
@@ -352,11 +376,17 @@ pub use list_members_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_organization_admin_accounts_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_provider_deployments_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_provider_tenants_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_security_control_definitions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_standards_control_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_provider_parameters_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_connector_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -367,6 +397,8 @@ pub use start_configuration_policy_association_types::*;
 pub use start_configuration_policy_disassociation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_export_job_v2_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_provider_deployment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -392,6 +424,10 @@ pub use update_insight_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_organization_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_provider_deployment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_provider_tenant_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_security_control_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_security_hub_configuration_types::*;
@@ -400,3 +436,10 @@ pub use update_security_hub_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_standards_control_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;

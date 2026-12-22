@@ -66,9 +66,11 @@
 //! rewrites from the model, so a `#[macro_use] mod` line there is dropped by the next
 //! refresh and the crate stops building.
 //!
-//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
-//! [`crate::service::types_local`] — a module the generator does not write, declared from
-//! `src/service.rs`, the one file this crate's scaffold emits once and never regenerates.
+//! WHERE THIS MODULE IS DECLARED: `src/service.rs`, reached as
+//! [`crate::service::date_time_wire`] — the one file this crate's scaffold emits once and
+//! never regenerates, so the declaration survives a model update. It is declared NOWHERE
+//! else: an exported macro may be defined only once in the crate (`E0428`), which is why
+//! `src/ops/types_local/mod.rs` declares nothing.
 //! The export is what makes that possible: a `macro_rules!` is in textual scope only inside
 //! the module that declares it and its children, whereas an exported one is named by path
 //! from anywhere in the crate. `$crate` resolves here because this module is reached
@@ -266,6 +268,53 @@ macro_rules! securityhub_member_value {
     };
     ($slot:ident, $wire:literal, opt) => {
         $slot
+    };
+}
+
+/// The schema and the SERIALIZER for one structure, from its member list: what
+/// [`securityhub_schema_and_codec!`] emits without the reader.
+///
+/// For an OUTPUT shape, which this server only ever WRITES: the framework's `Operation`
+/// declares `type Output: SerializableStruct`, so nothing reads one back, and a reader
+/// compiled for it is code in every binary this crate is linked into that no request can
+/// reach. An INPUT shape, or any shape reached from one, is read and so takes
+/// [`securityhub_schema_and_codec!`].
+#[macro_export]
+macro_rules! securityhub_schema_and_serializer {
+    (
+        $ty:ident, $schema_static:ident, $shape:literal, $ns:literal, $local:literal,
+        $( ( $cname:ident, $field:ident, $wire:literal, $idx:literal, $presence:tt, $($kind:tt)+ ) ),+ $(,)?
+    ) => {
+        #[allow(non_upper_case_globals)]
+        impl $ty {
+            $(
+                pub const $cname: ::aws_smithy_schema::Schema =
+                    $crate::securityhub_member_schema!($ns, $local, $wire, $idx, $($kind)+);
+            )+
+
+            pub const SCHEMA: ::aws_smithy_schema::Schema =
+                ::aws_smithy_schema::Schema::new_struct(
+                    ::aws_smithy_schema::ShapeId::from_static($shape, $ns, $local),
+                    ::aws_smithy_schema::ShapeType::Structure,
+                    &[$(&Self::$cname,)+],
+                );
+        }
+
+        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
+
+        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
+            fn serialize_members(
+                &self,
+                s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+                $(
+                    $crate::securityhub_write_present_member!(
+                        s, self, Self::$cname, $field, $presence, $($kind)+
+                    );
+                )+
+                Ok(())
+            }
+        }
     };
 }
 
