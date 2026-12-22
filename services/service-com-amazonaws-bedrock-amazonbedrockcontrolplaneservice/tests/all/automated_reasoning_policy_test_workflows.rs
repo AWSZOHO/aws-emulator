@@ -23,10 +23,10 @@
 //!    service's wording for that refusal, while the same start is accepted once that
 //!    workflow is `COMPLETED`.
 //! 4. **A test workflow is addressed by its policy, its build workflow and its tests**: an
-//!    ARN naming no policy of this account and an id nothing started are refused with
-//!    `ResourceNotFoundException` (one policy's workflow id names no workflow of another
-//!    policy), a `testCaseIds` naming a test the policy does not hold and a policy with no
-//!    test at all are refused with `ValidationException`, and a result nothing has run
+//!    ARN naming no policy of this account, an id nothing started (one policy's workflow id
+//!    names no workflow of another policy) and a `testCaseIds` naming a test the policy does
+//!    not hold are refused with `ResourceNotFoundException`, a policy with no
+//!    test at all is refused with `ValidationException`, and a result nothing has run
 //!    reads back as nothing.
 //! 5. **One test workflow at a time per build workflow**: a second start for a build
 //!    workflow whose runs are still running is refused with `ResourceInUseException`,
@@ -775,18 +775,22 @@ async fn a_start_naming_no_stored_policy_build_workflow_or_test_is_refused() {
             policy_arn: policy_arn.clone(),
             build_workflow_id: build_workflow_id.clone(),
             test_case_ids: Some(vec![UNMINTED_TEST_CASE_ID.to_string()]),
-            status: 400,
-            error: "ValidationException",
-            message: Some(format!("Test case: {UNMINTED_TEST_CASE_ID} not found")),
+            status: 404,
+            error: "ResourceNotFoundException",
+            message: Some(format!(
+                "Provided test case id {UNMINTED_TEST_CASE_ID} does not exist"
+            )),
         },
         Row {
             case: "a testCaseIds naming another policy's test",
             policy_arn: policy_arn.clone(),
             build_workflow_id: build_workflow_id.clone(),
             test_case_ids: Some(vec![other_test_case_id.clone()]),
-            status: 400,
-            error: "ValidationException",
-            message: Some(format!("Test case: {other_test_case_id} not found")),
+            status: 404,
+            error: "ResourceNotFoundException",
+            message: Some(format!(
+                "Provided test case id {other_test_case_id} does not exist"
+            )),
         },
     ];
 

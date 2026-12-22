@@ -258,18 +258,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `baseModelIdentifier` resolves to in the published catalog — which this decision
         // stands IN FRONT of — so there is no job ARN to state here, and a grant narrowed by
         // that key cannot be shown to cover this pass.
-        if let Some(denial) =
+        if let Some(refusal) =
             crate::state::job_pass_role_denial(&*self.engine, ctx, &region, &input.role_arn, None)
                 .await
         {
-            return Err(
+            // The two answers that one decision words a refusal with
+            // ([`crate::state::JobRolePassRefusal`]): a role this account holds nothing under
+            // is an assume that cannot be made, reported against the request, and every other
+            // refusal is the authorization one.
+            let message = Some(refusal.message(&input.role_arn));
+            return Err(if refusal.failed_assume() {
+                CreateModelCustomizationJobErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            } else {
                 CreateModelCustomizationJobErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: Some(denial),
-                    },
+                    AccessDeniedException { message },
                 )
-                .into(),
-            );
+            }
+            .into());
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

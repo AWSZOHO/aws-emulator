@@ -58,8 +58,9 @@
 //!
 //! * [`Gated`], the wrapper every modelled operation is served behind
 //!   (`override_operation`), refuses an ARN of this service's own namespace that names
-//!   ANOTHER region, or a partition this endpoint does not serve, before the modelled walk
-//!   runs. It is the layer that can: the walk's
+//!   ANOTHER region, a partition this endpoint does not serve, or another ACCOUNT (the last
+//!   with the modelled `AccessDeniedException`, since what such an ARN names is somebody
+//!   else's resource), before the modelled walk runs. It is the layer that can: the walk's
 //!   refusal reaches `override_refusal` with the violations ALONE — no request — so the
 //!   region the request addresses is not knowable there. That same wrapper is where IAM's
 //!   authorization decision is taken for every operation ([`authorization`]).
@@ -160,6 +161,19 @@ const CROSS_REGION_ARN_INPUTS: &[(&str, &str)] = &[
     ("CreateModelCopyJob", "sourceModelArn"),
     ("ListModelCopyJobs", "sourceModelArnEquals"),
 ];
+
+/// The input members whose ARN names a resource of ANOTHER ACCOUNT BY DESIGN, so [`Gated`]'s
+/// account check does not apply to them, keyed by the operation that declares the member and
+/// the member's own path.
+///
+/// The same two members the region check exempts, for the account half of the same reason: a
+/// model copy's SOURCE is a model another account shared with this one, which
+/// `GetModelCopyJob` reports back under its own `sourceAccountId` member ("The account that
+/// the model being copied originated from",
+/// `smithy_query(query="operation",operation="GetModelCopyJob")`) — a member there would be
+/// nothing to fill if such a source could not be named — and
+/// `ListModelCopyJobs$sourceModelArnEquals` carries that same ARN as a filter.
+const CROSS_ACCOUNT_ARN_INPUTS: &[(&str, &str)] = CROSS_REGION_ARN_INPUTS;
 
 /// The operations that word an ARN this endpoint will not serve with a sentence OTHER than
 /// the one every other operation answers ([`crate::state::ARN_INVALID_FOR_SERVICE_REGION`]),
@@ -692,6 +706,23 @@ fn serve<'r, Eng: Send + Sync + 'static>(
                 arn_not_served_sentence(readings.name),
             );
         }
+        // The ACCOUNT the ARN names, read in the same layer and ahead of every lookup: an ARN
+        // this endpoint can read that names another account names a resource of SOMEBODY
+        // ELSE, which is an authorization answer and not a report about the request's syntax
+        // or about what this account holds. So it is refused with the modelled
+        // `AccessDeniedException` (403) and this service's own sentence for that class
+        // ([`crate::state::CROSS_ACCOUNT_RESOURCE_ARN`]) rather than taken to the store and
+        // reported missing — a 404 would tell the caller the ARN was looked for in its own
+        // account. The region and partition checks above run FIRST, because an ARN this
+        // endpoint does not serve at all is never attributed to an owner.
+        if read.another_account.is_some() {
+            return authorization::refusal_response(
+                svc.definition().protocol(),
+                &crate::ops::types::AccessDeniedException {
+                    message: Some(crate::state::CROSS_ACCOUNT_RESOURCE_ARN.to_string()),
+                },
+            );
+        }
         // The IDENTIFIER this service reads ahead of the member's own modelled constraints: a
         // value carrying no identifier of the resource the member names is refused with that
         // family's own sentence here, because the corpus records that answer for a value the
@@ -778,6 +809,15 @@ struct RequestArns {
     /// MODEL decides which members carry an ARN, so a description or a tag value that happens
     /// to contain one is not one of these.
     another_partition: Option<(String, String)>,
+    /// The first ARN-bearing member whose value is an ARN of this service's own namespace
+    /// naming an ACCOUNT other than the one this endpoint serves
+    /// ([`crate::state::arn_names_another_account`]), as its member path and the ARN it
+    /// carried.
+    ///
+    /// Read at the member set the region and partition checks are read at, and for the same
+    /// reason: the MODEL decides which members carry an ARN, so a description or a tag value
+    /// that happens to contain one is not one of these.
+    another_account: Option<(String, String)>,
     /// The first member whose IDENTIFIER this service reads ahead of the member's own modelled
     /// constraints ([`crate::state::unreadable_addressed_identifier`], keyed by the expression
     /// the model declares for the shape reached there) and whose value it could not read, as
@@ -834,6 +874,14 @@ fn request_arns(
             .find(|(member_path, value)| {
                 admits_an_arn(input_schema, member_path)
                     && crate::state::arn_names_another_partition(value)
+            })
+            .cloned(),
+        another_account: leaves
+            .iter()
+            .find(|(member_path, value)| {
+                admits_an_arn(input_schema, member_path)
+                    && !CROSS_ACCOUNT_ARN_INPUTS.contains(&(operation, member_path.as_str()))
+                    && crate::state::arn_names_another_account(value)
             })
             .cloned(),
         unreadable_identifier: leaves.iter().find_map(|(member_path, value)| {

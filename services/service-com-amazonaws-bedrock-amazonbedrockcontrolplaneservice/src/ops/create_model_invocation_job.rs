@@ -307,7 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one every job-creating operation of this service makes
         // (`crate::state::job_pass_role_denial`), grounded in what this account's IAM
         // answers about the calling principal's `iam:PassRole` and about the role.
-        if let Some(denial) = crate::state::job_pass_role_denial(
+        if let Some(refusal) = crate::state::job_pass_role_denial(
             &*self.engine,
             ctx,
             &region,
@@ -316,11 +316,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(CreateModelInvocationJobErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: Some(denial),
-                },
-            )
+            // The two answers that one decision words a refusal with
+            // ([`crate::state::JobRolePassRefusal`]), as `CreateEvaluationJob` reads them
+            // too: a role this account holds nothing under is an assume that cannot be made,
+            // reported against the request, and every other refusal is the authorization one.
+            let message = Some(refusal.message(&input.role_arn));
+            return Err(if refusal.failed_assume() {
+                CreateModelInvocationJobErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            } else {
+                CreateModelInvocationJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+            }
             .into());
         }
 

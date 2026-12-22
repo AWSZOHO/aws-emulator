@@ -29,7 +29,9 @@
 //!    the call still answers 202 and carries the ARN that identifier addresses — a bare id
 //!    completed to the ARN of the account and Region the request addresses — under `errors`,
 //!    with the HTTP status a read of the same identifier answers, while the deletable jobs in
-//!    the same batch are accepted.
+//!    the same batch are accepted. An identifier naming ANOTHER ACCOUNT is reported there
+//!    too, while a READ of it is refused as that ARN before any lookup
+//!    (`crate::cross_account_resource_arns`).
 //! 4. **An identifier no stored job answers to is reported per job**: it deletes nothing, so
 //!    the call still answers 202 and carries that identifier under `errors` with the error
 //!    class and the sentence a read of the same identifier answers, while the deletable jobs
@@ -39,6 +41,7 @@
 //!    ahead of any lookup.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::support::{
     age_advanced_prompt_optimization_job, emulator, label, Emulator, Reply, ACCOUNT, REGION,
@@ -619,8 +622,22 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
             reply.body
         );
 
-        // And the same identifier is a 404 to a read, in that operation's own wording.
+        // And a READ of the same identifier reports the same failure in that operation's own
+        // wording — except for the one that names ANOTHER ACCOUNT, which a read refuses as
+        // the ARN it is, before any lookup: a batch delete reports its identifiers one by one
+        // while a read addresses that single resource (`crate::cross_account_resource_arns`).
         let read = get_in_region(&emu, REGION, identifier).await;
+        if bedrock::state::arn_names_another_account(identifier) {
+            assert_eq!(
+                (read.status, read.error.as_deref()),
+                (403, Some("AccessDeniedException")),
+                "case {case:?}: a read of another account's ARN is refused as that ARN, got \
+                 {} {:?}",
+                read.status,
+                read.body
+            );
+            continue;
+        }
         assert_eq!(
             read.status, 404,
             "case {case:?}: the failure this error reports is a 404 to a read too, got {} {:?}",

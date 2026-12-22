@@ -1413,6 +1413,65 @@ pub fn arn_names_another_region(value: &str, region: &str) -> bool {
         .is_some_and(|(arn, _)| !arn.region.is_empty() && arn.region != region)
 }
 
+/// What this service answers for a resource ARN whose account field is not the account this
+/// endpoint serves: the ARN is readable and well-formed, so what it names is a resource of
+/// SOMEBODY ELSE, which this caller may not reach.
+///
+/// RECORDED behaviour, not a modelled rule: the corpus records Amazon Bedrock answering 403
+/// `AccessDeniedException` with exactly this sentence — the full stop included — for a
+/// well-formed ARN of another account, ahead of any lookup of the resource it names, and the
+/// sibling `bedrock-runtime` plane states the same sentence for the same class of value. A
+/// CONSTANT, interpolating no part of the request: it carries neither the rejected ARN nor
+/// either account, so the refusal cannot be used to probe which account holds what.
+pub const CROSS_ACCOUNT_RESOURCE_ARN: &str = "The provided resource ARN is from a different account.";
+
+/// Whether `value` is an ARN of this service's own namespace naming an ACCOUNT other than the
+/// one this endpoint serves.
+///
+/// Only an ARN of a resource type this service reads the ACCOUNT of
+/// ([`CROSS_ACCOUNT_READ_RESOURCE_TYPES`]), and only a 12-digit account field, which is the
+/// form every ARN of this service's own resources carries (`^arn:aws(-[^:]+)?:bedrock:
+/// [a-z0-9-]{1,20}:[0-9]{12}:…` on each of them): a field that is empty or spelled otherwise
+/// names no account to disagree with — `bedrock::aws:trusted-access-program/…` names AWS's
+/// own catalogue rather than an account's resource — so it is left to the checks that read
+/// the resource it names.
+///
+/// Compared against the account this emulator presents rather than a spelling written out
+/// here, so the two can never disagree about which account this endpoint serves. The parse
+/// is `service_common::arn`'s one parse, so no two services disagree about what an ARN is or
+/// which one is theirs.
+#[must_use]
+pub fn arn_names_another_account(value: &str) -> bool {
+    ::service_common::arn::parse_of(value, ARN_NAMESPACE).is_some_and(|arn| {
+        CROSS_ACCOUNT_READ_RESOURCE_TYPES.contains(&arn.resource_type())
+            && arn.account.len() == 12
+            && arn.account.bytes().all(|digit| digit.is_ascii_digit())
+            && arn.account != ::engine::emulator_account_id()
+    })
+}
+
+/// The ARN resource types whose ACCOUNT this service reads itself, refusing an ARN of
+/// another account with [`CROSS_ACCOUNT_RESOURCE_ARN`] before the resource it names is
+/// resolved.
+///
+/// A CATALOG, read off the corpus, for the reason [`SELF_VALIDATED_RESOURCE_TYPES`] is one:
+/// nothing in the model marks the difference, and the corpus records the answer per resource.
+/// `simparity-wire-aws-v1` records the export of a policy version, the read of a custom model
+/// deployment and the read of an advanced prompt optimization job each answering 403
+/// `AccessDeniedException` with that sentence for a well-formed ARN of another account, while
+/// a read of an EVALUATION job, of a CUSTOM MODEL and of a PROVISIONED MODEL answers the
+/// family's own 404 for an ARN of another account (the answers this crate's suites assert for
+/// them). So a resource type NOT listed here keeps the answer its own operations give such an
+/// ARN.
+///
+/// Matched on the ARN's resource TYPE rather than on an operation or a member, so every
+/// member of this service that carries one of these ARNs is read the same way.
+pub const CROSS_ACCOUNT_READ_RESOURCE_TYPES: &[&str] = &[
+    AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
+    CUSTOM_MODEL_DEPLOYMENT_RESOURCE_TYPE,
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_RESOURCE_TYPE,
+];
+
 /// The resource types of [`SELF_VALIDATED_RESOURCE_TYPES`] whose in-region ARN this
 /// service reports the FORMAT sentence for ([`invalid_arn_format_message`]).
 ///

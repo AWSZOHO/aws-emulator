@@ -25,10 +25,15 @@
 //!    naming a running, a winding-down or an already-deleting job is refused with 400
 //!    `ValidationException` (the refusal the corpus records for a batch delete of a job
 //!    that is still in progress) and deletes NONE of the jobs the batch names.
-//! 4. **An identifier no stored job answers to is reported per job**: it deletes nothing,
-//!    so the call still answers 202 and carries that ARN under `errors` with the HTTP
-//!    status code a read of the same identifier answers, while the deletable jobs in the
-//!    same batch are accepted.
+//! 4. **An identifier no stored job answers to is reported per job, as long as the batch
+//!    deletes something**: such an identifier deletes nothing, so beside a deletable job the
+//!    call still answers 202 and carries that ARN under `errors` with the HTTP status code a
+//!    read of the same identifier answers, while the deletable jobs in the same batch are
+//!    accepted. A batch that names NO job this account holds would delete nothing at all and
+//!    is refused with the same 400 `ValidationException` rule 3 answers — "All provided
+//!    evaluation jobs in the request are not supported by batch deletion. Please re-submit
+//!    with evaluation jobs that exists and under FAILED COMPLETED STOPPED status.", the
+//!    refusal that spells both halves of what a re-submission has to name.
 
 use serde_json::{json, Value};
 
@@ -492,11 +497,16 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
         ),
     ];
 
-    for (case, identifier) in &unknown {
-        let reply = batch_delete(&emu, std::slice::from_ref(identifier)).await;
+    for (index, (case, identifier)) in unknown.iter().enumerate() {
+        // Beside a job the batch DOES delete, the unknown ARN is reported per job: that
+        // deletable job is accepted and only this identifier fails. A FRESH deletable job per
+        // row, because the one each row accepts is `Deleting` from that call onwards.
+        let deletable = given_stopped_job(&emu, REGION, &format!("bystander-{index}")).await;
+        let reply = batch_delete(&emu, &[identifier.clone(), deletable.clone()]).await;
         assert_eq!(
             reply.status, 202,
-            "case {case:?}: an unknown ARN is reported per job, not refused, got {} {:?}",
+            "case {case:?}: an unknown ARN beside a deletable job is reported per job, not \
+             refused, got {} {:?}",
             reply.status, reply.body
         );
         assert_eq!(
@@ -508,15 +518,45 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
         );
         assert_eq!(
             accepted(&reply),
-            Vec::new(),
-            "case {case:?}: an unknown ARN deletes nothing, got {:?}",
+            vec![(job_id(&deletable), DELETING.to_string())],
+            "case {case:?}: the deletable job beside it is accepted, got {:?}",
             reply.body
+        );
+        // And the same identifier ALONE names no job this account holds, so the batch would
+        // delete nothing at all and is refused instead of accepted.
+        let refused = batch_delete(&emu, std::slice::from_ref(identifier)).await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: a batch naming no job this account holds deletes nothing and must \
+             be refused, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.get("message"),
+            json!(NOT_DELETABLE_MESSAGE),
+            "case {case:?}: expected {NOT_DELETABLE_MESSAGE:?}, got {:?}",
+            refused.body
         );
     }
 
+    // Every unknown ARN TOGETHER, with no deletable job among them: still nothing to delete,
+    // so the whole batch is refused however many identifiers it names.
+    let all_unknown: Vec<String> = unknown.iter().map(|(_, arn)| arn.clone()).collect();
+    let refused = batch_delete(&emu, &all_unknown).await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case every unknown ARN at once: the batch deletes nothing and must be refused, got \
+         {} {:?}",
+        refused.status,
+        refused.body
+    );
+
     // A batch mixing the unknown ARNs with the live one: the live job is accepted and each
     // unknown ARN is reported, so a per-job failure fails only its own job.
-    let mut sent: Vec<String> = unknown.iter().map(|(_, arn)| arn.clone()).collect();
+    let mut sent: Vec<String> = all_unknown.clone();
     sent.push(live.clone());
     let mixed = batch_delete(&emu, &sent).await;
     assert_eq!(

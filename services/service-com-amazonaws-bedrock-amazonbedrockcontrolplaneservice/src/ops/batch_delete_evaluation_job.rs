@@ -11,7 +11,9 @@
 //! its BARE job id with that status, and the clock owes it its removal from the store
 //! ([`crate::state::EVALUATION_JOB_DELETED_AFTER`]), after which `GetEvaluationJob` no
 //! longer finds it. An identifier no stored job answers to deletes nothing, so it is
-//! reported per job under `errors`.
+//! reported per job under `errors` — unless NO identifier the request names answers to a
+//! job, in which case the batch would delete nothing at all and is refused with that same
+//! `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +233,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // The other half of the same requirement, which that same refusal spells out: a
+        // re-submission has to name "evaluation jobs that EXISTS and under FAILED COMPLETED
+        // STOPPED status", so a batch that names not one job this account holds would delete
+        // nothing at all and is refused as a request rather than accepted. A batch that names
+        // at least one deletable job IS a batch deletion — it deletes those jobs — and the
+        // identifiers beside them that answer to no job are reported per identifier in
+        // `errors`, which is what that member is for.
+        if identifiers
+            .iter()
+            .all(|identifier| store.evaluation_job(identifier, now).is_none())
+        {
+            return Err(BatchDeleteEvaluationJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(NOT_DELETABLE_MESSAGE.to_string()),
+                },
+            )
+            .into());
         }
 
         let mut evaluation_jobs: Vec<BatchDeleteEvaluationJobItem> = Vec::new();

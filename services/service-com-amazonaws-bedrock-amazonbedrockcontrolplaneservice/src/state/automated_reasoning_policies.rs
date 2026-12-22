@@ -772,6 +772,39 @@ pub fn automated_reasoning_policy_test_case_not_found_message(
     )
 }
 
+/// What a DELETE of a test this store does not hold answers as its
+/// `ResourceNotFoundException` message.
+///
+/// RECORDED behaviour, and a message BUILT FROM THE REQUEST: Amazon Bedrock names the test
+/// and then the policy the request addressed, exactly as the read of a test does, but states
+/// the absence in its own words — so the fixed text is this sentence and the two ids are the
+/// ones the request carried. It is its own sentence rather than the one a READ of the test
+/// answers ([`automated_reasoning_policy_test_case_not_found_message`]): the two surfaces are
+/// worded independently, each from its own recording, so the wording of one is no evidence
+/// about the other.
+#[must_use]
+pub fn automated_reasoning_policy_test_case_delete_not_found_message(
+    test_case_id: &str,
+    policy_arn: &str,
+) -> String {
+    format!("TestCase with testCaseId: {test_case_id} and policyArn: {policy_arn} not found")
+}
+
+/// What a request that SELECTS tests to run names a test this store does not hold with, as
+/// its `ResourceNotFoundException` message.
+///
+/// RECORDED behaviour, and a message BUILT FROM THE REQUEST: the test workflow's selection is
+/// a list of ids, so Amazon Bedrock states the id it could not find and nothing of the policy
+/// the same request names — the fixed text is this sentence, and the id is the one the request
+/// carried. Its own sentence for the same reason the two above are each their own: every
+/// surface that addresses a test is worded from its own recording.
+#[must_use]
+pub fn automated_reasoning_policy_selected_test_case_not_found_message(
+    test_case_id: &str,
+) -> String {
+    format!("Provided test case id {test_case_id} does not exist")
+}
+
 /// What a read of a test RESULT whose test this store does not hold answers as its
 /// `ResourceNotFoundException` message.
 ///

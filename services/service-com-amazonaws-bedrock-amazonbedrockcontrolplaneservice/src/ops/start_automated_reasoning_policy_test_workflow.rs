@@ -13,11 +13,10 @@
 //! owes it `COMPLETED` ([`crate::state::TEST_RUN_COMPLETE_AFTER`]), so a caller reading
 //! straight after the start still sees the status the start accepted.
 //!
-//! A policy or a build workflow this account holds none of is refused with
+//! A policy, a build workflow or a named test this account holds none of is refused with
 //! `ResourceNotFoundException`; a build workflow whose tests are still running is refused
-//! with `ResourceInUseException`; a build workflow that does not show `COMPLETED`, a
-//! `testCaseIds` naming a test the policy does not hold, and a policy with no test to run
-//! at all are refused with `ValidationException`; and the request the same
+//! with `ResourceInUseException`; a build workflow that does not show `COMPLETED` and a
+//! policy with no test to run at all are refused with `ValidationException`; and the request the same
 //! `clientRequestToken` and the same selection already started schedules nothing new
 //! (`@idempotencyToken`).
 //!
@@ -222,9 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Which tests this workflow runs: the ones the request named, or every test stored
-        // under the policy when it named none. The two refusals below are the service's
-        // own wording for a selection it cannot run; neither is recorded by the corpus, so
-        // each states what is wrong with the request and names the value it came from.
+        // under the policy when it named none. A named test the policy holds none of is a
+        // REFERENCED RESOURCE that is not there — the selection addresses it by its own id —
+        // so it is the modelled `ResourceNotFoundException` in the wording this surface is
+        // recorded answering
+        // (`crate::state::automated_reasoning_policy_selected_test_case_not_found_message`),
+        // and not a fault in the request's own values; a policy with no test to run at all
+        // is the request asking for work there is none of, which stays the
+        // `ValidationException` below.
         let selection = input.test_case_ids.clone();
         let test_case_ids: Vec<String> = match input.test_case_ids {
             Some(named) => {
@@ -233,9 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .automated_reasoning_policy_test_case(&input.policy_arn, test_case_id)
                         .is_none()
                     {
-                        return Err(validation(format!(
-                            "Test case: {test_case_id} not found"
-                        )));
+                        return Err(
+                            StartAutomatedReasoningPolicyTestWorkflowErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(
+                                        crate::state::automated_reasoning_policy_selected_test_case_not_found_message(
+                                            test_case_id,
+                                        ),
+                                    ),
+                                },
+                            )
+                            .into(),
+                        );
                     }
                 }
                 named
@@ -346,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modelled 400 `ValidationException` this operation refuses a request with that every
 /// modelled constraint admits but this service does not: a build workflow that never built
-/// the policy, a named test the policy does not hold, or a policy with no test to run.
+/// the policy, or a policy with no test to run.
 fn validation(message: String) -> StartAutomatedReasoningPolicyTestWorkflowError {
     StartAutomatedReasoningPolicyTestWorkflowErrorModeled::ValidationException(
         ValidationException {

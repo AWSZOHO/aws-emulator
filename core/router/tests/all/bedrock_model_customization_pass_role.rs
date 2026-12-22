@@ -12,9 +12,12 @@
 //! carries (`aws:SourceAccount`, the account whose request the service would act for) and
 //! undecided, hence no grant, for any other key: the job the role would be assumed for does
 //! not exist while its own creation is still being authorized, and the corpus records this
-//! operation refusing a pass whose grant is narrowed to that job's ARN. Anything else is the
-//! modelled `AccessDeniedException` (HTTP 403) carrying the one sentence that denial is
-//! stated with, and such a refusal WRITES NOTHING: no job, no reserved custom-model name.
+//! operation refusing a pass whose grant is narrowed to that job's ARN. A role that IS there
+//! and may not be handed over is the modelled `AccessDeniedException` (HTTP 403) carrying the
+//! one sentence that denial is stated with, while a role this account's IAM holds NOTHING
+//! under is an `sts:AssumeRole` that cannot be made at all, which Amazon Bedrock reports
+//! against the REQUEST (400 `ValidationException`, naming the `roleArn` it carried); either
+//! refusal WRITES NOTHING: no job, no reserved custom-model name.
 //!
 //! The role is resolved through the in-process callback, so a single-service router has no
 //! IAM to ask: that is why this suite lives here rather than in the service's own crate,
@@ -55,6 +58,17 @@ const ACCOUNT: &str = "000000000000";
 /// The sentence Amazon Bedrock states a denied pass-role with, spelled here so this suite
 /// pins the wording a client sees rather than reading it off the service.
 const PASS_ROLE_REFUSAL: &str = "Cross-account pass role is not allowed.";
+
+/// The sentence Amazon Bedrock states when it could not ASSUME the role a create named at
+/// all — this account's IAM holds no role under that name — spelled here for the same
+/// reason: fixed text around the one variable part, the `roleArn` the request carried.
+fn assume_role_failed_message(role_arn: &str) -> String {
+    format!(
+        "The request processing failed due to access denied exception when attempting to \
+         assume roleArn: {role_arn}. Please review your Bedrock IAM role, make changes if \
+         required and retry."
+    )
+}
 
 /// The sentence Amazon Bedrock states for a value that identifies no customizable base
 /// model variant, spelled here so this suite pins the wording a client sees.
@@ -323,7 +337,20 @@ fn role_fixtures() -> Vec<RoleFixture> {
     ]
 }
 
-/// One row: the role a create passes, and whether the pass is admitted.
+/// What a row's pass is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// The create goes through and mints its job.
+    Admitted,
+    /// The pass of a role that IS there is refused: 403 with the pass-role sentence.
+    Denied,
+    /// This account's IAM holds NO role under the name the value carries, so the assume
+    /// Amazon Bedrock would make cannot be made at all: 400 `ValidationException` naming the
+    /// role the request carried.
+    AssumeFails,
+}
+
+/// One row: the role a create passes, and what the pass is answered with.
 struct Row {
     case: &'static str,
     /// The stem this row's `jobName` and `customModelName` are derived from, so each row
@@ -332,7 +359,7 @@ struct Row {
     /// suits both.
     stem: &'static str,
     role_arn: String,
-    admitted: bool,
+    verdict: Verdict,
 }
 
 fn rows() -> Vec<Row> {
@@ -341,79 +368,79 @@ fn rows() -> Vec<Row> {
             case: "a role this account holds that grants the assume",
             stem: "trusted",
             role_arn: role_arn("customization-role"),
-            admitted: true,
+            verdict: Verdict::Admitted,
         },
         Row {
             case: "a trust policy whose Action and Service are lists",
             stem: "trusted-lists",
             role_arn: role_arn("customization-role-lists"),
-            admitted: true,
+            verdict: Verdict::Admitted,
         },
         Row {
             case: "a trust policy granting the whole sts namespace",
             stem: "trusted-wildcard",
             role_arn: role_arn("customization-role-wildcard"),
-            admitted: true,
+            verdict: Verdict::Admitted,
         },
         Row {
             case: "a role under a path",
             stem: "trusted-path",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/service-role/customization-role-path"),
-            admitted: true,
+            verdict: Verdict::Admitted,
         },
         Row {
             case: "a grant conditioned on the account the pass carries",
             stem: "trusted-source-account",
             role_arn: role_arn("customization-role-source-account"),
-            admitted: true,
+            verdict: Verdict::Admitted,
         },
         Row {
             case: "a grant conditioned on another account",
             stem: "other-source-account",
             role_arn: role_arn("customization-role-other-source-account"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a grant narrowed to the ARN of the job this call would create",
             stem: "source-arn",
             role_arn: role_arn("customization-role-source-arn"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a role this account was never given",
             stem: "absent-role",
             role_arn: role_arn("never-created-role"),
-            admitted: false,
+            verdict: Verdict::AssumeFails,
         },
         Row {
             case: "a role that trusts another service only",
             stem: "lambda-role",
             role_arn: role_arn("lambda-only-role"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a role whose statement names another action",
             stem: "other-action",
             role_arn: role_arn("other-action-role"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a role whose statement denies the assume",
             stem: "denied-role",
             role_arn: role_arn("denied-role"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a role that both grants and explicitly denies the assume",
             stem: "allow-then-deny",
             role_arn: role_arn("allow-then-deny-role"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             case: "a role whose trust policy grants an account principal rather than a service one",
             stem: "account-principal",
             role_arn: role_arn("account-principal-role"),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             // `iam:PassRole` is granted by the account that HOLDS the role, so another
@@ -421,15 +448,16 @@ fn rows() -> Vec<Row> {
             case: "a role of another account",
             stem: "foreign-role",
             role_arn: "arn:aws:iam::123456789012:role/customization-role".to_string(),
-            admitted: false,
+            verdict: Verdict::Denied,
         },
         Row {
             // The member's published pattern admits an EMPTY account field, which names no
-            // OTHER account: this one's role, and this one holds no role under that name.
+            // OTHER account: this one's role, and this one holds no role under that name —
+            // so there is no role to pass and the assume cannot be made.
             case: "a role ARN carrying no account at all",
             stem: "no-account",
             role_arn: "arn:aws:iam:::role/never-created-role".to_string(),
-            admitted: false,
+            verdict: Verdict::AssumeFails,
         },
     ]
 }
@@ -552,7 +580,7 @@ async fn a_customization_job_is_minted_only_for_a_role_iam_lets_bedrock_assume()
         )
         .await;
 
-        if row.admitted {
+        if row.verdict == Verdict::Admitted {
             assert_eq!(
                 (status, text(&body, "jobArn").is_empty()),
                 (201, false),
@@ -584,13 +612,31 @@ async fn a_customization_job_is_minted_only_for_a_role_iam_lets_bedrock_assume()
                 row.case
             );
         } else {
+            // The two refusals: a role that is there and may not be handed over, and a role
+            // this account's IAM holds nothing under, which is an assume that cannot be made
+            // and is reported against the request.
+            let expected = if row.verdict == Verdict::AssumeFails {
+                (
+                    400,
+                    "ValidationException",
+                    assume_role_failed_message(&row.role_arn),
+                )
+            } else {
+                (
+                    403,
+                    "AccessDeniedException",
+                    PASS_ROLE_REFUSAL.to_string(),
+                )
+            };
             assert_eq!(
-                (status, error.as_str(), text(&body, "message").as_str()),
-                (403, "AccessDeniedException", PASS_ROLE_REFUSAL),
-                "case {:?} ({}): a pass IAM does not authorize must be refused 403 \
-                 AccessDeniedException, got {status} {error} ({body})",
+                (status, error.as_str(), text(&body, "message")),
+                (expected.0, expected.1, expected.2.clone()),
+                "case {:?} ({}): expected {} {} {:?}, got {status} {error} ({body})",
                 row.case,
-                row.role_arn
+                row.role_arn,
+                expected.0,
+                expected.1,
+                expected.2
             );
             assert!(
                 body.get("jobArn").is_none(),
@@ -602,7 +648,7 @@ async fn a_customization_job_is_minted_only_for_a_role_iam_lets_bedrock_assume()
         // What the refusal left behind, read through the listings a client checks: a
         // refused create leaves NO job and NO reserved custom-model name, and an admitted
         // one leaves exactly one of each.
-        let expected = usize::from(row.admitted);
+        let expected = usize::from(row.verdict == Verdict::Admitted);
         let (status, error, jobs) = bedrock(
             &router,
             "GET",

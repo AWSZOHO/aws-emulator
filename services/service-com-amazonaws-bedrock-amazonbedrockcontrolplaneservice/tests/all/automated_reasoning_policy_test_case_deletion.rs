@@ -12,16 +12,16 @@
 //!    `ListAutomatedReasoningPolicyTestCases` reports exactly the policy's remaining tests,
 //!    unchanged — for policies holding one and several tests, for the first, a middle and
 //!    the last test of a policy, and for a `lastUpdatedAt` spelled as the read reported it
-//!    and truncated to whole milliseconds. Deleting again succeeds: the operation is
-//!    documented idempotent.
+//!    and truncated to whole milliseconds. Deleting again is `404`: the test the second
+//!    call addresses is no longer there (rule 3).
 //! 2. **`lastUpdatedAt` is a concurrency token**: a delete naming any instant other than the
 //!    write the test holds is refused with `ConflictException` and leaves the test readable,
 //!    over instants on both sides of the stored one, at millisecond and second distance,
 //!    and at the epoch and far in the future.
 //! 3. **A test is addressed by its policy AND its id**: a `policyArn` this account holds no
-//!    policy under is `404`, while a `testCaseId` the addressed policy holds no test under
-//!    is the idempotent success of rule 1 — including an id minted under ANOTHER policy,
-//!    which still reads back under the policy that does hold it.
+//!    policy under is `404`, and so is a `testCaseId` the addressed policy holds no test
+//!    under — including an id minted under ANOTHER policy, which still reads back under the
+//!    policy that does hold it.
 //! 4. **A deleted test releases its `clientRequestToken`**: a create replaying the token of
 //!    a deleted test mints a NEW test rather than naming the one that is gone.
 //!
@@ -29,10 +29,12 @@
 //! (`smithy_query(query="operation",operation="DeleteAutomatedReasoningPolicyTestCase")`:
 //! `@http(code: 202, method: "DELETE")`, `lastUpdatedAt` bound to the `updatedAt` query
 //! parameter as a `date-time` timestamp, `ConflictException` 400, `ResourceNotFoundException`
-//! 404), and from its documentation ("This operation is idempotent; if you delete a test
-//! more than once, each call succeeds"; `lastUpdatedAt` "is used as a concurrency token to
-//! prevent conflicting modifications"). The requests go through `crate::support` — the ONE
-//! harness every suite in this crate drives the emulator with.
+//! 404), and from its documentation (`lastUpdatedAt` "is used as a concurrency token to
+//! prevent conflicting modifications"). A pair this policy holds no test under is reported
+//! missing rather than accepted, which is what the corpus records for this operation and
+//! what its sibling reads answer; its documented idempotence ("if you delete a test more
+//! than once, each call succeeds") is not what the service does. The requests go through
+//! `crate::support` — the ONE harness every suite in this crate drives the emulator with.
 
 use serde_json::{json, Value};
 
@@ -102,6 +104,33 @@ async fn stored_updated_at(emu: &Emulator, policy_arn: &str, test_case_id: &str)
             )
         })
         .to_string()
+}
+
+/// Assert `reply` is the answer the delete gives a pair this policy holds no test under: the
+/// modelled `ResourceNotFoundException` (404) in this operation's own wording for a test it
+/// could not find.
+fn assert_missing(case: &str, reply: &Reply, test_case_id: &str, policy_arn: &str) {
+    assert_eq!(
+        (reply.status, reply.error.as_deref()),
+        (404, Some("ResourceNotFoundException")),
+        "case {case:?}: a test this policy does not hold must be reported missing, got {} {:?}",
+        reply.status,
+        reply.body
+    );
+    assert_eq!(
+        reply.get("message"),
+        json!(delete_not_found_message(test_case_id, policy_arn)),
+        "case {case:?}: expected {:?}, got {:?}",
+        delete_not_found_message(test_case_id, policy_arn),
+        reply.body
+    );
+}
+
+/// The `ResourceNotFoundException` message THIS operation answers a pair it holds no test
+/// under with: its own wording, beside the one a READ of a test answers
+/// ([`not_found_message`]).
+fn delete_not_found_message(test_case_id: &str, policy_arn: &str) -> String {
+    format!("TestCase with testCaseId: {test_case_id} and policyArn: {policy_arn} not found")
 }
 
 /// Assert `reply` is the answer the delete gives a request it accepted: the modelled status
@@ -295,14 +324,20 @@ async fn a_deleted_test_is_gone_from_every_read() {
             );
         }
 
-        // "This operation is idempotent; if you delete a test more than once, each call
-        // succeeds" — with the token the deleted test carried, and with one it never did.
+        // A second delete addresses a test that is no longer there, which this operation
+        // reports missing whatever `lastUpdatedAt` it carries — the token the deleted test
+        // held, and one it never did.
         for (spelling, repeated_token) in [
             ("the same token", token.clone()),
             ("the epoch", at_millis(case, 0)),
         ] {
             let again = delete_test_case(&emu, &policy_arn, &victim, &repeated_token).await;
-            assert_accepted(&format!("{case} deleted again with {spelling}"), &again);
+            assert_missing(
+                &format!("{case} deleted again with {spelling}"),
+                &again,
+                &victim,
+                &policy_arn,
+            );
         }
         assert_eq!(
             listed_ids(case, &emu, &policy_arn).await,
@@ -415,8 +450,8 @@ async fn a_delete_is_addressed_by_its_policy_and_its_id() {
     }
 
     // Rows: an id nothing minted, and the minted id under ANOTHER policy this account does
-    // hold. Neither names a test of the policy addressed, so each is the idempotent success
-    // of a test that is already not there.
+    // hold. Neither names a test of the policy addressed, so each is a test this call cannot
+    // find.
     let unknown_tests: Vec<(&str, &str, String)> = vec![
         (
             "an id nothing minted",
@@ -431,7 +466,7 @@ async fn a_delete_is_addressed_by_its_policy_and_its_id() {
     ];
     for (case, arn, test_case_id) in &unknown_tests {
         let reply = delete_test_case(&emu, arn, test_case_id, &token).await;
-        assert_accepted(case, &reply);
+        assert_missing(case, &reply, test_case_id, arn);
     }
 
     // The pair the create minted is untouched by every row above, and deleting THAT pair

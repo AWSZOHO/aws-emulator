@@ -805,28 +805,41 @@ async fn job_held(emu: &Emulator, create: &JobCreate, case: &str, name: &str) ->
 }
 
 /// RULE 2: a job create is admitted only where this account's IAM holds the role it passes
-/// and that role's trust policy grants Amazon Bedrock the assume this pass would make;
-/// anything else is 403 `AccessDeniedException` with the one sentence the denial is stated
-/// with, and writes no job.
+/// and that role's trust policy grants Amazon Bedrock the assume this pass would make. A role
+/// that IS held and may not be passed is 403 `AccessDeniedException` with the one sentence
+/// the denial is stated with; a role this account's IAM holds NOTHING under is an assume
+/// Amazon Bedrock could not make at all, which it reports against the request (400
+/// `ValidationException`, naming the role). Either way the create writes no job.
 #[tokio::test]
 async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
     let emu = emulator();
     let held = format!("arn:aws:iam::{ACCOUNT}:role/{JOB_ROLE}");
 
+    /// What a row's pass is answered with.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PassVerdict {
+        /// The create goes through and mints its job.
+        Admitted,
+        /// The pass of a role that is THERE is refused: 403, the pass-role sentence.
+        Denied,
+        /// There is no role to pass: 400, the failed-assume sentence naming the role.
+        AssumeFails,
+    }
+
     // One row: the trust policy IAM holds for the role, the role ARN the create passes,
-    // and whether this account may make that pass.
+    // and what that pass is answered with.
     struct Pass {
         case: &'static str,
         trust_policy: Option<Value>,
         role_arn: String,
-        admitted: bool,
+        verdict: PassVerdict,
     }
     let rows: Vec<Pass> = vec![
         Pass {
             case: "a role trusted to this service",
             trust_policy: Some(trust(None)),
             role_arn: held.clone(),
-            admitted: true,
+            verdict: PassVerdict::Admitted,
         },
         Pass {
             case: "a trust narrowed by a condition the pass satisfies",
@@ -834,7 +847,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 "StringEquals": { "aws:SourceAccount": ACCOUNT },
             })))),
             role_arn: held.clone(),
-            admitted: true,
+            verdict: PassVerdict::Admitted,
         },
         Pass {
             // The pass carries the ARN of the job being created as `aws:SourceArn`, so a
@@ -848,7 +861,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 },
             })))),
             role_arn: held.clone(),
-            admitted: true,
+            verdict: PassVerdict::Admitted,
         },
         Pass {
             // The same key, narrowed to a job family NEITHER create mints: the clause is
@@ -862,7 +875,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 },
             })))),
             role_arn: held.clone(),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a trust narrowed to another account",
@@ -870,7 +883,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 "StringEquals": { "aws:SourceAccount": "123456789012" },
             })))),
             role_arn: held.clone(),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a trust granting another service only",
@@ -883,7 +896,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 }],
             })),
             role_arn: held.clone(),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a trust denying this service beside an allow",
@@ -903,25 +916,25 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 ],
             })),
             role_arn: held.clone(),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a role carrying no trust policy",
             trust_policy: None,
             role_arn: held.clone(),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a role of another account",
             trust_policy: Some(trust(None)),
             role_arn: format!("arn:aws:iam::123456789012:role/{JOB_ROLE}"),
-            admitted: false,
+            verdict: PassVerdict::Denied,
         },
         Pass {
             case: "a role this account's IAM does not hold",
             trust_policy: Some(trust(None)),
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/NoSuchJobRole"),
-            admitted: false,
+            verdict: PassVerdict::AssumeFails,
         },
     ];
 
@@ -938,7 +951,7 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                     Some((create.body)(&name, &row.role_arn)),
                 )
                 .await;
-            if row.admitted {
+            if row.verdict == PassVerdict::Admitted {
                 assert_eq!(
                     reply.status, create.success,
                     "case {case}: a pass this account may make must be admitted, got {} {:?}",
@@ -951,21 +964,33 @@ async fn a_job_create_decides_the_pass_of_the_role_it_hands_bedrock() {
                 );
                 continue;
             }
+            // The two refusals: a role that is there and may not be passed, and a role there
+            // is none of, which is an assume Amazon Bedrock could not make.
+            let (status, error, message) = if row.verdict == PassVerdict::AssumeFails {
+                (
+                    400,
+                    "ValidationException",
+                    bedrock::state::assume_role_failed_message(&row.role_arn),
+                )
+            } else {
+                (403, "AccessDeniedException", PASS_ROLE_REFUSAL.to_string())
+            };
             assert_eq!(
-                reply.status, 403,
-                "case {case}: a pass this account may not make must be refused 403, got {} {:?}",
+                reply.status, status,
+                "case {case}: a pass this account may not make must be refused {status}, got \
+                 {} {:?}",
                 reply.status, reply.body
             );
             assert_eq!(
                 reply.error.as_deref(),
-                Some("AccessDeniedException"),
-                "case {case}: expected AccessDeniedException, got {:?}",
+                Some(error),
+                "case {case}: expected {error}, got {:?}",
                 reply.error
             );
             assert_eq!(
                 reply.get("message"),
-                json!(PASS_ROLE_REFUSAL),
-                "case {case}: expected {PASS_ROLE_REFUSAL:?}, got {:?}",
+                json!(message),
+                "case {case}: expected {message:?}, got {:?}",
                 reply.body
             );
 

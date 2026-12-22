@@ -4,7 +4,8 @@
 //!
 //! Removes one stored test of an Automated Reasoning policy, addressed by the
 //! `(policyArn, testCaseId)` pair every read of a test is addressed by, once
-//! `lastUpdatedAt` names the write that test currently holds.
+//! `lastUpdatedAt` names the write that test currently holds. A pair this account holds no
+//! test under is reported missing rather than accepted.
 //!
 //! ## Shape of an operation
 //!
@@ -185,14 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "This operation is idempotent; if you delete a test more than once, each call
-        // succeeds": a pair this policy holds no test under is ALREADY in the state this
-        // call asks for, and there is no stored write left for the token to be held
-        // against — so a repeated delete succeeds rather than reporting the test missing.
+        // A pair this policy holds no test under is a resource that is not there: the call
+        // addresses the test by its own id, so Amazon Bedrock reports it missing rather than
+        // accepting a delete of nothing — RECORDED, against this operation's own
+        // documentation ("This operation is idempotent; if you delete a test more than once,
+        // each call succeeds"), which the recording of a delete addressed at an id no test of
+        // the policy answers to contradicts. The wording is the one this surface is recorded
+        // answering ([`crate::state::automated_reasoning_policy_test_case_delete_not_found_message`]),
+        // naming the two ids the request carried.
         let Some(stored) =
             store.automated_reasoning_policy_test_case(&input.policy_arn, &input.test_case_id)
         else {
-            return Ok(DeleteAutomatedReasoningPolicyTestCaseOutput {});
+            return Err(not_found(
+                crate::state::automated_reasoning_policy_test_case_delete_not_found_message(
+                    &input.test_case_id,
+                    &input.policy_arn,
+                ),
+            ));
         };
 
         // `lastUpdatedAt` is the concurrency token the member documents: the delete goes
@@ -236,7 +246,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The modelled 404 this operation answers for a `policyArn` this account holds no policy
-/// under — the test is stored UNDER a policy, so there is nothing there to delete from.
+/// under — the test is stored UNDER a policy, so there is nothing there to delete from —
+/// and for a `testCaseId` that policy holds no test under.
 fn not_found(message: String) -> DeleteAutomatedReasoningPolicyTestCaseError {
     DeleteAutomatedReasoningPolicyTestCaseErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {

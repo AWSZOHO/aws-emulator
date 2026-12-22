@@ -353,6 +353,64 @@ pub async fn pass_role_denial<Eng: Send + Sync + 'static>(
     .then(|| CROSS_ACCOUNT_PASS_ROLE_DENIED.to_string())
 }
 
+/// Amazon Bedrock's answer when the role a job-creating request names is one it could not
+/// take on at all: this account's IAM holds no role under the name the value carries, so the
+/// `sts:AssumeRole` the service makes to run the job is refused and the job can never run.
+///
+/// RECORDED behaviour: Amazon Bedrock reports that failed assume as a fault in the REQUEST —
+/// the modelled `ValidationException` (`@httpError(400)`) — and names the role the request
+/// asked it to assume, which is the sentence's one variable part; everything around it is
+/// fixed text, the full stops included. It is a different answer from
+/// [`CROSS_ACCOUNT_PASS_ROLE_DENIED`] because it answers a different question: that one is
+/// about a pass this account may not make, this one about a role there is none of.
+#[must_use]
+pub fn assume_role_failed_message(role_arn: &str) -> String {
+    format!(
+        "The request processing failed due to access denied exception when attempting to \
+         assume roleArn: {role_arn}. Please review your Bedrock IAM role, make changes if \
+         required and retry."
+    )
+}
+
+/// Why Amazon Bedrock will not run a job under the role a create named: the two answers it
+/// words that refusal with, which are two different modelled errors.
+///
+/// The split is what IAM ANSWERED about the role, and it is the order the decision is taken
+/// in: a role this account holds NOTHING under cannot be assumed, whoever asks and whatever
+/// the caller may pass, while every other refusal is about handing a role that IS there to
+/// this service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobRolePassRefusal {
+    /// This account's IAM holds no role under the name the value carries
+    /// (`::service_common::iam_role::role_is_absent`), so the assume fails: the modelled
+    /// `ValidationException` (400) carrying [`assume_role_failed_message`].
+    AssumeFailed,
+    /// The role is one this service could have been handed and may not be: the calling
+    /// principal's `iam:PassRole` is withheld, the value names another account's role, or
+    /// the trust policy the stored role carries does not grant this service the assume this
+    /// pass would make. The modelled `AccessDeniedException` (403) carrying
+    /// [`CROSS_ACCOUNT_PASS_ROLE_DENIED`].
+    PassDenied,
+}
+
+impl JobRolePassRefusal {
+    /// Whether this refusal is the failed ASSUME, which is reported against the request
+    /// (`ValidationException`) rather than against the caller (`AccessDeniedException`).
+    #[must_use]
+    pub fn failed_assume(self) -> bool {
+        matches!(self, Self::AssumeFailed)
+    }
+
+    /// The sentence this refusal states for `role_arn`, the value the request carried.
+    #[must_use]
+    pub fn message(self, role_arn: &str) -> String {
+        match self {
+            Self::AssumeFailed => assume_role_failed_message(role_arn),
+            Self::PassDenied => CROSS_ACCOUNT_PASS_ROLE_DENIED.to_string(),
+        }
+    }
+}
+
 /// Why Amazon Bedrock may not be passed the role a JOB-creating request names, or `None`
 /// when it may be passed.
 ///
@@ -419,26 +477,37 @@ pub async fn pass_role_denial<Eng: Send + Sync + 'static>(
 /// Refused only on what IAM ANSWERED: an emulator with no IAM to ask, or an answer this
 /// could not read, leaves the pass admitted, because a refusal has to be grounded.
 ///
-/// ONE sentence for every refusal this gate makes, [`CROSS_ACCOUNT_PASS_ROLE_DENIED`]: the
-/// corpus records these operations refusing a pass with that sentence and with nothing else,
-/// and it records it for a role of the caller's OWN account — so the recorded wording is not
+/// ONE sentence for every refusal of a role this service COULD have been handed,
+/// [`CROSS_ACCOUNT_PASS_ROLE_DENIED`]: the corpus records these operations refusing such a
+/// pass with that sentence and with nothing else, and it records it for a role of the
+/// caller's OWN account that this account's IAM HOLDS — so the recorded wording is not
 /// reserved for the ARN naming another account, and no recording of them words a
-/// refused pass any other way. Inventing a second sentence for the other paths of one
-/// decision would be a wording no recording supports; so the gate states the recorded one,
-/// which carries no part of the request to be wrong about.
+/// refused pass of a held role any other way. Inventing a second sentence for the other
+/// paths of one decision would be a wording no recording supports; so the gate states the
+/// recorded one, which carries no part of the request to be wrong about.
 ///
-/// A denied pass is the modelled `AccessDeniedException` (`@httpError(403)`) carrying
-/// [`CROSS_ACCOUNT_PASS_ROLE_DENIED`], with no job and nothing else written, which is
-/// what every recording of such a create shows.
+/// A role this account's IAM holds NOTHING under is the one half that is NOT such a pass,
+/// and is reported apart ([`JobRolePassRefusal::AssumeFailed`]): there is no role to hand
+/// over, so what fails is the assume itself, which the corpus records these creates
+/// reporting against the REQUEST ([`assume_role_failed_message`]).
+///
+/// A refused pass leaves no job and nothing else written, which is what every recording of
+/// such a create shows.
 pub async fn job_pass_role_denial<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     role_arn: &str,
     source_arn: Option<&str>,
-) -> Option<String> {
+) -> Option<JobRolePassRefusal> {
     if crate::service::authorization::pass_role_is_withheld(engine, ctx, role_arn) {
-        return Some(CROSS_ACCOUNT_PASS_ROLE_DENIED.to_string());
+        return Some(JobRolePassRefusal::PassDenied);
+    }
+    // The EXISTENCE half first, because it decides which of the two answers the refusal is:
+    // a role IAM reports nothing under is one no assume can be made of, whatever a trust
+    // document would have said about it.
+    if ::service_common::iam_role::role_is_absent(ctx, region, role_arn).await {
+        return Some(JobRolePassRefusal::AssumeFailed);
     }
     let mut context = vec![(
         SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
@@ -455,7 +524,7 @@ pub async fn job_pass_role_denial<Eng: Send + Sync + 'static>(
         &context,
     )
     .await
-    .then(|| CROSS_ACCOUNT_PASS_ROLE_DENIED.to_string())
+    .then_some(JobRolePassRefusal::PassDenied)
 }
 
 /// The principal Amazon Bedrock takes on a role a caller passes it AS.
