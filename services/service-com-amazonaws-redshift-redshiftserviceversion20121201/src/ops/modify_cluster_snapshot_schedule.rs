@@ -192,6 +192,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The identifier is judged on its SYNTAX before anything is resolved: a
+        // value outside the documented grammar — or past the documented maximum
+        // length — could never name a cluster, so it is a request fault rather
+        // than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         // The whole write is one lock-held step and nothing is awaited while the
         // store is locked.
         let _ = ctx;

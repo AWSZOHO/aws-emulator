@@ -218,7 +218,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The cluster identifier of the cluster to grant access to": the cluster
         // is what is granted, so it has to be there and to be in the state that
-        // admits a configuration change.
+        // admits a configuration change. The identifier is judged on its SYNTAX
+        // before that lookup: a value outside the documented grammar, or past the
+        // documented maximum length, could never name a cluster, so it is a
+        // request fault rather than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         let Some(stored_cluster) = store.cluster(&cluster_identifier) else {
             return Err(AuthorizeEndpointAccessErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

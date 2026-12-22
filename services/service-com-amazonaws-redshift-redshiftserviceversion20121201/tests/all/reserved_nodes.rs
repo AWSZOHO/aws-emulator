@@ -390,9 +390,15 @@ async fn an_id_selects_the_one_reservation_it_names() {
     let offerings = catalog(&emulator).await;
 
     // An id is refused the same way whether or not the account holds anything at
-    // all, so the first row runs against an empty account.
+    // all, so the first row runs against an empty account. The id has the form
+    // this service MINTS one in, so what it meets is the lookup rather than the
+    // identifier-form check every operation that resolves a `ReservedNodeId`
+    // applies first.
     let before = emulator
-        .call("DescribeReservedNodes", &[("ReservedNodeId", "reservation-1")])
+        .call(
+            "DescribeReservedNodes",
+            &[("ReservedNodeId", "ffffffff-ffff-ffff-ffff-ffffffffffff")],
+        )
         .await;
     assert_eq!(
         (before.status, before.error_code()),
@@ -454,19 +460,37 @@ async fn an_id_selects_the_one_reservation_it_names() {
     }
 
     // An id the account holds no reservation under names nothing: "The specified
-    // reserved compute node not found" (HTTP 404), not an empty list. Rows differ
-    // along HOW the id misses: never minted, well formed but unheld, and a held
-    // id altered in case, length or surrounding space.
+    // reserved compute node not found" (HTTP 404), not an empty list — but only a
+    // value of the form this service MINTS one in reaches that lookup at all. A
+    // value of any other form could name no reservation in any account, so it is
+    // refused on the parameter (HTTP 400) before the lookup. Rows differ along HOW
+    // the id misses: never minted, well formed but unheld, and a held id altered
+    // in case, length or surrounding space.
     let a_held = held[0].clone();
     let uppercased = a_held.to_uppercase();
     let truncated = a_held[..a_held.len() - 1].to_string();
     let spaced = format!(" {a_held} ");
+    for (case, reserved_node_id) in [(
+        "a well-formed id nobody holds",
+        "00000000-0000-0000-0000-000000000000",
+    )] {
+        let answer = emulator
+            .call(
+                "DescribeReservedNodes",
+                &[("ReservedNodeId", reserved_node_id)],
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (404, Some("ReservedNodeNotFound".to_string())),
+            "case {case} ({reserved_node_id:?}): expected a 404 refusal, got {} / {:?} with body {}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+    }
     for (case, reserved_node_id) in [
         ("an id nobody minted", "reservation-1"),
-        (
-            "a well-formed id nobody holds",
-            "00000000-0000-0000-0000-000000000000",
-        ),
         ("a held id in upper case", uppercased.as_str()),
         ("a held id missing its last character", truncated.as_str()),
         ("a held id with surrounding space", spaced.as_str()),
@@ -479,8 +503,9 @@ async fn an_id_selects_the_one_reservation_it_names() {
             .await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (404, Some("ReservedNodeNotFound".to_string())),
-            "case {case} ({reserved_node_id:?}): expected a 404 refusal, got {} / {:?} with body {}",
+            (400, Some("InvalidParameterValue".to_string())),
+            "case {case} ({reserved_node_id:?}): expected a 400 refusal on the parameter, got {} / \
+             {:?} with body {}",
             answer.status,
             answer.error_code(),
             answer.body

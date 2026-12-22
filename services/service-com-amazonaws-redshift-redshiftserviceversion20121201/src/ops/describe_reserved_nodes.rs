@@ -178,20 +178,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // found") rather than served as an empty list. THIS operation words that
         // refusal with the member the id arrived on; the exchange family words it
         // its own way (see `state::member_value_not_found_message`).
+        //
+        // The dereference is the one every operation that resolves a
+        // `ReservedNodeId` shares: the identifier's FORM is ruled out before the
+        // lookup — an id this service could never have minted names no
+        // reservation in any account, so it is a parameter fault — and only then
+        // is it resolved against the reservations this account holds.
         let reservations: Vec<ReservedNode> = match input.reserved_node_id.as_deref() {
-            Some(reserved_node_id) => match store.reserved_node(reserved_node_id) {
-                Some(stored) => vec![stored.node.clone()],
-                None => {
-                    return Err(DescribeReservedNodesErrorModeled::ReservedNodeNotFoundFault(
-                        ReservedNodeNotFoundFault {
-                            message: Some(st::member_value_not_found_message(
-                                st::MEMBER_RESERVED_NODE_ID,
-                                reserved_node_id,
-                            )),
-                        },
-                    )
-                    .into());
-                }
+            Some(reserved_node_id) => match store.held_reserved_node_worded(
+                reserved_node_id,
+                st::ReservedNodeNotFoundWording::MemberThenValue,
+            ) {
+                Ok(stored) => vec![stored.node.clone()],
+                Err(refusal) => return Err(refuse(refusal)),
             },
             None => store
                 .reserved_nodes
@@ -215,5 +214,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reserved_nodes: Some(reservations[start..end].to_vec()),
             marker: next_marker,
         })
+    }
+}
+
+/// The fault this operation answers one class of dereference refusal with.
+///
+/// Only the two classes a READ reaches: the identifier's form, refused with the
+/// `InvalidParameterValue` code this service answers a parameter it cannot honour
+/// with, and the lookup itself. The classes about a reservation's STATE belong to
+/// the operations that exchange one, which this report is not, and none of them is
+/// a fault this operation's model declares — so each is answered as the parameter
+/// refusal it arrived as rather than mapped onto another operation's fault.
+fn refuse(refusal: crate::state::ExchangeRefusal) -> DescribeReservedNodesError {
+    use crate::state::ExchangeRefusal as R;
+    match refusal {
+        R::ReservedNodeNotFound(message) => {
+            DescribeReservedNodesErrorModeled::ReservedNodeNotFoundFault(
+                ReservedNodeNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
+        R::InvalidParameterValue(message)
+        | R::InvalidReservedNodeState(message)
+        | R::ReservedNodeAlreadyMigrated(message)
+        | R::QuotaExceeded(message) => {
+            crate::scaffolded::Scaffolded::invalid_parameter_value(message)
+        }
     }
 }

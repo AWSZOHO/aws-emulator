@@ -194,9 +194,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameter group has no status the clock owes a transition on.
         let store = state.lock();
 
-        // Refuse before doing any work: a name that names no group is answered
-        // without walking the store.
+        // Refuse before doing any work: the name is judged on its own syntax
+        // first — a value past the documented maximum length could name no group
+        // at all, so it is a request fault — and only then resolved, where a name
+        // that names no group is answered without walking the store.
         if let Some(wanted) = input.parameter_group_name.as_deref() {
+            if let Err(message) = st::check_resolved_parameter_group_name(wanted) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
             if store.parameter_group(wanted).is_none() {
                 return Err(
                     DescribeClusterParameterGroupsErrorModeled::ClusterParameterGroupNotFoundFault(

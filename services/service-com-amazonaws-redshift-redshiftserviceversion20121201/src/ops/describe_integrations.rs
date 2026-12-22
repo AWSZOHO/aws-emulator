@@ -180,11 +180,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(::service_common::clock::now(&*self.engine));
 
         // The integrations this request reports: the ONE the ARN names, or every
-        // one the account holds when it names none. ONE lookup decides both, so
-        // the refusal and the selection can never disagree — an ARN that names
-        // nothing is a refusal, not an empty report. An integration a delete put
-        // in `deleting` is still one the account holds, so it is still reported:
-        // that is what makes the delete's own effect observable.
+        // one the account holds when it names none. The ARN is judged on its own
+        // FORM before the lookup — a value that is no integration's ARN at all is
+        // a request fault rather than a missing integration. ONE lookup decides
+        // the rest, so the refusal and the selection can never disagree — an ARN
+        // that names nothing is a refusal, not an empty report. An integration a
+        // delete put in `deleting` is still one the account holds, so it is still
+        // reported: that is what makes the delete's own effect observable.
+        if let Some(requested) = input.integration_arn.as_deref() {
+            if let Err(message) = st::check_integration_arn(requested) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
+        }
         let selected: Vec<&CreateIntegrationOutput> = match input.integration_arn.as_deref() {
             Some(requested) => match store.integration(requested) {
                 Some(stored) => vec![&stored.integration],

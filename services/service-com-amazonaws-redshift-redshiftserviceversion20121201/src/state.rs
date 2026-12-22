@@ -123,6 +123,9 @@ mod derived;
 mod identity_federation;
 /// The syntax every name this service admits has to satisfy.
 mod naming;
+/// The syntax an `IntegrationArn` an operation resolves has to satisfy, judged
+/// before the integration is looked up.
+mod integration_arns;
 /// The IAM identity a request speaks for, resolved the way
 /// `sts:GetCallerIdentity` resolves it.
 mod caller_identity;
@@ -190,6 +193,7 @@ pub use derived::*;
 pub use events::*;
 pub use identity_federation::*;
 pub use logging::*;
+pub use integration_arns::*;
 pub use naming::*;
 pub use node_configurations::*;
 pub use parameters::*;
@@ -3869,7 +3873,31 @@ pub const IDENTITY_CENTER_ENHANCED_CREDENTIALS_REQUIRED: &str =
 /// [`page_bounds_within`] resumes as the sequence's empty end rather than
 /// refusing.
 fn marker_for(offset: usize) -> String {
-    format!("{offset}.{}", short_digest(&format!("marker/{offset}"), 8))
+    format!(
+        "{offset}.{}",
+        short_digest(&format!("marker/{offset}"), MARKER_TAG_LENGTH)
+    )
+}
+
+/// How many characters the TAG half of a cursor holds ([`marker_for`]).
+const MARKER_TAG_LENGTH: usize = 8;
+
+/// The most characters a cursor this service issues can hold: the decimal digits
+/// of the largest offset a sequence could reach, the separator, and the tag
+/// ([`marker_for`]).
+///
+/// Derived from the cursor FORM rather than chosen, so it cannot drift from what
+/// [`marker_for`] writes: it is the length of the longest cursor this service
+/// could ever hand out.
+const MAX_MARKER_LENGTH: usize = (u64::MAX.ilog10() as usize + 1) + 1 + MARKER_TAG_LENGTH;
+
+/// Why a `Marker` that cannot be a cursor this service issued at all is refused.
+///
+/// Amazon Redshift's own wording for this error class: the fixed phrase and the
+/// value the request carried, which is its only variable part — the caller reads
+/// back the cursor it sent, so it can tell which of the ones it holds is unusable.
+pub fn invalid_marker_message(marker: &str) -> String {
+    format!("Invalid marker: {marker}")
 }
 
 /// The offset a `Marker` names, or `None` when the cursor is not one
@@ -3878,7 +3906,7 @@ fn marker_for(offset: usize) -> String {
 fn marker_offset(cursor: &str) -> Option<usize> {
     let (offset, tag) = cursor.rsplit_once('.')?;
     let offset: usize = offset.parse().ok()?;
-    (tag == short_digest(&format!("marker/{offset}"), 8)).then_some(offset)
+    (tag == short_digest(&format!("marker/{offset}"), MARKER_TAG_LENGTH)).then_some(offset)
 }
 
 /// Whether a `MaxRecords` ABOVE the window's published maximum is served or
@@ -4032,6 +4060,12 @@ pub fn max_records_out_of_window_message(window: MaxRecordsWindow) -> String {
 /// no records and no cursor follows it. A read is not turned away for it, which
 /// is what keeps a pagination loop from aborting on a call the service serves.
 ///
+/// A value LONGER than the longest cursor this service issues ([`MAX_MARKER_LENGTH`])
+/// is the one exception: it names no position because it could not have come from
+/// this service's own pager at all, so it is refused with the service's own invalid
+/// marker sentence ([`invalid_marker_message`]) rather than read as the sequence's
+/// end.
+///
 /// Returns the half-open range of the page and the `Marker` to hand back, which
 /// is `Some` only when records remain after it.
 pub fn page_bounds_within(
@@ -4052,6 +4086,9 @@ pub fn page_bounds_within(
     };
     let start = match marker {
         None => 0usize,
+        Some(cursor) if cursor.chars().count() > MAX_MARKER_LENGTH => {
+            return Err(invalid_marker_message(cursor))
+        }
         Some(cursor) => marker_offset(cursor)
             .filter(|offset| *offset <= total)
             .unwrap_or(total),

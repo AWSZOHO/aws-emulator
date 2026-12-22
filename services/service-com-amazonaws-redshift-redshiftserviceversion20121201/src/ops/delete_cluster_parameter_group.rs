@@ -178,7 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A group is stored under the documented lower-case form of its name, so
-        // the request's spelling is folded before it is resolved.
+        // the request's spelling is folded before it is resolved. The name is
+        // judged on its own syntax first: a value past the documented maximum
+        // length could name no group at all, so it is a request fault rather than
+        // a missing group.
+        if let Err(message) = st::check_resolved_parameter_group_name(&input.parameter_group_name) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         let name = st::normalized_parameter_group_name(&input.parameter_group_name);
 
         // The deletion, with the store's lock held for it ALONE: the event it

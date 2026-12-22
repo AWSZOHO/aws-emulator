@@ -230,6 +230,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ClusterIdentifier parameter does not refer to an existing cluster"
         // and "The snapshot identifier does not refer to an existing cluster
         // snapshot".
+        // snapshot". Each is judged on its own SYNTAX before it is resolved: a
+        // value outside the documented grammar, or past the documented maximum
+        // length, could never name the resource, so it is a request fault rather
+        // than a missing resource.
+        if let Some(identifier) = input.cluster_identifier.as_deref() {
+            if let Err(message) =
+                st::check_identifier_syntax(st::ClusterIdentifierParameter::AsNamed, identifier)
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
+        }
         let cluster_node_type = match input.cluster_identifier.as_deref() {
             Some(identifier) => match store.cluster(identifier) {
                 Some(stored) => Some(stored.cluster.node_type.clone().unwrap_or_default()),

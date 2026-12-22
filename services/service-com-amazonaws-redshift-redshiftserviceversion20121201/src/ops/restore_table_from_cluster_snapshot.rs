@@ -216,6 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(store_unavailable(st::STORE_UNAVAILABLE.to_string()));
         };
 
+        // The identifier is judged on its SYNTAX before anything is resolved: a
+        // value outside the documented grammar, or past the documented maximum
+        // length, could never name a cluster, so it is a request fault rather
+        // than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let requested_at = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         // One reading of the emulator's own clock for the whole precondition
         // block below: what it settles to and what it counts as in progress are

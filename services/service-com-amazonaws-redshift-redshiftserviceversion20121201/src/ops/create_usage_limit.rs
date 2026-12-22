@@ -272,7 +272,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Creates a usage limit for a specified Amazon Redshift feature on a
         // cluster": the cluster is what the limit is set ON, so it has to be
         // there, and it has to be in the state that admits a configuration
-        // change.
+        // change. The identifier is judged on its SYNTAX before that lookup: a
+        // value outside the documented grammar, or past the documented maximum
+        // length, could never name a cluster, so it is a request fault rather
+        // than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         let Some(stored_cluster) = store.cluster(&input.cluster_identifier) else {
             return Err(CreateUsageLimitErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

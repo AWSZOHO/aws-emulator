@@ -224,7 +224,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The cluster to revoke access from": resolved BEFORE the authorization,
         // so a request naming neither an existing cluster nor an existing
-        // authorization is refused on the cluster.
+        // authorization is refused on the cluster. The identifier is judged on its
+        // SYNTAX before that lookup: a value outside the documented grammar, or
+        // past the documented maximum length, could never name a cluster, so it is
+        // a request fault rather than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         if store.cluster(&cluster_identifier).is_none() {
             return Err(RevokeEndpointAccessErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

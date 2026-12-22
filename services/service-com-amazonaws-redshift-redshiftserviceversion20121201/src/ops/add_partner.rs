@@ -178,8 +178,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(::service_common::clock::now(&*self.engine));
 
         // The cluster whose data the partner would reach has to EXIST: it is a
-        // record of this service's control plane, so the identifier is resolved
-        // against the store before anything is recorded.
+        // record of this service's control plane, so the identifier is judged on
+        // its SYNTAX — a value outside the documented grammar, or past the
+        // documented maximum length, could never name a cluster — and only then
+        // resolved against the store, before anything is recorded.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         if store.cluster(&input.cluster_identifier).is_none() {
             return Err(AddPartnerErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

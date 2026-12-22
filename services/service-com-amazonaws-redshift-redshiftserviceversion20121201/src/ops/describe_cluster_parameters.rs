@@ -197,6 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameter group has no status the clock owes a transition on.
         let store = state.lock();
 
+        // The name is judged on its own syntax before anything is resolved: a
+        // value past the documented maximum length could name no group at all, so
+        // it is a request fault rather than a missing group.
+        if let Err(message) = st::check_resolved_parameter_group_name(&input.parameter_group_name) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let Some(group) = store.parameter_group(&input.parameter_group_name) else {
             return Err(
                 DescribeClusterParametersErrorModeled::ClusterParameterGroupNotFoundFault(

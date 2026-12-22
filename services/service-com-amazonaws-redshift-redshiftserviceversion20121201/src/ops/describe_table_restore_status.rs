@@ -227,6 +227,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that resource's own fault says so — resolved BEFORE the records are
         // walked, like every other cluster-scoped operation of this service.
         if let Some(cluster_identifier) = cluster_identifier {
+            // The identifier is judged on its SYNTAX before it is resolved: a
+            // value outside the documented grammar, or past the documented
+            // maximum length, could never name a cluster, so it is a request
+            // fault rather than a missing resource.
+            if let Err(message) = st::check_identifier_syntax(
+                st::ClusterIdentifierParameter::AsNamed,
+                cluster_identifier,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
             if store.cluster(cluster_identifier).is_none() {
                 return Err(DescribeTableRestoreStatusErrorModeled::ClusterNotFoundFault(
                     ClusterNotFoundFault {

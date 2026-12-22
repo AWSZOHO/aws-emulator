@@ -189,6 +189,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PauseCluster<Eng>
         // pause is legal only from a running cluster, so a cluster the service
         // is already working on, or one whose compute is already suspended,
         // takes none.
+        // The identifier is judged on its SYNTAX before anything is resolved: a
+        // value outside the documented grammar, or past the documented maximum
+        // length, could never name a cluster, so it is a request fault rather
+        // than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let Some(position) = store.cluster_position(&input.cluster_identifier) else {
             return Err(PauseClusterErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

@@ -136,6 +136,13 @@ fn any_form_operations() -> Vec<OperationCase> {
             Wording::MemberThenValue("ReservedNodeOfferingId"),
             "ReservedNodeOfferingNotFound",
         ),
+    ]
+}
+
+/// The operations that rule a value of another FORM out as a bad parameter
+/// before any lookup — so their rows carry only minted-form values.
+fn minted_form_operations() -> Vec<OperationCase> {
+    vec![
         (
             "DescribeReservedNodes",
             "DescribeReservedNodes",
@@ -143,13 +150,6 @@ fn any_form_operations() -> Vec<OperationCase> {
             Wording::MemberThenValue("ReservedNodeId"),
             "ReservedNodeNotFound",
         ),
-    ]
-}
-
-/// The exchange operations, which rule a value of another FORM out as a bad
-/// parameter before any lookup — so their rows carry only minted-form values.
-fn minted_form_operations() -> Vec<OperationCase> {
-    vec![
         (
             "GetReservedNodeExchangeOfferings",
             "GetReservedNodeExchangeOfferings",

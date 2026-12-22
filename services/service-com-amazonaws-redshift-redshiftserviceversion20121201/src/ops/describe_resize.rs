@@ -217,7 +217,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The cluster the request names is resolved first: a resize is a resize
         // OF a cluster, so a name this account holds no cluster under names no
-        // resize either, and that resource's own fault says so.
+        // resize either, and that resource's own fault says so. The identifier is
+        // judged on its SYNTAX before that lookup: a value outside the documented
+        // grammar, or past the documented maximum length, could never name a
+        // cluster, so it is a request fault rather than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
         let Some(stored) = store.cluster(&input.cluster_identifier) else {
             return Err(DescribeResizeErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

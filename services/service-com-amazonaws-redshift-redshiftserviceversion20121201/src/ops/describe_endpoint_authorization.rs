@@ -181,9 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them here shows nothing a later caller could not already have seen.
         store.settle(::service_common::clock::now(&*self.engine));
 
-        // Refuse before doing any work: a cluster identifier that names no
-        // cluster is answered without walking the store.
+        // Refuse before doing any work: the identifier is judged on its SYNTAX
+        // first — a value outside the documented grammar, or past the documented
+        // maximum length, could never name a cluster — and a cluster identifier
+        // that names no cluster is answered without walking the store.
         if let Some(wanted) = input.cluster_identifier.as_deref() {
+            if let Err(message) =
+                st::check_identifier_syntax(st::ClusterIdentifierParameter::AsNamed, wanted)
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
             if store.cluster(wanted).is_none() {
                 return Err(
                     DescribeEndpointAuthorizationErrorModeled::ClusterNotFoundFault(

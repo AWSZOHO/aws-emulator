@@ -350,6 +350,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteCluster<Eng
         let mut store = state.lock();
         store.settle(started);
 
+        // The identifier is judged on its SYNTAX before anything is resolved: a
+        // value outside the documented grammar, or past the documented maximum
+        // length, could never name a cluster, so it is a request fault rather
+        // than a missing resource.
+        if let Err(message) = st::check_identifier_syntax(
+            st::ClusterIdentifierParameter::AsNamed,
+            &input.cluster_identifier,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let Some(position) = store.cluster_position(&input.cluster_identifier) else {
             return Err(DeleteClusterErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {

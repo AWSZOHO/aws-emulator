@@ -332,15 +332,31 @@ pub const PARAMETER_GROUP_NAME_PARAMETER: &str = "DBParameterGroupName";
 /// carries a `.` this grammar does not admit, is refused for its SYNTAX rather
 /// than for being Redshift's own.
 pub fn check_parameter_group_identifier(value: &str) -> Result<(), String> {
+    check_resolved_parameter_group_name(value)?;
+    if !identifier_syntax_holds(value) {
+        return Err(invalid_identifier_message(PARAMETER_GROUP_NAME_PARAMETER));
+    }
+    Ok(())
+}
+
+/// Refuse a `ParameterGroupName` an operation RESOLVES against the groups this
+/// account holds, under the one syntax constraint every such name satisfies: the
+/// documented maximum length ([`PARAMETER_GROUP_NAME_RULE`]), named the way the
+/// shared validator reports it ([`PARAMETER_GROUP_NAME_PARAMETER`]).
+///
+/// The GRAMMAR [`check_parameter_group_identifier`] adds is deliberately not
+/// judged here: the groups this service holds include the DEFAULT group of each
+/// engine family, whose name carries a `.` the grammar does not admit, so a name
+/// outside the grammar can still name a group a read reports — while a name past
+/// the maximum can name none, which is what makes it a request fault rather than
+/// a missing group.
+pub fn check_resolved_parameter_group_name(value: &str) -> Result<(), String> {
     let max_len = PARAMETER_GROUP_NAME_RULE.max_len;
     if value.chars().count() > max_len {
         return Err(identifier_too_long_message(
             PARAMETER_GROUP_NAME_PARAMETER,
             max_len,
         ));
-    }
-    if !identifier_syntax_holds(value) {
-        return Err(invalid_identifier_message(PARAMETER_GROUP_NAME_PARAMETER));
     }
     Ok(())
 }

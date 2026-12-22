@@ -191,6 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered without walking the store. "This parameter is case
         // sensitive", so the name is resolved exactly as the request spelled it.
         if let Some(wanted) = input.cluster_identifier.as_deref() {
+            // The identifier is judged on its SYNTAX before it is resolved: a
+            // value outside the documented grammar, or past the documented
+            // maximum length, could never name a cluster, so it is a request
+            // fault rather than a missing resource.
+            if let Err(message) =
+                st::check_identifier_syntax(st::ClusterIdentifierParameter::AsNamed, wanted)
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
             if store.cluster(wanted).is_none() {
                 return Err(
                     DescribeClusterDbRevisionsErrorModeled::ClusterNotFoundFault(

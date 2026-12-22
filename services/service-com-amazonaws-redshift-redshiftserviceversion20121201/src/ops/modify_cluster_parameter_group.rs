@@ -217,6 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyClusterPara
 
         let mut store = state.lock();
 
+        // The name is judged on its own syntax before anything is resolved: a
+        // value past the documented maximum length could name no group at all, so
+        // it is a request fault rather than a missing group.
+        if let Err(message) = st::check_resolved_parameter_group_name(&input.parameter_group_name) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let Some(position) = store.parameter_group_position(&input.parameter_group_name) else {
             return Err(
                 ModifyClusterParameterGroupErrorModeled::ClusterParameterGroupNotFoundFault(

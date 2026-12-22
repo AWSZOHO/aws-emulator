@@ -386,6 +386,18 @@ fn resolve_cluster(
         .into()
     };
 
+    // The identifier the request names is judged on its SYNTAX before anything is
+    // resolved: a value outside the documented grammar, or past the documented
+    // maximum length, could never name a cluster, so it is a request fault rather
+    // than a missing resource.
+    if let Some(identifier) = input.cluster_identifier.as_deref() {
+        if let Err(message) =
+            st::check_identifier_syntax(st::ClusterIdentifierParameter::AsNamed, identifier)
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+    }
+
     match (
         input.cluster_identifier.as_deref(),
         input.custom_domain_name.as_deref(),

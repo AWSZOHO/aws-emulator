@@ -397,6 +397,15 @@ fn configurable_cluster(
 ) -> Result<usize, EnableLoggingError> {
     use crate::state as st;
 
+    // The identifier is judged on its SYNTAX before anything is resolved: a value
+    // outside the documented grammar, or past the documented maximum length,
+    // could never name a cluster, so it is a request fault rather than a missing
+    // resource.
+    if let Err(message) =
+        st::check_identifier_syntax(st::ClusterIdentifierParameter::AsNamed, cluster_identifier)
+    {
+        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+    }
     let Some(position) = store.cluster_position(cluster_identifier) else {
         return Err(cluster_not_found(cluster_identifier));
     };

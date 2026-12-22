@@ -193,9 +193,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `active` transitions the clock already owes.
         store.settle(::service_common::clock::now(&*self.engine));
 
+        if let Some(requested) = input.integration_arn.as_deref() {
+            if let Err(message) = st::check_integration_arn(requested) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
+        }
+
         // The integrations this request reports: the ONE the ARN names, or every
-        // one whose target this account holds when it names none. ONE lookup
-        // decides both, so the refusal and the selection cannot disagree.
+        // one whose target this account holds when it names none. The ARN is
+        // judged on its own FORM before the lookup — a value that is no
+        // integration's ARN at all is a request fault rather than a missing
+        // integration. ONE lookup decides the rest, so the refusal and the
+        // selection cannot disagree.
         let selected: Vec<InboundIntegration> = match input.integration_arn.as_deref() {
             Some(requested) => match store.integration(requested) {
                 Some(stored) => vec![stored.inbound()],

@@ -192,6 +192,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let started = ::service_common::clock::now(&*self.engine);
         store.settle(started);
 
+        // The ARN is judged on its own FORM before anything is resolved: a value
+        // that is no integration's ARN at all is a request fault rather than a
+        // missing integration.
+        if let Err(message) = st::check_integration_arn(&input.integration_arn) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+        }
+
         let Some(position) = store.integration_position(&input.integration_arn) else {
             return Err(DeleteIntegrationErrorModeled::IntegrationNotFoundFault(
                 IntegrationNotFoundFault {
