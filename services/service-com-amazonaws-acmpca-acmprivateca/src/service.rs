@@ -40,10 +40,10 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+use service_common::validation_message::in_pattern_first_order;
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The `com-amazonaws-acmpca-acmprivateca` emulated service: the generated [`ServiceDefinition`] plus
@@ -180,7 +180,7 @@ const CONSTRAINT_PREAMBLE: &str = " failed to satisfy constraint: ";
 /// A request that fails both is refused by the stage: the service's check runs only on a
 /// request the stage passed, so what the stage found is the whole of what is stated.
 fn constraint_message(violations: &[Violation]) -> String {
-    let (stage, service): (Vec<&Violation>, Vec<&Violation>) = stated_order(violations)
+    let (stage, service): (Vec<&Violation>, Vec<&Violation>) = in_pattern_first_order(violations)
         .into_iter()
         .partition(|violation| !service_filtered(violation));
     if stage.is_empty() && !service.is_empty() {
@@ -348,37 +348,6 @@ fn value_bucket(value: &str) -> u32 {
     }) % VALUE_SET_BUCKETS
 }
 
-/// The order the clauses are stated in: the members in the order the validating walk
-/// found them, and — where ONE member failed more than one of its constraints — the
-/// EXPRESSION it must match before the size it must fit, because the expression is the
-/// shape of the value and the length is a bound on it.
-///
-/// Each violation's key is computed ONCE, in a single pass that remembers where each member
-/// was first reported, rather than inside the comparator: a comparator that rescanned the
-/// slice would compare paths once per pair it is asked about, where this compares each path
-/// once. The validating walk also hands over at most its own ceiling of violations
-/// (`vendor/smithy-schema-server/src/constraints.rs`), so neither the clause count nor the
-/// message's length is something one request chooses.
-fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
-    let mut first_reported_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
-    let mut keyed: Vec<((usize, bool), &Violation)> = violations
-        .iter()
-        .enumerate()
-        .map(|(position, violation)| {
-            let member = *first_reported_at
-                .entry(violation.path.as_str())
-                .or_insert(position);
-            (
-                (member, !matches!(violation.kind, ViolationKind::Pattern(_))),
-                violation,
-            )
-        })
-        .collect();
-    // A stable sort, so two violations this key cannot separate stay in the order the
-    // walk found them.
-    keyed.sort_by_key(|(key, _)| *key);
-    keyed.into_iter().map(|(_, violation)| violation).collect()
-}
 
 /// One failed value's clause: the member path and the requirement that value failed.
 ///

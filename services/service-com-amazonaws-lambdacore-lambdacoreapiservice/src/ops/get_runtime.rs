@@ -164,9 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The Region this request was signed for, which the runtime ARN a refusal names is
-        // built for.
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         // A `RuntimeIdentifier` spelled as an ARN of ANOTHER account addresses a resource
         // this caller has no access to, which is an authorization refusal and not an
         // existence answer. Settled before the store is read, so the answer says nothing
@@ -176,7 +174,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
         let today = runtimes::today(now);
         let mut store = state.lock();
@@ -186,10 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing else here writes.
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(GetRuntimeErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Runtime,
-                    &runtimes::runtime_arn(&region, &name),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };

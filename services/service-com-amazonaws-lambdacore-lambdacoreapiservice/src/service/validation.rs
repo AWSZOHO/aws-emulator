@@ -16,7 +16,7 @@
 //! the members one report happened to cite:
 //!
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
-//!    (member, requirement), joined with `; `, in the order the walk found them
+//!    (member, requirement), joined with `; `, in the order [`in_stated_order`] states them
 //!    ([`envelope`]);
 //! 2. a clause states the value as SUBMITTED, the member's dotted path and the requirement
 //!    it failed, in the framework's own words ([`framework_requirement`], read off
@@ -39,7 +39,11 @@
 //!    order it publishes it ([`PUBLISHED_VALUE_SETS`]), which is not the order the on-disk
 //!    model happens to declare its members in and, for an enum the service has since
 //!    widened, is not the same set either. The CHECK still runs the model's value set as
-//!    written, so only the advertised list is the service's.
+//!    written, so only the advertised list is the service's;
+//! 6. a member that breaks SEVERAL constraints states its `@pattern` clause ahead of the
+//!    rest, which is the tree's one statement of that order
+//!    (`service_common::validation_message::in_pattern_first_order`); the order of the
+//!    MEMBERS, and of a member's other requirements, stays the walk's.
 //!
 //! Rule 4 needs two things no [`Violation`] carries — the collection a failing element
 //! belongs to, and the whole value that collection held — and both come from
@@ -58,6 +62,7 @@ use std::collections::{HashMap, HashSet};
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use service_common::validation::{list_of_element, unanchored};
+use service_common::validation_message::in_pattern_first_order;
 use smithy_server_runtime::{Refusal, Refused};
 
 /// The error code a constraint failure is named by, unchanged from the one the framework's
@@ -163,7 +168,8 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 }
 
 /// The `message` for a set of violations: the count, then one clause per failing
-/// (member, requirement) in the order the walk found them.
+/// (member, requirement) in the order the shared
+/// `service_common::validation_message::in_pattern_first_order` states them (rule 6).
 ///
 /// A violation found on a list element is stated at the LIST member with its requirement
 /// nested, which is why two bad elements of one list are ONE clause rather than two, and
@@ -171,7 +177,7 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 fn message(violations: &[Violation], lists: &HashMap<String, String>) -> Option<String> {
     let mut stated: HashSet<(String, String)> = HashSet::new();
     let mut clauses: Vec<String> = Vec::new();
-    for violation in violations {
+    for violation in in_pattern_first_order(violations) {
         let (path, depth) = collapsed(&violation.path);
         // A class with no wording here would otherwise be stated as a clause with no
         // requirement at all; the framework's whole message stands instead.

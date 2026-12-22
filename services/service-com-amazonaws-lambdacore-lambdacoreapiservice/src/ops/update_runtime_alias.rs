@@ -191,13 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
         let today = runtimes::today(now);
 
@@ -209,14 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let runtime_arn_of_request = runtimes::runtime_arn(&region, &runtime_name);
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(UpdateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Runtime,
-                    &runtime_arn_of_request,
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
@@ -227,19 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version it is to point at has to be one this runtime holds.
         if !runtime.versions.contains_key(&input.runtime_version) {
             return Err(UpdateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Version,
-                    &runtimes::version_arn(&runtime_arn, &input.runtime_version),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Version),
             )
             .into());
         }
         let Some(alias) = runtime.aliases.get_mut(&input.name) else {
             return Err(UpdateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Alias,
-                    &runtimes::alias_arn(&runtime_arn, &input.name),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Alias),
             )
             .into());
         };

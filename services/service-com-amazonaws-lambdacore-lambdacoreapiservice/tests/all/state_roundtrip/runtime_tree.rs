@@ -26,6 +26,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::runtime as runtime_state;
 use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::service_state;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -96,6 +97,17 @@ fn version_arn(name: &str, version: &str) -> String {
 fn alias_arn(name: &str, alias: &str) -> String {
     format!("{}/alias/{alias}", runtime_arn(name))
 }
+
+/// The `Message` a `ResourceNotFoundException` of this tree carries for a RUNTIME this
+/// account does not hold: one fixed sentence naming the kind of resource addressed, with no
+/// part of the request in it.
+pub(crate) const RUNTIME_ABSENT: &str = "Runtime does not exist";
+
+/// The same for a runtime VERSION its runtime does not hold.
+pub(crate) const VERSION_ABSENT: &str = "Runtime version does not exist";
+
+/// The same for a runtime ALIAS.
+pub(crate) const ALIAS_ABSENT: &str = "Runtime alias does not exist";
 
 /// `value` as a client puts it in a non-greedy `@httpLabel`: the reserved characters an ARN
 /// carries percent-encoded, which is what an SDK sends for a label of this shape.
@@ -529,11 +541,12 @@ async fn a_runtime_is_addressed_by_its_name_or_by_its_arn() {
     );
 }
 
-/// RULE: a resource the request names and this account does not hold is reported absent, and
-/// the refusal names the resource the request addressed by the ARN that names it — the same
-/// way whichever operation addressed it.
+/// RULE: a resource the request names and this account does not hold is reported absent with
+/// the one FIXED sentence naming the KIND of resource addressed — the same sentence whichever
+/// operation addressed it, and carrying nothing of the request: not the identifier supplied,
+/// and not an ARN built from it.
 #[tokio::test]
-async fn a_resource_this_account_does_not_hold_is_named_by_its_own_arn() {
+async fn a_resource_this_account_does_not_hold_is_named_by_its_kind_alone() {
     let router = emulator();
     runtime(&router, "held").await;
     assert_eq!(
@@ -549,55 +562,69 @@ async fn a_resource_this_account_does_not_hold_is_named_by_its_own_arn() {
             "a read of a runtime this account does not hold",
             "GET",
             format!("{PREFIX}/absent.runtime"),
-            format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+            RUNTIME_ABSENT,
         ),
         (
             "an update of a runtime this account does not hold",
             "PUT",
             format!("{PREFIX}/absent.runtime"),
-            format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+            RUNTIME_ABSENT,
         ),
         (
             "a delete of a runtime this account does not hold",
             "DELETE",
             format!("{PREFIX}/absent.runtime"),
-            format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+            RUNTIME_ABSENT,
+        ),
+        (
+            "a read of a runtime this account does not hold, addressed by its ARN",
+            "GET",
+            format!("{PREFIX}/{}", label(&runtime_arn("absent.runtime"))),
+            RUNTIME_ABSENT,
         ),
         (
             "a read of a version its runtime does not hold",
             "GET",
             format!("{PREFIX}/held/versions/absent"),
-            format!("Runtime version not found: {}", version_arn("held", "absent")),
+            VERSION_ABSENT,
         ),
         (
             "a delete of a version its runtime does not hold",
             "DELETE",
             format!("{PREFIX}/held/versions/absent"),
-            format!("Runtime version not found: {}", version_arn("held", "absent")),
+            VERSION_ABSENT,
         ),
         (
             "a read of an alias its runtime does not hold",
             "GET",
             format!("{PREFIX}/held/aliases/absent"),
-            format!("Runtime alias not found: {}", alias_arn("held", "absent")),
+            ALIAS_ABSENT,
         ),
         (
             "a child of a runtime that is not there either",
             "GET",
             format!("{PREFIX}/absent.runtime/versions/v1"),
-            format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+            RUNTIME_ABSENT,
         ),
         (
             "a listing over a runtime that is not there",
             "GET",
             format!("{PREFIX}/absent.runtime/aliases"),
-            format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+            RUNTIME_ABSENT,
         ),
     ];
     for (case, method, uri, message) in &rows {
         let body = (*method == "PUT").then(|| json!({ "Description": "nothing to update" }));
         let refused = call(&router, method, uri, body).await;
         assert_refusal(case, &refused, 404, "ResourceNotFoundException", message);
+        let stated = text(&refused.body, "/Message");
+        for leaked in ["absent", "arn:", "runtime/"] {
+            assert!(
+                !stated.contains(leaked),
+                "case {case:?}: the refusal states the resource KIND alone, with nothing of \
+                 the request in it ({leaked:?}), got {stated:?}"
+            );
+        }
     }
 
     // An alias can only point at a version its runtime holds.
@@ -607,7 +634,7 @@ async fn a_resource_this_account_does_not_hold_is_named_by_its_own_arn() {
         &refused,
         404,
         "ResourceNotFoundException",
-        &format!("Runtime version not found: {}", version_arn("held", "absent")),
+        VERSION_ABSENT,
     );
 }
 
@@ -1061,6 +1088,10 @@ async fn a_release_lifecycle_is_refused_against_the_deprecation_date_it_needs() 
     ];
     for (index, (case, release_state, date, accepted)) in rows.iter().enumerate() {
         let name = format!("lifecycle-{index}");
+        // The refusal states today's UTC date, which the service reads off its own clock.
+        // Taken on both sides of the call, so a case that straddles midnight still names a
+        // date the call could have been answered on rather than failing on the crossing.
+        let before = runtime_state::today(SystemTime::now());
         let created = create_runtime(
             &router,
             &name,
@@ -1069,6 +1100,7 @@ async fn a_release_lifecycle_is_refused_against_the_deprecation_date_it_needs() 
             }),
         )
         .await;
+        let after = runtime_state::today(SystemTime::now());
         if *accepted {
             assert_eq!(
                 created.status, 202,
@@ -1076,17 +1108,31 @@ async fn a_release_lifecycle_is_refused_against_the_deprecation_date_it_needs() 
                 created.status, created.body
             );
         } else {
-            let requirement = if *release_state == "DEPRECATED" {
-                "ReleaseLifecycle release state DEPRECATED requires a DeprecationDate on or \
-                 before today"
-                    .to_string()
-            } else {
-                format!(
-                    "ReleaseLifecycle release state {release_state} requires a DeprecationDate \
-                     later than today"
-                )
+            let requirement = |today: &str| {
+                if *release_state == "DEPRECATED" {
+                    format!(
+                        "ReleaseState 'DEPRECATED' requires a DeprecationDate on or before \
+                         today ({today}). Supply one, or declare PREVIEW or GA."
+                    )
+                } else {
+                    format!(
+                        "ReleaseState '{release_state}' is inconsistent with DeprecationDate \
+                         '{date}', which is on or before today ({today}). Declare DEPRECATED, \
+                         or supply a later DeprecationDate."
+                    )
+                }
             };
-            assert_refusal(case, &created, 400, "InvalidParameterValueException", &requirement);
+            let stated = text(&created.body, "/message");
+            assert!(
+                stated == requirement(&before) || stated == requirement(&after),
+                "case {case:?}: expected the refusal {:?}, got {stated:?}",
+                requirement(&after)
+            );
+            assert_eq!(
+                created.status, 400,
+                "case {case:?}: expected HTTP 400, got {} with {:?}",
+                created.status, created.body
+            );
         }
     }
 
@@ -1265,7 +1311,7 @@ async fn a_version_changes_only_its_notes_and_an_alias_moves_between_versions() 
         &refused,
         404,
         "ResourceNotFoundException",
-        &format!("Runtime version not found: {}", version_arn("mutable", "v9")),
+        VERSION_ABSENT,
     );
 }
 
@@ -1366,7 +1412,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &absent,
         404,
         "ResourceNotFoundException",
-        &format!("Runtime version not found: {}", version_arn("idem", "v2")),
+        VERSION_ABSENT,
     );
     let listed = call(&router, "GET", &format!("{PREFIX}/idem/versions"), None).await;
     assert_eq!(
@@ -1396,7 +1442,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &refused,
         404,
         "ResourceNotFoundException",
-        &format!("Runtime not found: {}", runtime_arn("absent.runtime")),
+        RUNTIME_ABSENT,
     );
 }
 

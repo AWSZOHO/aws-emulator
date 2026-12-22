@@ -189,13 +189,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
         let today = runtimes::today(now);
 
@@ -210,10 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(CreateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Runtime,
-                    &runtimes::runtime_arn(&region, &runtime_name),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
@@ -235,10 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at has to be one this runtime holds, or the alias would point at nothing.
         if !runtime.versions.contains_key(&input.runtime_version) {
             return Err(CreateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Version,
-                    &runtimes::version_arn(&runtime.arn, &input.runtime_version),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Version),
             )
             .into());
         }

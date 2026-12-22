@@ -220,22 +220,31 @@ impl RuntimeResource {
 }
 
 /// The `ResourceNotFoundException` payload for an identifier that names no resource of this
-/// account and Region: the resource the request addressed, stated as the ARN that names it.
+/// account and Region: the one FIXED sentence this tree states a missing resource in,
+/// naming the KIND of resource the request addressed and nothing else.
 ///
-/// Every resource of this tree HAS an ARN the service can build from what the request
-/// supplied — a runtime from its name, a child from its runtime and its own name — so the
-/// refusal names the resource rather than echoing whichever of the two identifier forms the
-/// caller chose, in the `<resource> not found: <arn>` form this service states a missing
-/// resource in ([`crate::state::NOT_FOUND_PREFIX`] is the same sentence for its connectors).
-pub fn not_found(resource: RuntimeResource, arn: &str) -> ResourceNotFoundException {
+/// The sentence carries no variable part at all — not the identifier the caller supplied and
+/// not an ARN built from it. A resource that is not there has no ARN of this account to
+/// name, so reporting one would state an address for something that does not exist, and a
+/// caller matching the documented refusal would have to match on its own input as well.
+/// The connector family, whose recordings DO echo what the request addressed, keeps its own
+/// sentence ([`crate::state::NOT_FOUND_PREFIX`]).
+pub fn not_found(resource: RuntimeResource) -> ResourceNotFoundException {
     ResourceNotFoundException {
         // `Type` is "the exception type", a value no documented rule gives for this class, so
         // it is left unset rather than invented — as it is for every not-found this service
         // answers.
         r#type: None,
-        message: Some(format!("{} not found: {arn}", resource.sentence_start())),
+        message: Some(format!(
+            "{} {NOT_FOUND_PREDICATE}",
+            resource.sentence_start()
+        )),
     }
 }
+
+/// What this tree's not-found sentence states of the resource kind it names
+/// ([`not_found`]).
+pub const NOT_FOUND_PREDICATE: &str = "does not exist";
 
 /// What a `Name` already held is refused with: the runtime `Name` is unique within the
 /// account and Region, and a child's `Name` within its runtime, so the sentence names the
@@ -322,33 +331,95 @@ pub fn restore_scope_is_ambiguous() -> InvalidParameterValueException {
     )
 }
 
-/// Whether the `ReleaseLifecycle` a request carries breaks the rule
-/// `RuntimeReleaseLifecycle$ReleaseState` states, and the refusal if it does.
+/// The members of `RuntimeReleaseLifecycle` that carry a `RuntimeLifecycleDate`, each paired
+/// with the name the refusal below states it by — the member name as the model declares it.
 ///
-/// That rule, as the member states it: "`DEPRECATED` requires a `DeprecationDate` on or
-/// before today (UTC); `PREVIEW` and `GA` require a later one, or none." A lifecycle that
-/// declares no `ReleaseState` declares nothing for the rule to hold of — the member is
-/// "optional, with no default applied" — so it passes whatever date it carries.
+/// Every one of them targets the same shape ("a UTC calendar date, yyyy-mm-dd"), so the
+/// calendar rule holds of each rather than of the one a report happened to cite. A member
+/// added to the structure is added here, or its date goes unchecked.
+type LifecycleDate = (&'static str, fn(&RuntimeReleaseLifecycle) -> Option<&str>);
+
+/// Those members, in the order the model declares them.
+const LIFECYCLE_DATES: &[LifecycleDate] = &[
+    ("DeprecationDate", |lifecycle| {
+        lifecycle.deprecation_date.as_deref()
+    }),
+    ("FunctionCreateBlockDate", |lifecycle| {
+        lifecycle.function_create_block_date.as_deref()
+    }),
+    ("FunctionUpdateBlockDate", |lifecycle| {
+        lifecycle.function_update_block_date.as_deref()
+    }),
+];
+
+/// Whether `date` names a day of the calendar, which is what `RuntimeLifecycleDate` is: "a
+/// UTC calendar date, yyyy-mm-dd".
+///
+/// The shape's `@pattern` (`^\d{4}-\d{2}-\d{2}$`) admits digit strings no calendar holds — a
+/// thirteenth month, a thirty-first of April, a twenty-ninth of February in a common year —
+/// so the day itself is settled by the date library this tree already renders its timestamps
+/// with ([`timestamp`]), asked the question with the time of day written on. Nothing about
+/// the calendar is spelled out here.
+fn names_a_calendar_date(date: &str) -> bool {
+    date.len() == LIFECYCLE_DATE_LENGTH
+        && ::aws_smithy_types::DateTime::from_str(
+            &format!("{date}T00:00:00Z"),
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .is_ok()
+}
+
+/// What a `RuntimeLifecycleDate` that is no day of the calendar is refused with: the member
+/// it arrived on and the value as the request wrote it.
+fn not_a_calendar_date(member: &str, date: &str) -> InvalidParameterValueException {
+    invalid_parameter(format!(
+        "Invalid {member} '{date}'. It must be a real calendar date in yyyy-mm-dd form."
+    ))
+}
+
+/// Whether the `ReleaseLifecycle` a request carries breaks a rule the model states over it,
+/// and the refusal if it does.
+///
+/// Two rules, settled in this order:
+///
+/// 1. every `RuntimeLifecycleDate` the lifecycle carries names a day of the calendar
+///    ([`names_a_calendar_date`]) — the shape's own `@pattern` admits digit strings that name
+///    none, and a lifecycle scheduled for a day no clock reaches is unusable whatever else
+///    the request says, so this is settled first and for every date member alike;
+/// 2. the rule `RuntimeReleaseLifecycle$ReleaseState` states: "`DEPRECATED` requires a
+///    `DeprecationDate` on or before today (UTC); `PREVIEW` and `GA` require a later one, or
+///    none." A lifecycle that declares no `ReleaseState` declares nothing for THAT rule to
+///    hold of — the member is "optional, with no default applied" — so it passes whatever
+///    date it carries, the first rule having already held.
 pub fn unusable_lifecycle(
     lifecycle: Option<&RuntimeReleaseLifecycle>,
     today: &str,
 ) -> Option<InvalidParameterValueException> {
     let lifecycle = lifecycle?;
+    for (member, declared) in LIFECYCLE_DATES {
+        if let Some(date) = declared(lifecycle) {
+            if !names_a_calendar_date(date) {
+                return Some(not_a_calendar_date(member, date));
+            }
+        }
+    }
     let release_state = lifecycle.release_state.as_deref()?;
     let deprecation_date = lifecycle.deprecation_date.as_deref();
     let reached = deprecation_date.is_some_and(|date| date <= today);
     if release_state == RELEASE_STATE_DEPRECATED {
         return (!reached).then(|| {
             invalid_parameter(format!(
-                "ReleaseLifecycle release state {RELEASE_STATE_DEPRECATED} requires a \
-                 DeprecationDate on or before today"
+                "ReleaseState '{RELEASE_STATE_DEPRECATED}' requires a DeprecationDate on or \
+                 before today ({today}). Supply one, or declare PREVIEW or GA."
             ))
         });
     }
     reached.then(|| {
+        let date = deprecation_date.unwrap_or_default();
         invalid_parameter(format!(
-            "ReleaseLifecycle release state {release_state} requires a DeprecationDate later \
-             than today"
+            "ReleaseState '{release_state}' is inconsistent with DeprecationDate '{date}', \
+             which is on or before today ({today}). Declare DEPRECATED, or supply a later \
+             DeprecationDate."
         ))
     })
 }

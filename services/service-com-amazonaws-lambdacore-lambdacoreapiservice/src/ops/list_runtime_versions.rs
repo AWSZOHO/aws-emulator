@@ -73,6 +73,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::page_tokens as pages;
 use crate::state::runtime as runtimes;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -153,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
@@ -162,13 +163,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let page_size = crate::state::page_size(input.max_results, runtimes::RUNTIME_PAGE_LIMIT);
         let now = ::std::time::SystemTime::now();
-        let runtime_arn = runtimes::runtime_arn(&region, &runtime_name);
         let mut store = state.lock();
+        // The sequence this listing pages: the versions of the runtime the request
+        // addressed, so a token minted for another runtime's versions names no position
+        // here.
+        let sequence = pages::version_listing(&runtime_name);
+        let key = store.page_token_key;
+        // A `NextToken` is resumed at only when THIS store issued it for THIS sequence; any
+        // other value names a position no page ever offered, which is refused before the
+        // store is paged.
+        let resume = match input.next_token.as_deref() {
+            Some(token) => match pages::resumed_at(&key, &sequence, token) {
+                Some(position) => Some(position),
+                None => {
+                    return Err(
+                        ListRuntimeVersionsErrorModeled::InvalidParameterValueException(
+                            pages::invalid_page_token(),
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
         // Reporting every version as of now: the states this answer carries must be the
         // ones the clock already owes.
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(ListRuntimeVersionsErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime, &runtime_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
@@ -176,18 +198,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut items = Vec::with_capacity(page_size.min(runtime.versions.len()));
         let mut next_token = None;
         for (name, version) in &runtime.versions {
-            // The token is the name the next page starts at; resuming at the first name at
+            // The cursor is the name the next page starts at; resuming at the first name at
             // or after it still serves a page when the version it named was forgotten
             // meanwhile.
-            if input
-                .next_token
+            if resume
                 .as_deref()
-                .is_some_and(|token| name.as_str() < token)
+                .is_some_and(|position| name.as_str() < position)
             {
                 continue;
             }
             if items.len() == page_size {
-                next_token = Some(name.clone());
+                next_token = Some(pages::issued_token(&key, &sequence, name));
                 break;
             }
             items.push(version.to_info());

@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime};
 
 pub mod identifier;
 pub mod network;
+pub mod page_tokens;
 pub mod runtime;
 
 use crate::ops::types::{
@@ -525,6 +526,12 @@ pub struct ComAmazonawsLambdacoreLambdacoreapiserviceState {
     pub runtimes: BTreeMap<String, runtime::Runtime>,
     /// The counter runtime ids are minted from.
     pub runtime_id_seq: u64,
+    /// The secret this store's paginated listings authenticate their `NextToken`s under,
+    /// drawn from the system's randomness when the store is created
+    /// ([`page_tokens`]). It is what lets a listing tell a token it ISSUED from a value a
+    /// caller assembled, so a position no page of this store ever offered is refused
+    /// rather than served.
+    pub page_token_key: page_tokens::PageTokenKey,
 }
 
 /// What an already-seen `ClientToken` produced: the connector it named and the

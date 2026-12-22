@@ -68,6 +68,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::page_tokens as pages;
 use crate::state::runtime as runtimes;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -152,6 +153,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let today = runtimes::today(now);
         let mut store = state.lock();
+        let key = store.page_token_key;
+        // A `NextToken` is resumed at only when THIS store issued it for THIS sequence; any
+        // other value — a token of another listing, a corrupted one, one a client built —
+        // names a position no page ever offered, which is refused before the store is paged
+        // rather than silently read as a cursor.
+        let resume = match input.next_token.as_deref() {
+            Some(token) => match pages::resumed_at(&key, pages::RUNTIME_LISTING, token) {
+                Some(position) => Some(position),
+                None => {
+                    return Err(ListRuntimesErrorModeled::InvalidParameterValueException(
+                        pages::invalid_page_token(),
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
         // Reporting every runtime as of now: the states this answer carries must be the
         // ones the clock already owes.
         store.settle_runtimes(now);
@@ -159,20 +177,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut items = Vec::with_capacity(page_size.min(store.runtimes.len()));
         let mut next_token = None;
         for (name, runtime) in &store.runtimes {
-            // The token is the name the next page starts at. Resuming at the first name at
+            // The cursor is the name the next page starts at. Resuming at the first name at
             // or after it still serves a page when the runtime the token named was
             // forgotten meanwhile.
-            if input
-                .next_token
+            if resume
                 .as_deref()
-                .is_some_and(|token| name.as_str() < token)
+                .is_some_and(|position| name.as_str() < position)
             {
                 continue;
             }
             if items.len() == page_size {
                 // Set only here — where a runtime was left over — so a last page carries no
                 // token and a client's pagination loop ends.
-                next_token = Some(name.clone());
+                next_token = Some(pages::issued_token(&key, pages::RUNTIME_LISTING, name));
                 break;
             }
             items.push(runtime.to_info(&today));

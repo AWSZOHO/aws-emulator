@@ -23,6 +23,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The lowercase-hexadecimal rendering of a paginated listing's `NextToken`: the token's
+# authenticated bytes travel on a query parameter, where every character of that rendering
+# is its own (`src/state/page_tokens.rs`).
+hex = { workspace = true }
 # The AWS SDK for EC2, driven over the in-process callback
 # (`OperationContext::callback`): a connector's subnets and security groups are
 # EC2's resources, so `CreateNetworkConnector` and `UpdateNetworkConnector`
@@ -43,7 +47,6 @@ emulator-core-build-support = { workspace = true }
 # there and nothing has to list it.
 automod = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
 # The owners of the resources this service RESOLVES, mounted beside it in the
 # test harness: Amazon EC2 holds the account's subnets and security groups, IAM
 # the role Lambda assumes to manage a connector's network interfaces, so the

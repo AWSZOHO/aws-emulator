@@ -154,32 +154,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
         // "The waiting period, in days (7-30), before the runtime is permanently deleted",
         // which decides when the deletion the clock owes this version executes.
         let executes_at = now
             .checked_add(runtimes::recovery_window(input.recovery_window_in_days))
             .unwrap_or(now);
-        let runtime_arn = runtimes::runtime_arn(&region, &runtime_name);
 
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(DeleteRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime, &runtime_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
-        let version_arn = runtimes::version_arn(&runtime.arn, &input.name);
         let Some(version) = runtime.versions.get_mut(&input.name) else {
             return Err(DeleteRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Version, &version_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Version),
             )
             .into());
         };

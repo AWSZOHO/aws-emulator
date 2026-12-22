@@ -173,26 +173,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
-        let runtime_arn = runtimes::runtime_arn(&region, &runtime_name);
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(UpdateRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime, &runtime_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
-        let version_arn = runtimes::version_arn(&runtime.arn, &input.name);
         let Some(version) = runtime.versions.get_mut(&input.name) else {
             return Err(UpdateRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Version, &version_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Version),
             )
             .into());
         };

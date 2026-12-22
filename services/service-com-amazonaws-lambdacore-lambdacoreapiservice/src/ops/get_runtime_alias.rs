@@ -177,31 +177,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         if runtimes::names_another_account(&input.runtime_name) {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::identifier::CROSS_ACCOUNT_DENIED,
             ));
         }
-        let runtime_name = runtimes::runtime_name_of(&input.runtime_name).to_string();
         let now = ::std::time::SystemTime::now();
         let today = runtimes::today(now);
-        let runtime_arn = runtimes::runtime_arn(&region, &runtime_name);
         let mut store = state.lock();
         // Reporting the alias as of now materialises what the clock already owes the tree;
         // nothing else here writes.
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(GetRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime, &runtime_arn),
+                runtimes::not_found(runtimes::RuntimeResource::Runtime),
             )
             .into());
         };
         let Some(alias) = runtime.aliases.get(&input.name) else {
             return Err(GetRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(
-                    runtimes::RuntimeResource::Alias,
-                    &runtimes::alias_arn(&runtime.arn, &input.name),
-                ),
+                runtimes::not_found(runtimes::RuntimeResource::Alias),
             )
             .into());
         };
