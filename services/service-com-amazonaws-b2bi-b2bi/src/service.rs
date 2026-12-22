@@ -62,11 +62,14 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// Render one violation the way b2bi states it.
 ///
-/// Three classes are stated differently from the way the framework states them, and every
+/// Four classes are stated differently from the way the framework states them, and every
 /// other class keeps the framework's own sentence (`Violation::message`, value and all):
 /// a class this service has no recorded wording for is better left as the framework
 /// states it than reworded on a guess.
 ///
+/// * a member the request did not carry at all names the member path and the requirement,
+///   and NOTHING in place of the value — there is no value to name, so no `null` stands in
+///   for one;
 /// * a violated numeric `@range` bound names the member path and the bound it failed, and
 ///   NOTHING of the value that was rejected;
 /// * a value outside an enumerated type's value set names the member path and the type's
@@ -92,6 +95,15 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// `Violation::message_without_value()`) and replaces both copies with a call to it.
 fn clause(violation: &Violation) -> String {
     let (subject, requirement) = match &violation.kind {
+        // A member that was ABSENT is stated with no value at all: the clause names the
+        // member path and the requirement, which is the whole of what a missing member has
+        // to report. The requirement sentence stays the framework's.
+        ViolationKind::MissingRequiredMember => (
+            subject(violation),
+            ::service_common::validation_message::requirement(
+                ViolationKind::MissingRequiredMember,
+            ),
+        ),
         // A numeric bound is stated with no value at all, whether or not the member is
         // `@sensitive`.
         ViolationKind::MinValue(min) => (
@@ -128,26 +140,30 @@ fn clause(violation: &Violation) -> String {
     )
 }
 
-/// How a clause names the value that was rejected, exactly as the framework names it: the
-/// value itself, `null` for a member that was absent, and NOTHING AT ALL for a
-/// `@sensitive` member, whose value never reaches a response.
+/// How a clause names the value that was rejected: the value itself, and NOTHING AT ALL
+/// for a member that carried none — one that was absent, or a `@sensitive` member whose
+/// value never reaches a response.
 fn subject(violation: &Violation) -> String {
     if violation.sensitive {
         return "Value".to_string();
     }
     match &violation.value {
         Some(shown) => format!("Value '{shown}'"),
-        None => "Value null".to_string(),
+        // A member that carried no value has none to name, so the clause names the member
+        // path alone — where the framework writes the literal token `null`, this service
+        // writes nothing.
+        None => "Value".to_string(),
     }
 }
 
-/// Whether `violation` is one of the classes this service rewords: a violated numeric
-/// `@range` bound, a value outside an enumerated type's value set, or a violated
-/// `@pattern`.
+/// Whether `violation` is one of the classes this service rewords: an absent member, a
+/// violated numeric `@range` bound, a value outside an enumerated type's value set, or a
+/// violated `@pattern`.
 fn is_reworded(violation: &Violation) -> bool {
     matches!(
         violation.kind,
-        ViolationKind::MinValue(_)
+        ViolationKind::MissingRequiredMember
+            | ViolationKind::MinValue(_)
             | ViolationKind::MaxValue(_)
             | ViolationKind::EnumValue(_)
             | ViolationKind::Pattern(_)
@@ -244,10 +260,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // b2bi states a violated numeric `@range` bound and a value outside an enumerated
-        // type's value set WITHOUT the value that violated it (the message names the member
-        // path and the requirement only), and a violated `@pattern` with the expression
-        // unanchored. The code stays the modelled
+        // b2bi states an ABSENT member, a violated numeric `@range` bound and a value
+        // outside an enumerated type's value set WITHOUT any value at all (the message
+        // names the member path and the requirement only — for an absent member, not even
+        // the `null` the framework writes in place of the value it had none of), and a
+        // violated `@pattern` with the expression unanchored. The code stays the modelled
         // `ValidationException` (HTTP 400) — what the framework would have answered — so
         // only the wording changes, and only for those classes: every other refusal,
         // authentication included, keeps the framework's wording because

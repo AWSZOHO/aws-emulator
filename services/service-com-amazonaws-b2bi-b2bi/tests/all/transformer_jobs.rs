@@ -31,6 +31,21 @@ use crate::onboarding_loop::{b2bi_router, call, error_code, s3};
 /// The prefix a job's output file is written under in these tests.
 const OUTPUT_PREFIX: &str = "out/";
 
+/// Whether `text` is the UTC instant a generated output name carries: the date and time to
+/// the millisecond, `yyyy-MM-ddTHH:mm:ss.SSSZ`, which [`SHAPE`](is_millisecond_stamp)
+/// spells with a `d` for each digit.
+pub(crate) fn is_millisecond_stamp(text: &str) -> bool {
+    const SHAPE: &str = "dddd-dd-ddTdd:dd:dd.dddZ";
+    text.len() == SHAPE.len()
+        && text
+            .chars()
+            .zip(SHAPE.chars())
+            .all(|(got, shape)| match shape {
+                'd' => got.is_ascii_digit(),
+                literal => got == literal,
+            })
+}
+
 /// Create a transformer with `configuration` merged into the request, and answer its id.
 async fn given_transformer_with(
     router: &smithy_server_runtime::MultiServiceRouter,
@@ -298,11 +313,13 @@ async fn a_job_on_an_active_transformer_writes_what_the_mapping_computed() {
             "case {case:?}: the output file must be reported in the requested bucket, got {report}"
         );
         let key = output["key"].as_str().unwrap_or_default().to_string();
-        assert_eq!(
-            key,
-            format!("{OUTPUT_PREFIX}{job_id}.json"),
-            "case {case:?}: the output key must be the generated file name under the \
-             requested prefix, got {key:?}"
+        assert!(
+            key.strip_prefix(&format!("{OUTPUT_PREFIX}job.edi."))
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .is_some_and(is_millisecond_stamp),
+            "case {case:?}: the output key must be the derived file name — the file the job \
+             read, the instant it wrote and the output format — under the requested prefix, \
+             got {key:?}"
         );
 
         // The file is really there, and holds what the mapping computed.
@@ -1256,6 +1273,227 @@ async fn the_first_read_of_a_job_reports_what_the_run_reached() {
         assert_eq!(
             again, first,
             "case {case:?}: two reads of one job must agree, got {first} then {again}"
+        );
+    }
+}
+
+/// RULE: a succeeded job names the document it wrote after the run that produced it — the
+/// name of the file it read, the UTC instant it wrote at to the millisecond, and the output
+/// format's extension — under the requested output prefix, and answers the file it read
+/// with both X12 acknowledgments named after that document under the prefix's own `ACK/`.
+#[tokio::test]
+async fn a_succeeded_job_names_its_output_after_the_file_it_read() {
+    let router = b2bi_router();
+    let transformer_id = given_transformer_with(
+        &router,
+        "derived-output-names",
+        inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+    )
+    .await;
+    set_status(&router, &transformer_id, "active").await;
+
+    // Each row: the case, the key the input file is stored under, and the output prefix the
+    // job is given. The rows differ along everything the derived name is built from — how
+    // deep a prefix the input file is stored under, what its own name looks like (an
+    // extension, several dots, no extension at all) — and along where the documents land: a
+    // prefix, a nested prefix, a prefix written without its trailing `/`, and the bucket's
+    // own root.
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("a file under one prefix", "inbound/po-7731.x12", "converted/"),
+        (
+            "a file under nested prefixes",
+            "inbound/2026/01/order.edi",
+            "converted/nested/",
+        ),
+        ("a name carrying several dots", "inbound/po.7731.v2.x12", "converted/"),
+        ("a name with no extension", "inbound/purchase-order", "converted/"),
+        ("the bucket root as the output prefix", "root-level.x12", ""),
+        (
+            "an output prefix written without its trailing slash",
+            "inbound/no-slash.x12",
+            "converted-no-slash",
+        ),
+    ];
+
+    for (case, input_key, prefix) in cases {
+        given_object(&router, input_key, X12_850).await;
+        let mut output_location = json!({ "bucketName": BUCKET });
+        if !prefix.is_empty() {
+            output_location["key"] = json!(prefix);
+        }
+        let (code, started) = call(
+            &router,
+            "StartTransformerJob",
+            json!({
+                "transformerId": transformer_id,
+                "inputFile": { "bucketName": BUCKET, "key": input_key },
+                "outputLocation": output_location
+            }),
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the job must start, got {code} {started}"
+        );
+        let job_id = started["transformerJobId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let report = await_job(&router, &transformer_id, &job_id).await;
+        assert_eq!(
+            report["status"],
+            json!("succeeded"),
+            "case {case:?}: the job must succeed, got {report}"
+        );
+
+        // A prefix is a directory: the documents sit directly under it, however the caller
+        // wrote it.
+        let directory = match prefix {
+            "" => String::new(),
+            named if named.ends_with('/') => named.to_string(),
+            named => format!("{named}/"),
+        };
+        let read_name = input_key
+            .rsplit_once('/')
+            .map_or(input_key, |(_prefix, name)| name);
+        let key = report["outputFiles"][0]["key"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let name = key.strip_prefix(&directory).unwrap_or_default().to_string();
+        assert!(
+            name.strip_prefix(&format!("{read_name}."))
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .is_some_and(is_millisecond_stamp),
+            "case {case:?}: expected {directory:?} then {read_name:?}, the instant to the \
+             millisecond and .json, got {key:?}"
+        );
+
+        // The document really is there, and is the JSON the mapping computed.
+        let (code, body) = s3(&router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the output document {key:?} must be readable, got {code}"
+        );
+        assert!(
+            serde_json::from_slice::<Value>(&body).is_ok(),
+            "case {case:?}: the output document must be JSON, got {:?}",
+            String::from_utf8_lossy(&body)
+        );
+
+        // …and so are the two acknowledgments, named after it under the prefix's own ACK/.
+        // Each is an X12 interchange carrying the segment the document it is consists of.
+        for (document, segment) in [("997", "AK1"), ("TA1", "TA1")] {
+            let acknowledgment = format!("{directory}ACK/{name}.{document}");
+            let (code, held) = s3(
+                &router,
+                "GET",
+                &format!("/{BUCKET}/{acknowledgment}"),
+                b"",
+            )
+            .await;
+            let text = String::from_utf8_lossy(&held).to_string();
+            assert!(
+                code == 200 && text.starts_with("ISA") && text.contains(segment),
+                "case {case:?}: the acknowledgment {acknowledgment:?} must hold the X12 \
+                 interchange it names, got {code} {text:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a request refused for a member it did not carry states that member path and the
+/// requirement and NOTHING in place of the value — a member that carried no value has no
+/// value for the clause to name — inside this service's own
+/// `N validation error(s) detected: ` envelope.
+#[tokio::test]
+async fn an_absent_required_member_is_stated_without_a_value() {
+    let router = b2bi_router();
+
+    // Each row: the case, the operation, the request, and the member path the report names.
+    // Validation runs ahead of every precondition a handler owns, so the resources named
+    // here need not exist for the refusal to be the one under test; every id that IS
+    // carried satisfies its own modelled bounds, so each row reports exactly one clause.
+    // The rows span the class the rule covers rather than one operation's one member: the
+    // report is this service's, so every operation of it states an absent member alike.
+    let transformer_id = "transformer-0123456789";
+    // The modelled `TransformerJobId` is exactly 25 characters of `^[a-zA-Z0-9_-]+$`.
+    let job_id = "abcdefghijklmnopqrstuvwxy";
+    let input_file = json!({ "bucketName": BUCKET, "key": "inbound/absent.x12" });
+    let output_location = json!({ "bucketName": BUCKET, "key": OUTPUT_PREFIX });
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "a job with no outputLocation",
+            "StartTransformerJob",
+            json!({ "transformerId": transformer_id, "inputFile": input_file }),
+            "outputLocation",
+        ),
+        (
+            "a job with no inputFile",
+            "StartTransformerJob",
+            json!({ "transformerId": transformer_id, "outputLocation": output_location }),
+            "inputFile",
+        ),
+        (
+            "a job with no transformerId",
+            "StartTransformerJob",
+            json!({ "inputFile": input_file, "outputLocation": output_location }),
+            "transformerId",
+        ),
+        (
+            "a transformer created with no name",
+            "CreateTransformer",
+            json!({}),
+            "name",
+        ),
+        (
+            "a job read with no transformerId",
+            "GetTransformerJob",
+            json!({ "transformerJobId": job_id }),
+            "transformerId",
+        ),
+        (
+            "a job read with no transformerJobId",
+            "GetTransformerJob",
+            json!({ "transformerId": transformer_id }),
+            "transformerJobId",
+        ),
+        (
+            "a profile deleted with no profileId",
+            "DeleteProfile",
+            json!({}),
+            "profileId",
+        ),
+    ];
+
+    for (case, operation, body, member) in cases {
+        let (code, response) = call(&router, operation, body).await;
+        assert_eq!(
+            code, 400,
+            "case {case:?}: expected HTTP 400, got {code} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {response}"
+        );
+        // A refusal the framework made before the handler ran carries its sentence in
+        // `message`; the modelled `ValidationException` a handler raises itself spells that
+        // member `Message` (`smithy_query(query="shape",shape="ValidationException")`), so
+        // a client reads whichever of the two the envelope carries.
+        let message = response["message"]
+            .as_str()
+            .or_else(|| response["Message"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "1 validation error detected: Value at '{member}' failed to satisfy \
+                 constraint: Member must not be null"
+            ),
+            "case {case:?}: the report must name the member and the requirement and no \
+             value at all, got {message:?}"
         );
     }
 }
