@@ -443,19 +443,25 @@ async fn a_delete_takes_the_record_it_addressed_and_nothing_else() {
         // ...and nothing else moved: not the record of the execution that deployed the stack,
         // not the other stack's plan, not the stack itself.
         fixture.assert_the_rest_is_untouched(&case).await;
+        // That executed record stays under its own ARN (asserted above) and under its own ARN
+        // only: the execution it carried out retired the stack's change sets, so the name it
+        // deployed under addresses nothing of that stack.
+        let (code, body) = describe_change_set(
+            &fixture.router,
+            &fixture.executed_name,
+            Some(&fixture.stack),
+        )
+        .await;
         assert_eq!(
-            read_record(
-                &fixture.router,
-                &fixture.executed_name,
-                Some(&fixture.stack)
-            )
-            .await,
+            (code, refusal(&body)),
             (
-                200,
-                fixture.executed_arn.clone(),
-                execution_status::EXECUTE_COMPLETE.to_string()
+                404,
+                (
+                    "ChangeSetNotFound".to_string(),
+                    format!("ChangeSet [{}] does not exist", fixture.executed_name),
+                ),
             ),
-            "case {case:?}: the executed record answers under the name it deployed under"
+            "case {case:?}: expected the retired name to address no record, got {code} {body}"
         );
 
         // Repeating the very same request now addresses no record at all, so it is the same

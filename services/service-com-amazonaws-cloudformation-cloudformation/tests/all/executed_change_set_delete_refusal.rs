@@ -17,9 +17,10 @@
 //! succeeds takes only the change set it addressed: the stack whose change the executed plan
 //! carried out is left exactly where that execution left it.**
 //!
-//! A record whose plan has been carried out is addressed BOTH ways for as long as it is there:
-//! by its own ARN and by the name it was created under, so a delete addressed either way reaches
-//! that record and a request to execute it again is answered on the execution it carried out.
+//! A record whose plan is still the stack's — one being applied to it right now among them — is
+//! addressed BOTH ways: by its own ARN and by the name it was created under. An execution that
+//! has been CARRIED OUT retires the stack's change sets, so from then on only the ARN addresses
+//! the record and the name it deployed under is answered the modelled `ChangeSetNotFound`.
 //!
 //! `change_set_status_refusals.rs` holds the same rule over every `ExecutionStatus` the model
 //! declares, by putting a change set in each; this suite reaches the one the REAL path produces
@@ -217,9 +218,10 @@ async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_sett
             );
 
             // Once the stack has carried the change through the execution has settled, so the
-            // record is CloudFormation's to discard — by its own ARN and by the name it was
-            // created under, both of which go on addressing the record for as long as it is
-            // there.
+            // record is CloudFormation's to discard — by its own ARN, the one value that goes on
+            // addressing it: that execution retired the stack's change sets, so the name the plan
+            // deployed under addresses no record of the stack and a delete carrying it reaches
+            // nothing.
             awaiting_execution_status(
                 &case,
                 &router,
@@ -234,15 +236,15 @@ async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_sett
                 let (code, body) = delete_change_set(&router, &addressed, stack).await;
                 assert_eq!(
                     code, 200,
-                    "case {case:?}: the record of the settled execution is discardable by \
-                     the name it was created under, got {code} {body}"
+                    "case {case:?}: a delete that addresses no record is the empty success, got \
+                     {code} {body}"
                 );
                 let (code, body) = describe_change_set(&router, &applied_arn, None).await;
                 assert_eq!(
-                    (code, refused(&body).0),
-                    (404, "ChangeSetNotFound".to_string()),
-                    "case {case:?}: that delete discarded the record of the execution, got \
-                     {code} {body}"
+                    (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                    (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                    "case {case:?}: the retired name reached nothing, so the record stays under \
+                     its ARN, got {code} {body}"
                 );
             }
             let (code, body) = delete_change_set(&router, &applied_arn, None).await;

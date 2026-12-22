@@ -4,11 +4,12 @@
 //! deploy carried out, plan the next one under the SAME change-set name, execute it, and read
 //! the stack back.
 //!
-//! RULE: `DeleteChangeSet` discards a RECORD, not the stack. Once a change set's execution has
-//! SETTLED the record is CloudFormation's to discard, whether that execution brought the stack
-//! into being or changed a revision it already carried — the call is answered HTTP 200 with the
-//! empty `DeleteChangeSetResult` and the name it was created under addresses no change set
-//! afterwards. The delete does not touch the stack: it keeps exactly the configuration its
+//! RULE: `DeleteChangeSet` discards a RECORD, not the stack. An execution CARRIED OUT retires the
+//! stack's change sets, whether it brought the stack into being or changed a revision it already
+//! carried: the name the plan deployed under addresses no change set afterwards, so the tidy-up
+//! delete a tool sends under that name is answered HTTP 200 with the empty
+//! `DeleteChangeSetResult` and reaches no record. The delete does not touch the stack: it keeps
+//! exactly the configuration its
 //! execution left in force, and the name is free for the next plan. So the next plan under
 //! that name resolves `Parameter$UsePreviousValue` — "during a stack update, use the existing
 //! parameter value that the stack is using for a given parameter key" — against the values the
@@ -225,20 +226,17 @@ async fn each_deploy_tidies_up_the_plan_the_last_one_executed_and_keeps_the_stac
     for round in rounds() {
         let case = round.case;
 
-        // Every round after the first begins with the tidy-up delete of the plan the last one
-        // carried out, which is the record that name addresses and which reports a CONCLUDED
-        // execution. That execution has settled, so the record is CloudFormation's to discard
-        // whatever the plan was, and the name is free for this round's plan.
+        // Every round after the first begins with the tidy-up delete the tool sends under the
+        // name the last one deployed under. That execution was carried out, so it retired the
+        // stack's change sets: the name addresses no record before the delete and none after it,
+        // and the call is the operation's own empty result.
         if in_force.is_some() {
             let (code, described) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
             assert_eq!(
-                (
-                    code,
-                    xml_text(&described, "ExecutionStatus").unwrap_or_default()
-                ),
-                (200, execution_status::EXECUTE_COMPLETE.to_string()),
-                "case {case:?}: the name must address the plan the last deploy carried out, got \
-                 {code} {described}"
+                (code, refusal(&described).0),
+                (404, "ChangeSetNotFound".to_string()),
+                "case {case:?}: the name of the plan the last deploy carried out addresses no \
+                 change set, got {code} {described}"
             );
             let (code, body) = delete_change_set(&router, DEPLOY_SET, Some(stack)).await;
             assert_empty_delete_result(case, code, &body);
@@ -246,7 +244,7 @@ async fn each_deploy_tidies_up_the_plan_the_last_one_executed_and_keeps_the_stac
             assert_eq!(
                 (code, refusal(&body).0),
                 (404, "ChangeSetNotFound".to_string()),
-                "case {case:?}: the discarded record must leave the name addressing no \
+                "case {case:?}: a delete that reached no record leaves the name addressing no \
                  change set, got {code} {body}"
             );
         }

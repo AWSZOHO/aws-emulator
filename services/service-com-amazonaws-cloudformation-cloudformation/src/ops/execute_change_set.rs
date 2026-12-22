@@ -26,9 +26,14 @@
 //! with the stack, and the stack's OTHER outstanding plans are SUPERSEDED: each was computed
 //! against the configuration this execution replaces, so each reports the modelled `OBSOLETE`
 //! execution status ("in an OBSOLETE state because the stack was already updated") while
-//! staying addressable — a read of one still resolves it, `ListChangeSets` still lists it, and
-//! an execution of one is refused on that status. A change set whose own execution has begun
-//! carries the record of a change the stack took rather than a plan, so nothing supersedes it.
+//! staying addressable by its own ARN, and an execution of one is refused on that status. A
+//! change set whose own execution has begun carries the record of a change the stack took
+//! rather than a plan, so nothing supersedes it. Once that execution has been CARRIED OUT the
+//! stack's change sets are retired: neither the plan the stack took nor the plans it
+//! superseded is a change set of the stack any more, so a request naming one by the
+//! `ChangeSetName` it was created under is answered the modelled `ChangeSetNotFound` and only
+//! the ARN addresses the record
+//! ([`crate::state::StoredChangeSet::name_addresses_it`]).
 //! A change
 //! set whose creation has not completed, or that has already been executed, is
 //! refused with the modelled

@@ -19,8 +19,9 @@
 //! The rows differ along what the rule generalises over: which non-hotswappable property the
 //! fallback change set changes and to what — `Timeout` at the bottom of its modelled range, at
 //! the top of AWS's published function-timeout quota, and `Timeout` together with `MemorySize` —
-//! and the form the delete addresses the executed record by (its own ARN, and the name it
-//! deployed under beside its stack). Every expected value is computed here from what the row
+//! and whether the tool's tidy-up is sent under the name it deployed under first, which the
+//! execution retired, so that call reaches no record and the executed record's own ARN is what
+//! reaches it. Every expected value is computed here from what the row
 //! declares.
 //!
 //! `change_set_status_refusals.rs` holds the same guard over every `ExecutionStatus` the model
@@ -69,12 +70,14 @@ const CREATED_MEMORY: i64 = 192;
 const DEADLINE: Duration = Duration::from_secs(120);
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
-/// How a request addresses the record of the execution: the two forms `ChangeSetName` admits.
+/// How a request addresses the record of the execution: the record's own ARN, which reaches it,
+/// and the name the plan deployed under, which that execution retired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressedBy {
     /// The executed record's own ARN, which names it on its own.
     Arn,
-    /// The name the plan deployed under, with the stack it belonged to beside it.
+    /// The name the plan deployed under, with the stack it belonged to beside it — sent first,
+    /// and reaching nothing, before the ARN tidies the record away.
     NameAndStack,
 }
 
@@ -294,11 +297,22 @@ async fn the_fallback_deployments_executed_change_set_is_discarded_and_its_chang
         });
 
         // ---- The delete the deployment tool issues straight afterwards. ----
-        let (addressed, stack) = match row.addressed_by {
-            AddressedBy::Arn => (arn.as_str(), None),
-            AddressedBy::NameAndStack => (DEPLOY_SET, Some(row.stack)),
-        };
-        let (code, body) = delete_change_set(&router, addressed, stack).await;
+        // A tool that sends it under the name it deployed under reaches no record at all: the
+        // execution that was carried out retired the stack's change sets, so that call takes
+        // nothing and the record is still there.
+        if row.addressed_by == AddressedBy::NameAndStack {
+            let (code, body) = delete_change_set(&router, DEPLOY_SET, Some(row.stack)).await;
+            assert_empty_delete_result(case, code, &body);
+            let (code, body) = describe_change_set(&router, &arn, None).await;
+            assert_eq!(
+                (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                "case {case:?}: a delete carrying the retired name reaches no record, so the \
+                 executed record stays, got {code} {body}"
+            );
+        }
+        // ...and the record's own ARN, the one value that names it on its own, reaches it.
+        let (code, body) = delete_change_set(&router, &arn, None).await;
         assert_empty_delete_result(case, code, &body);
 
         // The delete took the record and nothing else: a read of it, addressed by the ARN that

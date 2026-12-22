@@ -3562,16 +3562,13 @@ impl ComAmazonawsCloudformationCloudformationState {
             return stack_matches.then_some(index);
         }
         // A bare name is resolved within one stack ("If you specify the name of a change
-        // set, you must also specify the stack name"), among the records of that stack —
-        // whatever became of the plan each describes. A record whose execution was carried
-        // out is one of them: the name it was created under goes on addressing it for as
-        // long as the record is there, which is what keeps every call that would act on it
-        // again refused on its own status rather than answered as a change set that never
-        // existed. A plan another execution SUPERSEDED is not one of them: that execution took
-        // the stack's other change sets with it, so the stack has nothing under that name any
-        // more and only the ARN addresses the record ([`StoredChangeSet::name_addresses_it`]).
-        // The LAST matching record answers, so a plan created under the same name afterwards is
-        // the one a bare name addresses.
+        // set, you must also specify the stack name"), among the records that stack still has
+        // a change set under that name for. An execution CARRIED OUT retires them: the plans
+        // it superseded and the plan it carried out itself are no longer change sets of the
+        // stack, so the stack has nothing under those names any more and only the ARN
+        // addresses each record ([`StoredChangeSet::name_addresses_it`]). The LAST matching
+        // record answers, so a plan created under the same name afterwards is the one a bare
+        // name addresses.
         let stack_name_or_id = stack_name_or_id?;
         let stack_id = self.resolve(region, stack_name_or_id)?.stack_id.clone();
         self.change_sets.iter().rposition(|change_set| {

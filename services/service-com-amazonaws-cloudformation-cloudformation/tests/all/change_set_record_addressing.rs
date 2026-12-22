@@ -9,15 +9,14 @@
 //!
 //! > A change-set record is addressed by its own ARN, and by the `ChangeSetName` it was
 //! > created under beside its stack ("if you specify the name of a change set, you must also
-//! > specify the stack name"), for as long as the record is one of that stack's change sets
-//! > under it — whatever became of the plan it describes. So a call that would act on such a
-//! > record again is decided from the record: it reads back with the `ExecutionStatus` it
-//! > reached, and an execution of it is refused `InvalidChangeSetStatus` with
-//! > `ChangeSet [<ChangeSetId>] cannot be executed in its current execution status of
-//! > [<ExecutionStatus>]`, whichever of the two ways the request named it. A `ChangeSetName` no
-//! > record of that stack carries — a plan another execution SUPERSEDED among them, since that
-//! > execution took the stack's other change sets with it — and an ARN the store no longer
-//! > holds at all are answered the modelled `ChangeSetNotFound`.
+//! > specify the stack name") for as long as the record is one of that stack's change sets
+//! > under it. So a call that would act on such a record again is decided from the record: it
+//! > reads back with the `ExecutionStatus` it reached, and an execution of it is refused
+//! > `InvalidChangeSetStatus` with `ChangeSet [<ChangeSetId>] cannot be executed in its current
+//! > execution status of [<ExecutionStatus>]`, whichever of the two ways the request named it. A
+//! > `ChangeSetName` no record of that stack carries — the plans an execution that was CARRIED
+//! > OUT retired among them, the plan it applied and the plans it superseded alike — and an ARN
+//! > the store no longer holds at all are answered the modelled `ChangeSetNotFound`.
 //!
 //! The rows span what the rule generalises over: HOW the request addresses the record (its
 //! own ARN, and the name it was created under beside its stack name and beside its stack id),
@@ -25,6 +24,11 @@
 //! change through, a plan another execution superseded) and WHICH operation acts on it
 //! (`DescribeChangeSet` and `ExecuteChangeSet`). The names that address nothing are rows of
 //! their own, so the not-found answer is pinned beside the refusals rather than assumed.
+//!
+//! What RETIRES a name is the stack taking a plan: an execution carried out takes the stack's
+//! change sets with it — the plan it applied and the plans it superseded — while an execution
+//! that did not carry its change through left the stack where it was, so that plan is still one
+//! of the stack's own and its name still addresses it.
 //!
 //! `change_set_status_refusals` holds the refusal WORDING over every `ExecutionStatus` the
 //! model declares and `executed_change_set_frees_its_name` what the stack still HOLDS; this
@@ -178,12 +182,15 @@ async fn a_record_is_addressed_by_its_arn_and_by_the_name_it_was_created_under()
                 addressed(addressing, &change_set, &change_set_id, &stack, &stack_id);
             let stack_named = stack_named.as_deref();
 
-            // A plan another execution superseded is no longer one of the stack's change sets
-            // under the name it was created under, so that name names nothing; its own ARN
-            // goes on naming it, as every other state's does.
-            if *execution == execution_status::OBSOLETE
-                && !matches!(addressing, Addressing::Arn)
-            {
+            // A plan an execution CARRIED OUT retired — the plan the stack took, and the plans
+            // that execution superseded — is no longer one of the stack's change sets under the
+            // name it was created under, so that name names nothing; its own ARN goes on naming
+            // it, as every other state's does.
+            let name_retired = matches!(
+                *execution,
+                execution_status::OBSOLETE | execution_status::EXECUTE_COMPLETE
+            );
+            if name_retired && !matches!(addressing, Addressing::Arn) {
                 let not_found = format!("ChangeSet [{named}] does not exist");
                 for (operation, answered) in [
                     (

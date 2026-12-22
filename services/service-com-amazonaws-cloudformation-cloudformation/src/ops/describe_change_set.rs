@@ -6,8 +6,11 @@
 //! and execution status — together with the resource-level `Changes` computed when it was
 //! created, one bounded page at a time.
 //!
-//! A change set is addressed by its ARN, or by name plus the stack it belongs to; neither
-//! resolving one answers the modelled 404. This read validates no `NextToken` at all: a
+//! A change set is addressed by its ARN, or by name plus the stack it belongs to for as long as
+//! that stack still has a change set under the name — a plan an execution superseded and a plan
+//! an execution CARRIED OUT are retired, so only their ARN resolves them and the name is
+//! answered the modelled 404
+//! ([`crate::state::StoredChangeSet::name_addresses_it`]). This read validates no `NextToken` at all: a
 //! token it issued resumes the walk it was minted for, and every other value — one it never
 //! issued, one past the member's declared maximum — names no position, so the read answers
 //! from the first page (see `crate::service::unvalidated_next_token`, which is where the

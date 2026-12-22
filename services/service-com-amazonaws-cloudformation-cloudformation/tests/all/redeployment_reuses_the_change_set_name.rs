@@ -7,12 +7,12 @@
 //! RULE: a change set is a PLAN the stack holds until it is carried out or discarded. Executing
 //! it carries it out — the plan becomes the stack's revision, so the stack holds that record no
 //! longer and the name it deployed under is free for the next deployment to plan under, with no
-//! delete in between; `DeleteChangeSet` discards the record whatever its execution came to, so a
-//! deployment tool's tidy-up delete of the plan it just executed is answered. Every
+//! delete in between; the tidy-up delete a deployment tool sends under that name is answered the
+//! operation's own empty result and reaches no record, while `DeleteChangeSet` carrying the
+//! record's own ARN discards it. Every
 //! round therefore reads back as a change set of its own (its own ARN, its own plan), the stack
 //! keeps every change its executions carried out, and the record of each round's execution stays
-//! addressable by its OWN ARN until it is discarded — and by the shared NAME until the next round
-//! plans under it, which is then the plan that name addresses. What the store KEEPS of the records
+//! addressable by its OWN ARN alone until it is discarded. What the store KEEPS of the records
 //! a stack no longer holds is bounded, oldest reclaimed first, so deploying in a loop cannot grow
 //! it without limit.
 //!
@@ -92,22 +92,22 @@ async fn a_redeployment_plans_under_the_name_the_last_one_deployed_under() {
         let case = format!("round {round}");
         // Every round after the first plans under the name the round before it deployed under,
         // with no delete in between: the execution carried that plan out, so the stack holds the
-        // record no longer and the name is free. The tidy-up delete of that record is answered
-        // whatever the plan was — the execution has settled — and the name addresses no change
-        // set afterwards.
+        // record no longer and the name is free. The tidy-up delete a tool sends under that name
+        // is answered the operation's own empty result and reaches no record, and the name
+        // addresses no change set before and after it.
         if round > 0 {
             let (code, body) = delete_change_set(&router, DEPLOY_SET, stack).await;
             assert_eq!(
                 code, 200,
-                "case {case:?}: the record of the settled execution must be deletable, got \
+                "case {case:?}: a delete that addresses no record is the empty success, got \
                  {code} {body}"
             );
             let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
             assert_eq!(
                 (code, refusal(&body).0),
                 (404, "ChangeSetNotFound".to_string()),
-                "case {case:?}: the name must address no record once it was discarded, got \
-                 {code} {body}"
+                "case {case:?}: the name of a plan the round before it carried out addresses no \
+                 record, got {code} {body}"
             );
         }
 
@@ -176,23 +176,15 @@ async fn a_redeployment_plans_under_the_name_the_last_one_deployed_under() {
             expected_ids,
             "case {case:?}: expected the stack to carry every round's resources"
         );
-        // ...and the record of that execution is no longer a plan the stack holds, while the
-        // record itself is still there — under its own ARN, and under the shared NAME until the
-        // next round plans under it — reporting the execution it carried out.
+        // ...and the record of that execution is no longer a plan the stack holds: the name it
+        // deployed under addresses no change set of the stack, while the record itself is still
+        // there under its own ARN, reporting the execution it carried out.
         let (code, described) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
         assert_eq!(
-            (
-                code,
-                xml_text(&described, "ChangeSetId").unwrap_or_default(),
-                xml_text(&described, "ExecutionStatus").unwrap_or_default(),
-            ),
-            (
-                200,
-                arn.clone(),
-                execution_status::EXECUTE_COMPLETE.to_string()
-            ),
-            "case {case:?}: the shared name must address the record this round carried out, \
-             got {code} {described}"
+            (code, refusal(&described).0),
+            (404, "ChangeSetNotFound".to_string()),
+            "case {case:?}: the shared name must address no record once this round carried its \
+             plan out, got {code} {described}"
         );
         let (code, described) = describe_change_set(&router, &arn, None).await;
         assert_eq!(

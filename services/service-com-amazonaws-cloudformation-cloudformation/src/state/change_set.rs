@@ -278,9 +278,9 @@ impl StoredChangeSet {
     ///
     /// Such a record is no longer a plan the stack HOLDS ([`Self::stack_holds_it`]): the plan
     /// has been applied, so no read of the stack's plans reports it and the name it was created
-    /// under is free for the next one. The record itself stays, addressed by its own ARN and by
-    /// the name it was created under, which is what keeps the execution it carried out
-    /// answerable.
+    /// under is free for the next one — and names nothing of the stack any more
+    /// ([`Self::name_addresses_it`]). The record itself stays, addressed by its own ARN, which
+    /// is what keeps the execution it carried out answerable.
     ///
     /// An execution that did NOT carry its change through left the stack where it was, so the
     /// plan is still one of the stack's own records: `EXECUTE_FAILED` is not this.
@@ -293,19 +293,23 @@ impl StoredChangeSet {
     ///
     /// "When you execute a change set, CloudFormation deletes all other change sets associated
     /// with the stack because they aren't valid for the updated stack" (`ExecuteChangeSet`'s own
-    /// documentation): the plans that execution SUPERSEDED are no longer the stack's, so the
-    /// name each was created under names nothing of that stack any more and a request carrying
-    /// it is answered the modelled `ChangeSetNotFound`. The RECORD stays — addressed by the ARN
-    /// CloudFormation minted for it, which is the one value that names a change set on its own,
-    /// it reads back in the `OBSOLETE` the model publishes for exactly this state and an
-    /// execution of it is refused on that status.
+    /// documentation): an execution that has been CARRIED OUT retires the stack's change sets —
+    /// the plans it superseded (`OBSOLETE`) and the plan it carried out itself, which the stack
+    /// now carries as its revision rather than holding as a change to make. None of them is a
+    /// change set of that stack any more, so the name each was created under names nothing of
+    /// the stack and a request carrying it is answered the modelled `ChangeSetNotFound` — which
+    /// is also what frees that name for the next plan.
     ///
-    /// Only a plan another execution superseded. A record whose OWN execution has begun is what
-    /// the stack took rather than one of the plans that execution invalidated, so the name goes
-    /// on addressing it — which is what keeps a call that would act on it again refused on its
-    /// own status instead of answered as a change set that never existed.
+    /// The RECORD stays, addressed by the ARN CloudFormation minted for it, which is the one
+    /// value that names a change set on its own: it reads back in the `ExecutionStatus` it
+    /// reached, a second execution of it is refused on that status and a caller may discard it.
+    ///
+    /// Only a plan whose execution CONCLUDED in the stack taking it. A record whose execution is
+    /// still being applied, and one whose execution did not carry its change through, are plans
+    /// of the stack still — the stack is carrying one out, and the other left the stack where it
+    /// was — so the name goes on addressing each.
     pub fn name_addresses_it(&self) -> bool {
-        self.execution_status != execution_status::OBSOLETE
+        self.execution_status != execution_status::OBSOLETE && !self.execution_carried_out()
     }
 
     /// Whether this record is one of the change sets its stack HOLDS — what every read of a
@@ -317,8 +321,8 @@ impl StoredChangeSet {
     /// execution did not carry its change through. It no longer holds a record a
     /// `DeleteChangeSet` discarded ([`Self::discarded`]), nor one whose execution was carried
     /// out ([`Self::execution_carried_out`]) — the plan became the stack's current revision, so
-    /// the stack carries it rather than holding it as a change to make. Both stay addressable,
-    /// by their own ARN and by the name they were created under.
+    /// the stack carries it rather than holding it as a change to make. Both stay addressable by
+    /// their own ARN ([`Self::name_addresses_it`] is which of them a NAME still addresses).
     pub fn stack_holds_it(&self) -> bool {
         !self.discarded && !self.execution_carried_out()
     }
@@ -353,7 +357,7 @@ impl StoredChangeSet {
     /// execution replaced, so nothing can execute it any more — which is exactly what the
     /// model's `ExecutionStatus` reports as `OBSOLETE` ("a change set might be ... in an
     /// OBSOLETE state because the stack was already updated"). The RECORD stays: it is still
-    /// addressable by name and by ARN, `ListChangeSets` still lists it, an execution of it is
+    /// addressable by its own ARN, `ListChangeSets` still lists it, an execution of it is
     /// refused on that status rather than answered not-found, and a caller may discard it.
     ///
     /// Only a PLAN is superseded. A record whose own execution has begun carries the record of

@@ -9,17 +9,18 @@
 //! was — the stack's own creation, or a change to a revision that stack already carried — and
 //! answers the operation's own empty result: HTTP 200, the `DeleteChangeSetResponse` envelope
 //! carrying a `RequestId` and no member of its own (the modelled output shape declares none), and
-//! no error. The call takes nothing but the change set it addressed — by its own ARN or by the
-//! name it was created under, both of which address that one record: the stack the executed plan
-//! changed stays in the status that execution left it and keeps every resource it applied, a
-//! request that addresses no record at all is the same empty success, and asking twice changes
-//! nothing — so the plan, execute and tidy-up cycle runs again over the same stack under the very
-//! same name.
+//! no error. The call takes nothing but the change set it addressed — the record its
+//! `ChangeSetName` resolves: the stack the executed plan changed stays in the status that
+//! execution left it and keeps every resource it applied, a request that addresses no record at
+//! all is the same empty success that takes nothing, and asking twice changes nothing — so the
+//! plan, execute and tidy-up cycle runs again over the same stack under the very same name.
 //!
-//! Both forms reach the record of the execution: a bare name addresses the record it was created
-//! under for as long as that record is there, so the record a delete discarded reads back as the
-//! modelled `ChangeSetNotFound` whichever form the delete addressed it by
-//! (`executed_change_set_delete_refusal.rs` holds that same rule over each change-set type).
+//! WHICH requests reach the record of the execution: its own ARN does, for as long as the record
+//! is there, and the name the plan deployed under does not — the execution that was carried out
+//! retired the stack's change sets, so a delete carrying that name addresses no record and the
+//! executed record stays where it is (`executed_change_set_delete_refusal.rs` holds that same
+//! rule over each change-set type). The name is free for the next round either way, which is
+//! what lets the cycle repeat.
 //!
 //! The table spans the ROUND of the cycle — a deployment tool diverged on the second round, which
 //! is one row here — the kind of change each round plans (a stack brought into existence, a
@@ -239,37 +240,47 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
             );
 
             // The delete the tool issues straight after the execution settles, in the form it
-            // addresses the change set by. Either form addresses the record of that execution —
-            // its own ARN, and the name it was created under beside its stack, both of which go
-            // on addressing the record for as long as it is there. The execution has settled, so
-            // the record is CloudFormation's to discard whatever the plan was, and the call is
-            // answered with the operation's own empty result.
+            // addresses the change set by. Its own ARN reaches the record of that execution: the
+            // execution has settled, so the record is CloudFormation's to discard whatever the
+            // plan was. The name the plan deployed under reaches nothing — that execution
+            // retired the stack's change sets — so the call is the same empty success and the
+            // record stays where it is. Either way the call is answered with the operation's own
+            // empty result.
             let addressed = match addressed_by {
                 AddressedBy::Arn => arn.as_str(),
                 AddressedBy::NameAndStack => DEPLOY_SET,
             };
             let (code, body) = delete_change_set(&router, addressed, &stack).await;
             assert_empty_result(&case, code, &body);
-            // ...and discarding what this call already discarded changes nothing: the same
-            // request is the same empty success, now addressing no record at all.
+            // ...and asking again changes nothing: the same request is the same empty success,
+            // now addressing no record at all.
             let (code, body) = delete_change_set(&router, addressed, &stack).await;
             assert_empty_result(&format!("{case} repeated"), code, &body);
 
-            // The record the delete took away is gone whichever form addressed it: a read
-            // of it is the modelled not-found.
+            // What the delete reached: the ARN took the record away, so a read of it is the
+            // modelled not-found; the retired name took nothing, so the record of the execution
+            // is still there under its ARN.
             let (code, body) = describe_change_set(&router, &arn, None).await;
-            assert_eq!(
-                (code, refusal(&body)),
-                (
-                    404,
+            match addressed_by {
+                AddressedBy::Arn => assert_eq!(
+                    (code, refusal(&body)),
                     (
-                        "ChangeSetNotFound".to_string(),
-                        format!("ChangeSet [{arn}] does not exist"),
+                        404,
+                        (
+                            "ChangeSetNotFound".to_string(),
+                            format!("ChangeSet [{arn}] does not exist"),
+                        ),
                     ),
+                    "case {case:?}: expected the discarded record to read back as not found, \
+                     got {code} {body}"
                 ),
-                "case {case:?}: expected the discarded record to read back as not found, got \
-                 {code} {body}"
-            );
+                AddressedBy::NameAndStack => assert_eq!(
+                    (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                    (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                    "case {case:?}: a delete carrying the retired name reaches no record, so \
+                     the executed record stays, got {code} {body}"
+                ),
+            }
 
             // The stack holds no plan, so the next round plans under the same name...
             let names = listed(&case, &router, &stack).await;

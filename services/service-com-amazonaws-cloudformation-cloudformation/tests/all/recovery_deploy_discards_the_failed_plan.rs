@@ -50,7 +50,8 @@ use crate::update_rollback_recovery::{parameter, parameter_value, template};
 
 /// The ONE change-set name every round of the deployment plans under: "the name must be unique
 /// among all change sets that are associated with the specified stack", so the name is free
-/// again only once the round before it is done with its record.
+/// again only once the round before it is done with its plan — by discarding its record, or by
+/// carrying it out.
 const DEPLOY_SET: &str = "deploy-change-set";
 
 /// The logical id of the declaration that HOLDS the parameter name, and of the one that asks for
@@ -186,7 +187,7 @@ async fn stack_status(router: &MultiServiceRouter, stack: &str) -> Option<String
 }
 
 /// Assert a read of `addressed` is answered the modelled not-found: what a record a delete has
-/// discarded reads back as, whichever of the two forms `ChangeSetName` admits addresses it.
+/// discarded reads back as, and what a name an execution has retired addresses.
 async fn assert_no_record_is_addressed(
     case: &str,
     router: &MultiServiceRouter,
@@ -216,14 +217,30 @@ async fn a_parked_deployment_is_discarded_and_the_name_carries_the_next_round() 
             let case = format!("{} (round {index})", row.case);
 
             // Every round after the first plans under the name the round before it deployed
-            // under, which is free only once that round's record has been discarded — and that
-            // record is in the terminal execution status its own deployment reached.
+            // under. The tool tidies that round's record up first: a plan whose execution did
+            // not carry its change through is still the stack's, so the name reaches it and the
+            // delete discards it, while a plan an execution CARRIED OUT was retired with that
+            // execution — the name reaches nothing, the tidy-up takes nothing, and the record
+            // stays under the ARN that names it on its own. Either way the name is free for this
+            // round.
             if let Some(previous) = arns.last().cloned() {
+                let previous_round = &row.rounds[index - 1];
+                let carried_out = previous_round.execution_settles_to
+                    == execution_status::EXECUTE_COMPLETE;
                 let before = stack_status(&router, row.stack).await;
                 let (code, body) = delete_change_set(&router, DEPLOY_SET, Some(row.stack)).await;
                 assert_empty_delete_result(&case, code, &body);
-                for addressed in [DEPLOY_SET, previous.as_str()] {
-                    assert_no_record_is_addressed(&case, &router, addressed, row.stack).await;
+                assert_no_record_is_addressed(&case, &router, DEPLOY_SET, row.stack).await;
+                if carried_out {
+                    let (code, body) = describe_change_set(&router, &previous, None).await;
+                    assert_eq!(
+                        (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                        (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                        "case {case:?}: the record of an execution that was carried out stays \
+                         under its own ARN, got {code} {body}"
+                    );
+                } else {
+                    assert_no_record_is_addressed(&case, &router, &previous, row.stack).await;
                 }
                 // Discarding a plan is not a change to the STACK: it rests exactly where the
                 // round before it left it, which is what the next plan is computed against.

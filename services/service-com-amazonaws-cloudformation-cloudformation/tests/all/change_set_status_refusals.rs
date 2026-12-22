@@ -507,50 +507,43 @@ async fn an_executed_change_set_keeps_the_record_of_its_execution() {
             "case {case:?}: the execution completes with the stack, got {body}"
         );
         // ...and what is left is the RECORD of the change the stack took, addressed by its own
-        // ARN and by the name it was created under: a call asking for it to be executed again
-        // is answered on the execution that happened, whichever way it names the record. The
-        // plan is no longer one the stack HOLDS — it became the stack's own revision — so no
-        // read of the stack's plans reports it.
+        // ARN: a call asking for it to be executed again is answered on the execution that
+        // happened. The plan is no longer one the stack HOLDS — it became the stack's own
+        // revision — so no read of the stack's plans reports it and the NAME it was created
+        // under addresses nothing of that stack any more.
         let (code, body) = describe_change_set(&router, &change_set_id, None).await;
         assert_eq!(
             (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
             (200, execution_status::EXECUTE_COMPLETE.to_string()),
             "case {case:?}: the executed change set stays readable by its ARN, got {body}"
         );
-        let (code, body) = describe_change_set(&router, &change_set_name, Some(&stack_name)).await;
-        assert_eq!(
+        for (operation, answered) in [
             (
-                code,
-                xml_text(&body, "ChangeSetId").unwrap_or_default(),
-                xml_text(&body, "ExecutionStatus").unwrap_or_default(),
+                "DescribeChangeSet",
+                describe_change_set(&router, &change_set_name, Some(&stack_name)).await,
             ),
             (
-                200,
-                change_set_id.clone(),
-                execution_status::EXECUTE_COMPLETE.to_string(),
+                "ExecuteChangeSet",
+                execute_change_set(&router, &change_set_name, Some(&stack_name)).await,
             ),
-            "case {case:?}: the name it was created under addresses that record, got {code} \
-             {body}"
-        );
-        let (code, body) = execute_change_set(&router, &change_set_name, Some(&stack_name)).await;
-        assert_eq!(
-            (
-                code,
-                xml_text(&body, "Code").unwrap_or_default(),
-                xml_text(&body, "Message").unwrap_or_default(),
-            ),
-            (
-                400,
-                "InvalidChangeSetStatus".to_string(),
-                format!(
-                    "ChangeSet [{change_set_id}] cannot be executed in its current execution \
-                     status of [{}]",
-                    execution_status::EXECUTE_COMPLETE
+        ] {
+            assert_eq!(
+                (
+                    answered.0,
+                    xml_text(&answered.1, "Code").unwrap_or_default(),
+                    xml_text(&answered.1, "Message").unwrap_or_default(),
                 ),
-            ),
-            "case {case:?}: executing it again by name is answered on the execution that \
-             happened, got {body}"
-        );
+                (
+                    404,
+                    "ChangeSetNotFound".to_string(),
+                    format!("ChangeSet [{change_set_name}] does not exist"),
+                ),
+                "case {case:?}: the retired name addresses no change set of the stack, so \
+                 {operation} is answered the modelled not-found, got {} {}",
+                answered.0,
+                answered.1
+            );
+        }
         let (code, body) = call(
             &router,
             "ListChangeSets",

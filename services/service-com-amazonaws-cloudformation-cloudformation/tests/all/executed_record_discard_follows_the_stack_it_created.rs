@@ -13,10 +13,11 @@
 //! not the `ChangeSetType` string: a `CREATE` change set planned on a stack another `CREATE` left
 //! in `REVIEW_IN_PROGRESS` still brings that stack into being, an `IMPORT` of resources into a
 //! stack that is not there yet brings one into being too, and the same `IMPORT` against a stack
-//! that already exists does not. The request form each row is addressed by alternates between the
-//! two `ChangeSetName` admits (the record's own ARN, and the name it was created under beside its
-//! stack), and one row states no `ChangeSetType` at all — "by default, CloudFormation specifies
-//! UPDATE".
+//! that already exists does not. One row in every other pair also sends the tidy-up under the name
+//! the plan deployed under first: that execution retired the stack's change sets, so such a
+//! request addresses no record — it is the empty success that takes nothing, and the record's own
+//! ARN is what reaches it. One row states no `ChangeSetType` at all — "by default, CloudFormation
+//! specifies UPDATE".
 //!
 //! `executed_change_set_delete_refusal.rs` drives the CREATE and UPDATE rows of this rule with
 //! the execution still in flight as the refusing control, and `change_set_status_refusals.rs`
@@ -46,12 +47,14 @@ const TOPIC: &str = r#"{"Resources":{"A":{"Type":"AWS::SNS::Topic"}}}"#;
 const TOPIC_AND_GROUP: &str =
     r#"{"Resources":{"A":{"Type":"AWS::SNS::Topic"},"G":{"Type":"AWS::Logs::LogGroup"}}}"#;
 
-/// How a row addresses the record of the execution: the two forms `ChangeSetName` admits.
+/// How a row addresses the record of the execution: the record's own ARN, which reaches it, and
+/// the name the plan deployed under, which the execution retired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressedBy {
     /// The record's own ARN, which names it on its own.
     Arn,
-    /// The name it was created under, with the stack it belongs to beside it.
+    /// The name it was created under, with the stack it belongs to beside it — sent first, and
+    /// reaching nothing, before the ARN tidies the record away.
     NameAndStack,
 }
 
@@ -257,12 +260,23 @@ async fn an_executed_record_is_discarded_however_its_plan_came_about() {
         )
         .await;
 
-        // The tidy-up delete, addressed the way the row states.
-        let (addressed, stack) = match row.addressed_by {
-            AddressedBy::Arn => (arn.as_str(), None),
-            AddressedBy::NameAndStack => (change_set_name.as_str(), Some(row.stack)),
-        };
-        let (code, body) = delete_change_set(&router, addressed, stack).await;
+        // The tidy-up delete. A row that sends it under the name the plan deployed under
+        // addresses no record at all — the execution that was carried out retired the stack's
+        // change sets — so that call takes nothing and the record is still there; the record's
+        // own ARN is what reaches it.
+        if row.addressed_by == AddressedBy::NameAndStack {
+            let (code, body) =
+                delete_change_set(&router, &change_set_name, Some(row.stack)).await;
+            assert_empty_delete_result(case, code, &body);
+            let (code, body) = describe_change_set(&router, &arn, None).await;
+            assert_eq!(
+                (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                "case {case:?}: a delete carrying the retired name reaches no record, so the \
+                 executed record stays, got {code} {body}"
+            );
+        }
+        let (code, body) = delete_change_set(&router, &arn, None).await;
         assert_empty_delete_result(case, code, &body);
         let (code, body) = describe_change_set(&router, &arn, None).await;
         assert_eq!(
@@ -278,7 +292,7 @@ async fn an_executed_record_is_discarded_however_its_plan_came_about() {
              {code} {body}"
         );
         // ...and asking again is the same empty success, now addressing no record at all.
-        let (code, body) = delete_change_set(&router, addressed, stack).await;
+        let (code, body) = delete_change_set(&router, &arn, None).await;
         assert_empty_delete_result(case, code, &body);
     }
 }

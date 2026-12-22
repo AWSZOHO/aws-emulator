@@ -14,9 +14,10 @@
 //! free for the next plan and the next round updates the same stacks and the same resources again.
 //!
 //! The rows differ along what the rule generalises over: the DEPTH of the hierarchy below the
-//! record the delete addresses (a child of the root, and a grandchild one level below it) and the
-//! two forms `ChangeSetName` admits for the executed record (its own ARN, and the name it deployed
-//! under beside its stack). Each row runs the cycle twice, so the round a deployment tool diverged
+//! record the delete addresses (a child of the root, and a grandchild one level below it) and
+//! whether the tidy-up is sent under the name it deployed under first, which the execution
+//! retired, so that call reaches no record and the executed record's own ARN is what reaches it.
+//! Each row runs the cycle twice, so the round a deployment tool diverged
 //! on is one row of that table too.
 //!
 //! `change_set_status_refusals.rs` holds the same guard over every `ExecutionStatus` the model
@@ -81,13 +82,14 @@ const DISPLAY_NAMES: [&str; 3] = [
 /// never the time it took.
 const EXECUTION_DEADLINE: Duration = Duration::from_secs(180);
 
-/// How a request addresses the executed record it is about: the two forms `ChangeSetName`
-/// admits.
+/// How a request addresses the executed record it is about: the record's own ARN, which reaches
+/// it, and the name the plan deployed under, which that execution retired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressedBy {
     /// The executed record's own ARN, which names it on its own.
     Arn,
-    /// The name the plan deployed under, with the stack it belonged to beside it.
+    /// The name the plan deployed under, with the stack it belonged to beside it — sent first,
+    /// and reaching nothing, before the ARN tidies the record away.
     NameAndStack,
 }
 
@@ -421,12 +423,21 @@ async fn a_hierarchys_executed_change_set_is_discarded_and_its_name_redeployed()
 
             // The round is done with the plan it executed, and the tidy-up delete it issues is
             // answered: the execution has settled, so the record is CloudFormation's to discard
-            // whichever form the request addressed it by.
-            let (addressed, stack) = match row.addressed_by {
-                AddressedBy::Arn => (root_id.as_str(), None),
-                AddressedBy::NameAndStack => (DEPLOY_SET, Some(row.stack)),
-            };
-            let (code, body) = delete_change_set(&router, addressed, stack).await;
+            // under the ARN that names it on its own. A round that sends the tidy-up under the
+            // name it deployed under reaches no record — that execution retired the stack's
+            // change sets — so the call takes nothing and the record is still there.
+            if row.addressed_by == AddressedBy::NameAndStack {
+                let (code, body) = delete_change_set(&router, DEPLOY_SET, Some(row.stack)).await;
+                assert_empty_delete_result(case, code, &body);
+                let (code, body) = describe_change_set(&router, &root_id, None).await;
+                assert_eq!(
+                    (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                    (200, execution_status::EXECUTE_COMPLETE.to_string()),
+                    "case {case:?}: a delete carrying the retired name reaches no record, so \
+                     the executed record stays, got {code} {body}"
+                );
+            }
+            let (code, body) = delete_change_set(&router, &root_id, None).await;
             assert_empty_delete_result(case, code, &body);
 
             // What the delete took away is the root's record and every nested change set of the
