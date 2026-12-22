@@ -16,19 +16,21 @@
 //!
 //! THREE addressings resolve, for the reason the shared data-plane reading states
 //! ([`service_common::data_plane_addressing`]): a client on the machine this emulator runs on
-//! resolves no host AWS serves, so what this service ANNOUNCES carries the url id in the same
-//! place the recorded member does — the FIRST LABEL of the host — written in a zone that leads
-//! back to this process and on the port the core bound ([`announced_function_url`]).
+//! resolves no host AWS serves, and it resolves no name this service MINTS either, so what
+//! this service ANNOUNCES is an address this process answers at — the `host:port` of a
+//! listener the core bound — carrying the url id where such an address can carry it, in the
+//! PATH behind the reserved marker ([`announced_function_url`]).
 //!
-//! * HOST-STYLE, the addressing `FunctionUrlConfig$FunctionUrl` is published in: the host's
+//! * HOST-STYLE, the addressing AWS publishes `FunctionUrlConfig$FunctionUrl` in: the host's
 //!   first label is the url id and the whole path is the request path. It is read FIRST,
 //!   because such a host identifies one function URL and nothing else — a client that resolves
-//!   AWS's own hosts, and a consumer handed the announced value, address a URL this way.
+//!   AWS's own hosts addresses a URL this way.
 //! * LOCAL-ENDPOINT style, behind the reserved
 //!   [`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`] segment, read on
 //!   every other host because the marker is explicit: `/_aws/lambda-url/<url-id>/<path>`, and
-//!   the endpoint HOST spelling `/_aws/<url-id>.lambda-url.<region>.on.aws/<path>`. It is how
-//!   a rewriter carries the endpoint across on an address whose host it cannot set.
+//!   the endpoint HOST spelling `/_aws/<url-id>.lambda-url.<region>.on.aws/<path>`. It is the
+//!   addressing this service ANNOUNCES ([`announced_function_url`]), and how a rewriter
+//!   carries the endpoint across on an address whose host it cannot set.
 //! * PATH-STYLE: the url id is the FIRST PATH SEGMENT and the request path is what follows
 //!   it, read only on a host that names NO service (the emulator's own endpoint) or names
 //!   THIS one, so a first segment that happens to equal a url id cannot take a request away
@@ -42,6 +44,10 @@ use super::*;
 
 /// The label every function URL host carries after its url id, as
 /// [`super::function_url`] spells it: `<url-id>.lambda-url.<region>.on.aws`.
+///
+/// It is also the label that names this PLANE inside an address of this emulator's own
+/// ([`served_endpoint_url`], `/_aws/lambda-url/<url-id>/`), so the one name this service is
+/// addressed by is spelled once.
 pub const FUNCTION_URL_LABEL: &str = FUNCTION_URL_HOST_SUFFIX;
 
 /// The domain AWS serves a function URL host in, after the region label — the zone
@@ -204,34 +210,29 @@ pub fn function_url_host_in_zone(region: &str, url_id: &str, zone: &str) -> Stri
 ///
 /// The member exists for a client to FETCH — "the HTTP URL endpoint for your function", "a
 /// dedicated HTTP(S) endpoint that you can use to invoke your function" — so the value has to
-/// be an address a client of THIS process can dial and reach this function URL at, and the
-/// IDENTITY of the URL has to sit where a consumer of such an endpoint reads it:
+/// be an address a client of THIS process can DIAL and reach this function URL at. That is
+/// what decides both halves of it:
 ///
-/// * the HOST carries that identity, in the layout the recorded member is published in
-///   ([`function_url_host_in_zone`]): the url id as the FIRST label, `lambda-url` behind it
-///   and the Region behind that, with the whole path being `/`. A consumer of a published
-///   endpoint splits the value into a HOST and a path of its own — a CloudFront
-///   `Origin$DomainName`, an integration's host, the `Host` a SigV4 signature is computed
-///   over — so an identity carried in a path prefix is one none of them can use: the host
-///   they take would name no function URL at all;
-/// * the ZONE that host is written in is the one this emulator may announce a name of its own
-///   in (`service_common::data_plane_addressing::announced_zone_of_authority`, read off the
-///   address below): the zone RFC 6761 reserves for the loopback interface the core binds on,
-///   or an operator's own endpoint name where this emulator is served under one — never the
-///   zone AWS serves, which resolves nowhere near this process;
-/// * the PORT is the one the address below names, because the socket this URL answers on is
-///   not the `https` port and a client dials the value as given.
+/// * the AUTHORITY is one this process answers at, as the core reports it — the `host:port` of
+///   a socket the core bound, or the endpoint this emulator is served on. It is never a name
+///   this service composes: nothing on the machine a client runs on resolves a name of this
+///   service's own invention, so a client handed one reaches nothing at all, however
+///   AWS-shaped the name reads;
+/// * the url id is therefore carried in the PATH, which is the only part of such an address
+///   left to carry it: behind the reserved
+///   [`::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`] marker and this
+///   plane's own label ([`served_endpoint_url`]), the addressing this plane resolves on every
+///   host ([`local_endpoint_path`]). A consumer appends its own path to the value, and that
+///   path is the path WITHIN the URL.
 ///
-/// WHICH address the port and the zone are read off follows the addressings the module doc
-/// above states, in the same order the API Gateway V2 plane announces an api's endpoint in:
+/// WHICH address, in the same order the API Gateway V2 plane announces an api's endpoint in:
 ///
 /// * `endpoint`, the `host:port` of the LISTENER opened for this URL
 ///   ([`super::function_url_endpoint`]), when this engine vends one: that port answers for
 ///   this one function URL, and it is where an answer this URL delivers LIVE is written from;
 /// * a request that addressed the EMULATOR'S OWN endpoint
 ///   ([`::service_common::data_plane_addressing::reached_emulator_endpoint`]) comes from a
-///   client that resolves nothing else, so the URL is announced on that same endpoint's port,
-///   which this plane claims host-style;
+///   client that resolves nothing else, so the URL is announced on that same endpoint;
 /// * a URL created through any other request on an emulator that IS served on a port
 ///   ([`::service_common::data_plane_addressing::served_endpoint_authority`]) is announced
 ///   on that port, the one address this process answers on, so a URL minted by an
@@ -242,21 +243,21 @@ pub fn function_url_host_in_zone(region: &str, url_id: &str, zone: &str) -> Stri
 ///   `FunctionUrlConfig$FunctionUrl` is recorded in, in the zone AWS serves.
 ///
 /// Every announced form stays inside the model's 40..100 `FunctionUrl` length constraint. The
-/// scheme, the 32-character url id and the labels behind it are 52 characters of it on their
-/// own, so the announced value clears the floor whatever zone it sits in — and a zone long
-/// enough to pass [`FUNCTION_URL_MAX_LEN`] (an operator's own endpoint name can be) is
-/// announced as [`super::function_url()`] mints it rather than answering a value the member's
-/// own constraint refuses.
+/// scheme, the marker, this plane's label and the 32-character url id are 58 characters of it
+/// before the authority, so the announced value clears the floor at every address — and an
+/// authority long enough to pass [`FUNCTION_URL_MAX_LEN`] (an operator's own endpoint name can
+/// be) is announced as [`super::function_url()`] mints it rather than answering a value the
+/// member's own constraint refuses.
 ///
 /// The scheme is `https` in every form rather than the one the endpoint base carries,
 /// because a function URL IS an HTTPS endpoint — `CreateFunctionUrlConfig` hands out "a
 /// dedicated HTTP(S) endpoint" and every listener of this process presents the core's
 /// certificate, so the scheme is the resource's and not the request's. That certificate names
-/// the loopback interface's own names and addresses and no per-resource host, so a client that
-/// VERIFIES it completes its handshake under one of those and states the announced authority
-/// as its `Host` — which is the address this plane resolves the URL by
-/// ([`function_url_host_parts`]) and the address the socket serving it admits
-/// ([`super::function_url_endpoint`]).
+/// the loopback interface's own names and addresses, which is what the announced authority is,
+/// so a client that VERIFIES it completes its handshake and states that authority as its
+/// `Host` — the address the socket serving the URL admits
+/// ([`super::function_url_endpoint`]) and the address this plane resolves the URL by
+/// ([`published_function_url`], beside the path the value carries).
 #[must_use]
 pub fn announced_function_url(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -279,36 +280,28 @@ pub fn announced_function_url(
             )
         });
     served
-        .map(|authority| served_endpoint_url(&authority, region, url_id))
+        .map(|authority| served_endpoint_url(&authority, url_id))
         .filter(|announced| announced.len() <= FUNCTION_URL_MAX_LEN)
         .unwrap_or_else(|| function_url(region, url_id))
 }
 
-/// `https://<url-id>.lambda-url.<region>.<zone>[:<port>]/` — the function URL `url_id` as it
-/// is announced for the address `authority` this emulator answers it at
+/// `https://<authority>/_aws/lambda-url/<url-id>/` — the function URL `url_id` as it is
+/// announced for the address `authority` this emulator answers it at
 /// ([`announced_function_url`]).
 ///
-/// The ONE composer of that value: the endpoint host is [`function_url_host_in_zone`]'s, the
-/// zone is the one this emulator may announce a name of its own in
-/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`], the workspace's
-/// one reading of that question) and the port is the one `authority` names, so the address this
-/// service hands a caller is the address its own host reading
-/// ([`function_url_host_parts`]) claims a request at and the address the socket serving the URL
-/// admits (`super::function_url_endpoint`).
+/// The ONE composer of that value: `authority` is a `host[:port]` a client DIALS AS GIVEN (an
+/// address the core reported for one of its listeners, or the endpoint this request reached)
+/// and the url id sits behind the reserved marker and this plane's own label, so the address
+/// this service hands a caller is an address this process answers at and the one
+/// [`local_endpoint_path`] reads the url id back off — whatever host it is dialled at.
 ///
-/// The PATH is the endpoint's own root and nothing else, because the whole identity of the URL
-/// is in the host: a consumer appends its own path to the value, and that path is the path
-/// WITHIN the URL.
-fn served_endpoint_url(authority: &str, region: &str, url_id: &str) -> String {
-    let host = function_url_host_in_zone(
-        region,
-        url_id,
-        &::service_common::data_plane_addressing::announced_zone_of_authority(authority),
-    );
-    match ::service_common::data_plane_addressing::addressed_port(Some(authority)) {
-        Some(port) => format!("https://{host}:{port}/"),
-        None => format!("https://{host}/"),
-    }
+/// The path ends in the `/` a function URL's own root is addressed by, so a consumer appending
+/// its own path to the announced value names a path WITHIN the URL.
+fn served_endpoint_url(authority: &str, url_id: &str) -> String {
+    format!(
+        "https://{authority}/{marker}/{FUNCTION_URL_LABEL}/{url_id}/",
+        marker = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
+    )
 }
 
 /// What a request ADDRESSES, read from the address ALONE: which function URL it names and
@@ -465,7 +458,10 @@ pub struct FunctionUrlTarget {
     /// The HOST of the address this URL was PUBLISHED at ([`announced_function_url`], as
     /// stored on the configuration): the NAME a client was handed, carrying no port — which
     /// is what the handler is told about in the event's `requestContext.domainName`
-    /// ([`announced_host`]).
+    /// ([`announced_host`]). The url id the event reports as `domainPrefix` and `apiId` is
+    /// the configuration's own rather than a label of this name
+    /// (`crate::service::function_url::event`), because the identity of an announced address
+    /// of this emulator's own sits in its path.
     pub announced_host: String,
     /// The AUTHORITY of the address this URL was published at ([`announced_authority`]): the
     /// host together with the port a client has to dial, which is what a request addressed
@@ -777,101 +773,50 @@ pub fn function_url_iso8601(at: ::std::time::SystemTime) -> String {
 mod tests {
     use super::*;
 
-    /// RULE: the value announced for a function URL carries the url id as the FIRST LABEL of
-    /// its host, with `lambda-url` and the Region behind it, the port this emulator answers
-    /// that URL on and the endpoint's own root as its whole path; it READS BACK as that same
-    /// function URL's own root wherever the zone is one this plane answers for, and clears the
-    /// member's 40-character floor whatever address it sits on — while a zone long enough to
-    /// pass the ceiling is what makes `announced_function_url` answer the documented form
-    /// instead, which fits the bounds too.
+    /// RULE: the value announced for a function URL is an address this process ANSWERS AT —
+    /// the `host[:port]` it is reached at, carried verbatim, with no label this service
+    /// composed — and carries the url id in its PATH, behind the reserved marker and this
+    /// plane's own label, ending at the URL's own root. It READS BACK as that function URL
+    /// addressed at its root, on EVERY address, and clears the member's 40-character floor
+    /// wherever it sits — while an address long enough to pass the ceiling is what makes
+    /// `announced_function_url` answer the documented form instead, which fits the bounds too.
     ///
     /// The rows span what the composition generalises over: the emulator's own loopback literal
     /// with a port, the loopback NAME, a bracketed IPv6 literal, an address naming no port at
     /// all, an operator's own endpoint name, and — written against [`FUNCTION_URL_MAX_LEN`],
-    /// the ceiling `smithy_query(query="shape", shape="FunctionUrl")` states — a zone of
+    /// the ceiling `smithy_query(query="shape", shape="FunctionUrl")` states — an authority of
     /// exactly the length that fits and one octet past it.
     #[test]
-    fn an_announced_function_url_names_the_url_id_in_the_host_it_is_served_at() {
+    fn an_announced_function_url_is_an_address_this_process_answers_at() {
         let url_id = "0123456789abcdef0123456789abcdef";
-        // The longest zone the ceiling admits with this url id, this Region and a four-digit
-        // port, and one octet more: the announced value is the scheme, the host, the port and
-        // the root path.
-        let longest_zone = FUNCTION_URL_MAX_LEN
-            - "https://".len()
-            - url_id.len()
-            - FUNCTION_URL_LABEL.len()
-            - DEFAULT_REGION.len()
-            - ":8443/".len()
-            // The three dots between the url id, the label, the Region and the zone.
-            - 3;
-        let fitting_zone = "a".repeat(longest_zone);
-        let overlong_zone = "a".repeat(longest_zone + 1);
-        let fitting = format!("{fitting_zone}:8443");
-        let overlong = format!("{overlong_zone}:8443");
-        // (case, the address this emulator answers the URL at, the host's zone, the port the
-        // value names, whether the value fits the ceiling)
-        let rows: &[(&str, &str, &str, Option<u16>, bool)] = &[
-            (
-                "the emulator's own loopback literal",
-                "127.0.0.1:9297",
-                "localhost",
-                Some(9297),
-                true,
-            ),
-            (
-                "the same endpoint by its loopback NAME",
-                "localhost:39355",
-                "localhost",
-                Some(39355),
-                true,
-            ),
-            (
-                "a bracketed IPv6 loopback literal",
-                "[::1]:39355",
-                "localhost",
-                Some(39355),
-                true,
-            ),
-            (
-                "an address naming no port at all",
-                "127.0.0.1",
-                "localhost",
-                None,
-                true,
-            ),
+        let marker = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE;
+        let within = format!("/{marker}/{FUNCTION_URL_LABEL}/{url_id}/");
+        // The longest authority the ceiling admits beside that path, and one octet more.
+        let longest = FUNCTION_URL_MAX_LEN - "https://".len() - within.len();
+        let fitting = "a".repeat(longest);
+        let overlong = "a".repeat(longest + 1);
+        // (case, the address this emulator answers the URL at, whether the value fits the
+        // ceiling)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the emulator's own loopback literal", "127.0.0.1:9297", true),
+            ("the same endpoint by its loopback NAME", "localhost:39355", true),
+            ("a bracketed IPv6 loopback literal", "[::1]:39355", true),
+            ("an address naming no port at all", "127.0.0.1", true),
             (
                 "an operator's own endpoint name",
                 "emulator.ops.example.internal:8443",
-                "emulator.ops.example.internal",
-                Some(8443),
                 true,
             ),
-            (
-                "a zone of the longest length that fits",
-                &fitting,
-                &fitting_zone,
-                Some(8443),
-                true,
-            ),
-            (
-                "a zone one octet too long",
-                &overlong,
-                &overlong_zone,
-                Some(8443),
-                false,
-            ),
+            ("an authority of the longest length that fits", &fitting, true),
+            ("an authority one octet too long", &overlong, false),
         ];
-        for (case, served_at, zone, port, fits) in rows {
-            let announced = served_endpoint_url(served_at, DEFAULT_REGION, url_id);
-            let expected_host =
-                format!("{url_id}.{FUNCTION_URL_LABEL}.{DEFAULT_REGION}.{zone}");
-            let expected = match port {
-                Some(port) => format!("https://{expected_host}:{port}/"),
-                None => format!("https://{expected_host}/"),
-            };
+        for (case, served_at, fits) in rows {
+            let announced = served_endpoint_url(served_at, url_id);
+            let expected = format!("https://{served_at}{within}");
             assert_eq!(
                 announced, expected,
-                "case {case:?}: expected the url id as the first host label, got {announced:?}"
+                "case {case:?}: expected the address this emulator answers at, carried \
+                 verbatim, with the url id behind the reserved marker, got {announced:?}"
             );
             assert!(
                 announced.len() >= 40,
@@ -894,26 +839,28 @@ mod tests {
                 "case {case:?}: the documented form must fit the modelled bounds, got \
                  {documented:?}"
             );
-            // It reads back as this function URL, off the HOST alone, wherever that host sits
-            // in a zone this plane answers for: the whole point of announcing the endpoint's
-            // own layout. A name in an operator's own zone is resolved against the records
-            // this store holds instead (`published_function_url`), so the pure reading answers
-            // nothing for it.
+            // It reads back as this function URL, addressed at its own root — on every one of
+            // these addresses, because the marker is what names this plane and no host reading
+            // is involved.
             let (authority, path) = announced
                 .strip_prefix("https://")
                 .and_then(|rest| rest.find('/').map(|at| (&rest[..at], &rest[at..])))
                 .unwrap_or_else(|| panic!("case {case:?}: {announced:?} names no address"));
+            assert_eq!(
+                authority, *served_at,
+                "case {case:?}: the announced authority must be the one this emulator answers \
+                 at, got {authority:?}"
+            );
             let addressed = AddressedFunctionUrl {
                 host: Some(authority.to_string()),
                 path,
             };
             let read = named_endpoint(&addressed);
-            let expected = published_in_zone(zone).then_some((url_id, "/"));
             assert_eq!(
                 read.map(|named| (named.url_id, named.request_path)),
-                expected,
-                "case {case:?}: expected the announced value to read back as {expected:?}, \
-                 got {announced:?}"
+                Some((url_id, "/")),
+                "case {case:?}: expected the announced value to read back as this URL's own \
+                 root, got {announced:?}"
             );
         }
     }

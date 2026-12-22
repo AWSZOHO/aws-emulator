@@ -4,8 +4,9 @@
 //!
 //! `FunctionUrlConfig$FunctionUrl` is "the HTTP URL endpoint for your function", handed to a
 //! caller to FETCH. AWS puts the identity of that endpoint in its HOST
-//! (`<url-id>.lambda-url.<region>.on.aws`) and SERVES that name; this emulator announces the
-//! same layout in a zone that leads back to this process, on the port the core bound
+//! (`<url-id>.lambda-url.<region>.on.aws`) and SERVES that name; a client on the machine this
+//! emulator runs on resolves no such name, so this emulator announces an address it ANSWERS
+//! AT instead and carries the url id in the path behind it
 //! (`crate::state::function_url::announced_function_url`).
 //!
 //! So each function URL gets a listener of the EMULATOR's own, opened through the core
@@ -159,7 +160,7 @@ pub struct FunctionUrlEndpoint {
     /// at.
     authority: String,
     /// The url id of the ONE function URL this listener was opened for, which the address that
-    /// URL is announced at names in its first host label
+    /// URL is announced at names in the path behind the reserved marker
     /// (`crate::state::function_url::announced_function_url`).
     url_id: String,
     /// The engine-wide record of which service answers at [`Self::authority`], withdrawn when
@@ -209,12 +210,14 @@ impl FunctionUrlEndpoint {
     /// Record that this service also answers at the authority of `announced_url`, the value
     /// this URL was ANNOUNCED as — the `host:port` a client that was handed it dials.
     ///
-    /// Nobody can read a service off such an address: its first label is the url id and its
-    /// zone is one this emulator announces its own names in
-    /// (`crate::state::function_url::announced_function_url`), so
-    /// `::service_common::data_plane_addressing::service_named_by_host` answers nothing for it
-    /// and every reader that has to place a request addressed there — a plane of another
-    /// service deciding whether a path on a host naming no service is its own, a running
+    /// Ordinarily that authority IS this socket's own, because the announced value is composed
+    /// over it (`crate::state::function_url::announced_function_url`), and then this records
+    /// nothing new. It differs for a URL announced on another address of this emulator's own —
+    /// the endpoint the create reached, where this engine vends no listener — and nobody can
+    /// read a service off such an address: it is a `host:port` rather than an endpoint
+    /// hostname, so `::service_common::data_plane_addressing::service_named_by_host` answers
+    /// nothing for it and every reader that has to place a request addressed there — a plane of
+    /// another service deciding whether a path on a host naming no service is its own, a running
     /// handler signing a request it dials — asks the engine-wide record instead. The record is
     /// written here, beside the socket's own, and withdrawn with it when the port closes.
     ///
@@ -235,12 +238,12 @@ impl FunctionUrlEndpoint {
     }
 
     /// Whether `host` is one of the addresses this function URL is published at: the socket's
-    /// own `host:port`, the address the core bound for this one URL, and a
-    /// function URL ENDPOINT HOST naming THIS url id
+    /// own `host:port`, the address the core bound for this one URL — the authority this URL is
+    /// announced on (`crate::state::function_url::announced_function_url`) — and a function URL
+    /// ENDPOINT HOST naming THIS url id
     /// (`crate::state::function_url::function_url_id_of_host`, which admits only the zones
-    /// such a host can lead here in) — the form this URL is announced under
-    /// (`crate::state::function_url::announced_function_url`) and the name a consumer may
-    /// address it by.
+    /// such a host can lead here in), the name a consumer that resolves AWS's own hosts, or
+    /// rewrote one to reach this process, may address it by.
     ///
     /// Both are addresses of this emulator's own choosing rather than anything a client wrote:
     /// the socket's host is the core's bind, and the name's first label is the url id this
@@ -812,6 +815,13 @@ fn refused_before_the_plane(
     let Some(host) = addressed_authority(parts) else {
         return Some(generated(MISDIRECTED_REQUEST, HOST_REQUIRED));
     };
+    // And a value that is not an ADDRESS at all is refused before it is compared to one: the
+    // bytes admitted below are the bytes the leg is handed over at ([`forwarded`]), so a `Host`
+    // carrying anything a `host[:port]` does not ([`is_a_bare_authority`]) is turned away here
+    // rather than compared under one reading and re-addressed under another.
+    if !is_a_bare_authority(host) {
+        return Some(generated(MISDIRECTED_REQUEST, HOST_NOT_ALLOWED));
+    }
     if !published_at(state, url_id, host) {
         return Some(generated(MISDIRECTED_REQUEST, HOST_NOT_ALLOWED));
     }
@@ -838,6 +848,20 @@ fn refused_before_the_plane(
         return Some(generated(FORBIDDEN, reason));
     }
     None
+}
+
+/// Whether `host` is an ADDRESS and nothing else: a `host[:port]` written with the characters a
+/// hostname, an IP literal and a port carry — the workspace's own reading of that shape
+/// ([`::service_common::data_plane_addressing::is_host_shaped`]) — which admits no userinfo, no
+/// path, no query and no whitespace.
+///
+/// A `Host` is a free-form header, and the value this address ADMITS is the value the leg it
+/// hands over is ADDRESSED at ([`forwarded`], which interpolates it into the leg's URI, where a
+/// `/` would end the authority and leave the rest as a path). So only a value that is an
+/// authority WHOLE is compared and carried: anything else is refused before either reading is
+/// taken, which is what keeps the two readings from differing.
+fn is_a_bare_authority(host: &str) -> bool {
+    ::service_common::data_plane_addressing::is_host_shaped(host)
 }
 
 /// The methods of a request to a function URL that only READ what the function holds — RFC
@@ -869,6 +893,12 @@ fn reads_only(method: &str) -> bool {
 /// such a value is still an address of this emulator's own choosing, so a client that followed
 /// the announced value verbatim is served rather than turned away at the socket that announced
 /// it.
+///
+/// `host` is compared WHOLE, byte for byte, against each of those addresses: it is the value the
+/// leg this address hands over is addressed at ([`forwarded`]), and it is already known to be an
+/// authority and nothing else ([`is_a_bare_authority`], applied before this is reached), so no
+/// reading here normalises it into another value — a comparison made after stripping part of it
+/// would admit a `Host` the leg is then addressed at whole.
 fn published_at(
     state: &::engine::ServiceState<ServiceState>,
     url_id: &str,
@@ -882,7 +912,6 @@ fn published_at(
     {
         return true;
     }
-    let authority = host.rsplit('@').next().unwrap_or(host);
     store
         .functions
         .values()
@@ -890,7 +919,7 @@ fn published_at(
         .filter(|config| config.url_id == url_id)
         .any(|config| {
             ::service_common::data_plane_addressing::addressed_authority(&config.url, None)
-                .is_some_and(|announced| announced.eq_ignore_ascii_case(authority))
+                .is_some_and(|announced| announced.eq_ignore_ascii_case(host))
         })
 }
 
@@ -984,6 +1013,69 @@ fn generated(status: u16, message: &str) -> ::http::Response<AnswerBody> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the `Host` this address admits is an ADDRESS and nothing else, so the value the
+    /// admission reads and the value the leg is handed over at are the same bytes: a free-form
+    /// header carrying userinfo, a path, a query, a fragment or whitespace names no address
+    /// this emulator published and is refused before either reading is taken.
+    ///
+    /// The rows span what the reading generalises over: the addresses a client of this
+    /// emulator dials (a loopback literal with and without a port, a name, a bracketed IPv6
+    /// literal, an endpoint host of this plane's own form) and every way a value can carry
+    /// something an authority does not — the userinfo marker, a path (which an interpolated URI
+    /// would end the authority at), a query, a fragment, inner whitespace, and nothing at all.
+    #[test]
+    fn only_a_bare_authority_is_read_as_the_address_a_request_reached() {
+        let announced = "0123456789abcdef0123456789abcdef.lambda-url.us-east-1.on.aws";
+        let cases: [(&str, &str, bool); 12] = [
+            ("the loopback literal with a port", "127.0.0.1:39313", true),
+            ("the loopback literal alone", "127.0.0.1", true),
+            ("a name with a port", "localhost:9297", true),
+            ("a bracketed IPv6 literal", "[::1]:9297", true),
+            ("an endpoint host of this plane's form", announced, true),
+            (
+                "a value carrying userinfo ahead of an admitted address",
+                "elsewhere:1/probe@127.0.0.1:39313",
+                false,
+            ),
+            ("userinfo alone", "user@127.0.0.1:39313", false),
+            ("a value carrying a path", "127.0.0.1:39313/probe", false),
+            ("a value carrying a query", "127.0.0.1:39313?probe=1", false),
+            ("a value carrying a fragment", "127.0.0.1:39313#probe", false),
+            ("a value carrying whitespace", "127.0.0.1 :39313", false),
+            ("no value at all", "", false),
+        ];
+        for (case, host, admitted) in cases {
+            assert_eq!(
+                is_a_bare_authority(host),
+                admitted,
+                "case {case:?}: expected is_a_bare_authority({host:?}) to be {admitted}"
+            );
+            // What the admission reads and what the leg is addressed at are the same bytes:
+            // for every value this reading admits, the leg's own URI names that very
+            // authority, so nothing a caller wrote can move the address the hop is made to.
+            if !admitted {
+                continue;
+            }
+            let request = ::http::Request::builder()
+                .method("GET")
+                .uri(format!("http://{host}/probe"))
+                .header("host", host)
+                .body(())
+                .expect("a well-formed request");
+            let (parts, ()) = request.into_parts();
+            let leg = forwarded(parts, Bytes::new())
+                .unwrap_or_else(|| panic!("case {case:?}: the request renders for the plane"));
+            assert_eq!(
+                leg.uri().split_once("://").map(|(_scheme, rest)| rest
+                    .split_once('/')
+                    .map_or(rest, |(authority, _path)| authority)),
+                Some(host),
+                "case {case:?}: expected the leg to be addressed at {host:?}, got {}",
+                leg.uri()
+            );
+        }
+    }
 
     /// RULE: the leg handed to the plane is the CLIENT'S OWN request — its method, its
     /// `Host`, its request target and its body — because the host, the path and the query are

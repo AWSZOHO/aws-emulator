@@ -23,10 +23,10 @@
 //!    is refused — before the request is weighed against what the account already holds.
 //! 4. `ContinueServiceDeployment$hookId` names the hook the rollout is WAITING at; a hookId
 //!    naming a hook of that rollout whose action has already been taken asks for an action
-//!    that has already happened, so it is answered and changes nothing, and every other
-//!    value — a well-formed id of no hook of the rollout, a value outside the form the
-//!    service mints one in, the hook that took the other action — earns the one sentence
-//!    that says the id names no hook this call can act on.
+//!    that has already happened, so it is answered and changes nothing, a value outside the
+//!    form the service mints one in is refused for that form, and every other value — a
+//!    well-formed id of no hook of the rollout, the hook that took the other action — earns
+//!    the one sentence that says the id names no hook this call can act on.
 //! 5. The `cluster` a request names is the SCOPE it acts in, so it is resolved before any
 //!    other resource the request references: a request naming a cluster this account does
 //!    not hold earns `ClusterNotFoundException` whatever else it names, and the refusal the
@@ -813,12 +813,18 @@ async fn managed_scaling_step_sizes_must_bound_each_other() {
 // 4. A hookId names the hook waiting for an action, and the action is taken once
 // ---------------------------------------------------------------------------
 
-/// The whole sentence a `hookId` that is not the hook waiting for an action earns
-/// — one fixed sentence covering every way a `hookId` names no hook
+/// The whole sentence a WELL-FORMED `hookId` that is not the hook waiting for an action earns
+/// — one fixed sentence covering every way such a `hookId` names no hook
 /// this call can act on, echoing neither the id nor the rollout the request named (`state`'s
 /// `LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`).
 const HOOK_UNAVAILABLE: &str = "Provided hookId is either completed, unavailable, or not \
                                 associated with the given Resource ARN";
+
+/// The whole sentence a `hookId` spelled in no form this API mints one in earns: the member
+/// that is wrong and the form it has to take (`state`'s `invalid_lifecycle_hook_id_message`),
+/// echoing nothing of the request.
+const HOOK_ID_MALFORMED: &str =
+    "Invalid hookId: hookId must follow the format: ecs-{hookType}-{id}";
 
 #[tokio::test]
 async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
@@ -903,10 +909,12 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         "case {case:?}: expected the refused action to leave the hook as its taken one did"
     );
 
-    // Every `hookId` that names no hook of this rollout earns that same one sentence, whatever
-    // form it is spelled in: Amazon ECS publishes no syntax requirement for the member. The rows
-    // differ along what about the value is wrong — an id of no hook, then each segment of the
-    // form this API mints its ids in.
+    // A `hookId` IN the form this API mints its ids in — the literal segment, a hook type and
+    // an id spelled as a UUID — names a hook of some rollout, so one that names none of THIS
+    // rollout's earns that one sentence; a value spelled in any other form is the id of no hook
+    // at all and is refused for its spelling instead. The rows differ along what about the
+    // value is wrong — an id of no hook, each segment of the form, and every way the form
+    // itself fails.
     for (case, hook_id, expected) in [
         (
             "a well-formed id of no hook of this rollout",
@@ -921,18 +929,19 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         (
             "an id segment that is not a UUID",
             "ecs-pause-not-a-real-hook-id",
-            HOOK_UNAVAILABLE,
+            HOOK_ID_MALFORMED,
         ),
-        ("an id segment of one group", "ecs-pause-0001", HOOK_UNAVAILABLE),
-        ("an empty id segment", "ecs-pause-", HOOK_UNAVAILABLE),
-        ("only the literal segment", "ecs", HOOK_UNAVAILABLE),
+        ("an id segment of one group", "ecs-pause-0001", HOOK_ID_MALFORMED),
+        ("an empty id segment", "ecs-pause-", HOOK_ID_MALFORMED),
+        ("an empty hook-type segment", "ecs--0001", HOOK_ID_MALFORMED),
+        ("only the literal segment", "ecs", HOOK_ID_MALFORMED),
         (
             "another service's prefix",
             "lambda-pause-0001",
-            HOOK_UNAVAILABLE,
+            HOOK_ID_MALFORMED,
         ),
-        ("no form at all", "not-a-paused-hook", HOOK_UNAVAILABLE),
-        ("an empty hookId", "", HOOK_UNAVAILABLE),
+        ("no form at all", "not-a-paused-hook", HOOK_ID_MALFORMED),
+        ("an empty hookId", "", HOOK_ID_MALFORMED),
     ] {
         let (code, message) = refusal(
             &router,

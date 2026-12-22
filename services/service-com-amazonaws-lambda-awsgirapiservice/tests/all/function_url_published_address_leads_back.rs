@@ -13,7 +13,7 @@
 //! > URL on — never a zone AWS serves, which resolves nowhere near this process. So the
 //! > announced value followed verbatim reaches the function the URL is attached to.
 //!
-//! The ZONE and PORT of any one run are the environment's and are NOT the requirement: this
+//! The HOST and PORT of any one run are the environment's and are NOT the requirement: this
 //! suite asserts that the announced authority is one this emulator answers on, and that a
 //! client following the value verbatim is served by the function the URL is attached to. WHERE
 //! the URL's identity sits inside that value is `function_url_announced_host_identity`'s rule.
@@ -42,9 +42,13 @@ const FUNCTION_URL_MIN_LEN: usize = 40;
 /// See [`FUNCTION_URL_MIN_LEN`].
 const FUNCTION_URL_MAX_LEN: usize = 100;
 
-/// The label a function URL endpoint host carries after its url id, as
-/// `FunctionUrlConfig$FunctionUrl` is published.
+/// The label that names this plane inside an announced address, as
+/// `crate::state::function_url` spells it.
 const PLANE_LABEL: &str = "lambda-url";
+
+/// The reserved path segment a data plane is named behind on an address of this emulator's own
+/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`).
+const EMULATOR_NAMESPACE: &str = "_aws";
 
 /// Where `GetFunctionUrlConfig` is bound.
 const URL_URI: &str = "/2021-10-31/functions";
@@ -209,18 +213,13 @@ fn assert_announced_address(case: &str, announced: &str, reached_at: &str, url_i
         "case {case:?}: the announced host must lead back to this emulator (the loopback zone, \
          or {reached_host:?}), got {host:?} in {announced:?}"
     );
-    // The resource's identity, in the labels that name it: this url id, then this plane.
-    let labels: Vec<&str> = host.split('.').collect();
+    // The resource's identity, in the part of the address that names it: the reserved marker,
+    // this plane's label and this url id, ending at the URL's own root.
     assert_eq!(
-        (labels.first().copied(), labels.get(1).copied()),
-        (Some(url_id), Some(PLANE_LABEL)),
-        "case {case:?}: the announced host must name this url id and then {PLANE_LABEL}, got \
-         {announced:?}"
-    );
-    assert_eq!(
-        path, "/",
-        "case {case:?}: the whole path of an announced function URL is the endpoint's own \
-         root, got {announced:?}"
+        path,
+        format!("/{EMULATOR_NAMESPACE}/{PLANE_LABEL}/{url_id}/"),
+        "case {case:?}: the announced path must name this url id behind the reserved \
+         /{EMULATOR_NAMESPACE}/{PLANE_LABEL} marker, got {announced:?}"
     );
 }
 

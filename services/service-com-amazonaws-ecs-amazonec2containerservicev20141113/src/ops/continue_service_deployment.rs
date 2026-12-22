@@ -12,10 +12,11 @@
 //! is refused as that rollout not existing — the hook is a hook OF that rollout, so the
 //! rollout is resolved before the `hookId` is read at all, and a rollout that has reached a
 //! terminal `ServiceDeploymentStatus` is refused for the state it stands in, since it has
-//! neither a next stage to go on to nor a release to undo — and a `hookId` that is not the
-//! hook waiting for an action is refused and changes nothing, with the one sentence that
-//! covers every way a value names none of the hooks this call can act on. The state it reads
-//! and writes is the service deployment
+//! neither a next stage to go on to nor a release to undo — a `hookId` written in no form this
+//! API hands one out in is refused for its syntax, naming that form, and one of that form that
+//! is not the hook waiting for an action is refused and changes nothing, with the one sentence
+//! that covers every way such a value names none of the hooks this call can act on. The state
+//! it reads and writes is the service deployment
 //! in [`crate::state`]; the waits themselves are the clock's
 //! (`state::ServiceDeploymentRecord`).
 //!
@@ -249,10 +250,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The rollout is under way, so the hook id is read against the hooks it HOLDS. What is
-        // left to say about a value that names none of the hooks this call can act on — one that
-        // has already run, one of another rollout, an id nothing was minted under, or a value
-        // spelled as no id this API hands out — is the one sentence that states exactly that
+        // The rollout is under way, so the `hookId` is read — its SPELLING first: the id is one
+        // a rollout REPORTS ("You can find the hookId by calling DescribeServiceDeployments and
+        // inspecting the lifecycleHookDetails field of the service deployment"), minted in one
+        // form ([`crate::state::LIFECYCLE_HOOK_ID_FORMAT`]), so a value written in any other
+        // form is the id of no hook at all and is refused for what it IS, naming the form a
+        // hookId takes ([`crate::state::invalid_lifecycle_hook_id_message`]) — told apart from
+        // an id of that form naming no hook this rollout holds, exactly as a mis-assembled ARN
+        // is told from a rollout that is not there. Nothing is written for either.
+        if !crate::state::is_lifecycle_hook_id(&hook_id) {
+            return Err(
+                ContinueServiceDeploymentErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(crate::state::invalid_lifecycle_hook_id_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A well-formed id is an identity, read against the hooks the rollout HOLDS. What is
+        // left to say about one that names none of the hooks this call can act on — one that
+        // has already run, one of another rollout, or an id nothing was minted under —
+        // is the one sentence that states exactly that
         // ([`crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
         let acted = guard.act_on_lifecycle_hook(&deployment_arn, &hook_id, &action, now);
         // An action that ROLLS the service back puts the previous revision's task set in

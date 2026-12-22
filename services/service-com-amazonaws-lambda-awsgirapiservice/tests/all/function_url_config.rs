@@ -223,8 +223,8 @@ async fn create_function(router: &MultiServiceRouter, name: &str) {
 }
 
 /// Assert the endpoint is the ADDRESS this emulator published for the function URL —
-/// `https://<url-id>.lambda-url.<region>.<zone>[:<port>]/`, the url id as the first host label
-/// in a zone that leads back to this process — with an opaque lowercase alphanumeric id and
+/// `https://<host:port>/_aws/lambda-url/<url-id>/`, an authority this emulator answers at with
+/// the url id behind the reserved marker — with an opaque lowercase alphanumeric id and
 /// inside the modelled length bounds. Answers the id.
 fn url_id_of(case: &str, url: &str) -> String {
     assert!(
@@ -242,7 +242,7 @@ fn url_id_of(case: &str, url: &str) -> String {
         .unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected the published address \
-                 https://<url-id>.{URL_HOST_LABEL}.<region>.<zone>/, got {url:?}"
+                 https://<host:port>/_aws/{URL_PLANE_LABEL}/<url-id>/, got {url:?}"
             )
         });
     // The ADDRESS is one this emulator answers on: the port the core bound, under a host whose
@@ -258,17 +258,18 @@ fn url_id_of(case: &str, url: &str) -> String {
         ::service_common::data_plane_addressing::names_the_loopback_interface(host),
         "case {case:?}: expected a host that leads back to this emulator, got {url:?}"
     );
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     assert_eq!(
-        path, "/",
-        "case {case:?}: expected the endpoint's own root as the whole path, got {url:?}"
+        (segments.first().copied(), segments.get(1).copied(), segments.len()),
+        (Some(URL_NAMESPACE), Some(URL_PLANE_LABEL), 3),
+        "case {case:?}: expected the url id behind the reserved /{URL_NAMESPACE}/\
+         {URL_PLANE_LABEL} marker and the URL's own root below it, got {url:?}"
     );
-    let labels: Vec<&str> = host.split('.').collect();
-    assert_eq!(
-        labels.get(1).copied(),
-        Some(URL_HOST_LABEL),
-        "case {case:?}: expected the {URL_HOST_LABEL} label behind the url id, got {url:?}"
+    assert!(
+        path.ends_with('/'),
+        "case {case:?}: expected the URL's own root as the announced path, got {url:?}"
     );
-    let id = labels.first().copied().unwrap_or_default();
+    let id = segments.get(2).copied().unwrap_or_default();
     assert!(
         !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
         "case {case:?}: the url id must be a non-empty lowercase alphanumeric label, got {id:?}"
@@ -276,9 +277,13 @@ fn url_id_of(case: &str, url: &str) -> String {
     id.to_string()
 }
 
-/// The label a published function URL carries behind its url id, as
+/// The label that names this plane inside a published function URL, as
 /// `crate::state::function_url` spells it.
-const URL_HOST_LABEL: &str = "lambda-url";
+const URL_PLANE_LABEL: &str = "lambda-url";
+
+/// The reserved path segment a data plane is named behind on an address of this emulator's own
+/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`).
+const URL_NAMESPACE: &str = "_aws";
 
 /// One row of the function-URL table: the function, the reference the request addresses
 /// it by, the request body, and the configuration the function URL must then hold.

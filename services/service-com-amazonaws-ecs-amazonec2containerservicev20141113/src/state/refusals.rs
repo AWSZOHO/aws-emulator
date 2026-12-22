@@ -2010,13 +2010,13 @@ pub fn service_deployment_not_found_to_stop_message(arn: &str) -> String {
 
 /// The `InvalidParameterException` message for a `hookId` that is not the hook the rollout is
 /// waiting for an action at — one of its hooks that has already run, a hook of another rollout,
-/// an id nothing was minted under, and a value spelled as no id this API hands out alike.
+/// and an id nothing was minted under alike.
 ///
-/// RECORDED wording: ONE fixed sentence covering every way a `hookId` fails to name a hook this
-/// call can act on, echoing neither the id nor the rollout the request named. It covers every
-/// such value because Amazon ECS publishes no syntax requirement for the member: the id is one a
-/// rollout REPORTS ([`LIFECYCLE_HOOK_ID_FORMAT`]), so a value shaped like no id this API hands
-/// out simply names none of the hooks the rollout holds, which is what this sentence states.
+/// RECORDED wording: ONE fixed sentence covering every way a WELL-FORMED `hookId`
+/// ([`is_lifecycle_hook_id`]) fails to name a hook this call can act on, echoing neither the id
+/// nor the rollout the request named. A value spelled as no id this API hands out never reaches
+/// it: that one is refused for its SPELLING, naming the form a hookId is written in
+/// ([`invalid_lifecycle_hook_id_message`]).
 pub const LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE: &str =
     "Provided hookId is either completed, unavailable, or not associated with the given \
      Resource ARN";
@@ -2051,12 +2051,42 @@ pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 /// type of the hook, and the id that makes one hook of that type distinct from another,
 /// joined by hyphens.
 ///
-/// What this service hands a client back ([`lifecycle_hook_id`]). It is the form of the ids this
-/// API MINTS and not a requirement on the member: Amazon ECS publishes no syntax rule for a
-/// `hookId` a request sends back, so a value outside this form is read as the id it is and
-/// reported as naming no hook the call can act on
-/// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]) rather than refused for its spelling.
+/// What this service hands a client back ([`lifecycle_hook_id`]) and what it REQUIRES of a
+/// `hookId` a request sends back ([`is_lifecycle_hook_id`]): a value outside this form names no
+/// hook of any rollout, and is refused for its spelling with the form itself
+/// ([`invalid_lifecycle_hook_id_message`]) rather than reported as a hook that is unavailable.
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
+
+/// Whether `hook_id` is SPELLED as an id this API hands out ([`LIFECYCLE_HOOK_ID_FORMAT`]): the
+/// literal [`LIFECYCLE_HOOK_ID_PREFIX`], a non-empty hook-type segment behind it, and behind that
+/// an id spelled as the UUID Amazon ECS spells an identifier of this kind in
+/// ([`is_uuid`], the reading every member of this service whose id is a UUID is checked by).
+///
+/// The hook TYPE is read as any non-empty segment rather than against the
+/// `DeploymentLifecycleHookTargetType` values: the form states that the segment names a hook
+/// type, and which types a rollout can hold is the rollout's own question — a well-formed id of
+/// a type this rollout holds no hook of names no hook of it, which is what the unavailable
+/// sentence states ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
+#[must_use]
+pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
+    hook_id
+        .strip_prefix(LIFECYCLE_HOOK_ID_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(hook_type, id)| !hook_type.is_empty() && is_uuid(id))
+}
+
+/// The `InvalidParameterException` message for a `hookId` whose SPELLING is not the form this
+/// API writes one in.
+///
+/// RECORDED wording: the member that is wrong and then the form it has to take, which is the
+/// one this service MINTS its ids in ([`LIFECYCLE_HOOK_ID_FORMAT`]) — the template itself, not a
+/// value filled into it, because what the sentence states is the form. Nothing of the request is
+/// echoed.
+#[must_use]
+pub fn invalid_lifecycle_hook_id_message() -> String {
+    format!("Invalid hookId: hookId must follow the format: {LIFECYCLE_HOOK_ID_FORMAT}")
+}
 
 /// The id of ONE lifecycle hook of `hook_type`: the [`LIFECYCLE_HOOK_ID_FORMAT`] form, whose
 /// hook-type segment is the hook's `DeploymentLifecycleHookTargetType` spelled the way an id

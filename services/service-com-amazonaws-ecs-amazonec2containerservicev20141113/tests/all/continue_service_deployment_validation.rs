@@ -12,9 +12,10 @@
 //! rollout that ARN names is then resolved — a `hookId` names a hook OF one service
 //! deployment, so a well-formed ARN that names no stored rollout is reported as that
 //! (`ClientException`) whatever the `hookId` beside it spells — and only then is the `hookId`
-//! read, against the hooks that rollout HOLDS: Amazon ECS publishes no syntax requirement for
-//! the member, so every value naming none of the hooks this call can act on earns the one
-//! sentence that states exactly that.
+//! read: its own FORM first, since the id is one a rollout REPORTS and a value written in no
+//! form this API hands out names no hook at all, and then against the hooks that rollout
+//! HOLDS, where a value of that form naming none of them earns the one sentence that states
+//! exactly that.
 //!
 //! The same two readings of the ARN are asserted here for the SIBLING operations that
 //! address a service deployment by ARN (`DescribeServiceDeployments` and
@@ -71,11 +72,17 @@ const DOES_NOT_EXIST_MESSAGE: &str = "The service deployment does not exist.";
 /// resource could not be found".
 const MISSING: &str = "MISSING";
 
-/// The whole message a `hookId` that is not the hook waiting for an action is refused with.
-/// Fixed text: it covers every way a `hookId` names no hook this call can act on, and echoes
-/// nothing the request carried.
+/// The whole message a WELL-FORMED `hookId` that is not the hook waiting for an action is
+/// refused with. Fixed text: it covers every way such a `hookId` names no hook this call can
+/// act on, and echoes nothing the request carried.
 const HOOK_UNAVAILABLE_MESSAGE: &str = "Provided hookId is either completed, unavailable, or \
                                         not associated with the given Resource ARN";
+
+/// The whole message a `hookId` spelled in no form this API hands one out in is refused with:
+/// the member whose syntax is wrong and the form it has to take, echoing nothing the request
+/// carried.
+const HOOK_ID_MALFORMED_MESSAGE: &str =
+    "Invalid hookId: hookId must follow the format: ecs-{hookType}-{id}";
 
 /// The whole message a value CLAIMING to be a service-deployment ARN of this service, and
 /// outside the form it mints, is refused with. Fixed text: it names the parameter whose
@@ -236,11 +243,12 @@ fn unminted_hook_id(hook_type: &str) -> String {
     format!("ecs-{hook_type}-00000000-0000-0000-0000-00000000ffff")
 }
 
-/// A `hookId` is read against the hooks the rollout HOLDS: Amazon ECS publishes no syntax
-/// requirement for the member, so every value that names none of the hooks this call can act on —
-/// whatever form it is spelled in — earns the one sentence reserved for exactly that.
+/// A `hookId` is read against the hooks the rollout HOLDS once its SPELLING is one this API
+/// hands out: a value written in any other form is the id of no hook at all and is refused for
+/// that, while one of that form naming none of the hooks this call can act on earns the one
+/// sentence reserved for exactly that.
 #[tokio::test]
-async fn a_hook_id_that_names_no_hook_of_the_rollout_earns_the_one_sentence_for_it() {
+async fn a_hook_id_is_refused_for_its_form_and_then_for_the_hook_it_names() {
     let router = service();
     cluster_with_capacity(&router, CLUSTER, "hook id shapes").await;
     let definition = register_definition(&router, "hook-id-shapes", "hook id shapes").await;
@@ -259,58 +267,102 @@ async fn a_hook_id_that_names_no_hook_of_the_rollout_earns_the_one_sentence_for_
         "hook id shapes",
     );
 
-    // The rows span the forms a value that names no hook of this rollout takes. Outside the form
-    // `ecs-{hookType}-{id}` this API mints its ids in: the leading segment (missing, in upper
-    // case, another service's), the separators, an empty segment, a missing segment, and an id
-    // segment that is not spelled as the UUID such an id is spelled in (too short a group, a group
-    // that is not hexadecimal, a bare word).
-    let malformed = [
-        ("no segment of the form at all", "not-a-paused-hook".to_string()),
+    // The rows span the forms a value that names no hook of this rollout takes, and which of
+    // the two refusals each earns. Outside the form `ecs-{hookType}-{id}` this API mints its
+    // ids in — the leading segment (missing, in upper case, another service's), the
+    // separators, an empty segment, a missing segment, and an id segment that is not spelled as
+    // the UUID such an id is spelled in (a bare word, a group in the wrong width, a group that
+    // is not hexadecimal, a sixth group) — the value is refused for its FORM; inside it, the
+    // value is an identity and is refused for the hook it names.
+    let rows = [
         (
-            "a hook type the request made up, with no id of the form",
-            "ecs-pause-not-a-real-hook-id".to_string(),
+            "no segment of the form at all",
+            "not-a-paused-hook".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
-        ("an empty hookId", String::new()),
-        ("only the literal segment", "ecs".to_string()),
-        ("the literal segment and a separator", "ecs-".to_string()),
-        ("no id segment", "ecs-pause".to_string()),
-        ("an empty id segment", "ecs-pause-".to_string()),
+        (
+            "a hook type the request made up, with an id of its own",
+            "ecs-pause-not-a-real-hook-id".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        ("an empty hookId", String::new(), HOOK_ID_MALFORMED_MESSAGE),
+        (
+            "only the literal segment",
+            "ecs".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "the literal segment and a separator",
+            "ecs-".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "no id segment",
+            "ecs-pause".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "an empty id segment",
+            "ecs-pause-".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
         (
             "an empty hook-type segment",
             "ecs--00000000-0000-0000-0000-000000000001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
-        ("the literal segment in upper case", "ECS-pause-0001".to_string()),
-        ("an id segment that is not a UUID", "ecs-p-1".to_string()),
+        (
+            "the literal segment in upper case",
+            "ECS-pause-0001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "an id segment that is not a UUID",
+            "ecs-p-1".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
         (
             "an id segment of a UUID's groups in the wrong widths",
             "ecs-pause-0000000-0000-0000-0000-000000000001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
             "an id segment whose groups are not hexadecimal",
             "ecs-pause-0000000g-0000-0000-0000-000000000001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
             "an id segment carrying a sixth group",
             "ecs-pause-00000000-0000-0000-0000-000000000001-0000".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
             "a bare id with no literal segment",
             "00000000-0000-0000-0000-000000000001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
             "the hook type without the literal segment",
             "pause-0001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
         ),
-        ("underscores for the separators", "ecs_pause_0001".to_string()),
-        ("another service's prefix", "lambda-pause-0001".to_string()),
+        (
+            "underscores for the separators",
+            "ecs_pause_0001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        (
+            "another service's prefix",
+            "lambda-pause-0001".to_string(),
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
     ];
-    for (case, hook_id) in &malformed {
+    for (case, hook_id, expected) in &rows {
         let (code, message) = refused_continue(&router, &arn, hook_id, case).await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
-            "case {case:?}: expected the one sentence for a hookId naming no hook this call can \
-             act on, got {code} with {message:?} for {hook_id:?}"
+            (INVALID_PARAMETER, *expected),
+            "case {case:?}: expected {expected:?}, got {code} with {message:?} for {hook_id:?}"
         );
     }
 
