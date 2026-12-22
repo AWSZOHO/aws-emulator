@@ -194,7 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id, &input.client_id))?;
 
         if !pool.cimd_policies.contains_key(&input.cimd_policy_id) {
-            return Err(cimd_policy_not_found());
+            return Err(cimd_policy_not_found(
+                &input.cimd_policy_id,
+                &input.user_pool_id,
+            ));
         }
 
         // "The ID of the app client that you want to associate with the CIMD
@@ -207,6 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.client_id,
                 &crate::state::app_client_not_found_message(&input.client_id),
             )));
+        }
+
+        // "Patterns can contain the * wildcard character"
+        // (`UpdateCIMDPolicy.URLPatterns`) — in the host or in the path, but not
+        // in both ([`crate::state::first_invalid_cimd_url_pattern`]), so an update
+        // carrying a pattern that wildcards both is refused and the stored policy
+        // keeps the patterns it had.
+        if let Some(url_pattern) = crate::state::first_invalid_cimd_url_pattern(&input.url_patterns)
+        {
+            return Err(invalid_url_pattern(url_pattern));
         }
 
         let policy = guard
@@ -223,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             policy.policy_name = policy_name;
         }
         if let Some(cache_duration) = input.cache_duration {
-            policy.cache_duration = Some(cache_duration);
+            policy.cache_duration = cache_duration;
         }
         policy.url_patterns = input.url_patterns.clone();
         policy.last_modified_date = now;
@@ -270,11 +283,28 @@ fn client_not_found(message: String) -> UpdateCIMDPolicyError {
 
 /// This operation's `ResourceNotFoundException` for a `CIMDPolicyId` the named
 /// pool does not hold, worded as
-/// [`crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE`] — the one sentence every CIMD
-/// policy lookup that resolves nothing answers.
-fn cimd_policy_not_found() -> UpdateCIMDPolicyError {
+/// [`crate::state::cimd_policy_not_found_message`] — the one sentence every CIMD
+/// policy lookup that resolves nothing answers, naming the policy and the pool
+/// the REQUEST asked for.
+fn cimd_policy_not_found(cimd_policy_id: &str, user_pool_id: &str) -> UpdateCIMDPolicyError {
     UpdateCIMDPolicyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE.to_string()),
+        message: Some(crate::state::cimd_policy_not_found_message(
+            cimd_policy_id,
+            user_pool_id,
+        )),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `URLPatterns` entry this
+/// service cannot match a client ID metadata document URL against, worded as
+/// [`crate::state::invalid_cimd_url_pattern_message`].
+fn invalid_url_pattern(url_pattern: &str) -> UpdateCIMDPolicyError {
+    UpdateCIMDPolicyErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::invalid_cimd_url_pattern_message(url_pattern)),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
     })
     .into()
 }

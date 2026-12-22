@@ -52,8 +52,21 @@ const CIMD_SUPPORTED: &str = "client_id_metadata_document_supported";
 /// mints.
 const UNMINTED_POLICY_ID: &str = "00000000000000000000000000000000";
 
-/// The sentence every CIMD policy lookup that resolves nothing answers.
-const POLICY_NOT_FOUND: &str = "CIMDPolicy does not exist.";
+/// The sentence every CIMD policy lookup that resolves nothing answers: it names the policy
+/// and the pool the REQUEST asked for, as every other lookup addressed by a pair of ids does.
+fn policy_not_found(cimd_policy_id: &str, user_pool_id: &str) -> String {
+    format!("CIMD policy {cimd_policy_id} does not exist in user pool {user_pool_id}.")
+}
+
+/// The sentence a `URLPatterns` entry that wildcards both the host and the path is refused
+/// with, quoting the offending pattern.
+fn invalid_url_pattern(url_pattern: &str) -> String {
+    format!("'{url_pattern}' is not a valid CIMD policy URL pattern")
+}
+
+/// The cache duration a policy created without one caches for: the lower bound of
+/// `CacheDurationType` (`smithy_query(query="shape",shape="CacheDurationType")`), one day.
+const DEFAULT_CACHE_DURATION: i64 = 86_400;
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -288,7 +301,7 @@ const CREATE_CASES: &[CreateCase] = &[
     CreateCase {
         case: "a wildcard pattern with the published minimum cache duration",
         policy_name: "partners-2026",
-        patterns: &["https://*.partners.example.com/*"],
+        patterns: &["https://*.partners.example.com/cimd.json"],
         cache_duration: Some(86_400),
         held_before: 1,
     },
@@ -397,9 +410,9 @@ async fn a_created_policy_is_stored_and_every_reader_renders_it() {
         );
         assert_eq!(
             created.get("CacheDuration").and_then(Value::as_i64),
-            case.cache_duration,
-            "case {label:?}: a policy reports the cache duration it was created with and none \
-             otherwise, got {created}"
+            Some(case.cache_duration.unwrap_or(DEFAULT_CACHE_DURATION)),
+            "case {label:?}: a policy reports the cache duration it was created with, and the \
+             service default when the create carried none, got {created}"
         );
         assert_eq!(
             created.get("CreationDate"),
@@ -594,13 +607,13 @@ async fn a_policy_id_the_named_pool_does_not_hold_is_refused_by_every_operation(
             "an id no create ever minted",
             user_pool_id.clone(),
             UNMINTED_POLICY_ID.to_string(),
-            POLICY_NOT_FOUND.to_string(),
+            policy_not_found(UNMINTED_POLICY_ID, &user_pool_id),
         ),
         (
             "an id stored in another pool",
             other_pool.clone(),
             cimd_policy_id.clone(),
-            POLICY_NOT_FOUND.to_string(),
+            policy_not_found(&cimd_policy_id, &other_pool),
         ),
         (
             "a pool that does not exist",
@@ -609,13 +622,23 @@ async fn a_policy_id_the_named_pool_does_not_hold_is_refused_by_every_operation(
             "User pool us-east-1_absentPl0 does not exist.".to_string(),
         ),
     ] {
-        for operation in ["DescribeCIMDPolicy", "DeleteCIMDPolicy"] {
-            let (status, payload) = call(
-                &router,
-                operation,
-                &json!({ "UserPoolId": named_pool, "CIMDPolicyId": policy_id }),
-            )
-            .await;
+        // Every operation addressed by the pair answers the same refusal, whichever half of
+        // the lookup failed — the reads, the delete and the update alike.
+        for operation in [
+            "DescribeCIMDPolicy",
+            "DeleteCIMDPolicy",
+            "UpdateCIMDPolicy",
+        ] {
+            let mut body = json!({ "UserPoolId": named_pool, "CIMDPolicyId": policy_id });
+            if operation == "UpdateCIMDPolicy" {
+                let members = body.as_object_mut().expect("the body is an object");
+                members.insert("ClientId".to_string(), json!(client_id));
+                members.insert(
+                    "URLPatterns".to_string(),
+                    json!(["https://rewrite.example.com/cimd.json"]),
+                );
+            }
+            let (status, payload) = call(&router, operation, &body).await;
             assert_eq!(
                 (status, error_code(&payload)),
                 (400, "ResourceNotFoundException"),
@@ -1075,5 +1098,221 @@ async fn the_discovery_document_advertises_cimd_support_only_while_a_policy_exis
         advertised(&router, &user_pool_id).await,
         None,
         "a pool whose last policy is deleted advertises no support again"
+    );
+}
+
+/// One row of the URL-pattern table.
+struct PatternCase {
+    case: &'static str,
+    pattern: &'static str,
+    /// Whether the pattern leaves a host this service could fetch the document from, so a
+    /// write may store it.
+    acceptable: bool,
+}
+
+/// The rows differ along WHICH PART of the URL the wildcards stand in and how many there are,
+/// which is what the rule generalises over: `URLPatternType` admits the `*` character
+/// anywhere in the pattern (`^https://[!$-;=@-\[\]_a-z~]+$`, length 12..256, from
+/// `smithy_query(query="shape",shape="URLPatternType")`), so every row below is a pattern the
+/// character class and the length bounds accept, and only where its wildcards sit decides.
+const PATTERN_CASES: &[PatternCase] = &[
+    PatternCase {
+        case: "no wildcard at all",
+        pattern: "https://app.example.com/client-metadata.json",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "the host's leading label, with a literal path",
+        pattern: "https://*.tenants.example.com/cimd.json",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "the host only, with no path at all",
+        pattern: "https://*.tenants.example.com",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "an interior path segment, with a literal host",
+        pattern: "https://app.example.com/clients/*/metadata.json",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "the trailing remainder of the path, with a literal host",
+        pattern: "https://app.example.com/clients/*",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "two path segments, with a literal host",
+        pattern: "https://app.example.com/*/clients/*",
+        acceptable: true,
+    },
+    PatternCase {
+        case: "the host's leading label and an interior path segment",
+        pattern: "https://*.tenants.example.net/*/cimd.json",
+        acceptable: false,
+    },
+    PatternCase {
+        case: "the host's leading label and the whole path",
+        pattern: "https://*.tenants.example.com/*",
+        acceptable: false,
+    },
+    PatternCase {
+        case: "part of a host label and the trailing path",
+        pattern: "https://app*.example.com/clients/*",
+        acceptable: false,
+    },
+];
+
+#[tokio::test]
+async fn a_write_stores_only_url_patterns_that_leave_a_host_to_fetch_from() {
+    let router = router();
+    let user_pool_id = pool(&router, "cimd-pattern-pool").await;
+    let client_id = client(&router, &user_pool_id, "pattern-client").await;
+
+    // One stored policy every update row is aimed at, so a refused update is observed against
+    // a policy that exists rather than one the lookup could not resolve.
+    let baseline = create_policy(
+        &router,
+        &user_pool_id,
+        &client_id,
+        "pattern-baseline",
+        &["https://baseline.example.com/cimd.json"],
+        None,
+    )
+    .await;
+    let baseline_id = baseline["CIMDPolicyId"]
+        .as_str()
+        .expect("a minted id")
+        .to_string();
+    let mut expected_ids = BTreeSet::from([baseline_id.clone()]);
+    // The patterns the baseline policy currently holds, which a refused update must leave.
+    let mut held_patterns = json!(["https://baseline.example.com/cimd.json"]);
+
+    for (index, case) in PATTERN_CASES.iter().enumerate() {
+        let label = case.case;
+        let (status, payload) = call(
+            &router,
+            "CreateCIMDPolicy",
+            &create_body(
+                &user_pool_id,
+                &client_id,
+                &format!("pattern-{index}"),
+                &[case.pattern],
+                None,
+            ),
+        )
+        .await;
+        if case.acceptable {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: {:?} leaves a host a document can be fetched from, got {status} \
+                 with {payload}",
+                case.pattern
+            );
+            assert_eq!(
+                payload["CIMDPolicy"]["URLPatterns"],
+                json!([case.pattern]),
+                "case {label:?}: the stored policy keeps the pattern it was created with, got \
+                 {payload}"
+            );
+            expected_ids.insert(
+                payload["CIMDPolicy"]["CIMDPolicyId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {label:?}: a create answers a minted id"))
+                    .to_string(),
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload)),
+                (400, "InvalidParameterException"),
+                "case {label:?}: {:?} wildcards the host and the path at once, so the create is \
+                 refused, got {status} with {payload}",
+                case.pattern
+            );
+            assert_eq!(
+                error_message(&payload),
+                invalid_url_pattern(case.pattern),
+                "case {label:?}: the refusal quotes the offending pattern, got {payload}"
+            );
+        }
+
+        // The same rule governs the other write that stores patterns.
+        let (status, payload) = call(
+            &router,
+            "UpdateCIMDPolicy",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "CIMDPolicyId": baseline_id,
+                "ClientId": client_id,
+                "URLPatterns": [case.pattern],
+            }),
+        )
+        .await;
+        if case.acceptable {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: an update may store a pattern that leaves a host to fetch \
+                 from, got {status} with {payload}"
+            );
+            held_patterns = json!([case.pattern]);
+        } else {
+            assert_eq!(
+                (status, error_code(&payload)),
+                (400, "InvalidParameterException"),
+                "case {label:?}: an update carrying the pattern is refused, got {status} with \
+                 {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                invalid_url_pattern(case.pattern),
+                "case {label:?}: the update's refusal quotes the offending pattern, got {payload}"
+            );
+        }
+        let read = ok(
+            &router,
+            "DescribeCIMDPolicy",
+            &json!({ "UserPoolId": user_pool_id, "CIMDPolicyId": baseline_id }),
+        )
+        .await["CIMDPolicy"]
+            .clone();
+        assert_eq!(
+            read["URLPatterns"], held_patterns,
+            "case {label:?}: the stored policy holds the patterns the last ACCEPTED write \
+             stored, got {read}"
+        );
+    }
+
+    // A list is judged entry by entry: the refusal quotes the entry that wildcards both parts,
+    // and the entries beside it do not rescue it.
+    let offending = "https://*.mixed.example.com/*/cimd.json";
+    let (status, payload) = call(
+        &router,
+        "CreateCIMDPolicy",
+        &create_body(
+            &user_pool_id,
+            &client_id,
+            "pattern-mixed",
+            &["https://mixed.example.com/cimd.json", offending],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload), error_message(&payload)),
+        (
+            400,
+            "InvalidParameterException",
+            invalid_url_pattern(offending).as_str()
+        ),
+        "one entry that wildcards both the host and the path refuses the whole write, quoting \
+         that entry, got {status} with {payload}"
+    );
+
+    // Nothing a refused write carried was persisted: the pool holds exactly the policies the
+    // accepted creates stored.
+    let listed = listed_ids(&router, &user_pool_id).await;
+    assert_eq!(
+        listed, expected_ids,
+        "a refused create stores no policy: expected {expected_ids:?}, got {listed:?}"
     );
 }

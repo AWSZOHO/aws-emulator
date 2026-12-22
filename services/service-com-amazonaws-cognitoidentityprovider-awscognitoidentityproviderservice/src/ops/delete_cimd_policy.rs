@@ -166,7 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing is removed and the request is refused.
         pool.cimd_policies
             .remove(&input.cimd_policy_id)
-            .ok_or_else(cimd_policy_not_found)?;
+            .ok_or_else(|| {
+                cimd_policy_not_found(&input.cimd_policy_id, &input.user_pool_id)
+            })?;
         Ok(DeleteCIMDPolicyOutput {})
     }
 }
@@ -183,11 +185,15 @@ fn user_pool_not_found(user_pool_id: &str) -> DeleteCIMDPolicyError {
 
 /// This operation's `ResourceNotFoundException` for a `CIMDPolicyId` the named
 /// pool does not hold, worded as
-/// [`crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE`] — the one sentence every CIMD
-/// policy lookup that resolves nothing answers.
-fn cimd_policy_not_found() -> DeleteCIMDPolicyError {
+/// [`crate::state::cimd_policy_not_found_message`] — the one sentence every CIMD
+/// policy lookup that resolves nothing answers, naming the policy and the pool
+/// the REQUEST asked for.
+fn cimd_policy_not_found(cimd_policy_id: &str, user_pool_id: &str) -> DeleteCIMDPolicyError {
     DeleteCIMDPolicyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::CIMD_POLICY_NOT_FOUND_MESSAGE.to_string()),
+        message: Some(crate::state::cimd_policy_not_found_message(
+            cimd_policy_id,
+            user_pool_id,
+        )),
     })
     .into()
 }

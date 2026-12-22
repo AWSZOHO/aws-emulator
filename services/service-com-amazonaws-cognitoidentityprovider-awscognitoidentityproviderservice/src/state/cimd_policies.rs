@@ -31,13 +31,72 @@ pub fn new_cimd_policy_id() -> String {
     random_token(CIMD_POLICY_ID_LENGTH)
 }
 
-/// The sentence every CIMD policy lookup that resolves nothing answers: like
-/// [`TERMS_NOT_FOUND_MESSAGE`] and [`BRANDING_NOT_FOUND_MESSAGE`] — the other
-/// per-pool resources this service addresses by a minted id — it is fixed text
-/// in full and names nothing the request asked for, so one sentence covers an id
-/// nothing was ever minted under, one already deleted and one stored in another
-/// pool.
-pub const CIMD_POLICY_NOT_FOUND_MESSAGE: &str = "CIMDPolicy does not exist.";
+/// The sentence every CIMD policy lookup that resolves nothing answers.
+///
+/// A CIMD policy is addressed by the PAIR `UserPoolId` + `CIMDPolicyId`, so the
+/// refusal names both, exactly as the lookups of the other resources addressed by
+/// a pair word theirs ([`app_client_not_found_in_pool_message`],
+/// [`identity_provider_not_found_message`]): the fixed text is `CIMD policy `,
+/// ` does not exist in user pool ` and the trailing `.`, and the two variable
+/// parts are the `CIMDPolicyId` and the `UserPoolId` the REQUEST carried, never a
+/// value read out of the store. One sentence therefore covers an id nothing was
+/// ever minted under, one already deleted and one stored in another pool.
+pub fn cimd_policy_not_found_message(cimd_policy_id: &str, user_pool_id: &str) -> String {
+    format!("CIMD policy {cimd_policy_id} does not exist in user pool {user_pool_id}.")
+}
+
+/// The cache duration a CIMD policy holds when the write that stored it carried
+/// none: "The value must be between 86,400 seconds (one day) and 31,556,952
+/// seconds (one year)" (`CreateCIMDPolicy.CacheDuration`), and a policy created
+/// without one caches for the shortest lifetime that member admits — one day,
+/// the lower bound of `CacheDurationType`
+/// (`smithy_query(query="shape",shape="CacheDurationType")`).
+pub const DEFAULT_CIMD_CACHE_DURATION_SECONDS: i32 = 86_400;
+
+/// The sentence a URL pattern that wildcards both the host and the path is
+/// refused with.
+///
+/// The fixed text is `'`, `' is not a valid CIMD policy URL pattern`; the one
+/// variable part is the offending pattern, quoted as the REQUEST spelled it.
+pub fn invalid_cimd_url_pattern_message(url_pattern: &str) -> String {
+    format!("'{url_pattern}' is not a valid CIMD policy URL pattern")
+}
+
+/// The first entry of `url_patterns` this service cannot accept as a CIMD policy
+/// URL pattern, or `None` when every entry leaves a host a client ID metadata
+/// document could be retrieved from.
+///
+/// Checked by every write that stores URL patterns, before anything is persisted.
+pub fn first_invalid_cimd_url_pattern(url_patterns: &[String]) -> Option<&String> {
+    url_patterns
+        .iter()
+        .find(|pattern| !is_valid_cimd_url_pattern(pattern))
+}
+
+/// Whether one URL pattern wildcards a part of the URL this service can resolve a
+/// client ID metadata document against.
+///
+/// `URLPatternType` admits the `*` character anywhere in the pattern
+/// (`^https://[!$-;=@-\[\]_a-z~]+$`) and "patterns can contain the `*` wildcard
+/// character" (`CreateCIMDPolicy.URLPatterns`), so a pattern may wildcard the host
+/// it fetches the document FROM, or the path it fetches ON that host — but not
+/// both at once: a pattern that leaves both open names no host to retrieve a
+/// document from, and is invalid however its wildcards are placed within each
+/// part.
+fn is_valid_cimd_url_pattern(url_pattern: &str) -> bool {
+    // The scheme is fixed by the modelled expression; a pattern that does not
+    // carry it never reaches this check.
+    let authority_and_path = match url_pattern.strip_prefix("https://") {
+        Some(rest) => rest,
+        None => return false,
+    };
+    let (host, path) = match authority_and_path.find('/') {
+        Some(slash) => authority_and_path.split_at(slash),
+        None => (authority_and_path, ""),
+    };
+
+    !(host.contains('*') && path.contains('*'))
+}
 
 /// One stored CIMD policy of a user pool: what `CreateCIMDPolicy` persisted and
 /// every later read of that policy renders.
@@ -51,11 +110,12 @@ pub struct CimdPolicy {
     /// ([`CimdPolicy::to_cimd_policy_type`]).
     pub client_id: String,
     pub policy_name: String,
-    /// The cache duration the policy was configured with, or `None` for one that
-    /// configures none: `CacheDuration` is an optional member of both writes and
-    /// of the policy itself, so a policy that was given no value reports none
-    /// rather than an invented one.
-    pub cache_duration: Option<i32>,
+    /// The length of time, in seconds, a client metadata document retrieved
+    /// through this policy is cached for. Every stored policy has one: a write
+    /// that carries no `CacheDuration` leaves the policy caching for
+    /// [`DEFAULT_CIMD_CACHE_DURATION_SECONDS`], so every read reports the
+    /// effective duration rather than nothing.
+    pub cache_duration: i32,
     /// The HTTPS URL patterns a client ID metadata document URL is accepted
     /// against, in the order the write supplied them. `URLPatternListType`
     /// admits 1..5 entries, so a stored policy always holds at least one.
@@ -77,7 +137,7 @@ impl CimdPolicy {
             cimd_policy_id: self.cimd_policy_id.clone(),
             client_id: client_holds.then(|| self.client_id.clone()),
             policy_name: self.policy_name.clone(),
-            cache_duration: self.cache_duration,
+            cache_duration: Some(self.cache_duration),
             url_patterns: Some(self.url_patterns.clone()),
             creation_date: Some(to_date_time(self.creation_date)),
             last_modified_date: Some(to_date_time(self.last_modified_date)),
@@ -95,7 +155,7 @@ impl CimdPolicy {
             cimd_policy_id: self.cimd_policy_id.clone(),
             client_id: client_holds.then(|| self.client_id.clone()),
             policy_name: self.policy_name.clone(),
-            cache_duration: self.cache_duration,
+            cache_duration: Some(self.cache_duration),
             creation_date: Some(to_date_time(self.creation_date)),
             last_modified_date: Some(to_date_time(self.last_modified_date)),
         }

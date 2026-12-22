@@ -208,6 +208,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // "Patterns can contain the * wildcard character"
+        // (`CreateCIMDPolicy.URLPatterns`) — in the host or in the path, but not
+        // in both ([`crate::state::first_invalid_cimd_url_pattern`]). A pattern
+        // that wildcards both is refused BEFORE anything is persisted, so a
+        // refused create leaves the pool's policy set as it was.
+        if let Some(url_pattern) = crate::state::first_invalid_cimd_url_pattern(&input.url_patterns)
+        {
+            return Err(invalid_url_pattern(url_pattern));
+        }
+
         // This emulator holds a pool's CIMD policies in memory, so the store is
         // bounded.
         if pool.cimd_policies.len() >= crate::state::MAX_CIMD_POLICIES_PER_POOL {
@@ -228,7 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user_pool_id: pool.id.clone(),
             client_id: input.client_id.clone(),
             policy_name: input.policy_name.clone(),
-            cache_duration: input.cache_duration,
+            // `CacheDuration` is optional on the write, and a policy stored
+            // without one caches for the shortest lifetime the member admits
+            // ([`crate::state::DEFAULT_CIMD_CACHE_DURATION_SECONDS`]).
+            cache_duration: input
+                .cache_duration
+                .unwrap_or(crate::state::DEFAULT_CIMD_CACHE_DURATION_SECONDS),
             url_patterns: input.url_patterns.clone(),
             creation_date: now,
             last_modified_date: now,
@@ -282,6 +297,19 @@ fn limit_exceeded(user_pool_id: &str) -> CreateCIMDPolicyError {
             "User pool {user_pool_id} holds at most {} CIMD policies.",
             crate::state::MAX_CIMD_POLICIES_PER_POOL
         )),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `URLPatterns` entry this
+/// service cannot match a client ID metadata document URL against, worded as
+/// [`crate::state::invalid_cimd_url_pattern_message`].
+fn invalid_url_pattern(url_pattern: &str) -> CreateCIMDPolicyError {
+    CreateCIMDPolicyErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::invalid_cimd_url_pattern_message(url_pattern)),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
     })
     .into()
 }
