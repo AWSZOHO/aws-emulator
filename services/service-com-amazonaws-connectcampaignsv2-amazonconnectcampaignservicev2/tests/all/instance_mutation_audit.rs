@@ -22,10 +22,15 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    MAX_COMMUNICATION_LIMITS, ONBOARDING_JOB_DURATION,
+    MAX_COMMUNICATION_LIMITS, ONBOARDING_STATUS_FAILED, ONBOARDING_STATUS_SUCCEEDED,
 };
 
-use super::common::{call, error_code, router, Harness};
+use super::common::{call, create_campaign, error_code, router, Harness};
+// The fixture of the suite that OWNS the onboarding-job remover: how a case reaches a
+// job the clock settles FAILED, and the poll that waits for the status a job settles at
+// — so the rows below reach those states through that fixture rather than a second copy
+// of it.
+use super::onboarding_job_deletion::{await_status, on_a_key_that_resolves_to_nothing};
 
 /// The region every case here signs for; nothing in an audit record is
 /// region-dependent, so one is enough.
@@ -49,6 +54,47 @@ enum Setup {
     Onboarding,
     /// The onboarding job has finished, so the instance has a configuration.
     Onboarded,
+    /// The onboarding job has settled FAILED — started on a KMS key that resolves to
+    /// nothing — which is the one status its own remover clears, so a row on this setup
+    /// reaches the exit that really changes what the service holds for the instance.
+    Failed,
+    /// The onboarding job has finished AND the instance owns a campaign, so the
+    /// configuration record its readers resolve is one that campaign depends on: a call
+    /// that would take the record out of that state without saying what is to become of
+    /// the campaign is refused for the conflict with the instance's current state.
+    HeldByCampaigns,
+}
+
+impl Setup {
+    /// The `encryptionConfig` the instance's onboarding job is started on before the
+    /// row's request runs, and the status the clock settles that job at — `None` for a
+    /// setup that needs no settled job.
+    ///
+    /// A job on the service's own key needs no key of the caller's and so SUCCEEDS;
+    /// one on a key that resolves to nothing cannot be finished and so FAILS
+    /// ([`on_a_key_that_resolves_to_nothing`]).
+    fn settled_job(self) -> Option<(Value, &'static str)> {
+        match self {
+            Self::Onboarded | Self::HeldByCampaigns => {
+                Some((service_key_config(), ONBOARDING_STATUS_SUCCEEDED))
+            }
+            Self::Failed => Some((
+                on_a_key_that_resolves_to_nothing(),
+                ONBOARDING_STATUS_FAILED,
+            )),
+            Self::Fresh | Self::Registered | Self::Onboarding => None,
+        }
+    }
+}
+
+/// The `encryptionConfig` every row that needs a finished onboarding job is onboarded
+/// on: the service's own key, which needs no key of the caller's.
+///
+/// It is also what the conflict row below asks to be onboarded OFF — a start naming any
+/// other configuration would re-start the job on the record the instance's campaign
+/// holds.
+fn service_key_config() -> Value {
+    json!({"enabled": false})
 }
 
 /// One row: the request to drive against one instance, and the single audit record it
@@ -131,11 +177,22 @@ pub(crate) fn off_catalog_integration_body() -> Value {
 }
 
 /// The table: one row per (operation, outcome) pair this service can answer an
-/// instance-scoped call with, plus the reporting calls that must leave nothing.
+/// instance-scoped call with once a handler has seen the request, plus the reporting
+/// calls that must leave nothing.
 ///
 /// The rows differ along the operation called and along the outcome it ends in —
 /// accepted, and each modelled refusal that operation can answer — which is what the
-/// rule generalises over.
+/// rule generalises over. A pair the service reaches from more than one state is driven
+/// once per state, so some pairs carry several rows.
+///
+/// Two neighbouring suites own the pairs this table hands off: the exits decided
+/// BEFORE the instance is looked up — the server fault, and the bad request a handler
+/// weighs on the body itself — belong to
+/// `instance_mutation_audit_refusal_paths.rs`, and the remaining pairs of the two
+/// INTEGRATION mutators — the conflict the store's own ceiling answers and the accepted
+/// exit of `DeleteConnectInstanceIntegration` — to `integration_mutation_audit.rs`. The
+/// only exits no suite drives are the ones no request reaches: a handler's backstop on
+/// a body the boundary validator refuses first.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -170,6 +227,21 @@ fn rows() -> Vec<Row> {
             status: 400,
             error: Some("ValidationException"),
             record: Some(("StartInstanceOnboardingJob", "ValidationException")),
+        },
+        // The WRITER of the configuration record answers the same conflict its removers
+        // do: a start asking for a configuration other than the one the instance is on
+        // would re-start the job ON the record the instance's campaign depends on, and
+        // this call says nothing about what is to become of that campaign.
+        Row {
+            case: "onboarding refused: the instance's campaigns hold the configuration",
+            instance: "audit-onboard-held",
+            setup: Setup::HeldByCampaigns,
+            method: "PUT",
+            path: "/onboarding",
+            body: json!({"encryptionConfig": {"enabled": false, "encryptionType": "KMS"}}),
+            status: 409,
+            error: Some("ConflictException"),
+            record: Some(("StartInstanceOnboardingJob", "ConflictException")),
         },
         Row {
             case: "instance limits accepted",
@@ -317,6 +389,21 @@ fn rows() -> Vec<Row> {
             error: Some("ResourceNotFoundException"),
             record: Some(("DeleteConnectInstanceConfig", "ResourceNotFoundException")),
         },
+        // The refusal `campaignDeletionPolicy` exists for: the instance still owns a
+        // campaign and the request asked for none of them to go, so the configuration
+        // they depend on stays and the conflict with the instance's current state is
+        // what the call is answered with.
+        Row {
+            case: "config delete refused: the instance's campaigns hold the configuration",
+            instance: "audit-config-held",
+            setup: Setup::HeldByCampaigns,
+            method: "DELETE",
+            path: "/config",
+            body: Value::Null,
+            status: 409,
+            error: Some("InvalidStateException"),
+            record: Some(("DeleteConnectInstanceConfig", "InvalidStateException")),
+        },
         // `campaignDeletionPolicy` targets a modelled enum, so an off-catalog value
         // is refused by the boundary validator BEFORE the handler runs: the request
         // never reaches an instance mutation, which is why it leaves no record of one.
@@ -330,6 +417,19 @@ fn rows() -> Vec<Row> {
             status: 400,
             error: Some("ValidationException"),
             record: None,
+        },
+        // The ONLY exit of this operation that changes what this service holds for the
+        // instance: the job settled FAILED, which is the one status it clears.
+        Row {
+            case: "onboarding job delete accepted: the job failed",
+            instance: "audit-job-failed",
+            setup: Setup::Failed,
+            method: "DELETE",
+            path: "/onboarding",
+            body: Value::Null,
+            status: 200,
+            error: None,
+            record: Some(("DeleteInstanceOnboardingJob", "accepted")),
         },
         Row {
             case: "onboarding job delete refused: no job",
@@ -424,23 +524,52 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// `StartInstanceOnboardingJob` for `instance`, asserted to have started — on an
-/// instance registered in the account's Connect registry first, since onboarding
-/// resolves the `connectInstanceId` against it.
-async fn start_onboarding(router: &Harness, instance: &str, case: &str) {
+/// `StartInstanceOnboardingJob` for `instance` on `encryption_config`, asserted to
+/// have started — on an instance registered in the account's Connect registry first,
+/// since onboarding resolves the `connectInstanceId` against it.
+///
+/// The configuration is what decides the outcome the job the clock owes settles on, so
+/// it is how a row reaches a SUCCEEDED job and how another reaches a FAILED one.
+async fn start_onboarding_on(
+    router: &Harness,
+    instance: &str,
+    case: &str,
+    encryption_config: &Value,
+) {
     router.register_connect_instance(REGION, instance);
     let (status, body) = call(
         router,
         REGION,
         "PUT",
         &format!("/v2/connect-instance/{instance}/onboarding"),
-        &json!({"encryptionConfig": {"enabled": false}}),
+        &json!({"encryptionConfig": encryption_config}),
     )
     .await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200 starting onboarding for {instance}, got {status} {body}"
     );
+}
+
+/// [`start_onboarding_on`] the service's own key, the configuration every row that
+/// needs an onboarded instance is onboarded on.
+async fn start_onboarding(router: &Harness, instance: &str, case: &str) {
+    start_onboarding_on(router, instance, case, &service_key_config()).await;
+}
+
+/// Give `instance` the one campaign that holds its configuration record, so a call
+/// asked to take that record out of the state its readers resolve has a dependency to
+/// weigh. The instance is already onboarded by the time this runs, which is what makes
+/// it a campaign target at all.
+async fn hold_with_a_campaign(router: &Harness, instance: &str) {
+    create_campaign(
+        router,
+        REGION,
+        instance,
+        &format!("{instance}-holding-campaign"),
+        None,
+    )
+    .await;
 }
 
 /// Every state-changing instance call leaves one record naming how it ended, and
@@ -451,13 +580,26 @@ async fn every_instance_mutation_records_how_it_ended() {
     let router = router();
     let rows = rows();
 
-    // The rows needing a finished onboarding job start theirs together, so the span
-    // the clock owes is waited out once rather than once per row. Nothing in the
-    // emulator sleeps for that transition — the record stores the due instant.
-    for row in rows.iter().filter(|row| row.setup == Setup::Onboarded) {
-        start_onboarding(&router, row.instance, row.case).await;
+    // The rows needing a SETTLED onboarding job start theirs together, so the span the
+    // clock owes is waited out once rather than once per row; each is then waited on
+    // until it reports the status its own configuration settles it at. Nothing in the
+    // emulator sleeps for that transition — the record stores the due instant — so the
+    // wait is on the CONDITION and not on a span of the clock.
+    for row in &rows {
+        if let Some((encryption_config, _)) = row.setup.settled_job() {
+            start_onboarding_on(&router, row.instance, row.case, &encryption_config).await;
+        }
     }
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + std::time::Duration::from_millis(150)).await;
+    for row in &rows {
+        if let Some((_, settles_at)) = row.setup.settled_job() {
+            await_status(&router, row.instance, settles_at).await;
+        }
+    }
+    // Only an instance whose job has finished takes a campaign, so the rows whose record
+    // is HELD by one get theirs once every job above has settled.
+    for row in rows.iter().filter(|row| row.setup == Setup::HeldByCampaigns) {
+        hold_with_a_campaign(&router, row.instance).await;
+    }
 
     for row in &rows {
         if row.setup == Setup::Registered {
@@ -541,10 +683,11 @@ async fn a_repeated_refusal_is_recorded_once_per_attempt() {
     let router = router();
 
     // Onboarded, so the onboarding-job delete is refused for the status its job is at
-    // rather than for there being no job.
+    // rather than for there being no job. The wait is on the CONDITION the record's due
+    // instant produces — the status it reports — and not on a span of the clock.
     let instance = "audit-repeat-instance";
     start_onboarding(&router, instance, "repeated refusals").await;
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + std::time::Duration::from_millis(150)).await;
+    await_status(&router, instance, ONBOARDING_STATUS_SUCCEEDED).await;
 
     for (case, method, path, request, status, operation, outcome) in [
         (
