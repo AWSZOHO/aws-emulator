@@ -31,14 +31,20 @@
 //! WHAT IS DELIBERATELY ABSENT.
 //!
 //! * Constraint traits (`@length`, `@range`, …). The validating walk that enforces them
-//!   runs on operation INPUTS only, and both shapes here are output-only.
+//!   runs on operation INPUTS, and every shape here but one is output-only. The one
+//!   exception is `PublishedDateFilter`, a nested shape of an input: it declares no
+//!   constraint trait on either member (`smithy_query(query="shape",
+//!   shape="PublishedDateFilter")`), so there is none to carry, and the constraints the
+//!   REQUEST that nests it does declare stay on the derived input shape that owns them.
 //! * `with_list_member(..)`. Only the XML codecs read it, to name an element; this
 //!   service's sole protocol is restJson1.
 //! * `@jsonName`/`@xmlName`. No member below declares either: each one's wire name IS
 //!   its Smithy member name.
 //! * A `DeserializableStruct` impl. An operation's `Output` only has to be
 //!   serializable (`smithy_server_runtime::Operation`), and nothing in this emulator
-//!   reads a response back.
+//!   reads a response back — except where a derived shape that NESTS one of these requires
+//!   it of every member type it is built from, and on `PublishedDateFilter`, which is read
+//!   off a request and is the whole reason that impl exists for it.
 //!
 //! Each member list below is the model's, member for member: same shape ids, same wire
 //! names, same order (the member index is that position), same shape types.
@@ -53,6 +59,12 @@
 //! emulator reads such a response back. The `BrowserSessionSummary` and
 //! `CodeInterpreterSessionSummary` the two session listings report are nested shapes of the
 //! same kind, with the same two `DateTimestamp` members.
+//!
+//! The web search invocation's `WebSearchResult` is here for the same reason, and its
+//! `PublishedDateFilter` is the one shape here that is READ rather than written: it is a
+//! nested shape of an operation's INPUT, where the dropped format makes the codec expect an
+//! epoch number and refuse the RFC 3339 instant the model declares, so a request stating a
+//! publication window is only readable with the member schemas below.
 
 use ::aws_smithy_schema::serde::{
     SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer,
@@ -66,6 +78,7 @@ use super::{
     GetBrowserSessionOutput, GetCodeInterpreterSessionOutput, PaymentSession, PaymentSessionSummary,
     SessionLimits, StartBrowserSessionOutput, StartCodeInterpreterSessionOutput,
     StopBrowserSessionOutput, StopCodeInterpreterSessionOutput, UpdateBrowserStreamOutput,
+    PublishedDateFilter, WebSearchResult,
 };
 
 /// The namespace every shape of this service lives in.
@@ -1539,6 +1552,184 @@ impl DeserializableStruct for CodeInterpreterSessionSummary {
             status: status.ok_or_else(|| missing_member("status"))?,
             created_at: created_at.ok_or_else(|| missing_member("createdAt"))?,
             last_updated_at,
+        })
+    }
+}
+
+impl PublishedDateFilter {
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach — which on this
+    /// INPUT shape is what lets the codec READ the RFC 3339 instant the model declares.
+    pub const M_PUBLISHED_AFTER: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#PublishedDateFilter$publishedAfter",
+            NS,
+            "publishedAfter",
+        ),
+        ShapeType::Timestamp,
+        "publishedAfter",
+        0,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    /// See [`Self::M_PUBLISHED_AFTER`].
+    pub const M_PUBLISHED_BEFORE: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#PublishedDateFilter$publishedBefore",
+            NS,
+            "publishedBefore",
+        ),
+        ShapeType::Timestamp,
+        "publishedBefore",
+        1,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#PublishedDateFilter",
+            NS,
+            "PublishedDateFilter",
+        ),
+        ShapeType::Structure,
+        &[&Self::M_PUBLISHED_AFTER, &Self::M_PUBLISHED_BEFORE],
+    );
+}
+
+pub static PUBLISHED_DATE_FILTER_SCHEMA: &Schema = &PublishedDateFilter::SCHEMA;
+
+impl SerializableStruct for PublishedDateFilter {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        if let Some(published_after) = self.published_after.as_ref() {
+            s.write_timestamp(&Self::M_PUBLISHED_AFTER, published_after)?;
+        }
+        if let Some(published_before) = self.published_before.as_ref() {
+            s.write_timestamp(&Self::M_PUBLISHED_BEFORE, published_before)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeserializableStruct for PublishedDateFilter {
+    fn deserialize(d: &mut dyn ShapeDeserializer) -> Result<Self, SerdeError> {
+        let mut published_after = None;
+        let mut published_before = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => published_after = Some(d.read_timestamp(&Self::M_PUBLISHED_AFTER)?),
+                Some(1) => published_before = Some(d.read_timestamp(&Self::M_PUBLISHED_BEFORE)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            published_after,
+            published_before,
+        })
+    }
+}
+
+impl WebSearchResult {
+    pub const M_TITLE: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#WebSearchResult$title",
+            NS,
+            "title",
+        ),
+        ShapeType::String,
+        "title",
+        0,
+    );
+
+    pub const M_URL: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#WebSearchResult$url",
+            NS,
+            "url",
+        ),
+        ShapeType::String,
+        "url",
+        1,
+    );
+
+    pub const M_TEXT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#WebSearchResult$text",
+            NS,
+            "text",
+        ),
+        ShapeType::String,
+        "text",
+        2,
+    );
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_PUBLISHED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#WebSearchResult$publishedAt",
+            NS,
+            "publishedAt",
+        ),
+        ShapeType::Timestamp,
+        "publishedAt",
+        3,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#WebSearchResult",
+            NS,
+            "WebSearchResult",
+        ),
+        ShapeType::Structure,
+        &[
+            &Self::M_TITLE,
+            &Self::M_URL,
+            &Self::M_TEXT,
+            &Self::M_PUBLISHED_AT,
+        ],
+    );
+}
+
+pub static WEB_SEARCH_RESULT_SCHEMA: &Schema = &WebSearchResult::SCHEMA;
+
+impl SerializableStruct for WebSearchResult {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        if let Some(title) = self.title.as_ref() {
+            s.write_string(&Self::M_TITLE, title.as_str())?;
+        }
+        if let Some(url) = self.url.as_ref() {
+            s.write_string(&Self::M_URL, url.as_str())?;
+        }
+        s.write_string(&Self::M_TEXT, self.text.as_str())?;
+        if let Some(published_at) = self.published_at.as_ref() {
+            s.write_timestamp(&Self::M_PUBLISHED_AT, published_at)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeserializableStruct for WebSearchResult {
+    fn deserialize(d: &mut dyn ShapeDeserializer) -> Result<Self, SerdeError> {
+        let mut title = None;
+        let mut url = None;
+        let mut text = None;
+        let mut published_at = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => title = Some(d.read_string(&Self::M_TITLE)?),
+                Some(1) => url = Some(d.read_string(&Self::M_URL)?),
+                Some(2) => text = Some(d.read_string(&Self::M_TEXT)?),
+                Some(3) => published_at = Some(d.read_timestamp(&Self::M_PUBLISHED_AT)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            title,
+            url,
+            text: text.ok_or_else(|| missing_member("text"))?,
+            published_at,
         })
     }
 }

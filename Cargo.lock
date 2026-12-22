@@ -12883,6 +12883,7 @@ dependencies = [
  "rcgen",
  "regex",
  "rquickjs",
+ "rust_iso3166",
  "serde_json",
  "service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol",
  "service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice",

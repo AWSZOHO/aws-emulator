@@ -464,6 +464,11 @@ pub use runtime_log_delivery::*;
 mod session_metrics;
 pub use session_metrics::*;
 
+/// The managed WEB SEARCH tool: the tool a request addresses, the index this service holds
+/// the pages of, and which of them a query selects, in what order and with what extract.
+mod web_search;
+pub use web_search::*;
+
 use crate::ops::types::{
     Branch, Certificate, CodeInterpreterSessionSummary, Event, ExtractionConfig, IngestPayloadType,
     MemoryContent, MemoryRecord, MemoryRecordMetadataValue, MemoryRecordOutput, MetadataValue,
@@ -877,6 +882,10 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// The task of that clock, so it can be stopped: a clock that outlives its claim is
     /// aborted when the next one takes it over.
     pub session_clock: Option<::tokio::task::JoinHandle<()>>,
+    /// The pages the managed web search tool answers a query out of, seeded once per engine
+    /// and never written by a call: a search REPORTS what this index holds, so two identical
+    /// invocations answer alike. See [`web_search`].
+    pub web_index: WebIndex,
 }
 
 impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {

@@ -496,6 +496,27 @@ pub(crate) fn member_length_minimum_refusal(member: &str, minimum: i64) -> Strin
     validation_message::envelope_over(&[clause]).unwrap_or_default()
 }
 
+/// The refusal of a member whose value is LONGER than the `@length` maximum its model
+/// declares, read and worded exactly as [`member_length_minimum_refusal`] reads and words the
+/// minimum.
+///
+/// For a bound an operation applies ITSELF — one it restates so that the work it does is
+/// bounded in this crate rather than inherited from the validating walk — so that a value the
+/// walk lets through and a handler refuses earns the sentence the walk would have used for the
+/// same violation. The same clause serves a string measured in characters and a list measured
+/// in elements, because `@length` is one trait over both.
+pub(crate) fn member_length_maximum_refusal(member: &str, maximum: i64) -> String {
+    let violation = Violation {
+        path: member.to_owned(),
+        kind: ViolationKind::MaxLength(maximum),
+        value: None,
+        sensitive: false,
+    };
+    let clause =
+        validation_message::valueless_clause(&violation).unwrap_or_else(|| violation.message());
+    validation_message::envelope_over(&[clause]).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

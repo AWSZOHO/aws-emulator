@@ -9,13 +9,15 @@
 //! (`crate::scaffolded`): a caller, and any check that only asserts a call succeeded,
 //! must be able to tell "nobody has written this yet" from a stored answer.
 //!
-//! The rows are every operation the update added, which is what makes this suite the
-//! census of that contract for them: the four of the dataset-generation family (a start, a
-//! read, a listing and a delete, so a write route and a read route each), the three agent
-//! insight operations (a read, an update and a listing) and the web search invocation.
-//! Each row carries a request the model admits — the boundary validator runs BEFORE the
-//! handler, so a request it refuses would never reach the stub and the row would assert
-//! nothing about it.
+//! The rows are every operation the update added that is still a stub, which is what makes
+//! this suite the census of that contract for them: the four of the dataset-generation
+//! family (a start, a read, a listing and a delete, so a write route and a read route
+//! each) and the three agent insight operations (a read, an update and a listing). Each row
+//! carries a request the model admits — the boundary validator runs BEFORE the handler, so a
+//! request it refuses would never reach the stub and the row would assert nothing about it.
+//!
+//! The web search invocation the same update added is no longer among them: it is
+//! implemented, and its own suite (`tests/all/web_search.rs`) is where it is asserted.
 //!
 //! When one of these operations is implemented, its row moves to that operation's own
 //! suite; this one holds only what is still a stub.
@@ -98,10 +100,6 @@ const GENERATION_ID: &str = "nightly-1a2b3c4d5e";
 /// An insight the read and the update address. `AgentInsightId` is `^[a-z0-9]+$`.
 const AGENT_INSIGHT_ID: &str = "insight01";
 
-/// A web search the invocation addresses. `WebSearchId` is
-/// `^[a-z0-9]+([.-][a-z0-9]+)*$`.
-const WEB_SEARCH_ID: &str = "aws-docs";
-
 /// Every operation the model update added, with a request the model admits. Source for
 /// each route: this crate's `OPERATIONS.md` (the `Route:` line of the operation).
 fn added_operations() -> Vec<(&'static str, &'static str, String, Option<Value>)> {
@@ -154,12 +152,6 @@ fn added_operations() -> Vec<(&'static str, &'static str, String, Option<Value>)
             "GET",
             "/agentinsights?applicationName=checkout-agent".to_string(),
             None,
-        ),
-        (
-            "InvokeWebSearch",
-            "POST",
-            format!("/web-search/{WEB_SEARCH_ID}/invoke"),
-            Some(json!({"searchQuery": "what is an agent runtime", "maxResults": 5})),
         ),
     ]
 }

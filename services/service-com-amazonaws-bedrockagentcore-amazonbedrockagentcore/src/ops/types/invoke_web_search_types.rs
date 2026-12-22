@@ -35,7 +35,11 @@ pub struct DomainFilter {
     pub exclude: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PublishedDateFilter")]
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: both its bounds target
+/// `DateTimestamp` (`@timestampFormat("date-time")`), which the derive drops — on an INPUT
+/// shape that means the codec reads the member as an epoch number and refuses the RFC 3339
+/// instant the model declares — so this shape's schema, serializer and deserializer are
+/// hand-written in [`super::date_time_wire`].
 #[derive(Debug, Clone, Default)]
 pub struct PublishedDateFilter {
     pub published_after: Option<::aws_smithy_types::DateTime>,
@@ -54,7 +58,9 @@ pub struct InvokeWebSearchOutput {
     pub results: Vec<WebSearchResult>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#WebSearchResult")]
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `publishedAt` targets
+/// `DateTimestamp` (`@timestampFormat("date-time")`), which the derive drops, so this shape's
+/// schema and serializer are hand-written in [`super::date_time_wire`].
 #[derive(Debug, Clone, Default)]
 pub struct WebSearchResult {
     pub title: Option<String>,
