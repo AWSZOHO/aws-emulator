@@ -873,8 +873,9 @@ pub fn resolved_configuration(
 ///
 /// `store` is read for the action types the declared actions name, which is what each
 /// action's `entityUrl` is resolved from ([`super::action_urls`]); `region` is the Region the
-/// state is read for, which the template's own Region point carries and whose partition
-/// decides the console base the link opens at ([`super::action_urls::console_base`]).
+/// state is read for, which the template's own Region point carries, and `console` the base
+/// the reported link is published on — the announced base of the environment answering the
+/// read ([`super::announced_address::announced_base`]).
 pub fn stage_states(
     store: &super::ComAmazonawsCodepipelineCodepipeline20150709State,
     pipeline: &super::Pipeline,
@@ -882,6 +883,7 @@ pub fn stage_states(
     revisions: &BTreeMap<(String, String, String), crate::ops::types::ActionRevision>,
     rules: &[super::RuleExecutionRecord],
     region: &str,
+    console: &str,
 ) -> Vec<StageState> {
     // One pass over the executions, newest first, builds both indexes: the newest
     // execution that ENTERED each stage, and the non-terminal ones still waiting to enter
@@ -963,14 +965,15 @@ pub fn stage_states(
                             // The deep link to the resource this action acts on, which
                             // is a fact about the DECLARATION — the action type's own
                             // `entityUrlTemplate`, resolved for this action's
-                            // configuration and for the Region read, on the management
-                            // console base of that Region's partition — so it is
-                            // reported whether or not an execution has run the action yet.
+                            // configuration and for the Region read, on the base this
+                            // environment announces for itself — so it is reported
+                            // whether or not an execution has run the action yet.
                             let entity_url = super::action_urls::action_entity_url(
                                 store,
                                 action,
                                 run.map(|(record, _)| record),
                                 region,
+                                console,
                             );
                             run.and_then(|(_, run)| {
                                 run.actions

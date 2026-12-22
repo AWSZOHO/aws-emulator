@@ -212,10 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default();
 
         // The deep links a reported action carries are the action type's own templates
-        // resolved for the Region the state is read in, on the management console base of
-        // that Region's partition — a template of the catalog is a console deep link, so
-        // its console point resolves to a console and never to this service's own endpoint.
+        // resolved for the Region the state is read in, published on the base this
+        // environment announces for itself — a link this service resolves for the caller to
+        // follow leads back to the one address a client of this emulator resolves, never to
+        // a host this process is neither reached on nor serves.
         let region = crate::state::request_region(&ctx.parts().headers);
+        let console = crate::state::announced_base(ctx);
 
         Ok(GetPipelineStateOutput {
             pipeline_name: Some(pipeline.declaration.name.clone()),
@@ -231,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 &region,
+                &console,
             )),
             created: Some(crate::state::to_date_time(pipeline.created)),
             updated: Some(crate::state::to_date_time(pipeline.updated)),

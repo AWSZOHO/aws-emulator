@@ -4,13 +4,16 @@
 //!
 //! The rule under test: `ActionState$entityUrl` is the action type's published
 //! `entityUrlTemplate` RESOLVED for the action and the read — the console substitution point
-//! (`{Console}`) to the AWS management console base of the partition the Region read for
-//! belongs to, `{Region}` to the Region the state is read for, and every `{Config:<property>}`
-//! reference to the action's configuration value for that property — so the reported link
-//! carries the published page's own fixed path, query and fragment on a console host and never
-//! on the endpoint the caller reached this API at. A template that names its OWN host — a
-//! partner's page, or one a caller registered — keeps that host, because that text is reported
-//! rather than composed, and an action type publishing no template reports no link at all.
+//! (`{Console}`) to the base the environment answering the read announces for itself,
+//! `{Region}` to the Region the state is read for, and every `{Config:<property>}` reference
+//! to the action's configuration value for that property — so the reported link carries the
+//! published page's own fixed path, query and fragment on the one address a client of this
+//! emulator resolves, and never on a host this process is neither reached on nor serves. A
+//! template that names its OWN host — a partner's page, or one a caller registered — keeps
+//! that host, because that text is reported rather than composed, and an action type
+//! publishing no template reports no link at all. The TEMPLATE a listing publishes is the
+//! other end and keeps the partition's management console base, because that text is a
+//! template its reader resolves rather than a link this service hands the caller.
 //!
 //! The rows span what the rule generalises over: the action type (a source, an invoke, a
 //! deploy, an approval gate that publishes no template, a partner integration whose template
@@ -20,7 +23,7 @@
 //! in — across three partitions — and the endpoint the reading request addressed (an address
 //! with a port, a loopback name, a bracketed IPv6 literal, one of AWS's own hostnames on an
 //! emulator served at a port, an in-process caller on a served emulator, and an emulator
-//! served on no port at all), which the link's authority does NOT follow.
+//! served on no port at all), which is what the link's authority follows.
 //!
 //! Every assertion goes through the router, and every published template is read back out of
 //! `ListActionTypes` rather than written out here: what is asserted is that the state resolves
@@ -35,15 +38,19 @@ use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ROLE_ARN};
 /// HTTPS and nothing else, so both ends of a published template carry this scheme.
 const CONSOLE_SCHEME: &str = "https://";
 
-/// The AWS management console base a deep-link template opens at for `region`, written out
-/// here rather than read off the implementation.
+/// The AWS management console base a PUBLISHED deep-link template opens at for `region`,
+/// written out here rather than read off the implementation.
+///
+/// It is the base of the template a listing publishes; the link an action's state reports
+/// resolves that point onto the environment's own announced base instead
+/// ([`announced_base`]), which is the rule this suite is about.
 ///
 /// Source: the console host of each partition whose Regions carry a label prefix of their own
 /// — `console.amazonaws.cn` for the China Regions (`cn-`) and `console.amazonaws-us-gov.com`
 /// for the GovCloud Regions (`us-gov-`) — and `console.aws.amazon.com` for every Region of
 /// the commercial partition. It is the base a published TEMPLATE carries and the base the
 /// link an action's state reports carries too: a template of the catalog is a console deep
-/// link at both ends.
+/// link a client resolves itself.
 pub(crate) fn console_base(region: &str) -> String {
     let host = if region.starts_with("cn-") {
         "console.amazonaws.cn"
@@ -53,6 +60,27 @@ pub(crate) fn console_base(region: &str) -> String {
         "console.aws.amazon.com"
     };
     format!("{CONSOLE_SCHEME}{host}")
+}
+
+/// The base the environment answering a read announces for itself, for a read addressed to
+/// `host` on an emulator served at `base` — written out here rather than read off the
+/// implementation.
+///
+/// Source: the order every address this emulator announces is read in
+/// (`service_common::data_plane_addressing`) — the endpoint the READ reached, when the read
+/// named one of this emulator's own; the base the emulator is served at, for a read that named
+/// a host of AWS's own or named no host at all; and the base an emulator served on no port has
+/// (`smithy_server_runtime::UNSERVED_URL_BASE`), a host nothing resolves, which is the truth
+/// about an emulator serving no port.
+pub(crate) fn announced_base(base: Option<&str>, host: Option<&str>) -> String {
+    match (
+        host.filter(|host| !host.ends_with(".amazonaws.com")),
+        base,
+    ) {
+        (Some(host), _) => format!("{CONSOLE_SCHEME}{host}"),
+        (None, Some(base)) => base.to_string(),
+        (None, None) => smithy_server_runtime::UNSERVED_URL_BASE.to_string(),
+    }
 }
 
 /// One row of the table.
@@ -98,7 +126,7 @@ fn rows() -> Vec<Row> {
             input_artifact: false,
             registered_template: None,
             expected_url: Some(
-                "https://console.aws.amazon.com/codesuite/codecommit/repositories/\
+                "https://127.0.0.1:37915/codesuite/codecommit/repositories/\
                  etl-repo/browse/main?region=us-west-2",
             ),
         },
@@ -114,7 +142,7 @@ fn rows() -> Vec<Row> {
             input_artifact: false,
             registered_template: None,
             expected_url: Some(
-                "https://console.aws.amazon.com/lambda/home?region=us-east-1\
+                "https://localhost:9297/lambda/home?region=us-east-1\
                  #/functions/transform",
             ),
         },
@@ -136,11 +164,12 @@ fn rows() -> Vec<Row> {
             input_artifact: true,
             registered_template: None,
             expected_url: Some(
-                "https://console.aws.amazon.com/s3/buckets/deploy-target?region=eu-west-2",
+                "https://[::1]:9297/s3/buckets/deploy-target?region=eu-west-2",
             ),
         },
         // The same deploy action in a CHINA Region: the Region is the template's own
-        // substitution point, and the console the link opens at is that partition's.
+        // substitution point, and the base the link opens at is this environment's whatever
+        // partition that Region belongs to.
         Row {
             case: "an S3 deploy read in a China Region",
             base: None,
@@ -153,11 +182,11 @@ fn rows() -> Vec<Row> {
             input_artifact: true,
             registered_template: None,
             expected_url: Some(
-                "https://console.amazonaws.cn/s3/buckets/deploy-target?region=cn-north-1",
+                "https://127.0.0.1:37915/s3/buckets/deploy-target?region=cn-north-1",
             ),
         },
         // And in a GOVCLOUD Region, read by an in-process caller on an emulator served on
-        // no port at all: that partition's own console.
+        // no port at all: the base such an emulator has to name.
         Row {
             case: "a Lambda invoke read in a GovCloud Region on an unserved emulator",
             base: None,
@@ -170,12 +199,13 @@ fn rows() -> Vec<Row> {
             input_artifact: false,
             registered_template: None,
             expected_url: Some(
-                "https://console.amazonaws-us-gov.com/lambda/home\
+                "https://emulator.invalid/lambda/home\
                  ?region=us-gov-west-1#/functions/transform",
             ),
         },
         // A read that addressed one of AWS's OWN hostnames on an emulator served at a port:
-        // the link is the console's whatever endpoint the read arrived at.
+        // such a caller reached no address of this emulator's, so the link is published on
+        // the port this process answers on.
         Row {
             case: "a Lambda invoke read at an AWS hostname on a served emulator",
             base: Some("https://127.0.0.1:9443"),
@@ -188,7 +218,7 @@ fn rows() -> Vec<Row> {
             input_artifact: false,
             registered_template: None,
             expected_url: Some(
-                "https://console.aws.amazon.com/lambda/home?region=us-west-2\
+                "https://127.0.0.1:9443/lambda/home?region=us-west-2\
                  #/functions/transform",
             ),
         },
@@ -243,8 +273,8 @@ fn rows() -> Vec<Row> {
         },
         // The three forms a registered `UrlTemplate` can name its system in — a scheme and
         // an authority, an authority alone, and a reference with neither — plus one naming
-        // the console, which resolves to the partition's console the way a published
-        // template's console point does.
+        // the console, whose console point a reported link resolves the way a published
+        // template's own does.
         Row {
             case: "a registered template naming a scheme and a host, served on no port",
             base: None,
@@ -298,7 +328,7 @@ fn rows() -> Vec<Row> {
                 "{Console}/codesuite/settings/{Config:JobName}?region={Region}",
             ),
             expected_url: Some(
-                "https://console.aws.amazon.com/codesuite/settings/nightly-2\
+                "https://127.0.0.1:41001/codesuite/settings/nightly-2\
                  ?region=ap-northeast-1",
             ),
         },
@@ -362,10 +392,9 @@ fn declaration_of(row: &Row, name: &str) -> (Value, usize) {
 /// `template` as the link a caller FOLLOWS: every `{Config:<property>}` reference replaced by
 /// `configuration`'s value for that property.
 ///
-/// The console base and the Region the published template carries are already the ones the
-/// listing was read for, and the link an action's state reports carries the same two — which
-/// is the rule itself: one text, published and reported on the partition's console — so what
-/// this fills in is the per-action references and nothing else.
+/// The Region a published template carries is already the one the listing was read for, so
+/// what this fills in is the per-action references and nothing else. WHERE the link opens is
+/// [`reported_from`]'s question.
 pub(crate) fn resolved(template: &str, configuration: &Value) -> String {
     let mut link = template.to_string();
     for (property, value) in configuration.as_object().into_iter().flatten() {
@@ -373,6 +402,22 @@ pub(crate) fn resolved(template: &str, configuration: &Value) -> String {
         link = link.replace(&format!("{{Config:{property}}}"), value);
     }
     link
+}
+
+/// The link an action's state must report for the template a listing publishes for its action
+/// type: that template resolved for the action ([`resolved`]) and opened on `announced`, the
+/// base the environment answering the read announces for itself, in place of the console base
+/// the PUBLISHED template carries for `region` ([`console_base`]).
+///
+/// A published template that names its own host carries no console base to replace, so it is
+/// reported as published — which is the other half of the rule.
+pub(crate) fn reported_from(
+    template: &str,
+    configuration: &Value,
+    region: &str,
+    announced: &str,
+) -> String {
+    resolved(template, configuration).replace(&console_base(region), announced)
 }
 
 /// The `entityUrlTemplate` the listing publishes for one action type in `region`, or
@@ -499,7 +544,12 @@ async fn an_action_state_links_the_page_its_action_types_template_names() {
             continue;
         };
 
-        let expected = resolved(&template, &row.configuration);
+        let expected = reported_from(
+            &template,
+            &row.configuration,
+            row.region,
+            &announced_base(row.base, row.host),
+        );
         assert!(
             !expected.contains("{Config:") && !expected.contains("{Region}"),
             "case {:?}: every reference of the published template is resolved by the \
@@ -526,13 +576,13 @@ async fn an_action_state_links_the_page_its_action_types_template_names() {
     }
 }
 
-/// RULE, read as the invariant it exists for: the link an action's state reports is a CONSOLE
-/// deep link, so a template's console point resolves to the management console of the Region's
-/// partition whatever endpoint the READ arrived at — never to the endpoint the caller reached
-/// this API at — while a template naming its own host reports that host whatever endpoint the
+/// RULE, read as the invariant it exists for: the link an action's state reports is one this
+/// service RESOLVED for the caller to follow, so a template's console point resolves to the
+/// base the environment answering the read announces for itself — the endpoint the READ
+/// arrived at — while a template naming its own host reports that host whatever endpoint the
 /// read arrived at.
 #[tokio::test]
-async fn a_reported_link_opens_on_the_consoles_host_whatever_endpoint_the_read_arrived_at() {
+async fn a_reported_link_opens_on_the_base_the_answering_environment_announces() {
     // The endpoints one stored pipeline is read at: an address with a port, a loopback name,
     // a bracketed IPv6 literal, one of AWS's own hostnames, and an in-process caller that
     // addressed none.
@@ -582,8 +632,8 @@ async fn a_reported_link_opens_on_the_consoles_host_whatever_endpoint_the_read_a
             )
             .await;
     }
-    // The page the console template names, which every read reports whatever endpoint it
-    // arrives at: its own fixed path and the Region read for, on the partition's console.
+    // The page the console template names, which every read reports on the base it arrived
+    // at: the template's own fixed path and the Region read for.
     let page = "/s3/buckets/deploy-target?region=us-west-2";
 
     for host in endpoints {
@@ -592,19 +642,18 @@ async fn a_reported_link_opens_on_the_consoles_host_whatever_endpoint_the_read_a
             .unwrap_or_else(|| {
                 panic!("case {host:?}: the S3 deploy action's state links its page")
             });
-        let expected = format!("{}{page}", console_base(console.region));
+        let expected = format!("{}{page}", announced_base(None, host));
         assert_eq!(
             link, expected,
-            "case {host:?}: expected the published page on the partition's console \
-             ({expected:?}), got {link:?}"
+            "case {host:?}: expected the published page on the base this environment \
+             announces ({expected:?}), got {link:?}"
         );
         assert!(
-            !link.contains("127.0.0.1")
-                && !link.contains("localhost")
-                && !link.contains("[::1]")
-                && !link.contains(smithy_server_runtime::UNSERVED_URL_BASE),
-            "case {host:?}: a console deep link names no endpoint of this emulator's, got \
-             {link:?}"
+            !link.contains("console.aws.amazon.com")
+                && !link.contains("amazonaws.cn")
+                && !link.contains("amazonaws-us-gov.com"),
+            "case {host:?}: a link this service resolved for the caller names no host it \
+             does not serve, got {link:?}"
         );
 
         let partner_link = link_read_at(&emulator, &partner, "partner-page", host)
@@ -621,9 +670,100 @@ async fn a_reported_link_opens_on_the_consoles_host_whatever_endpoint_the_read_a
     }
 }
 
+/// RULE, pinned on the action categories whose links this suite exists for: the page an action
+/// type publishes is reported with its own fixed path, query and fragment on the base the
+/// answering environment announces for itself — so ONE stored action read at two endpoints
+/// reports two links differing in that base alone, and neither of them names a console host.
+///
+/// The rows differ along what the rule generalises over: the page the action type's template
+/// lays out (one that names no configuration property at all, one that names two in its path,
+/// and one that carries its reference in a fragment) and the endpoint the read arrives at (an
+/// address with a port, a loopback name, and an in-process caller on an emulator served on no
+/// port).
+#[tokio::test]
+async fn an_actions_published_page_is_reported_on_the_announced_base_at_every_endpoint() {
+    // The Region every call below is signed for, which the pages carry in their own query.
+    const REGION: &str = "us-west-2";
+    // (case, category, provider, configuration, the page the published template lays out for
+    // that configuration — everything after the base the link opens at)
+    let rows: [(&str, &str, &str, Value, &str); 3] = [
+        (
+            "an S3 source, whose page names no configuration property",
+            "Source",
+            "S3",
+            json!({"S3Bucket": "source-bucket", "S3ObjectKey": "app/source.zip"}),
+            "/s3/home?region=us-west-2#",
+        ),
+        (
+            "a CodeCommit source, whose page names two of them in its path",
+            "Source",
+            "CodeCommit",
+            json!({"RepositoryName": "etl-repo", "BranchName": "main"}),
+            "/codesuite/codecommit/repositories/etl-repo/browse/main?region=us-west-2",
+        ),
+        (
+            "a Lambda invoke, whose page carries its reference in a fragment",
+            "Invoke",
+            "Lambda",
+            json!({"FunctionName": "transform"}),
+            "/lambda/home?region=us-west-2#/functions/transform",
+        ),
+    ];
+    // The endpoints one stored action is read at.
+    let endpoints: [Option<&str>; 3] = [Some("127.0.0.1:44329"), Some("localhost:9297"), None];
+
+    let emulator = Emulator::served_at(None);
+    for (index, (case, category, provider, configuration, page)) in rows.into_iter().enumerate() {
+        let row = Row {
+            case,
+            base: None,
+            host: None,
+            region: REGION,
+            category,
+            owner: "AWS",
+            provider,
+            configuration,
+            input_artifact: false,
+            registered_template: None,
+            expected_url: None,
+        };
+        let pipeline = format!("announced-{index}");
+        let (declaration, _stage_index) = declaration_of(&row, &pipeline);
+        emulator
+            .ok_addressed(
+                REGION,
+                None,
+                "CreatePipeline",
+                &json!({"pipeline": declaration}),
+            )
+            .await;
+
+        for host in endpoints {
+            let link = link_read_at(&emulator, &row, &pipeline, host)
+                .await
+                .unwrap_or_else(|| {
+                    panic!("case {case:?} at {host:?}: this action type publishes a page, so \
+                            the state reports a link")
+                });
+            let expected = format!("{}{page}", announced_base(None, host));
+            assert_eq!(
+                link, expected,
+                "case {case:?} at {host:?}: expected the published page on the base this \
+                 environment announces ({expected:?}), got {link:?}"
+            );
+            assert!(
+                !link.contains("aws.amazon.com") && !link.contains("amazonaws"),
+                "case {case:?} at {host:?}: a link this service resolved for the caller names \
+                 no host it does not serve, got {link:?}"
+            );
+        }
+    }
+}
+
 /// RULE, read in the other direction: the Region the state is read FOR is the Region the
-/// template's own `{Region}` point carries and the partition whose console the link opens at,
-/// so one stored action read in several Regions names each Region's own page.
+/// template's own `{Region}` point carries, so one stored action read in several Regions names
+/// each Region's own page — while the base every one of them opens at is the one this
+/// environment announces, whatever partition the Region belongs to.
 #[tokio::test]
 async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
     let emulator = Emulator::served_at(None);
@@ -664,11 +804,19 @@ async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
                 panic!("case {region:?}: the Lambda action type publishes a template")
             });
         let link_base = console_base(region);
-        let expected = resolved(&template, &in_region.configuration);
+        let published = resolved(&template, &in_region.configuration);
         assert!(
-            expected.starts_with(&link_base) && expected.contains(region),
+            published.starts_with(&link_base) && published.contains(region),
             "case {region:?}: the published template names the console and the Region with \
-             the placeholders a read resolves, got {expected:?}"
+             the placeholders a read resolves, got {published:?}"
+        );
+        // One in-process read of an emulator served on no port: the base such an emulator
+        // announces is the one every Region's link opens at.
+        let expected = reported_from(
+            &template,
+            &in_region.configuration,
+            region,
+            &announced_base(None, None),
         );
         let reported = link_read_at(&emulator, &in_region, &pipeline, None)
             .await
@@ -682,20 +830,21 @@ async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
 }
 
 /// RULE, asserted on the AUTHORITY component alone: the host of the deep link an action's
-/// state reports is the AWS management console of the partition the Region read for belongs
-/// to, so it is never the endpoint the reading request addressed, whichever provider
-/// published the template the link resolves from.
+/// state reports is the one the environment answering the read announces for itself, so it is
+/// the endpoint the reading request addressed and never a management console host, whichever
+/// provider published the template the link resolves from.
 ///
 /// The rows differ along what the rule generalises over: the Region the state is read for —
 /// one of every partition whose Regions carry a label prefix of their own plus Regions of the
 /// commercial partition, including one past the prefixes the implementation lists — and the
 /// action type whose template the link comes from.
 #[tokio::test]
-async fn a_reported_deep_links_authority_is_the_partitions_console_host() {
+async fn a_reported_deep_links_authority_is_the_announced_endpoint() {
     // (the Region a state is read for, the console host its partition is administered
-    // through). Source: the Region-label prefixes AWS partitions by — `cn-` for the China
-    // Regions and `us-gov-` for the GovCloud Regions — with every other Region, `ap-south-2`
-    // among them, in the commercial partition.
+    // through — the host the PUBLISHED template carries, which the reported link does not).
+    // Source: the Region-label prefixes AWS partitions by — `cn-` for the China Regions and
+    // `us-gov-` for the GovCloud Regions — with every other Region, `ap-south-2` among them,
+    // in the commercial partition.
     let regions: [(&str, &str); 5] = [
         ("us-west-2", "console.aws.amazon.com"),
         ("ap-south-2", "console.aws.amazon.com"),
@@ -703,7 +852,7 @@ async fn a_reported_deep_links_authority_is_the_partitions_console_host() {
         ("cn-northwest-1", "console.amazonaws.cn"),
         ("us-gov-east-1", "console.amazonaws-us-gov.com"),
     ];
-    // The endpoint every read below addresses: the link's own host follows none of it.
+    // The endpoint every read below addresses: the link's own host is this.
     let reading_endpoint = "127.0.0.1:44329";
     // The action types the link comes from, with the configuration their templates name.
     let actions: [(&str, &str, Value); 2] = [
@@ -756,14 +905,14 @@ async fn a_reported_deep_links_authority_is_the_partitions_console_host() {
                 .and_then(|rest| rest.split(['/', '?', '#']).next());
             assert_eq!(
                 authority,
-                Some(console_host),
-                "case {region:?}/{provider}: expected the partition's console host \
-                 {console_host:?}, got {authority:?} in {link:?}"
+                Some(reading_endpoint),
+                "case {region:?}/{provider}: expected the endpoint this read addressed \
+                 {reading_endpoint:?}, got {authority:?} in {link:?}"
             );
             assert!(
-                !link.contains(reading_endpoint),
-                "case {region:?}/{provider}: a console deep link names no endpoint this \
-                 API is reached at, got {link:?}"
+                !link.contains(console_host),
+                "case {region:?}/{provider}: a link this service resolved for the caller \
+                 names no console host it does not serve ({console_host}), got {link:?}"
             );
             assert!(
                 link.contains(region) && !link.contains('{'),

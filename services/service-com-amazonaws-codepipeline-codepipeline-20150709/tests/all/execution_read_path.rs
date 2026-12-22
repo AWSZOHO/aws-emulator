@@ -666,8 +666,9 @@ async fn a_missing_branch_fails_with_the_providers_configuration_error_sentence(
 
 /// RULE: `ActionState$entityUrl` names the resource the action's type publishes a deep
 /// link to (`ActionTypeSettings$entityUrlTemplate`) with every `{Config:<property>}`
-/// reference replaced by the action's configuration value for that property; an action
-/// type that publishes no template reports no URL at all.
+/// reference replaced by the action's configuration value for that property, published on
+/// the base this environment announces for itself; an action type that publishes no template
+/// reports no URL at all.
 ///
 /// The template is read back from `ListActionTypes` rather than written out here, so the
 /// assertion is that the state resolves the PUBLISHED template for the action rather than
@@ -728,10 +729,14 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         // The published template is a template: the console it opens in, the Region that
         // console is read in and the action's configuration are all placeholders a read
         // resolves. The link an action's state reports is that same published page — the
-        // console base and the Region included — with the action's own references filled in.
-        let resolved = crate::reported_action_links::resolved(
+        // Region included — with the action's own references filled in, opened on the base
+        // this emulator announces for itself: these calls reach it at a host of AWS's own on
+        // an emulator served at no port, so that base is the one such an emulator has.
+        let resolved = crate::reported_action_links::reported_from(
             &template,
             &json!({"RepositoryName": repository, "BranchName": branch}),
+            "us-east-1",
+            smithy_server_runtime::UNSERVED_URL_BASE,
         );
         assert!(
             !resolved.contains("{Config:") && !resolved.contains("{Region}"),
