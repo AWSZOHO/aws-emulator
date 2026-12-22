@@ -117,8 +117,8 @@ async fn a_create_records_the_destination_every_accepted_form_describes() {
             true,
             vec!["open", "click"],
             // The three sources `DimensionValueSource` names, a dimension name
-            // carrying the colon its rule admits, and a default value carrying
-            // the at sign and the period its own rule admits.
+            // carrying the underscore and dash its rule admits, and a default
+            // value carrying the at sign and the period its own rule admits.
             Destination::CloudWatch(vec![
                 (
                     "campaign".to_string(),
@@ -126,7 +126,7 @@ async fn a_create_records_the_destination_every_accepted_form_describes() {
                     "none".to_string(),
                 ),
                 (
-                    "ses:configuration-set".to_string(),
+                    "ses-configuration-set".to_string(),
                     "emailHeader".to_string(),
                     "ops@example.com".to_string(),
                 ),
@@ -144,7 +144,7 @@ async fn a_create_records_the_destination_every_accepted_form_describes() {
             Destination::CloudWatch(vec![(
                 "a".repeat(256),
                 "messageTag".to_string(),
-                "b".repeat(256),
+                "b".repeat(255),
             )]),
         ),
     ];
@@ -474,7 +474,11 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
         // A CloudWatch destination that categorizes nothing, or names a
         // dimension outside its documented form. On the awsQuery wire an empty
         // dimension list carries no field at all, so such a request provides no
-        // destination — which the one-and-only-one rule is what refuses.
+        // destination — which the one-and-only-one rule is what refuses. A
+        // dimension MEMBER outside its character set or past its ceiling is a
+        // value of the request the operation cannot act on, which this API
+        // refuses as an invalid parameter value
+        // (`ses_cloudwatch_dimension_rules.rs` asserts each sentence).
         (
             "no dimension configuration at all",
             Destination::CloudWatch(Vec::new()),
@@ -487,7 +491,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                 "messageTag".to_string(),
                 "none".to_string(),
             )]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "a dimension name past its documented length",
@@ -496,7 +500,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                 "messageTag".to_string(),
                 "none".to_string(),
             )]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "an empty dimension name",
@@ -505,7 +509,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                 "messageTag".to_string(),
                 "none".to_string(),
             )]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "a default dimension value carrying a character its rule excludes",
@@ -514,7 +518,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                 "messageTag".to_string(),
                 "no ne".to_string(),
             )]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "a default dimension value past its documented length",
@@ -523,7 +527,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                 "messageTag".to_string(),
                 "b".repeat(257),
             )]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "a second dimension outside the form, after one inside it",
@@ -539,7 +543,7 @@ async fn a_destination_ses_could_not_publish_to_is_refused() {
                     "none".to_string(),
                 ),
             ]),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
     ];
 

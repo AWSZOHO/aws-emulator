@@ -59,7 +59,10 @@
 //!    body with no elements still counts, because a block whose body writes nothing costs time
 //!    and nothing else. The walk is FAIL-CLOSED: a partial, a decorator or any construct it
 //!    does not recognise is refused rather than rendered — a partial expands a template inside
-//!    a template, so refusing it is what leaves the evaluation a finite walk.
+//!    a template, so refusing it is what leaves the evaluation a finite walk. A partial is
+//!    refused as the UNRESOLVED partial it is, naming it ([`unknown_partial_message`]):
+//!    nothing registers a partial on the engine and no operation of this service defines one,
+//!    so a partial a template names is one no rendering of it could resolve.
 //! 3. The RENDER writes into a sink that stops at the message ceiling ([`Capped`]), one budget
 //!    across the parts, so a template that names the same value many times stops at the
 //!    ceiling instead of building what it asked for in this process's heap.
@@ -174,6 +177,11 @@ pub enum RenderingFailure {
     /// A replacement tag the rendering reached, which the data holds no value for. Carries
     /// the tag as the template spells it, which is what the refusal names.
     MissingAttribute(Option<String>),
+    /// The TEMPLATE names a partial the rendering cannot resolve. Carries the partial as the
+    /// stored template spells it, which is what the refusal names. Nothing registers a partial
+    /// on the engine this module renders with and no operation of this service defines one, so
+    /// every partial a stored template names is one no rendering resolves.
+    UnknownPartial(String),
     /// The replacement values cannot render this template: they are not a JSON object of
     /// replacement values, or the rendering they ask for is past a bound this module states.
     /// Carries the sentence the refusal reports.
@@ -213,6 +221,27 @@ pub fn missing_rendering_template_message(template_name: &str) -> String {
         ::engine::EMULATOR_ACCOUNT_ID
     )
 }
+
+/// How this service states a template whose rendering could not resolve a PARTIAL it names:
+/// the fixed text `Invalid template: Unknown partial <`, the partial as the stored template
+/// spells it, and `>`.
+///
+/// `InvalidTemplateException` is "the template that you specified could not be rendered. This
+/// issue may occur when a template refers to a partial that does not exist", so an
+/// unresolvable partial is a fault of the TEMPLATE rather than of the caller's replacement
+/// values, and the sentence names the partial the rendering looked for.
+pub fn unknown_partial_message(partial: &str) -> String {
+    format!("Invalid template: Unknown partial <{partial}>")
+}
+
+/// How this service states a template part the rendering engine could not COMPILE: the
+/// sentence carries no variable part at all, so a caller reads which call was refused from the
+/// call it made rather than from the text.
+///
+/// What an operation that RECORDS a template answers for a part this service's renderer cannot
+/// parse ([`compiles`]).
+pub const TEMPLATE_COMPILATION_FAILED: &str =
+    "Handlebars compilation failed for input Template Content";
 
 /// How this service states replacement values it cannot render a template over.
 ///
@@ -359,6 +388,76 @@ pub fn rendered_template(
     Ok(message)
 }
 
+/// Whether any of `parts` is one the renderer's PARSE REJECTS — the reading an operation that
+/// records a template holds its parts to — decided on a thread of this module's own and waited
+/// for no longer than [`RENDER_DEADLINE`].
+///
+/// The same regime a rendering is performed under ([`rendered_template_within_budget`]),
+/// because it is the same engine parse: the parse recurses once per level of subexpression
+/// nesting, so it runs with this module's own stack ([`RENDER_STACK_BYTES`]) rather than the
+/// serving task's, it holds one of the [`MAX_RENDERS_IN_FLIGHT`] permits while it runs, and the
+/// request waits [`RENDER_DEADLINE`] for it and no longer.
+///
+/// FAIL-OPEN, which is what makes it safe to answer on: a part this service does not parse — one
+/// longer than the largest message it sends, one past the counts that bound a parse, or one
+/// there was no budget to parse within — is not a part the parse REJECTED, so it is recorded
+/// and the rendering that must parse it is what refuses it. Says nothing about what a template
+/// DOES either: a partial, a helper the language does not define and a block nested past this
+/// module's ceiling all parse, so recording a template is not deciding that every rendering of
+/// it will succeed.
+pub async fn a_part_the_parse_rejects(parts: Vec<String>) -> bool {
+    let Some(permit) = Permit::take() else {
+        return false;
+    };
+    let (answer, wait) = ::tokio::sync::oneshot::channel();
+    let started = ::std::thread::Builder::new()
+        .name("ses-template-compile".to_string())
+        .stack_size(RENDER_STACK_BYTES)
+        .spawn(move || {
+            let outcome = parts.iter().any(|part| parse_rejects(part));
+            // The permit goes back when this thread ENDS, whether or not anybody is still
+            // waiting for what it decided.
+            drop(permit);
+            let _ = answer.send(outcome);
+        });
+    if started.is_err() {
+        // The host would not start another thread, so there is no parse to be had now.
+        return false;
+    }
+    match ::tokio::time::timeout(RENDER_DEADLINE, wait).await {
+        Ok(Ok(outcome)) => outcome,
+        // The thread ended without answering, or the wait ran out: either way this request has
+        // no parse to report.
+        Ok(Err(_)) | Err(_) => false,
+    }
+}
+
+/// Whether the engine's parse REJECTS `source`, where there is a parse to make: a part longer
+/// than the largest message this service sends, or past the counts that bound a parse
+/// ([`within_parse_bounds`]), is one no parse was made of rather than one a parse rejected.
+fn parse_rejects(source: &str) -> bool {
+    source.len() <= MAX_MESSAGE_BYTES
+        && within_parse_bounds(source)
+        && ::handlebars::Template::compile(source).is_err()
+}
+
+/// The engine's parse of `source`, or `None` for a part this service does not parse: one past
+/// the bounds a parse is made within ([`within_parse_bounds`]), or one the engine itself
+/// rejects.
+fn compiled(source: &str) -> Option<::handlebars::Template> {
+    within_parse_bounds(source)
+        .then(|| ::handlebars::Template::compile(source).ok())
+        .flatten()
+}
+
+/// Whether a part is one this service PARSES at all: one writing no more tags than [`MAX_TAGS`]
+/// and carrying no more parentheses than [`MAX_PARENTHESES`], both counted over the TEXT
+/// because a parse is what they bound.
+fn within_parse_bounds(source: &str) -> bool {
+    source.matches(TAG_OPEN).count() <= MAX_TAGS
+        && source.bytes().filter(|byte| *byte == b'(').count() <= MAX_PARENTHESES
+}
+
 /// Whether `template_data` is replacement data a template of this account CAN be rendered
 /// over: the JSON object `TemplateData` documents.
 ///
@@ -410,15 +509,9 @@ fn rendered_part(
     if source.len() > MAX_MESSAGE_BYTES {
         return Err(too_large());
     }
-    // Before the parse, because the parse is what these bound: see [`MAX_TAGS`] and
-    // [`MAX_PARENTHESES`].
-    if source.matches(TAG_OPEN).count() > MAX_TAGS {
-        return Err(unrenderable());
-    }
-    if source.bytes().filter(|byte| *byte == b'(').count() > MAX_PARENTHESES {
-        return Err(unrenderable());
-    }
-    let parsed = ::handlebars::Template::compile(source).map_err(|_| unrenderable())?;
+    // The same reading of a part an operation that RECORDS a template holds it to
+    // ([`compiles`]), which is what makes a part the store accepted one this rendering parses.
+    let parsed = compiled(source).ok_or_else(unrenderable)?;
     let cost = RenderCost::of(&parsed, widest)?;
     if cost.nesting > MAX_TEMPLATE_NESTING {
         return Err(unrenderable());
@@ -577,11 +670,18 @@ impl RenderCost {
                             pending.push((inner, nesting, repeating));
                         }
                     }
-                    // A partial expands a template inside a template and a decorator changes
-                    // what the engine does with one; both are refused rather than rendered.
-                    // The last arm is what makes this walk fail closed: a construct it does
-                    // not recognise is one whose cost it has not measured, so it is not
-                    // rendered either.
+                    // A partial expands a template inside a template, and nothing of this
+                    // service registers one on the engine, so the partial a template names is
+                    // one no rendering RESOLVES — reported as the template fault it is, naming
+                    // the partial that was looked for, rather than measured as work.
+                    TemplateElement::PartialExpression(partial)
+                    | TemplateElement::PartialBlock(partial) => {
+                        return Err(RenderingFailure::UnknownPartial(partial_name(partial)))
+                    }
+                    // A decorator changes what the engine does with a template, which is
+                    // refused rather than rendered. The last arm is what makes this walk fail
+                    // closed: a construct it does not recognise is one whose cost it has not
+                    // measured, so it is not rendered either.
                     _ => {
                         return Err(RenderingFailure::InvalidRenderingData(
                             UNRENDERABLE_TEMPLATE.to_string(),
@@ -591,6 +691,19 @@ impl RenderCost {
             }
         }
         Ok(cost)
+    }
+}
+
+/// The partial `partial` names, as the template spells it.
+///
+/// Read off the engine's parse tree. A partial named by anything but a plain name — the
+/// language also admits a partial whose name is computed — has no spelling to report, so the
+/// empty name is what the refusal carries for one; the refusal itself is the same, because the
+/// partial is unresolvable either way.
+fn partial_name(partial: &::handlebars::template::DecoratorTemplate) -> String {
+    match &partial.name {
+        ::handlebars::template::Parameter::Name(name) => name.clone(),
+        _ => String::new(),
     }
 }
 

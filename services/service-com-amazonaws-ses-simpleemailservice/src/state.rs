@@ -2214,13 +2214,22 @@ fn is_receipt_name(value: &str, periods_admitted: bool) -> bool {
 /// Whether `value` is a receipt IP address filter name in the form SES
 /// documents.
 ///
-/// `ReceiptFilter$Name` states the same three clauses the receipt rule set name
-/// carries — ASCII letters, numbers, underscores or dashes only, a letter or
-/// number at each end, and [`MAX_RECEIPT_FILTER_NAME`] characters or fewer — so
-/// the value is read through [`is_receipt_rule_set_name`] instead of repeating
-/// them.
+/// `ReceiptFilter$Name` states three clauses — "Contain only ASCII letters (a-z,
+/// A-Z), numbers (0-9), underscores (_), or dashes (-)", "Start and end with a
+/// letter or number" and "Contain 64 characters or fewer"
+/// ([`MAX_RECEIPT_FILTER_NAME`]) — and Amazon SES admits one character more than
+/// that prose: a filter name carrying a PERIOD is accepted and listed, exactly as
+/// a receipt RULE name is. So the value is read through the same reading as a
+/// rule's own name ([`is_receipt_rule_name`]) instead of repeating the clauses.
 pub fn is_receipt_filter_name(value: &str) -> bool {
-    is_receipt_rule_set_name(value)
+    is_receipt_name(value, true)
+}
+
+/// How Amazon SES states a receipt IP address filter name outside the form
+/// [`is_receipt_filter_name`] reads: the fixed text `Not a valid filterName: `
+/// and then the rejected name, with no further description of the form.
+pub fn invalid_receipt_filter_name_message(value: &str) -> String {
+    format!("Not a valid filterName: {value}")
 }
 
 /// The IPv4 address or range `value` names, or `None` when it is neither.
@@ -3130,42 +3139,55 @@ const FIREHOSE_DELIVERY_STREAM: ::service_common::arn::Requirement =
         label: "an Amazon Kinesis Firehose delivery stream",
     };
 
-/// The longest Amazon CloudWatch dimension name, and the characters one may be
-/// built from.
+/// The longest Amazon CloudWatch dimension name.
 ///
-/// `CloudWatchDimensionConfiguration$DimensionName` states the rule: the name
-/// must "contain only ASCII letters (a-z, A-Z), numbers (0-9), underscores (_),
-/// dashes (-), or colons (:)" and "contain 256 characters or fewer".
+/// `CloudWatchDimensionConfiguration$DimensionName` states the ceiling: the name
+/// must "contain 256 characters or fewer".
 const MAX_DIMENSION_NAME: usize = 256;
 
-/// The longest default value of an Amazon CloudWatch dimension, and the
-/// characters one may be built from.
+/// The longest default value of an Amazon CloudWatch dimension.
 ///
-/// `CloudWatchDimensionConfiguration$DefaultDimensionValue` states the rule: the
-/// value must "contain only ASCII letters (a-z, A-Z), numbers (0-9),
-/// underscores (_), dashes (-), at signs (@), or periods (.)" and "contain 256
-/// characters or fewer".
-const MAX_DEFAULT_DIMENSION_VALUE: usize = 256;
+/// `CloudWatchDimensionConfiguration$DefaultDimensionValue` documents "contain
+/// 256 characters or fewer", and Amazon SES holds a default value to one
+/// character fewer than that prose: a value of this length is stored whole and
+/// the next one up is refused NAMING this ceiling, so this is the ceiling a
+/// refusal of one states.
+const MAX_DEFAULT_DIMENSION_VALUE: usize = 255;
 
-/// Whether `value` is an Amazon CloudWatch dimension name, under the rule
-/// [`MAX_DIMENSION_NAME`] states.
-fn is_dimension_name(value: &str) -> bool {
+/// Whether every character of `value` is one an Amazon CloudWatch dimension NAME
+/// is built from: a 7-bit ASCII letter or digit, an underscore or a dash. The
+/// empty string carries no such character, so it is no name either.
+///
+/// NARROWER than the member's own prose, which lists the colon beside those:
+/// Amazon SES refuses a colon in a dimension name as it refuses a period, so a
+/// colon is not admitted here.
+fn is_dimension_name_text(value: &str) -> bool {
     !value.is_empty()
-        && value.chars().count() <= MAX_DIMENSION_NAME
-        && value.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | ':')
-        })
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
 }
 
-/// Whether `value` is a default dimension value, under the rule
-/// [`MAX_DEFAULT_DIMENSION_VALUE`] states.
-fn is_default_dimension_value(value: &str) -> bool {
+/// Whether every character of `value` is one a dimension's DEFAULT VALUE is
+/// built from, which `CloudWatchDimensionConfiguration$DefaultDimensionValue`
+/// states: "only ASCII letters (a-z, A-Z), numbers (0-9), underscores (_),
+/// dashes (-), at signs (@), or periods (.)". The empty string carries none of
+/// them, so it is no such value.
+fn is_default_dimension_value_text(value: &str) -> bool {
     !value.is_empty()
-        && value.chars().count() <= MAX_DEFAULT_DIMENSION_VALUE
         && value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '@' | '.')
         })
 }
+
+/// The place a dimension takes its value from when that place is a tag on a LINK
+/// of the message: "to put a custom tag on any link included in your email,
+/// specify `linkTag`" (`DimensionValueSource`).
+const LINK_TAG_DIMENSION_VALUE_SOURCE: &str = "linkTag";
+
+/// The event a link tag is read on: a recipient CLICKING a link of the message
+/// is the only event that carries one (`EventType`).
+const CLICK_EVENT_TYPE: &str = "click";
 
 /// What an `EventDestination` a request supplies has to carry, or the reason it
 /// describes nothing Amazon SES could publish to.
@@ -3261,13 +3283,24 @@ pub fn check_event_destination(
                     .to_string(),
             ));
         }
+        // Each dimension names the metric dimension it publishes and the default
+        // value it publishes when a send supplies none, and each of those two is
+        // held to the character set and the ceiling the member states. A member
+        // outside either is a value of the REQUEST the operation cannot act on,
+        // which no modelled error of this operation covers, so it is reported as
+        // the parameter violation it is and names the value it read.
         for dimension in &cloud_watch.dimension_configurations {
-            if !is_dimension_name(&dimension.dimension_name) {
-                return Err(EventDestinationFault::CloudWatch(format!(
-                    "Invalid DimensionName {:?}: DimensionName must contain only ASCII letters \
-                     (a-z, A-Z), numbers (0-9), underscores (_), dashes (-), or colons (:), and \
-                     {MAX_DIMENSION_NAME} characters or fewer",
-                    dimension.dimension_name
+            let name = &dimension.dimension_name;
+            if !is_dimension_name_text(name) {
+                return Err(EventDestinationFault::Parameter(format!(
+                    "Invalid dimension name <{name}>: only alphanumeric ASCII characters, \"_\", \
+                     and \"-\" are allowed."
+                )));
+            }
+            if name.chars().count() > MAX_DIMENSION_NAME {
+                return Err(EventDestinationFault::Parameter(format!(
+                    "Dimension name <{name}> exceeds the maximum length \
+                     <{MAX_DIMENSION_NAME}>."
                 )));
             }
             if !crate::ops::DIMENSION_VALUE_SOURCE_VALUES
@@ -3279,15 +3312,36 @@ pub fn check_event_destination(
                     crate::ops::DIMENSION_VALUE_SOURCE_VALUES.join(", ")
                 )));
             }
-            if !is_default_dimension_value(&dimension.default_dimension_value) {
-                return Err(EventDestinationFault::CloudWatch(format!(
-                    "Invalid DefaultDimensionValue {:?}: DefaultDimensionValue must contain only \
-                     ASCII letters (a-z, A-Z), numbers (0-9), underscores (_), dashes (-), at \
-                     signs (@), or periods (.), and {MAX_DEFAULT_DIMENSION_VALUE} characters or \
-                     fewer",
-                    dimension.default_dimension_value
+            let default_value = &dimension.default_dimension_value;
+            if !is_default_dimension_value_text(default_value) {
+                return Err(EventDestinationFault::Parameter(format!(
+                    "Invalid default value <{default_value}> for dimension <{name}>: only \
+                     alphanumeric ASCII characters, \"_\", \"-\", \"@\", and \".\" are allowed."
                 )));
             }
+            if default_value.chars().count() > MAX_DEFAULT_DIMENSION_VALUE {
+                return Err(EventDestinationFault::Parameter(format!(
+                    "Default value <{default_value}> for dimension <{name}> exceeds the maximum \
+                     length <{MAX_DEFAULT_DIMENSION_VALUE}>."
+                )));
+            }
+        }
+        // A dimension whose value is a tag on a LINK of the message is populated
+        // only when a recipient CLICKS one, so a destination that takes a
+        // dimension from a link tag without matching the click event describes a
+        // dimension nothing could ever fill — which is a fault of the CloudWatch
+        // destination itself, not of one member's value.
+        let from_a_link_tag = cloud_watch.dimension_configurations.iter().any(|dimension| {
+            dimension.dimension_value_source == LINK_TAG_DIMENSION_VALUE_SOURCE
+        });
+        let matches_the_click = destination
+            .matching_event_types
+            .iter()
+            .any(|event_type| event_type == CLICK_EVENT_TYPE);
+        if from_a_link_tag && !matches_the_click {
+            return Err(EventDestinationFault::CloudWatch(
+                "Click event type must be specified for a link tag dimension".to_string(),
+            ));
         }
     }
 

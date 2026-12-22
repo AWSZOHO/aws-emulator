@@ -50,7 +50,9 @@
 //! the `ResponseMetadata/RequestId` a successful response already carries. The operation
 //! wrapper carries ONE report ([`reported`]), which also states an identity's unset
 //! notification topics as the absent members they are
-//! ([`unset_notification_topics`]).
+//! ([`unset_notification_topics`]) and carries every carriage return of a reported value as the
+//! character reference an XML reader delivers one for
+//! ([`service_common::xml_carriage_returns`]).
 
 use service_common::audited_operation::AuditedDefinition;
 use service_common::query_error_envelope::{
@@ -79,16 +81,26 @@ pub mod management_events;
 pub mod unset_notification_topics;
 
 /// What every response of this service is reported through: the `<RequestId>` an `awsQuery`
-/// error envelope names the refused request by, and the notification-topic members an identity
-/// that has no topic for a class does not report at all.
+/// error envelope names the refused request by, the notification-topic members an identity
+/// that has no topic for a class does not report at all, and the carriage returns a reported
+/// value carries.
 ///
-/// One report rather than two wrappers, because both are properties of the RESPONSE and each
-/// leaves everything the other reads exactly as it was: the request id is added to an
-/// `<ErrorResponse>` alone, and the topic members are dropped from a success document alone.
+/// One report rather than three wrappers, because each is a property of the RESPONSE and each
+/// leaves everything the others read exactly as it was: the request id is added to an
+/// `<ErrorResponse>` alone, the topic members are dropped from a success document alone, and
+/// the carriage returns are rewritten over character data neither of the others touches. A
+/// carriage return cannot travel as itself in an XML document — a conforming reader normalises
+/// a literal one in character data before the parse — so every one of them is written as the
+/// character reference that decodes back to it, which is this workspace's one reading of that
+/// rule ([`service_common::xml_carriage_returns`]). That is what makes a value this service
+/// reports read back BYTE FOR BYTE: a template part sent with `\r\n` line endings, the line
+/// endings a MIME body is built from, reads back with `\r\n`.
 fn reported(
     resp: aws_smithy_runtime_api::http::Response,
 ) -> aws_smithy_runtime_api::http::Response {
-    unset_notification_topics::without_unset_notification_topics(with_request_id(resp))
+    service_common::xml_carriage_returns::with_carriage_return_references(
+        unset_notification_topics::without_unset_notification_topics(with_request_id(resp)),
+    )
 }
 
 /// This service's endpoint prefix, as its model gives it

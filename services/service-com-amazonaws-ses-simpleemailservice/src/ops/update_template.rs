@@ -146,24 +146,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "UpdateTemplate",
             ));
         };
-        let mut state = state.lock();
 
         // Updating is not creating: this operation replaces the content of a
         // template the account already holds, so a name the store holds nothing
         // under is the modelled absence — whatever parts the request carries —
         // and recording a new template is what `CreateTemplate` is for. The
         // refusal names the template the request named, as the sibling reader in
-        // `get_template.rs` does. One lookup serves both the refusal and the
-        // write, so no later step has to assume the entry is there.
-        let Some(stored) = state.templates.get_mut(&template_name) else {
-            return Err(UpdateTemplateErrorModeled::TemplateDoesNotExistException(
+        // `get_template.rs` does. Resolved before the content is read, so a
+        // request naming no template of this account is answered as the absence
+        // it is rather than as a fault of the content it carried.
+        let missing_template = || -> Self::Error {
+            UpdateTemplateErrorModeled::TemplateDoesNotExistException(
                 TemplateDoesNotExistException {
                     template_name: Some(template_name.clone()),
                     message: Some(crate::state::missing_template_message(&template_name)),
                 },
             )
-            .into());
+            .into()
         };
+        if !state.lock().templates.contains_key(&template_name) {
+            return Err(missing_template());
+        }
 
         // A template is "composed of a subject line and either an HTML part or a
         // text-only part" (`Template`), which holds however the template reaches
@@ -183,6 +186,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "The subject must be specified.",
             ));
         }
+
+        // The same rule `create_template.rs` holds a recorded template to, because
+        // it is a rule of the `Template` shape both operations carry rather than
+        // of either one: the two body parts are "the content of the email", so an
+        // update that would leave the template carrying NEITHER is refused instead
+        // of replacing a usable template with one whose every send renders empty.
+        if text_part.is_none() && html_part.is_none() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                "Template must specify at least one of the parts.",
+            ));
+        }
+
+        // And the same compilation, under the same bounds this service parses a
+        // template within — off the serving runtime, with its own stack, one of
+        // the permits and the deadline a rendering is given, and with no lock of
+        // this store held while it runs: a part this account's renderer cannot
+        // parse is refused as the invalid template it is, so the template the
+        // account holds is left exactly as it was rather than replaced with
+        // content no send could render. "Indicates that the template that you
+        // specified could not be rendered" is the modelled error this operation
+        // declares for it.
+        if crate::state::template_rendering::a_part_the_parse_rejects(
+            [&subject_part, &text_part, &html_part]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        )
+        .await
+        {
+            return Err(UpdateTemplateErrorModeled::InvalidTemplateException(
+                InvalidTemplateException {
+                    template_name: Some(template_name.clone()),
+                    message: Some(
+                        crate::state::template_rendering::TEMPLATE_COMPILATION_FAILED.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The template is resolved again under the lock the write is made under:
+        // the lookup above was made before the parse went off this task, and the
+        // store is shared, so a template deleted meanwhile is the same absence
+        // rather than a template this call recreates.
+        let mut state = state.lock();
+        let Some(stored) = state.templates.get_mut(&template_name) else {
+            return Err(missing_template());
+        };
 
         // The request carries the WHOLE `Template`, so an update REPLACES the
         // template's content: a part the request does not send is absent

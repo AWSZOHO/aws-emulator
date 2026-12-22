@@ -216,7 +216,9 @@ fn update_rows() -> Vec<TemplateRow> {
             "<h1>New text.</h1>",
         ),
         // "either an HTML part or a text-only part" (`Template`): an update that
-        // sends one body, the other, or neither.
+        // sends one body or the other. One that would leave the template carrying
+        // NEITHER is refused (`ses_template_content_rules.rs`), so no row here
+        // sends none.
         TemplateRow {
             case: "the text part only, so the HTML part is dropped",
             name: "text-only".to_string(),
@@ -230,13 +232,6 @@ fn update_rows() -> Vec<TemplateRow> {
             subject: Some("HTML only now".to_string()),
             text: None,
             html: Some("<p>No text part any more.</p>".to_string()),
-        },
-        TemplateRow {
-            case: "the subject line alone, so both bodies are dropped",
-            name: "SubjectOnly9".to_string(),
-            subject: Some("Subject only now".to_string()),
-            text: None,
-            html: None,
         },
         TemplateRow::new(
             "placeholder markup, which a send renders and an update stores as sent",

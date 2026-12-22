@@ -90,12 +90,6 @@ fn templates() -> Vec<Template> {
             text: None,
             html: Some("<h1>{{name}}</h1>"),
         },
-        Template {
-            name: "subject-only",
-            subject: "Reminder",
-            text: None,
-            html: None,
-        },
     ]
 }
 
@@ -288,7 +282,6 @@ async fn every_form_of_templated_send_is_accepted_and_counted() {
         Send::new("one To: recipient, a template with every part", "every-part", &["a@example.net"]),
         Send::new("a template with no HTML part", "text-only", &["b@example.net"]),
         Send::new("a template with no text part", "html-only", &["c@example.net"]),
-        Send::new("a template with a subject line only", "subject-only", &["d@example.net"]),
     ];
     // Recipients in the CC: field alone, in the BCC: field alone, and across all
     // three — the ceiling is "across the To:, CC: and BCC: fields", so each field

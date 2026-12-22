@@ -93,12 +93,6 @@ fn templates() -> Vec<Template> {
             text: None,
             html: Some("<h1>{{name}}</h1>"),
         },
-        Template {
-            name: "subject-only",
-            subject: "Reminder",
-            text: None,
-            html: None,
-        },
     ]
 }
 
@@ -446,8 +440,8 @@ async fn every_form_of_bulk_send_is_accepted_per_destination_and_counted() {
         ..Dest::default()
     };
     rows.push(Bulk::new(
-        "one destination at the documented recipient ceiling, a template with a subject only",
-        "subject-only",
+        "one destination at the documented recipient ceiling, a template with no text part",
+        "html-only",
         vec![at_the_recipient_ceiling],
     ));
     // ... and the documented ceiling on the DESTINATIONS of one call: "You can

@@ -231,7 +231,7 @@ async fn an_update_replaces_the_destination_its_name_keys() {
                         "none".to_string(),
                     ),
                     (
-                        "ses:configuration-set".to_string(),
+                        "ses-configuration-set".to_string(),
                         "emailHeader".to_string(),
                         "ops@example.com".to_string(),
                     ),
@@ -243,11 +243,13 @@ async fn an_update_replaces_the_destination_its_name_keys() {
             (
                 false,
                 vec!["renderingFailure"],
-                cloud_watch("ses:configuration-set"),
+                cloud_watch("ses-configuration-set"),
             ),
             (
                 true,
-                vec!["send", "reject"],
+                // A dimension taking its value from a link tag needs the click
+                // event matched, which is the only event that carries one.
+                vec!["send", "reject", "click"],
                 Destination::CloudWatch(vec![(
                     "link_tag-9".to_string(),
                     "linkTag".to_string(),
@@ -598,12 +600,12 @@ async fn an_update_to_a_destination_ses_could_not_publish_to_is_refused() {
         (
             "a dimension name carrying a character its rule excludes",
             cloud_watch("camp aign"),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         (
             "a dimension name past its documented length",
             cloud_watch(&"a".repeat(257)),
-            "InvalidCloudWatchDestination",
+            "InvalidParameterValue",
         ),
         // On the awsQuery wire an empty dimension list carries no field at all,
         // so such a request provides no destination — which the

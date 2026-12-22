@@ -101,11 +101,6 @@ struct Row {
 /// content replacement on one surface or none, and content spanning the parts a template
 /// carries.
 fn rows() -> Vec<Row> {
-    let subject_only = Content {
-        subject: "Your receipt",
-        text: None,
-        html: None,
-    };
     let with_text = Content {
         subject: "Your receipt",
         text: Some("Thanks for your order."),
@@ -143,7 +138,7 @@ fn rows() -> Vec<Row> {
             case: "recorded with the classic API, replaced with the v2 API",
             template: "v1-replaced-on-v2",
             created_on: Surface::V1,
-            created_with: subject_only,
+            created_with: with_text,
             replaced: Some((Surface::V2, every_part)),
             deleted_on: Surface::V1,
         },
@@ -156,18 +151,18 @@ fn rows() -> Vec<Row> {
             deleted_on: Surface::V2,
         },
         Row {
-            case: "a replacement that CLEARS the part the create carried",
+            case: "a replacement that CLEARS a part the create carried",
             template: "v2-cleared-on-v1",
             created_on: Surface::V2,
             created_with: every_part,
-            replaced: Some((Surface::V1, subject_only)),
+            replaced: Some((Surface::V1, with_text)),
             deleted_on: Surface::V1,
         },
         Row {
             case: "replaced on the surface that recorded it",
             template: "v1-replaced-on-v1",
             created_on: Surface::V1,
-            created_with: subject_only,
+            created_with: with_text,
             replaced: Some((Surface::V1, with_html)),
             deleted_on: Surface::V2,
         },

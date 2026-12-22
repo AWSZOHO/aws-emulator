@@ -7,8 +7,8 @@
 //! behind all of them. What is asserted is the RULE each operation follows over
 //! a SET of inputs, not one recorded request:
 //!
-//! * a filter is recorded only under a name of the documented form, only when
-//!   no filter already holds that name, only when its `Cidr` names an IP
+//! * a filter is recorded only under a name of the form Amazon SES admits, only
+//!   when no filter already holds that name, only when its `Cidr` names an IP
 //!   address or a range of them, and only while the account is under its filter
 //!   limit — each refusal carrying the error for its own cause and storing
 //!   nothing;
@@ -80,13 +80,17 @@ async fn listed(router: &MultiServiceRouter) -> Vec<(String, String, String)> {
 #[tokio::test]
 async fn a_created_filter_round_trips_through_the_listing() {
     let router = emulator();
-    // The rows span what the rule generalises over: the documented name form
-    // (`ReceiptFilter$Name`: ASCII letters, numbers, underscores or dashes,
-    // starting and ending with a letter or number, 64 characters or fewer),
-    // both values of `ReceiptFilterPolicy` (`Allow`, `Block`), and the two
-    // forms `ReceiptIpFilter$Cidr` documents — a single IP address and a range
-    // in CIDR notation — including each published prefix bound (/0 and /32).
+    // The rows span what the rule generalises over: the name form Amazon SES
+    // really admits (`ReceiptFilter$Name` documents ASCII letters, numbers,
+    // underscores or dashes, starting and ending with a letter or number, 64
+    // characters or fewer — and a PERIOD is admitted too, as a receipt rule's own
+    // name admits one), both values of `ReceiptFilterPolicy` (`Allow`, `Block`),
+    // and the two forms `ReceiptIpFilter$Cidr` documents — a single IP address and
+    // a range in CIDR notation — including each published prefix bound (/0 and
+    // /32).
     let max_name = "n".repeat(MAX_RECEIPT_FILTER_NAME);
+    // The longest name admitted, carrying a period: the two clauses at once.
+    let max_dotted_name = format!("a{}9", ".".repeat(MAX_RECEIPT_FILTER_NAME - 2));
     let cases: Vec<(&str, &str, &str)> = vec![
         ("a", "Allow", "10.0.0.1"),
         ("9", "Block", "192.168.0.0/24"),
@@ -96,6 +100,8 @@ async fn a_created_filter_round_trips_through_the_listing() {
         ("slash-eight", "Block", "10.0.0.0/8"),
         ("Mixed_Case-2024", "Allow", "198.51.100.0/25"),
         ("host-bits-kept", "Block", "10.0.0.1/24"),
+        ("dotted.name", "Allow", "203.0.113.0/24"),
+        (max_dotted_name.as_str(), "Block", "192.0.2.0/24"),
         (max_name.as_str(), "Allow", "172.16.0.0/12"),
     ];
     for (name, policy, cidr) in &cases {
@@ -187,23 +193,24 @@ async fn a_cidr_outside_the_documented_form_is_refused() {
     }
 }
 
-/// A name outside the documented form is refused, and nothing is stored under
-/// it.
+/// A name outside the form Amazon SES admits is refused in the words Amazon SES
+/// refuses one with, and nothing is stored under it.
 #[tokio::test]
 async fn a_name_outside_the_documented_form_is_refused() {
     let router = emulator();
-    // One row per clause of the documented rule: a character outside
-    // letters/numbers/underscore/dash (space, dot, plus), a name that does not
+    // One row per clause of the rule: a character outside
+    // letters/numbers/underscore/dash/period (space, plus), a name that does not
     // START with a letter or number, one that does not END with one, a
     // non-ASCII letter, and one character past the published maximum.
     let rejected: Vec<String> = vec![
         "has space".to_string(),
-        "dotted.name".to_string(),
         "plus+name".to_string(),
         "_leading".to_string(),
         "-leading".to_string(),
+        ".leading".to_string(),
         "trailing_".to_string(),
         "trailing-".to_string(),
+        "trailing.".to_string(),
         "ünïcode".to_string(),
         "y".repeat(MAX_RECEIPT_FILTER_NAME + 1),
     ];
@@ -213,10 +220,18 @@ async fn a_name_outside_the_documented_form_is_refused() {
             status, 400,
             "case {name:?}: expected HTTP 400, got {status} with {body}"
         );
+        let (code, message) = error(&body);
         assert_eq!(
-            error(&body).0.as_deref(),
+            code.as_deref(),
             Some("InvalidParameterValue"),
             "case {name:?}: expected InvalidParameterValue, got {body}"
+        );
+        // The refusal names the rejected name and says nothing else about the
+        // form, which is how Amazon SES words it.
+        assert_eq!(
+            message.as_deref(),
+            Some(format!("Not a valid filterName: {name}").as_str()),
+            "case {name:?}: expected the filter-name refusal naming it, got {body}"
         );
 
         let reported = listed(&router).await;

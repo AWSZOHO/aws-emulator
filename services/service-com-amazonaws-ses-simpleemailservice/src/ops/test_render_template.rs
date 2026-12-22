@@ -70,6 +70,9 @@
 //! * `InvalidRenderingParameterException` (HTTP 400) — Indicates that one or more of the
 //!   replacement values you provided is invalid. This error may occur when the TemplateData
 //!   object contains invalid JSON.
+//! * `InvalidTemplateException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   Indicates that the template that you specified could not be rendered. This issue may occur
+//!   when a template refers to a partial that does not exist.
 //! * `MissingRenderingAttributeException` (HTTP 400) — Indicates that one or more of the
 //!   replacement values for the specified template was not specified. Ensure that the
 //!   TemplateData object contains references to all of the replacement tags in the specified
@@ -91,10 +94,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ses-simpleemailservice.
 // here — hence the `TestRenderTemplateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ses#TestRenderTemplate")]
+// `InvalidTemplateException` is widened in through `extra_errors`: this SERVICE models it
+// (`CreateTemplate` and `UpdateTemplate` declare it) and this operation's own error list omits
+// it, while a rendering of a stored template is exactly where "the template that you specified
+// could not be rendered. This issue may occur when a template refers to a partial that does
+// not exist" is the answer — a fault of the TEMPLATE the request named rather than of the
+// replacement values it sent.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ses#TestRenderTemplate",
+    extra_errors = ["InvalidTemplateException"]
+)]
 #[derive(Debug)]
 pub enum TestRenderTemplateErrorModeled {
     InvalidRenderingParameterException(InvalidRenderingParameterException),
+    InvalidTemplateException(InvalidTemplateException),
     MissingRenderingAttributeException(MissingRenderingAttributeException),
     TemplateDoesNotExistException(TemplateDoesNotExistException),
 }
@@ -213,6 +226,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(
                             crate::state::template_rendering::
                                 missing_rendering_attribute_message(attribute.as_deref()),
+                        ),
+                    },
+                )
+                .into(),
+            ),
+            // "Indicates that the template that you specified could not be rendered. This
+            // issue may occur when a template refers to a partial that does not exist": a
+            // partial the rendering could not resolve is a fault of the stored TEMPLATE, and
+            // the refusal names the partial that was looked for rather than blaming the
+            // caller's replacement values.
+            Err(crate::state::template_rendering::RenderingFailure::UnknownPartial(
+                partial,
+            )) => Err(
+                TestRenderTemplateErrorModeled::InvalidTemplateException(
+                    InvalidTemplateException {
+                        template_name: Some(input.template_name.clone()),
+                        message: Some(
+                            crate::state::template_rendering::
+                                unknown_partial_message(&partial),
                         ),
                     },
                 )

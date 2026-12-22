@@ -206,7 +206,8 @@ fn content_rows() -> Vec<TemplateRow> {
             "<h1>Thanks for your order.</h1>",
         ),
         // "either an HTML part or a text-only part" (`Template`): each of the two
-        // bodies on its own, and a template carrying neither.
+        // bodies on its own. A template carrying NEITHER is refused rather than
+        // stored (`ses_template_content_rules.rs`), so no row here sends none.
         TemplateRow {
             case: "the text part only",
             name: "text-only".to_string(),
@@ -220,13 +221,6 @@ fn content_rows() -> Vec<TemplateRow> {
             subject: Some("HTML only".to_string()),
             text: None,
             html: Some("<p>No text part.</p>".to_string()),
-        },
-        TemplateRow {
-            case: "the subject line alone",
-            name: "SubjectOnly9".to_string(),
-            subject: Some("Subject only".to_string()),
-            text: None,
-            html: None,
         },
         TemplateRow::new(
             "placeholder markup, which a send renders and a create stores as sent",
@@ -375,8 +369,8 @@ async fn a_name_the_account_already_holds_is_refused_and_leaves_the_stored_templ
         TemplateRow {
             case: "fewer parts than the stored template",
             name: stored.name.clone(),
-            subject: Some("Subject only".to_string()),
-            text: None,
+            subject: Some("Subject and text only".to_string()),
+            text: Some("Only the text part.".to_string()),
             html: None,
         },
     ];
@@ -640,10 +634,10 @@ async fn a_create_past_the_accounts_template_ceiling_is_refused() {
             "<p>Over.</p>",
         ),
         TemplateRow {
-            case: "one past the ceiling, subject only",
+            case: "one past the ceiling, the text part only",
             name: "one-too-many-2".to_string(),
             subject: Some("Over the limit".to_string()),
-            text: None,
+            text: Some("Over.".to_string()),
             html: None,
         },
     ];

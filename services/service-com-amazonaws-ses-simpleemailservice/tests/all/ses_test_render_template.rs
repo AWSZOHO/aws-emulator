@@ -590,18 +590,11 @@ async fn data_that_is_no_object_of_replacement_values_is_refused_as_an_invalid_p
         "{{else if flag}}b".repeat(96)
     );
     // More tags than one part may write, and more parentheses than one part may carry: both
-    // are counted over the text before the engine parses it, since a parse is what they bound.
+    // are counted over the text before the engine parses it, since a parse is what they bound,
+    // so a part past either is one this service never parses — recorded by the create, and
+    // refused by the rendering that would have to parse it.
     let too_many_tags: String = "{{flag}}".repeat(2_000);
     let too_many_parentheses: String = "(".repeat(300);
-    // Openers whose closes are not closes at all: one written inside a comment and one inside
-    // a quoted parameter, neither of which closes the block the engine has open.
-    let commented_closes: String = "{{#if flag}}{{!-- {{/if}} --}}".repeat(32);
-    let quoted_closes: String = "{{#if flag}}{{log \"{{/if}}\"}}".repeat(32);
-    let unterminated_comment: String = format!(
-        "{{{{!-- never closed {}{}",
-        "{{#if flag}}".repeat(8),
-        "{{/if}}".repeat(8)
-    );
     // (case, the template's text part, the replacement data, the sentence the refusal states)
     let unrenderable = "Template rendering data is invalid";
     let too_large = "The replacement values ask for a message larger than this service \
@@ -647,38 +640,8 @@ async fn data_that_is_no_object_of_replacement_values_is_refused_as_an_invalid_p
             unrenderable_template,
         ),
         (
-            "openers whose closes sit inside a comment",
-            commented_closes.as_str(),
-            r#"{"flag":true}"#.to_string(),
-            unrenderable_template,
-        ),
-        (
-            "openers whose closes sit inside a quoted parameter",
-            quoted_closes.as_str(),
-            r#"{"flag":true}"#.to_string(),
-            unrenderable_template,
-        ),
-        (
-            "a close that closes nothing",
-            "{{/if}}",
-            r#"{"flag":true}"#.to_string(),
-            unrenderable_template,
-        ),
-        (
-            "a block left open",
-            "{{#if flag}}never closed",
-            r#"{"flag":true}"#.to_string(),
-            unrenderable_template,
-        ),
-        (
             "more parentheses than one part may carry",
             too_many_parentheses.as_str(),
-            r#"{"flag":true}"#.to_string(),
-            unrenderable_template,
-        ),
-        (
-            "a comment the template never terminates",
-            unterminated_comment.as_str(),
             r#"{"flag":true}"#.to_string(),
             unrenderable_template,
         ),

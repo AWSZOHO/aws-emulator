@@ -562,16 +562,21 @@ pub fn map_entries(xml: &str) -> Vec<(String, String)> {
 ///
 /// A value an assertion is about — a policy document, a refusal message — may
 /// carry `"`, `'`, `<`, `>` or `&`, which an XML body escapes; the escaping is
-/// undone before comparing. Those five entities are the only ones a body can
-/// carry, and data that was not escaped passes through unchanged. `&amp;` is
-/// replaced last, so an escaped ampersand is not re-read as the start of
-/// another entity.
+/// undone before comparing. A value carrying a tab, a line feed or a CARRIAGE
+/// RETURN travels as a numeric character reference instead, because a conforming
+/// reader normalises a literal one in character data, so those three are read
+/// back as well — this is the reading a client's own parser makes of the same
+/// document. `&amp;` is replaced last, so an escaped ampersand is not re-read as
+/// the start of another entity.
 pub fn xml_text(data: &str) -> String {
     data.replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&#x9;", "\t")
+        .replace("&#xA;", "\n")
+        .replace("&#xD;", "\r")
         .replace("&amp;", "&")
 }
 

@@ -157,7 +157,7 @@ async fn a_delete_takes_off_the_destination_its_name_keys_and_leaves_the_rest() 
         ),
         (
             "the only destination of a set, a CloudWatch one under the longest name",
-            vec![("d".repeat(64), cloud_watch("ses:configuration-set"))],
+            vec![("d".repeat(64), cloud_watch("ses-configuration-set"))],
             0,
         ),
         (

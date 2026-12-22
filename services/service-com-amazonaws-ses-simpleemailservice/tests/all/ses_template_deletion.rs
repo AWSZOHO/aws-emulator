@@ -205,13 +205,6 @@ fn stored_rows() -> Vec<TemplateRow> {
             text: None,
             html: Some("<p>No text part.</p>".to_string()),
         },
-        TemplateRow {
-            case: "the subject line alone",
-            name: "SubjectOnly9".to_string(),
-            subject: Some("Subject only".to_string()),
-            text: None,
-            html: None,
-        },
         TemplateRow::new(
             "non-ASCII text in every part",
             "unicode-parts",
@@ -407,7 +400,7 @@ async fn a_deleted_name_is_free_for_a_new_template() {
             case: "fewer parts than before",
             name: name.to_string(),
             subject: Some("Second subject".to_string()),
-            text: None,
+            text: Some("Second text.".to_string()),
             html: None,
         },
         TemplateRow::new(

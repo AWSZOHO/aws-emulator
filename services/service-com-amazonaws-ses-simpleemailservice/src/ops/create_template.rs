@@ -5,8 +5,9 @@
 //! Records one email template — its name, its subject line and its body parts —
 //! in this account's template store, where every reader of the template surface
 //! finds it. A name the store already holds is a naming conflict rather than a
-//! replacement, and a template that names no subject line is refused instead of
-//! being stored.
+//! replacement, and a template that names no subject line, carries no body part
+//! at all, or writes a part this account's renderer cannot compile is refused
+//! instead of being stored.
 //!
 //! ## Shape of an operation
 //!
@@ -158,6 +159,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
                 "The subject must be specified.",
             ));
+        }
+
+        // "The content of the email, composed of a subject line and either an
+        // HTML part or a text-only part" (`Template`): the two body parts are the
+        // content of the message, so a template carrying NEITHER describes a
+        // message with no content at all and is refused rather than stored as one
+        // whose every send would render empty. Both parts are optional in the
+        // model, so the rule is this handler's.
+        if text_part.is_none() && html_part.is_none() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                "Template must specify at least one of the parts.",
+            ));
+        }
+
+        // Each part the request carries is COMPILED in the template language this
+        // service's templates are written in, so a part this account's renderer
+        // could not parse is refused as the invalid template it is rather than
+        // stored and discovered at send time. "Indicates that the template that
+        // you specified could not be rendered" is the modelled error for it, and
+        // the sentence states the compilation, with no variable part. The parse is
+        // the engine's, so it is made under the bounds this service parses a
+        // template within — off the serving runtime, with its own stack, one of
+        // the permits and the deadline a rendering is given.
+        if crate::state::template_rendering::a_part_the_parse_rejects(
+            [&subject_part, &text_part, &html_part]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        )
+        .await
+        {
+            return Err(CreateTemplateErrorModeled::InvalidTemplateException(
+                InvalidTemplateException {
+                    template_name: Some(template_name.clone()),
+                    message: Some(
+                        crate::state::template_rendering::TEMPLATE_COMPILATION_FAILED.to_string(),
+                    ),
+                },
+            )
+            .into());
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

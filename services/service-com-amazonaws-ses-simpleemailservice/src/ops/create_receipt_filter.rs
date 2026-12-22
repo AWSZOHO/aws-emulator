@@ -142,15 +142,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the form `ReceiptFilter$Name` documents reaches here; this operation
         // models no error for one, so it is refused through the service's 400
         // channel rather than recording a filter under a name SES would never
-        // accept.
+        // accept. The sentence is the one Amazon SES answers such a request with
+        // ([`crate::state::invalid_receipt_filter_name_message`]): the rejected
+        // name is all it reports about the name it read.
         if !crate::state::is_receipt_filter_name(&filter.name) {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                format!(
-                    "Filter name must contain only ASCII letters, numbers, underscores or \
-                     dashes, start and end with a letter or number, and contain {} characters \
-                     or fewer, got {:?}",
-                    crate::state::MAX_RECEIPT_FILTER_NAME, filter.name
-                ),
+                crate::state::invalid_receipt_filter_name_message(&filter.name),
             ));
         }
         // `Cidr` is only a string in the model too: a value naming neither an IP
