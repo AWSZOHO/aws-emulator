@@ -17,7 +17,12 @@
 //!   error" (`smithy_query(query="shape",shape="DeploymentEvent")`): a rollback is ONE act of
 //!   the service, so the entry that records its COMPLETION carries the same `TriggeredBy` as
 //!   the entry that recorded its START. A client auditing why a rollout was withdrawn reads
-//!   either end of the log and gets the same cause.
+//!   either end of the log and gets the same cause. A rollback an alarm initiated is the
+//!   ALARM's; one AppConfig performed because it could not read a monitor at all is
+//!   AppConfig's own.
+//! * The bake deadline falls due whether or not the environment declares `Monitors`: watching
+//!   those alarms is what the window is FOR, so a deployment whose monitors report it well
+//!   leaves `BAKING` for `COMPLETE` at that instant exactly as an unmonitored one does.
 //!
 //! The rows span what the rules generalise over: the cause the monitors give — an alarm that
 //! is alarming, an alarm with no data to judge on, an alarm the account holds none of, and a
@@ -42,9 +47,9 @@ use crate::appconfig_workflow::{
 };
 use crate::deployment_wire_fidelity::member;
 use crate::monitored_deployment_rollback::{
-    cloudwatch_ok, emulator, environment_with_monitors, event_of, event_types, given_alarm,
-    given_role, given_strategy, host, settled_with, start, APPCONFIG_PRINCIPAL, BAKE_IN_MINUTES,
-    OTHER_PRINCIPAL, STATE_ALARM, STATE_OK,
+    cloudwatch_ok, emulator, environment_state, environment_with_monitors, event_of, event_types,
+    given_alarm, given_role, given_strategy, host, settled_with, start, APPCONFIG_PRINCIPAL,
+    BAKE_IN_MINUTES, OTHER_PRINCIPAL, STATE_ALARM, STATE_OK,
 };
 
 /// CloudWatch's `StateValue` for an alarm with no data to judge on, from that service's own
@@ -100,13 +105,17 @@ const ROWS: &[Row] = &[
         alarm_state: None,
         actions_enabled: true,
         unassumable_role: false,
-        rolled_back_by: Some("CLOUDWATCH_ALARM"),
+        // AppConfig has no alarm to read at all, so the rollback is its own rather than an
+        // alarm's.
+        rolled_back_by: Some("APPCONFIG"),
     },
     Row {
         case: "a monitor role AppConfig cannot assume",
         alarm_state: Some(STATE_OK),
         actions_enabled: true,
         unassumable_role: true,
+        // The alarm is there and the ROLE is what AppConfig could not use, so the rollback
+        // states that rather than a monitor that does not exist.
         rolled_back_by: Some("INTERNAL_ERROR"),
     },
     Row {
@@ -341,6 +350,91 @@ async fn a_declared_bake_is_a_stage_the_deployment_settles_out_of() {
         assert!(
             !member(&settled, "CompletedAt").is_null(),
             "case {case:?}: a completed deployment reports when it completed, got {settled}"
+        );
+    }
+}
+
+/// How many monitors, all reporting the deployment well, each row of
+/// [`a_bake_deadline_falls_due_whether_or_not_the_environment_is_monitored`] declares.
+///
+/// AppConfig's published bound is five monitors per environment, so the rows span none, one
+/// and several of them.
+const WATCHING_MONITORS: [usize; 3] = [0, 1, 3];
+
+/// RULE: the bake deadline a strategy's `FinalBakeTimeInMinutes` declares falls due for every
+/// deployment, whether or not the environment declares `Monitors` — watching alarms is what
+/// the window is FOR, not something that suspends it — so a deployment whose monitors report
+/// the deployment well leaves `BAKING` for `COMPLETE` at that instant, logs its completion,
+/// reports when it completed, and leaves its environment ready for the next deployment.
+#[tokio::test]
+async fn a_bake_deadline_falls_due_whether_or_not_the_environment_is_monitored() {
+    let (router, engine) = emulator();
+    let assumable = given_role(&router, "deadline-monitor", APPCONFIG_PRINCIPAL).await;
+    let application = create_application(&router, "bake-deadlines").await;
+    let profile = create_profile(&router, &application, "deadlines").await;
+    let version = host(&router, &application, &profile, br#"{"enabled":true}"#).await;
+    let strategy = given_strategy(&router, "deadline-bake").await;
+
+    for watching in WATCHING_MONITORS {
+        let case = format!("an environment declaring {watching} monitor(s) reporting it well");
+        let mut monitors = Vec::new();
+        let mut held = Vec::new();
+        for index in 0..watching {
+            let name = format!("deadline-alarm-{watching}-{index}");
+            let alarm = given_alarm(&router, &name, STATE_OK).await;
+            monitors.push(json!({ "AlarmArn": alarm, "AlarmRoleArn": assumable }));
+            held.push((name, STATE_OK));
+        }
+        let environment = environment_with_monitors(
+            &router,
+            &application,
+            &format!("deadline-{watching}"),
+            &monitors,
+        )
+        .await;
+        let number = start(
+            &router, &case, &application, &environment, &profile, &strategy, &version,
+        )
+        .await;
+        // The declared window keeps its declared minutes (`state::bake_duration`), so the row
+        // drives the clock its end is owed by rather than waiting those minutes out; the
+        // transition itself stays the service's.
+        bring_the_schedule_forward(
+            &engine,
+            &case,
+            &application,
+            &environment,
+            number,
+            state::bake_duration(BAKE_IN_MINUTES),
+        );
+        let settled = settled_with(&router, &case, &application, &environment, number, &held).await;
+        let log = event_types(&case, &settled);
+        let state = member(&settled, "State")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            state, "COMPLETE",
+            "case {case:?}: the bake deadline completes a deployment nothing condemns, got \
+             {state:?} with log {log:?}"
+        );
+        assert!(
+            log.iter().any(|event| event == DEPLOYMENT_COMPLETED),
+            "case {case:?}: a completed deployment logs its completion, got {log:?}"
+        );
+        assert!(
+            !log.iter().any(|event| event.starts_with("ROLLBACK_")),
+            "case {case:?}: nothing its monitors showed rolled this deployment back, got {log:?}"
+        );
+        assert!(
+            !member(&settled, "CompletedAt").is_null(),
+            "case {case:?}: a completed deployment reports when it completed, got {settled}"
+        );
+        let environment_now = environment_state(&router, &case, &application, &environment).await;
+        assert_eq!(
+            environment_now, "ReadyForDeployment",
+            "case {case:?}: an environment whose deployment completed takes another, got \
+             {environment_now:?}"
         );
     }
 }

@@ -83,26 +83,44 @@ pub const SERVICE_PRINCIPAL: &str = "appconfig.amazonaws.com";
 /// takes.
 pub const MAX_WATCHED: usize = 512;
 
-/// Why AppConfig rolls a monitored deployment back.
+/// Why AppConfig rolls a monitored deployment back, and which of the environment's monitors
+/// showed it.
+///
+/// One rollback is one act of the service, so a breach that names monitors carries EVERY
+/// monitor of its kind the snapshot showed rather than the first of them: the sentence the
+/// rollback is described by names them ([`Self::description`]), and a client reading it has to
+/// learn which of the alarms it declared ended the rollout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Breach {
-    /// The monitored alarm is NOT reporting the healthy state ([`ALARM_STATE_HEALTHY`]),
-    /// since the instant it entered the state it reports.
+    /// The monitored alarms named here are NOT reporting the healthy state
+    /// ([`ALARM_STATE_HEALTHY`]), since the earliest instant one of them entered the state it
+    /// reports.
     ///
     /// A monitored deployment goes ahead only while the alarms the environment names say the
     /// deployment is well: an alarm that is alarming says it is not, and one that cannot say
     /// — the state it reports while it has no data to judge on — has not said so either, so
-    /// both end the rollout. The alarm's own state is what this records, whichever of the
-    /// two it is.
+    /// both end the rollout. The alarms' own states are what this records, whichever of the
+    /// two each of them is.
     Alarming {
-        alarm_arn: String,
+        /// The ARNs of those alarms, in the order the environment declares their monitors.
+        alarm_arns: Vec<String>,
+        /// The earliest instant one of them entered the state it reports.
         since: SystemTime,
     },
-    /// The account holds no alarm with the ARN the monitor names, so AppConfig has no alarm
-    /// to watch at all: the monitoring the deployment was started under cannot be performed.
-    Unreadable { alarm_arn: String },
+    /// The account holds no alarm with the ARNs the monitors named here carry, so AppConfig
+    /// has no alarm to watch at all: the monitoring the deployment was started under cannot be
+    /// performed, and as far as that monitoring is concerned those monitors are not there.
+    Unreadable {
+        /// The ARNs of those monitors, in the order the environment declares them.
+        alarm_arns: Vec<String>,
+    },
     /// The monitored alarm cannot be read, because the monitor role does not let
     /// [`SERVICE_PRINCIPAL`] assume it.
+    ///
+    /// Reported on its own rather than with the monitors AppConfig holds no alarm for: the
+    /// alarm is there and the ROLE is what AppConfig could not use, which is what the
+    /// recorded rollback states ([`unable_to_assume_monitor_role`]) — the one place an
+    /// operator can tell a broken trust policy from a monitor pointing at nothing.
     Unmonitorable { alarm_arn: String, role_arn: String },
 }
 
@@ -112,14 +130,14 @@ impl Breach {
     /// The enum's members are `USER`, `APPCONFIG`, `CLOUDWATCH_ALARM` and `INTERNAL_ERROR`,
     /// and "events can be triggered by a user, AppConfig, an Amazon CloudWatch alarm, or an
     /// internal error" (`smithy_query(query="shape",shape="DeploymentEvent")`): a rollback an
-    /// alarm initiated is the alarm's, and one AppConfig started because the monitoring the
-    /// deployment needs could not be performed at all is attributed to the error that
-    /// stopped it rather than to the alarm, which said nothing.
+    /// alarm initiated is the ALARM's; one AppConfig performed because the account holds no
+    /// such alarm is APPCONFIG's own act, since the alarm said nothing and nothing failed
+    /// inside the service either; and one it performed because it could not take the monitor
+    /// role on is attributed to the error that stopped the monitoring.
     pub fn triggered_by(&self) -> &'static str {
         match self {
-            Self::Alarming { .. } | Self::Unreadable { .. } => {
-                super::TRIGGERED_BY_CLOUDWATCH_ALARM
-            }
+            Self::Alarming { .. } => super::TRIGGERED_BY_CLOUDWATCH_ALARM,
+            Self::Unreadable { .. } => super::TRIGGERED_BY_APPCONFIG,
             Self::Unmonitorable { .. } => super::TRIGGERED_BY_INTERNAL_ERROR,
         }
     }
@@ -128,16 +146,15 @@ impl Breach {
     ///
     /// "Descriptions include … the Amazon Web Services account or the Amazon CloudWatch
     /// alarm ARN that initiated a rollback"
-    /// (`smithy_query(query="doc",shape="DeploymentEvent",member="Description")`), so a
-    /// rollback an alarm initiated is reported as that alarm's ARN, bare. A rollback
-    /// AppConfig started because it could not read the alarm at all is not the alarm's, and
-    /// is reported as the reading that failed, naming the role
-    /// ([`unable_to_assume_monitor_role`]).
+    /// (`smithy_query(query="doc",shape="DeploymentEvent",member="Description")`): the ARN
+    /// appears INSIDE AppConfig's own sentence about what the monitors showed, never as the
+    /// whole description ([`monitors_in_alarm`], [`monitors_do_not_exist`]). A rollback the
+    /// monitor ROLE caused states that role instead, because that is what AppConfig could not
+    /// use ([`unable_to_assume_monitor_role`]).
     pub fn description(&self) -> String {
         match self {
-            Self::Alarming { alarm_arn, .. } | Self::Unreadable { alarm_arn } => {
-                alarm_arn.clone()
-            }
+            Self::Alarming { alarm_arns, .. } => monitors_in_alarm(alarm_arns),
+            Self::Unreadable { alarm_arns } => monitors_do_not_exist(alarm_arns),
             Self::Unmonitorable { role_arn, .. } => unable_to_assume_monitor_role(role_arn),
         }
     }
@@ -248,8 +265,8 @@ impl MonitorHealth {
         }
     }
 
-    /// The first of `monitors` this snapshot shows a breach of, in the order the environment
-    /// declares them, or `None` when it shows none.
+    /// The breach this snapshot shows of `monitors`, naming every monitor that showed it in
+    /// the order the environment declares them, or `None` when it shows none.
     ///
     /// A monitor whose role cannot be assumed is breached whatever the alarm says: AppConfig
     /// cannot read that alarm at all, so no state of it is evidence of anything. An alarm the
@@ -257,36 +274,99 @@ impl MonitorHealth {
     /// while an alarm nothing at all could be read about (an engine carrying no CloudWatch
     /// store) breaches nothing, because then nothing is known about any alarm of the account
     /// rather than about this one.
+    ///
+    /// A monitor AppConfig cannot read decides what the rollback REPORTS, whatever the
+    /// monitors it could read say: the picture those monitors give is incomplete, so the
+    /// rollback is the one AppConfig performs for a monitor it could not read rather than the
+    /// one an alarm initiated. That is the same reading applied across monitors that this
+    /// already applies within one of them, and the role it could not take on is the most
+    /// specific of those readings, so it is the one reported.
     pub fn breach(&self, monitors: &[Monitor]) -> Option<Breach> {
-        monitors.iter().find_map(|monitor| {
+        let mut unmonitorable: Option<(String, String)> = None;
+        let mut unreadable: Vec<String> = Vec::new();
+        let mut alarming: Vec<String> = Vec::new();
+        let mut since: Option<SystemTime> = None;
+        for monitor in monitors {
             let role_arn = monitor.alarm_role_arn.as_deref().unwrap_or_default();
             if self.unassumable.contains(role_arn) {
-                return Some(Breach::Unmonitorable {
-                    alarm_arn: monitor.alarm_arn.clone(),
-                    role_arn: role_arn.to_string(),
-                });
+                unmonitorable = unmonitorable
+                    .or_else(|| Some((monitor.alarm_arn.clone(), role_arn.to_string())));
+                continue;
             }
             if !self.readable {
-                return None;
+                continue;
             }
             let Some(reading) = self.alarms.get(&monitor.alarm_arn) else {
-                return Some(Breach::Unreadable {
-                    alarm_arn: monitor.alarm_arn.clone(),
-                });
+                unreadable.push(monitor.alarm_arn.clone());
+                continue;
             };
             if !reading.actions_enabled {
-                return None;
+                continue;
             }
             // Only the healthy state lets the rollout go on: see [`Breach::Alarming`].
             if reading.state_value.as_deref() == Some(ALARM_STATE_HEALTHY) {
-                return None;
+                continue;
             }
-            Some(Breach::Alarming {
-                alarm_arn: monitor.alarm_arn.clone(),
-                since: reading.since,
-            })
+            alarming.push(monitor.alarm_arn.clone());
+            // The earliest of them is what made the rollback due: see [`Breach::due_from`].
+            since = Some(since.map_or(reading.since, |held| held.min(reading.since)));
+        }
+        if let Some((alarm_arn, role_arn)) = unmonitorable {
+            return Some(Breach::Unmonitorable {
+                alarm_arn,
+                role_arn,
+            });
+        }
+        if !unreadable.is_empty() {
+            return Some(Breach::Unreadable {
+                alarm_arns: unreadable,
+            });
+        }
+        let since = since?;
+        Some(Breach::Alarming {
+            alarm_arns: alarming,
+            since,
         })
     }
+}
+
+/// The separator between the monitors AppConfig's rollback sentences name, which is the one
+/// a list of them is rendered with in the recorded descriptions
+/// ([`monitors_in_alarm`], [`monitors_do_not_exist`]).
+const MONITOR_LIST_SEPARATOR: &str = ", ";
+
+/// `Description` for the rollback AppConfig performs when the monitors an environment
+/// declares are not reporting the deployment well.
+///
+/// Fixed text plus the one variable part: the monitored `AlarmArn`s, taken from the
+/// environment's `Monitors` in the order it declares them and rendered as the list the
+/// recorded description renders them as. Nothing of any one request is stored here.
+pub fn monitors_in_alarm(alarm_arns: &[String]) -> String {
+    format!(
+        "The following CloudWatch monitors are in alarm: [{}]",
+        alarm_arns.join(MONITOR_LIST_SEPARATOR)
+    )
+}
+
+/// `Description` for the rollback AppConfig performs when the account holds no alarm with the
+/// ARN a monitor names, so as far as AppConfig's monitoring is concerned those monitors are
+/// not there.
+///
+/// Fixed text plus the one variable part, exactly as [`monitors_in_alarm`] carries it.
+pub fn monitors_do_not_exist(alarm_arns: &[String]) -> String {
+    format!(
+        "The following CloudWatch monitors do not exist: [{}]",
+        alarm_arns.join(MONITOR_LIST_SEPARATOR)
+    )
+}
+
+/// `Description` for the rollback AppConfig performs when it cannot assume the role an
+/// environment's monitor named, which is what left the monitored alarm unreadable.
+///
+/// Fixed text plus the one variable part: the `AlarmRoleArn` taken from the environment's
+/// `Monitors`. Nothing of any one request is stored here.
+pub fn unable_to_assume_monitor_role(role_arn: &str) -> String {
+    format!("Unable to assume environment monitor role: {role_arn}")
 }
 
 /// What the account's CloudWatch store reports about each of `alarm_arns` it HOLDS, and
@@ -420,40 +500,6 @@ fn at_epoch_secs(secs: f64) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// The ARN of the first role of `monitors` the account's IAM shows [`SERVICE_PRINCIPAL`]
-/// cannot assume, or `None` when it shows that of none of them.
-///
-/// `pub` because it is the one question a caller may want answered about an environment's
-/// monitors without settling anything: a deployment into such an environment is NOT refused
-/// up front — AppConfig accepts it and rolls it back once its own monitoring could not be
-/// performed ([`settle`]) — so this is a reading, not a gate.
-///
-/// The non-answers are the ones every other reading in this module gives: a role the store
-/// holds none of, or a document that cannot be read as a policy, shows nothing.
-///
-/// Call it with no store lock held, from the handler's `&*self.engine`.
-pub fn unassumable_monitor_role<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    monitors: &[Monitor],
-) -> Option<String> {
-    if monitors.is_empty() {
-        return None;
-    }
-    match MonitorHealth::read(engine, monitors.iter()).breach(monitors) {
-        Some(Breach::Unmonitorable { role_arn, .. }) => Some(role_arn),
-        _ => None,
-    }
-}
-
-/// `Description` for the rollback AppConfig performs when it cannot assume the role an
-/// environment's monitor named, which is what left the monitored alarm unreadable.
-///
-/// Fixed text plus the one variable part: the `AlarmRoleArn` taken from the environment's
-/// `Monitors`. Nothing of any one request is stored here.
-pub fn unable_to_assume_monitor_role(role_arn: &str) -> String {
-    format!("Unable to assume environment monitor role: {role_arn}")
-}
-
 /// Roll back every deployment in flight whose environment's monitors already made a
 /// rollback due at `now`, and bring the environments holding them up to the state that
 /// leaves them in.
@@ -572,7 +618,9 @@ mod tests {
             (
                 "an alarm that was already alarming",
                 Breach::Alarming {
-                    alarm_arn: "arn:aws:cloudwatch:us-east-1:111122223333:alarm:a".to_string(),
+                    alarm_arns: vec![
+                        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:a".to_string()
+                    ],
                     since: SystemTime::UNIX_EPOCH,
                 },
                 first_watch,
@@ -580,7 +628,9 @@ mod tests {
             (
                 "an alarm that went alarming while the deployment was in flight",
                 Breach::Alarming {
-                    alarm_arn: "arn:aws:cloudwatch:us-east-1:111122223333:alarm:b".to_string(),
+                    alarm_arns: vec![
+                        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:b".to_string()
+                    ],
                     since: started_at + std::time::Duration::from_secs(30),
                 },
                 started_at + std::time::Duration::from_secs(30),
@@ -642,7 +692,7 @@ mod tests {
         assert_eq!(
             health.breach(&without_role),
             Some(Breach::Alarming {
-                alarm_arn: alarm.clone(),
+                alarm_arns: vec![alarm.clone()],
                 since: SystemTime::UNIX_EPOCH,
             }),
             "case \"no role at all\": expected the alarm's own state to decide, got {:?}",
@@ -656,7 +706,7 @@ mod tests {
         assert_eq!(
             health.breach(&elsewhere),
             Some(Breach::Unreadable {
-                alarm_arn: elsewhere[0].alarm_arn.clone(),
+                alarm_arns: vec![elsewhere[0].alarm_arn.clone()],
             }),
             "case \"an alarm the account holds none of\": expected the unreadable monitor, got \
              {:?}",
@@ -684,7 +734,7 @@ mod tests {
                 "the same alarm with its actions enabled",
                 true,
                 Some(Breach::Alarming {
-                    alarm_arn: alarm.clone(),
+                    alarm_arns: vec![alarm.clone()],
                     since: SystemTime::UNIX_EPOCH,
                 }),
             ),
@@ -707,5 +757,152 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// One monitored alarm's ARN, in the Region and account every row below names.
+    fn alarm_arn(name: &str) -> String {
+        format!("arn:aws:cloudwatch:us-east-1:111122223333:alarm:{name}")
+    }
+
+    /// One monitor on `alarm_arn`, read as AppConfig itself.
+    fn monitor(alarm_arn: &str) -> Monitor {
+        Monitor {
+            alarm_arn: alarm_arn.to_string(),
+            alarm_role_arn: None,
+        }
+    }
+
+    /// A snapshot in which every alarm of `alarms` reports `state_value` with its actions on,
+    /// and the account's alarms could be read.
+    fn snapshot(alarms: &[(&str, &str)]) -> MonitorHealth {
+        MonitorHealth {
+            alarms: alarms
+                .iter()
+                .map(|(arn, state_value)| {
+                    (
+                        (*arn).to_string(),
+                        AlarmReading {
+                            state_value: Some((*state_value).to_string()),
+                            since: SystemTime::UNIX_EPOCH,
+                            actions_enabled: true,
+                        },
+                    )
+                })
+                .collect(),
+            readable: true,
+            unassumable: BTreeSet::new(),
+        }
+    }
+
+    /// RULE: the rollback AppConfig performs for an environment's monitors is attributed to
+    /// what the monitors showed and described by AppConfig's own sentence about it, naming
+    /// EVERY monitor that showed it in the order the environment declares them — the alarms
+    /// that are in alarm, or the monitors AppConfig has no alarm to read at all.
+    #[test]
+    fn a_monitor_driven_rollback_names_every_monitor_that_showed_it() {
+        let first = alarm_arn("first");
+        let second = alarm_arn("second");
+        let unheld = alarm_arn("held-by-nobody");
+        let role = "arn:aws:iam::111122223333:role/monitor".to_string();
+        let rows: [(&str, MonitorHealth, Vec<Monitor>, &str, String); 6] = [
+            (
+                "one monitored alarm in alarm",
+                snapshot(&[(first.as_str(), ALARM_STATE_ALARMING)]),
+                vec![monitor(&first)],
+                super::super::TRIGGERED_BY_CLOUDWATCH_ALARM,
+                format!("The following CloudWatch monitors are in alarm: [{first}]"),
+            ),
+            (
+                "two monitored alarms, both in alarm",
+                snapshot(&[
+                    (first.as_str(), ALARM_STATE_ALARMING),
+                    (second.as_str(), ALARM_STATE_ALARMING),
+                ]),
+                vec![monitor(&first), monitor(&second)],
+                super::super::TRIGGERED_BY_CLOUDWATCH_ALARM,
+                format!("The following CloudWatch monitors are in alarm: [{first}, {second}]"),
+            ),
+            (
+                "two monitored alarms, the second of them in alarm",
+                snapshot(&[
+                    (first.as_str(), ALARM_STATE_HEALTHY),
+                    (second.as_str(), ALARM_STATE_ALARMING),
+                ]),
+                vec![monitor(&first), monitor(&second)],
+                super::super::TRIGGERED_BY_CLOUDWATCH_ALARM,
+                format!("The following CloudWatch monitors are in alarm: [{second}]"),
+            ),
+            (
+                "a monitor naming an alarm the account holds none of",
+                snapshot(&[(first.as_str(), ALARM_STATE_HEALTHY)]),
+                vec![monitor(&unheld)],
+                super::super::TRIGGERED_BY_APPCONFIG,
+                format!("The following CloudWatch monitors do not exist: [{unheld}]"),
+            ),
+            (
+                "a monitor AppConfig cannot read beside one that is in alarm",
+                snapshot(&[(second.as_str(), ALARM_STATE_ALARMING)]),
+                vec![monitor(&unheld), monitor(&second)],
+                super::super::TRIGGERED_BY_APPCONFIG,
+                format!("The following CloudWatch monitors do not exist: [{unheld}]"),
+            ),
+            (
+                "a monitor whose role AppConfig cannot take on",
+                MonitorHealth {
+                    unassumable: BTreeSet::from([role.clone()]),
+                    ..snapshot(&[(first.as_str(), ALARM_STATE_HEALTHY)])
+                },
+                vec![Monitor {
+                    alarm_arn: first.clone(),
+                    alarm_role_arn: Some(role.clone()),
+                }],
+                super::super::TRIGGERED_BY_INTERNAL_ERROR,
+                format!("Unable to assume environment monitor role: {role}"),
+            ),
+        ];
+        for (case, health, monitors, triggered_by, description) in rows {
+            let Some(breach) = health.breach(&monitors) else {
+                panic!("case {case:?}: expected a breach of {monitors:?}, got none");
+            };
+            assert_eq!(
+                breach.triggered_by(),
+                triggered_by,
+                "case {case:?}: expected the rollback attributed to {triggered_by:?}, got {:?}",
+                breach.triggered_by()
+            );
+            assert_eq!(
+                breach.description(),
+                description,
+                "case {case:?}: expected the description {description:?}, got {:?}",
+                breach.description()
+            );
+        }
+
+        // The EARLIEST of several alarming monitors is what made the rollback due: that is the
+        // first instant at which the monitors stopped saying the deployment was well.
+        let started_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
+        let earliest = started_at + std::time::Duration::from_secs(30);
+        let mut health = snapshot(&[
+            (first.as_str(), ALARM_STATE_ALARMING),
+            (second.as_str(), ALARM_STATE_ALARMING),
+        ]);
+        for (arn, since) in [
+            (&second, earliest),
+            (&first, started_at + std::time::Duration::from_secs(90)),
+        ] {
+            if let Some(reading) = health.alarms.get_mut(arn.as_str()) {
+                reading.since = since;
+            }
+        }
+        let monitors = [monitor(&first), monitor(&second)];
+        let Some(breach) = health.breach(&monitors) else {
+            panic!("case \"two alarms that went alarming at different instants\": expected a breach");
+        };
+        let actual = breach.due_from(started_at);
+        assert_eq!(
+            actual, earliest,
+            "case \"two alarms that went alarming at different instants\": expected the rollback \
+             due at the earlier instant {earliest:?}, got {actual:?}"
+        );
     }
 }

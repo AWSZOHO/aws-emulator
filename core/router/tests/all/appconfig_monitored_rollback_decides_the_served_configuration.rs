@@ -733,8 +733,9 @@ enum MonitorRole {
 enum Outcome {
     /// Nothing the monitors show ends it, so it completes over the declared window.
     Completes,
-    /// A monitored alarm is alarming, so AppConfig rolls it back and attributes that to the
-    /// alarm, describing it by the alarm's own ARN.
+    /// A monitored alarm is not reporting the deployment well, so AppConfig rolls it back and
+    /// attributes that to the ALARM, describing it with its "are in alarm" sentence over the
+    /// monitored ARNs.
     RolledBackByTheAlarm,
     /// The alarm cannot be read at all, so AppConfig rolls the deployment back rather than ship
     /// it unmonitored, and names the role it could not assume.
@@ -1012,7 +1013,7 @@ async fn an_environments_monitors_decide_the_deployment_and_what_the_data_plane_
             Outcome::RolledBackByTheRole => {
                 format!("Unable to assume environment monitor role: {untrusted}")
             }
-            _ => alarm.clone(),
+            _ => format!("The following CloudWatch monitors are in alarm: [{alarm}]"),
         };
         for event_type in [ROLLBACK_STARTED, ROLLBACK_COMPLETED] {
             let event = event_of(case, &document, event_type);

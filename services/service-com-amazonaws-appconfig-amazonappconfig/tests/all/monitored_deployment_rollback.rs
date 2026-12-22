@@ -543,7 +543,10 @@ pub(crate) fn event_of(case: &str, document: &Value, event_type: &str) -> Value 
 }
 
 /// The `State` `GetEnvironment` reports for `environment`.
-async fn environment_state(
+///
+/// `pub(crate)` with the fixtures above: the sibling suite that settles the same monitored
+/// deployments reads the environment they leave behind through this one call.
+pub(crate) async fn environment_state(
     router: &MultiServiceRouter,
     case: &str,
     application: &str,
@@ -593,10 +596,12 @@ enum Outcome {
     /// The deployment completes: every monitored alarm reports the healthy state.
     Completes,
     /// AppConfig rolls it back because a monitored alarm does not report the healthy state,
-    /// or because the account holds no such alarm at all, attributed to that alarm and
-    /// described by its ARN.
+    /// attributed to that alarm and described by AppConfig's "are in alarm" sentence.
     RolledBackByTheAlarm,
-    /// AppConfig rolls it back because it could not read the alarm at all, attributed to the
+    /// AppConfig rolls it back because the account holds no alarm with the ARN a monitor
+    /// names, attributed to AppConfig and described by its "do not exist" sentence.
+    RolledBackAsUnreadable,
+    /// AppConfig rolls it back because it could not take the monitor role on, attributed to the
     /// error that stopped the monitoring and described by the role it could not assume.
     RolledBackByTheRole,
 }
@@ -665,7 +670,7 @@ const ROWS: &[Row] = &[
         monitors: Monitors::OneOnAnUnheldAlarm,
         // There is no alarm to watch at all, so the monitoring the deployment was started
         // under cannot be performed and the rollout is withdrawn rather than left unwatched.
-        outcome: Outcome::RolledBackByTheAlarm,
+        outcome: Outcome::RolledBackAsUnreadable,
     },
 ];
 
@@ -746,6 +751,16 @@ async fn monitors_of(
 fn alarming_arn(monitors: &[Value]) -> String {
     monitors
         .last()
+        .and_then(|monitor| monitor["AlarmArn"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The ARN of the monitor a row expects AppConfig to report as not existing: the FIRST monitor
+/// of the row, which is the one its table leaves unreadable.
+fn unreadable_arn(monitors: &[Value]) -> String {
+    monitors
+        .first()
         .and_then(|monitor| monitor["AlarmArn"].as_str())
         .unwrap_or_default()
         .to_string()
@@ -856,7 +871,20 @@ async fn a_monitored_deployment_settles_on_what_its_monitors_show() {
                     format!("Unable to assume environment monitor role: {role}"),
                 )
             }
-            _ => ("CLOUDWATCH_ALARM", alarming_arn(&declared.monitors)),
+            Outcome::RolledBackAsUnreadable => (
+                "APPCONFIG",
+                format!(
+                    "The following CloudWatch monitors do not exist: [{}]",
+                    unreadable_arn(&declared.monitors)
+                ),
+            ),
+            _ => (
+                "CLOUDWATCH_ALARM",
+                format!(
+                    "The following CloudWatch monitors are in alarm: [{}]",
+                    alarming_arn(&declared.monitors)
+                ),
+            ),
         };
         for event_type in [ROLLBACK_STARTED, ROLLBACK_COMPLETED] {
             let event = event_of(case, &settled, event_type);
