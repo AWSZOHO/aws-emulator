@@ -287,11 +287,15 @@ fn judge_against_store(
         &input.identifier,
     ) else {
         // A not-found is the OWNING handler's verdict, so the refusal carries that
-        // handler's whole answer: its diagnostic, the handler error code it failed with
+        // handler's whole answer: its diagnostic — the owning service's own, where the call
+        // that read resolved something else first
+        // ([`crate::state::absent_resource_refusal`]) — the handler error code it failed with
         // and the token of the invocation that failed.
         return Err(UpdateResourceErrorModeled::ResourceNotFoundException(
             ResourceNotFoundException {
-                message: Some(crate::state::resource_not_found_refusal(
+                message: Some(crate::state::absent_resource_refusal(
+                    native,
+                    region,
                     &input.type_name,
                     &input.identifier,
                 )),

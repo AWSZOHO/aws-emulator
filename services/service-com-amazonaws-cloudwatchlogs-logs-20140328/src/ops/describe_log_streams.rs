@@ -312,7 +312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(group) = store.log_groups.get(&log_group_name) else {
             return Err(DescribeLogStreamsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message("log group")),
+                    message: Some(crate::state::resource_not_found_message(
+                        crate::state::LOG_GROUP_RESOURCE_KIND,
+                    )),
                 },
             )
             .into());

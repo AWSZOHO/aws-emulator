@@ -312,6 +312,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // locked ([`crate::state::owning_api::settle`]).
         crate::state::owning_api::settle(&*self.engine, ctx, now).await;
 
+        // The list handler makes the owning service's enumeration call with the credentials of
+        // the ROLE the request named — "the role specified must have the permissions required
+        // for this operation" (`ListResources$RoleArn`) — so a call the policies in force on
+        // that role do not allow is a handler that FAILS rather than an enumeration that
+        // happens. The enumeration path maps the refusal to no verdict of its own and
+        // PROPAGATES the owning service's account of the refused call
+        // ([`crate::state::withheld_listing_refusal`]), which is where the caller reads which
+        // downstream action was denied.
+        if let Some(provider) = native.provider(&input.type_name) {
+            if let Some(withheld) =
+                native
+                    .roles()
+                    .listing_refusal(input.role_arn.as_deref(), provider, &region)
+            {
+                return Err(ListResourcesErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::withheld_listing_refusal(
+                            &input.type_name,
+                            provider,
+                            &withheld,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
         // A continuation token carries the position it names, so only the authenticator
         // inside it tells one this store minted from one a caller wrote — and a token
         // minted for another type's listing resumes nothing here either.
@@ -325,7 +352,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match crate::state::requested_page_token(input.next_token.as_deref()) {
             Some(token) => Some(
                 crate::state::decode_page_token(&key, &input.type_name, token).ok_or_else(
-                    || invalid_request("NextToken is not a continuation token of this listing"),
+                    || {
+                        // A listing of a type another service holds the resources of IS that
+                        // service's own enumeration call, so a token no earlier call of this
+                        // listing issued reaches the type's LIST handler and is refused THERE,
+                        // in the owning service's own words
+                        // ([`crate::state::unresumable_page_token_refusal`]). A type whose
+                        // listing this store answers on its own has no such handler to reach,
+                        // so its continuation plane states the refusal itself.
+                        match crate::state::unresumable_page_token_refusal(
+                            &native,
+                            &input.type_name,
+                        ) {
+                            Some(message) => ListResourcesErrorModeled::InvalidRequestException(
+                                InvalidRequestException {
+                                    message: Some(message),
+                                },
+                            )
+                            .into(),
+                            None => invalid_request(
+                                "NextToken is not a continuation token of this listing",
+                            ),
+                        }
+                    },
                 )?,
             ),
             None => None,

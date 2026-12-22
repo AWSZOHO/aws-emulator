@@ -317,6 +317,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
+        // The read handler makes the owning service's read call with the credentials of the
+        // ROLE the request named — "the role specified must have the permissions required for
+        // this operation" (`GetResource$RoleArn`) — so a call the policies in force on that role
+        // do not allow is a handler that FAILS rather than a read that happens. Asked before
+        // anything is resolved, because the handler's call is: the answer is about the call and
+        // must not depend on, or disclose, whether the resource is there.
+        if let Some(provider) = native.provider(&input.type_name) {
+            if let Some(withheld) = native.roles().refusal(
+                input.role_arn.as_deref(),
+                provider,
+                crate::state::ACTION_READ,
+                &region,
+                &input.identifier,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(
+                    crate::state::withheld_read_refusal(&input.type_name, &withheld),
+                ));
+            }
+        }
         // What this store owes an OWNING service's own API, carried out before the store is
         // locked ([`crate::state::owning_api::settle`]).
         crate::state::owning_api::settle(&*self.engine, ctx, now).await;
@@ -349,11 +368,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identifier,
         ) else {
             // A not-found is the OWNING handler's verdict, so the refusal carries that
-            // handler's whole answer: its diagnostic, the handler error code it failed
+            // handler's whole answer: its diagnostic — the owning service's own, where the
+            // call that read resolved something else first
+            // ([`crate::state::absent_resource_refusal`]) — the handler error code it failed
             // with and the token of the invocation that failed.
             return Err(GetResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_refusal(
+                    message: Some(crate::state::absent_resource_refusal(
+                        &native,
+                        &region,
                         &input.type_name,
                         &input.identifier,
                     )),

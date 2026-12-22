@@ -4530,6 +4530,14 @@ pub fn resource_not_found_message(resource_kind: &str) -> String {
     format!("The specified {resource_kind} does not exist.")
 }
 
+/// The resource KIND a read that resolves a log group names in that refusal: the group every
+/// stream, filter and event of this service lives under.
+///
+/// Published because another service's handler relays this service's own answer to the call it
+/// made — a read of a log STREAM resolves its group first, and the group's absence is the answer
+/// that read comes back with — so the sentence a caller reads is this service's own either way.
+pub const LOG_GROUP_RESOURCE_KIND: &str = "log group";
+
 /// The refusal CloudWatch Logs answers when the missing resource is a QUERY the request
 /// named by `queryId`: the service states the id it was handed rather than the resource kind,
 /// and calls it INVALID rather than absent — a caller holding several ids learns which one was

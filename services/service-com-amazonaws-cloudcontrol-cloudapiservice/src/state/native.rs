@@ -304,6 +304,24 @@ pub fn downstream_failure(call: &str) -> String {
     format!("Error occurred during operation '{operation}'.")
 }
 
+/// The sentence a resource type's READ handler states when the credentials a call it made on
+/// the OWNING service was made with are not allowed to make it.
+///
+/// The read path CLASSIFIES such a refusal as the authorization failure it is
+/// ([`HANDLER_ERROR_ACCESS_DENIED`]) and names the CALL that was refused — the owning service's
+/// API action WITH the namespace an IAM action carries it under, which is how a caller reads
+/// off exactly which grant the role it handed over is missing. Nothing of the policy evaluation
+/// behind the refusal is in it, so the sentence is the same whichever of IAM's rules withheld
+/// the grant.
+///
+/// ONE sentence for every type, because it is the sentence of that FAILURE CLASS rather than of
+/// a type: what differs between two read handlers is which call they make, which is why the
+/// call is read from each provider's own published calls
+/// ([`NativeResourceProvider::handler_calls`]) instead of being written per type.
+pub fn denied_call(call: &str) -> String {
+    format!("Access denied for operation '{call}'.")
+}
+
 /// The owning service's call a refusal `provider` raised about `operation` is reported
 /// against: the FIRST action that provider publishes for the operation
 /// ([`NativeResourceProvider::handler_calls`]), which is the call that carries the operation
@@ -431,6 +449,75 @@ pub trait NativeResourceProvider: Send + Sync {
     /// service's to publish, so a provider states it only where that service does.
     fn unreadable_reference(&self, identifier: &str) -> Option<UnreadableReference> {
         let _ = identifier;
+        None
+    }
+
+    /// The owning service's own answer to the read handler's call, for a reference whose
+    /// resource that call never got as far as looking for: the type's read resolves a resource
+    /// the reference names FIRST — the parent a compound identifier's leading segment names —
+    /// and a parent the owning service does not hold is the answer that call comes back with.
+    ///
+    /// Asked where a read found no resource, BEFORE absence is reported: the two diagnoses are
+    /// different facts, and only this one says the parent is the thing that is missing — the
+    /// other sends a caller to create a child under a parent that does not exist. Carries that
+    /// service's own sentence about the call, inside its client's account of it where the
+    /// handler relays one.
+    ///
+    /// `None` for a reference whose resource the call did look for — which is every reference of
+    /// a type whose read resolves nothing first — and for every provider that states no such
+    /// rule, the position every catalogue of this crate takes about what it does not state.
+    fn unresolvable_reference_detail(&self, region: &str, identifier: &str) -> Option<String> {
+        let _ = (region, identifier);
+        None
+    }
+
+    /// The owning service's own refusal of a continuation token its LIST call will not resume
+    /// an enumeration from — a token no earlier call of it issued.
+    ///
+    /// A listing of this type IS that call, so a token this service cannot resume from reaches
+    /// the type's list handler and is refused THERE, in the owning service's own words: a caller
+    /// learns the request reached the resource type rather than being turned back by a
+    /// pagination plane of Cloud Control API's own. Carries that service's own sentence inside
+    /// its client's account of the refused call where the handler relays one.
+    ///
+    /// `None` for a provider whose owning service publishes no such sentence, which leaves the
+    /// refusal as the one the continuation plane states on its own.
+    fn unresumable_page_token_detail(&self) -> Option<String> {
+        None
+    }
+
+    /// The resource the owning service's call that ENUMERATES this type is authorized on, in
+    /// `region`: the ARN an IAM statement about that call names, which a listing is decided
+    /// against ([`RolePermissions`]) exactly as a call on one resource is decided against that
+    /// resource's own ARN.
+    ///
+    /// A listing names no resource of its own, so this is not [`Self::resource_arn`] of
+    /// anything: it is whatever ARN the owning service builds for a call that names no resource.
+    /// `None` where this provider cannot name one, which leaves the decision about a listing
+    /// unmade rather than made against an ARN nothing answers to.
+    fn enumerated_resource(&self, region: &str) -> Option<String> {
+        let _ = region;
+        None
+    }
+
+    /// The owning service's own refusal `sentence` of a call the role a request handed this
+    /// service may not make, as the handler that made it reports it: that sentence inside this
+    /// handler's client's account of the refused call — which service answered, with what
+    /// status, the call's own id and the attempts made at it.
+    ///
+    /// Both the client's NAME and the STATUS that service answers such a call with are facts
+    /// about the owning service, so they are stated here, once per provider, rather than where
+    /// a path words a refusal: one service answers a call its caller may not make under its
+    /// `403`, another under the client-error status its own model gives every refusal of that
+    /// class.
+    ///
+    /// WHICH paths report that account rather than a sentence of their own is the PATH's
+    /// ([`crate::state::EffectFailure::of_withheld_call`] for the paths that provision, change
+    /// and remove a resource), so a provider answers for the rendering alone. `None` for a
+    /// provider whose handler is not recorded relaying one, the position every catalogue of
+    /// this crate takes about what it does not state.
+    fn withheld_call_account(&self, sentence: &str) -> Option<String> {
+        let _ = sentence;
         None
     }
 

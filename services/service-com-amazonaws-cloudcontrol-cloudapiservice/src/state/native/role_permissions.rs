@@ -147,15 +147,50 @@ impl RolePermissions {
         region: &str,
         identifier: &str,
     ) -> Option<WithheldCall> {
+        self.withheld(
+            role_arn,
+            provider.handler_calls(operation),
+            provider.resource_arn(region, identifier),
+        )
+    }
+
+    /// Why the role `role_arn` may not be used to ENUMERATE the resources `provider` stands
+    /// behind in `region` — the same decision as [`Self::refusal`], about the calls that
+    /// provider's LIST handler makes on the resource the owning service authorizes a call
+    /// naming no resource against ([`NativeResourceProvider::enumerated_resource`]).
+    ///
+    /// Held apart because a listing names no resource of its own: there is no identifier to
+    /// build an ARN from, so a decision made against one would be a decision about a resource
+    /// the request never named.
+    pub fn listing_refusal(
+        &self,
+        role_arn: Option<&str>,
+        provider: &dyn NativeResourceProvider,
+        region: &str,
+    ) -> Option<WithheldCall> {
+        self.withheld(
+            role_arn,
+            provider.handler_calls(crate::state::ACTION_LIST),
+            provider.enumerated_resource(region),
+        )
+    }
+
+    /// The first of `calls` the documents in force on `role_arn` do not let it make on
+    /// `resource`, and why — the one decision both entry points above take.
+    fn withheld(
+        &self,
+        role_arn: Option<&str>,
+        calls: &'static [&'static str],
+        resource: Option<String>,
+    ) -> Option<WithheldCall> {
         // A request that named no role is carried out with the caller's own credentials,
         // which this service never judges: the emulator verifies the signature of every
         // request, and what the SIGNING principal may do is not this decision.
         let role_arn = role_arn?;
-        let calls = provider.handler_calls(operation);
         if calls.is_empty() {
             return None;
         }
-        let resource = provider.resource_arn(region, identifier)?;
+        let resource = resource?;
         let held = self.iam.as_ref()?.lock();
         // A role this account does not hold shows nothing: it may belong to another account.
         held.roles.values().find(|role| role.arn == role_arn)?;

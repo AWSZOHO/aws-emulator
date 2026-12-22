@@ -48,19 +48,24 @@
 //! there ([`super::native::declared_properties`]) — so one catalogue answers it for every
 //! stage, and this one cannot refuse as undeclared a property that module reads.
 //!
-//! Three keywords of the schema are therefore answered here, all of them about the
-//! document's own root:
+//! Three keywords of the schema are therefore answered here about the document's own root:
 //!
 //! * `type` and the constraint keywords, judged against the value a property carries;
 //! * `required`, the properties a model of the type cannot be without;
 //! * `additionalProperties`, which every resource provider schema states as `false` — so a
 //!   property the type does not declare is one no model of it may carry.
 //!
+//! A schema states requirements at every level it DEFINES, so one more keyword is answered
+//! BELOW that root: the `required` of the definition the items of a list-valued property are
+//! of ([`item_definition_failure`]) — which members an object inside such a property cannot be
+//! without. That list is not stated here either: it is read from the workspace's own record of
+//! what a schema declares ([`::service_common::cfn_provisioning::declared_item_definition`]),
+//! beside the root `required` the stage above reads from the same place.
+//!
 //! The catalogue is deliberately PARTIAL and fail-open, as every schema catalogue in this
 //! crate is: a type with no row at all is left to the owning service's handler, which is the
 //! authority on everything the schema does not state, and so is every value of a property no
-//! row judges. Only the properties of the type ITSELF are judged here, at the document's own
-//! root, so a value nested inside a property's own object or list is left there too.
+//! row judges and every item of a property the record states no definition for.
 
 use ::std::collections::BTreeMap;
 use ::std::sync::OnceLock;
@@ -645,7 +650,9 @@ pub(super) const ROOT: &str = "#";
 /// The three keywords are judged in one order, so a model breaking several of them is always
 /// reported for the same one: the VALUE of every property the model carries first, then the
 /// properties it must carry, then the properties it may carry at all. Within the first, the
-/// properties are judged in the order the type's row publishes them.
+/// properties are judged in the order the type's row publishes them. The members a NESTED
+/// object of the model must carry are judged last ([`item_definition_failure`]), being a
+/// requirement of that object's own definition rather than of the type's root.
 pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String> {
     let properties = model.as_object()?;
     let schema = TYPE_SCHEMAS
@@ -673,11 +680,64 @@ pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String
     {
         return Some(required_failure(missing));
     }
+    if let Some(failure) = item_definition_failure(properties) {
+        return Some(failure);
+    }
     let schema = schema?;
     properties
         .keys()
         .find(|property| !schema.declares(property))
         .map(|extraneous| extraneous_failure(extraneous))
+}
+
+/// The property a resource type's schema carries a list of OBJECTS under is not judged here:
+/// which definition those items are of, and which members that definition declares `required`,
+/// is read from the workspace's own record of what a schema declares
+/// ([`::service_common::cfn_provisioning::declared_item_definition`]) — the same record the
+/// root `required` above comes from, so one catalogue answers for every level of a schema and a
+/// row cannot drift from it.
+///
+/// How the reading of such an item states a member that definition requires which the item
+/// carries no string for: the member it looked for and the definition it belongs to, as the
+/// schema names them.
+///
+/// Its own sentence rather than the model validator's clause ([`required_failure`]): what judged
+/// the item is the reading of that definition, which is about the VALUE the member carries — an
+/// item naming the member with nothing in it is refused exactly as one that names it not at all,
+/// because neither carries the string the definition declares.
+fn item_member_failure(definition: &str, member: &str) -> String {
+    format!(
+        "'{member}' in {} must be a non-null string.",
+        definition.to_lowercase()
+    )
+}
+
+/// The diagnostic the reading of a property's ITEMS refuses `properties` with, or `None` where
+/// every item of every such property carries what its definition declares.
+///
+/// The validation of a model against the type's schema does not stop at the document's root: a
+/// schema states requirements at every level it defines, and an item of a list-valued property
+/// is an object of a definition with `required` members of its own. So an item missing one is
+/// refused HERE, before the request is admitted, rather than accepted and failed by the handler
+/// once the work falls due — a malformed desired state must not provision a resource whose
+/// properties are not what the caller described.
+///
+/// Fail-open, as every schema reading in this module is: a property the record states no item
+/// definition for, one whose value is not a list of objects (a type whose schema carries its
+/// tags as a MAP of key to value), and an item that is not an object at all are each left to the
+/// owning service's handler.
+fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Option<String> {
+    properties.iter().find_map(|(property, value)| {
+        let (definition, required) =
+            ::service_common::cfn_provisioning::declared_item_definition(property)?;
+        value.as_array()?.iter().find_map(|item| {
+            let item = item.as_object()?;
+            required
+                .iter()
+                .find(|member| !item.get(**member).is_some_and(Value::is_string))
+                .map(|member| item_member_failure(definition, member))
+        })
+    })
 }
 
 /// The properties the registry schema of `type_name` declares `required`: the ones a model of

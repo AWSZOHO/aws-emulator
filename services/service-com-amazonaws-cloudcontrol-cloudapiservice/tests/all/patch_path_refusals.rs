@@ -17,6 +17,11 @@
 //!   other operation naming one is refused for naming it, whatever the stored model
 //!   carries, because the type's read handler reports nothing there to update in place.**
 //!
+//! A `move` is not one of the operations the first rule bears on: it REMOVES the value at its
+//! source and writes it at its target, so a source the model does not carry leaves the target
+//! without a value rather than refusing the document — `patch_absent_source_move` holds that
+//! rule.
+//!
 //! The rows differ along what the rules generalise over: the patch operation, the depth and
 //! form of the pointer, which of the document's operations breaks the rule, which property
 //! is named, and which resource type owns the resource.
@@ -125,15 +130,6 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
             patch: json!([{ "op": "add", "path": "/Missing/Deeper", "value": 1 }]),
             operation: "ADD",
             path: "/Missing/Deeper",
-        },
-        NoSuchPath {
-            case: "moving from a path the model does not carry",
-            type_name: TABLE,
-            patch: json!([
-                { "op": "move", "from": "/Missing", "path": "/SSESpecification" },
-            ]),
-            operation: "MOVE",
-            path: "/Missing",
         },
         NoSuchPath {
             case: "copying from a path the model does not carry",

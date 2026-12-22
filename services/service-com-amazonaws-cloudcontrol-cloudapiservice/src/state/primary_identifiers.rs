@@ -324,31 +324,59 @@ fn generated_name() -> String {
 }
 
 /// The resource types whose handler names the resource as the PRIMARY-IDENTIFIER OBJECT
-/// the type's registry schema declares, with the property that schema's
-/// `primaryIdentifier` points at.
+/// the type's registry schema declares.
 ///
 /// Catalog source: the refusal each type's handler is RECORDED answering through this API.
 /// A type absent from here is named by the identifier the request carried, which is what
 /// the handlers recorded for the other types of this emulator do.
-const RENDERED_AS_SCHEMA_MAP: &[(&str, &str)] = &[("AWS::Logs::LogGroup", "LogGroupName")];
+///
+/// WHICH properties the object is keyed by is not stated here: they are the pointers the type's
+/// schema points `primaryIdentifier` at, read from the one place this crate answers that from
+/// ([`compound_identifier_properties`] for a type identified by a COMBINATION of properties,
+/// [`super::identifier_property_candidates`] for one identified by a single property) — so a
+/// row cannot come to name a property the rest of the service does not address the resource by.
+const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup", "AWS::Logs::LogStream"];
 
 /// The resource as the handler that owns `type_name` names it: the identifier the request
 /// carried, or the type's primary-identifier object where that handler renders one
 /// ([`RENDERED_AS_SCHEMA_MAP`]).
+///
+/// The object is keyed by the POINTER the schema spells each property with
+/// (`/properties/<property>`), and its values are the identifier's own segments: for a type
+/// identified by a combination of properties, the values the identifier joins
+/// ([`COMPOUND_IDENTIFIER_DELIMITER`]), in the order the schema lists the pointers. An
+/// identifier that does not carry one value per pointer identifies no resource of the type, so
+/// it is echoed as it came rather than rendered as an object of the wrong shape.
 pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String {
-    let Some((_, property)) = RENDERED_AS_SCHEMA_MAP
-        .iter()
-        .find(|(name, _)| *name == type_name)
-    else {
+    if !RENDERED_AS_SCHEMA_MAP.contains(&type_name) {
         return identifier.to_string();
+    }
+    let properties: Vec<String> = match compound_identifier_properties(type_name) {
+        Some(pointers) => pointers.iter().map(|p| (*p).to_string()).collect(),
+        None => super::identifier_property_candidates(type_name)
+            .into_iter()
+            .take(1)
+            .collect(),
     };
+    let segments: Vec<&str> = match properties.len() {
+        0 => return identifier.to_string(),
+        1 => vec![identifier],
+        _ => identifier
+            .split(COMPOUND_IDENTIFIER_DELIMITER)
+            .collect::<Vec<&str>>(),
+    };
+    if segments.len() != properties.len() {
+        return identifier.to_string();
+    }
     // The map is written by the JSON writer, so it carries the separators JSON gives it
     // and no whitespace of its own.
     let mut map = ::serde_json::Map::new();
-    map.insert(
-        format!("{PROPERTY_POINTER_PREFIX}{property}"),
-        Value::String(identifier.to_string()),
-    );
+    for (property, segment) in properties.iter().zip(segments) {
+        map.insert(
+            format!("{PROPERTY_POINTER_PREFIX}{property}"),
+            Value::String(segment.to_string()),
+        );
+    }
     Value::Object(map).to_string()
 }
 

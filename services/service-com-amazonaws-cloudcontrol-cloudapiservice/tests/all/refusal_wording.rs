@@ -177,7 +177,7 @@ pub(crate) fn rendered_identifier(stated: &str, type_name: &str, case: &str) -> 
 }
 
 /// The resource types whose handler names the resource as the PRIMARY-IDENTIFIER OBJECT
-/// the type's registry schema declares, with the pointer that schema's `primaryIdentifier`
+/// the type's registry schema declares, with the pointers that schema's `primaryIdentifier`
 /// holds.
 ///
 /// Catalog source: the `primaryIdentifier` list of the type's resource provider schema,
@@ -186,8 +186,17 @@ pub(crate) fn rendered_identifier(stated: &str, type_name: &str, case: &str) -> 
 /// `GetResource$Identifier`) a HANDLER echoes back in its own diagnostic is that handler's
 /// business, so this is PER TYPE: a type absent from here is named by the identifier the
 /// request carried.
-const RENDERED_AS_SCHEMA_MAP: &[(&str, &str)] =
-    &[("AWS::Logs::LogGroup", "/properties/LogGroupName")];
+///
+/// A type whose schema points `primaryIdentifier` at SEVERAL properties is named by an object
+/// of all of them, keyed by each pointer and carrying the segment of the identifier that
+/// property holds.
+const RENDERED_AS_SCHEMA_MAP: &[(&str, &[&str])] = &[
+    ("AWS::Logs::LogGroup", &["/properties/LogGroupName"]),
+    (
+        "AWS::Logs::LogStream",
+        &["/properties/LogGroupName", "/properties/LogStreamName"],
+    ),
+];
 
 /// Cloud Control's own generic not-found diagnostic for `type_name`, with the resource
 /// named as the HANDLER that owns the type names it ([`RENDERED_AS_SCHEMA_MAP`]).
@@ -200,9 +209,20 @@ pub(crate) fn handler_rendered_not_found(type_name: &str, identifier: &str) -> S
         .iter()
         .find(|(name, _)| *name == type_name)
     {
-        Some((_, pointer)) => {
+        Some((_, pointers)) => {
+            let segments: Vec<&str> = match pointers.len() {
+                1 => vec![identifier],
+                _ => identifier.split('|').collect(),
+            };
+            assert_eq!(
+                segments.len(),
+                pointers.len(),
+                "the identifier {identifier:?} of {type_name:?} must carry one value per pointer"
+            );
             let mut map = serde_json::Map::new();
-            map.insert((*pointer).to_string(), json!(identifier));
+            for (pointer, segment) in pointers.iter().zip(segments) {
+                map.insert((*pointer).to_string(), json!(segment));
+            }
             generic_not_found(type_name, &Value::Object(map).to_string())
         }
         None => generic_not_found(type_name, identifier),

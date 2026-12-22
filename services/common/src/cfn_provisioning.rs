@@ -367,6 +367,34 @@ pub fn declared_required_properties(type_name: &str) -> Option<&'static [&'stati
         .map(|(_, required)| *required)
 }
 
+/// The object DEFINITIONS a resource provider schema publishes for the ITEMS of a property that
+/// carries a list of them: the property, the definition its items are of, and the members that
+/// definition declares `required`.
+///
+/// A schema states requirements at every level it defines, not only at the root, so a validator
+/// holding a model to the type's schema needs the nested ones too — and they belong beside the
+/// root `required` above, read from one record rather than restated per stage.
+///
+/// Catalog source: the `definitions` of each type's resource provider schema, as CloudFormation
+/// publishes it (`DescribeType`). A definition is keyed by the PROPERTY rather than by the type
+/// because the registry publishes one definition for every type that carries that property: the
+/// `Tag` definition of a tag set is `required: ["Key", "Value"]` with both members `type:
+/// string`, in every schema that declares a `Tags` list. A property absent from here states
+/// nothing about its items, the position every catalogue here takes about what it does not
+/// record.
+const DECLARED_ITEM_DEFINITIONS: &[(&str, &str, &[&str])] = &[("Tags", "Tag", &["Key", "Value"])];
+
+/// The definition the ITEMS of `property` are of and the members it declares `required`
+/// ([`DECLARED_ITEM_DEFINITIONS`]), or `None` for a property whose items this emulator records
+/// no definition for.
+#[must_use]
+pub fn declared_item_definition(property: &str) -> Option<(&'static str, &'static [&'static str])> {
+    DECLARED_ITEM_DEFINITIONS
+        .iter()
+        .find(|(name, _, _)| *name == property)
+        .map(|(_, definition, required)| (*definition, *required))
+}
+
 /// The IDENTIFIERS a resource type's schema declares, for the types whose handler block is
 /// catalogued above: the `primaryIdentifier` pointers whose values together identify one
 /// resource, and each `additionalIdentifiers` set a request may name one by instead.

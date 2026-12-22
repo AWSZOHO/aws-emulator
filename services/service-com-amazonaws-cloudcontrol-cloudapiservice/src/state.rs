@@ -1817,7 +1817,11 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
         return Err(PatchRefusal::TooManyOperations);
     }
     for operation in &patch.0 {
-        let step = ::json_patch::Patch(vec![operation.clone()]);
+        // What this step actually does to the model: the operation as the document spells it,
+        // or — for a `move` whose source the model does not carry — the one thing such a move
+        // can do ([`absent_source_move`]).
+        let step = absent_source_move(properties, operation)
+            .unwrap_or_else(|| ::json_patch::Patch(vec![operation.clone()]));
         ::json_patch::patch(properties, &step).map_err(|error| {
             let (named, path) = operation_description(operation);
             match error.kind {
@@ -1857,6 +1861,40 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
         return Err(PatchRefusal::NotAnObject);
     }
     Ok(())
+}
+
+/// The step a `move` whose SOURCE the model does not carry actually performs, or `None` for
+/// every other operation and for a move whose source is there.
+///
+/// RFC 6902 states a `move` as the removal of the value at `from` followed by an `add` of that
+/// value at `path`. Where the model carries nothing at `from` there is nothing to remove and no
+/// value to write, so what the operation leaves behind is the member it names WITHOUT a value:
+/// the member is dropped where the model carried one and nothing is put there where it did not.
+/// The document is not refused for it — what the member then holds (or does not) is judged by
+/// the resource's own validation, which is where a refusal about a VALUE belongs, and the
+/// document's later operations apply exactly as they were written.
+///
+/// A `copy` is not the same: it READS a value to duplicate, so a source the model does not
+/// carry is a pointer that resolved to nothing and the document is refused for it.
+fn absent_source_move(
+    properties: &Value,
+    operation: &::json_patch::PatchOperation,
+) -> Option<::json_patch::Patch> {
+    let ::json_patch::PatchOperation::Move(moved) = operation else {
+        return None;
+    };
+    if properties.pointer(moved.from.as_str()).is_some() {
+        return None;
+    }
+    let steps = match properties.pointer(moved.path.as_str()) {
+        Some(_) => vec![::json_patch::PatchOperation::Remove(
+            ::json_patch::RemoveOperation {
+                path: moved.path.clone(),
+            },
+        )],
+        None => Vec::new(),
+    };
+    Some(::json_patch::Patch(steps))
 }
 
 /// Whether `properties` nests no deeper than [`MAX_PROPERTIES_DEPTH`].
@@ -2192,17 +2230,14 @@ pub fn handler_failure_message(
 ///   `RequestToken` of the invocation that failed, neither of which an exception's single
 ///   `Message` member would otherwise leave a client able to recover.
 ///
-/// The token is minted where the envelope is used because the handler invocation the
-/// refusal reports IS this call: nothing was accepted, so there is no resource operation
-/// request to poll and no record for the token to name.
-/// The `Message` a resource-level operation refuses an absent resource with: the
-/// handler-wrapped not-found verdict ([`handler_failure_message`]) around the diagnostic
-/// the type's own handler states ([`handler_not_found_detail`]).
-///
 /// The token is minted here because the handler invocation this refusal reports IS this
 /// call: nothing was accepted, so there is no resource operation request to poll and no
 /// record for the token to name.
-pub fn resource_not_found_refusal(type_name: &str, identifier: &str) -> String {
+///
+/// The caller that has the type's own provider to hand asks it FIRST why its read found no
+/// resource ([`absent_resource_refusal`]), which is the same envelope around the owning
+/// service's answer where that read resolved something else before the resource itself.
+fn resource_not_found_refusal(type_name: &str, identifier: &str) -> String {
     handler_failure_message(
         type_name,
         &handler_not_found_detail(type_name, identifier),
@@ -2249,6 +2284,102 @@ pub fn unreadable_identifier_refusal(
         refusal.handler_error_code(),
         &mint_token(),
     )
+}
+
+/// The `Message` a resource-level operation refuses an absent resource with, asking the type's
+/// own provider FIRST why its read found none.
+///
+/// A read is the type's handler calling the owning service, and that call may resolve another
+/// resource before the one the request named: a parent the owning service does not hold is the
+/// answer the call comes back with, so what the refusal reports is THAT — the owning service's
+/// own sentence about the resource the call could not resolve
+/// ([`native::NativeResourceProvider::unresolvable_reference_detail`]) — rather than the
+/// not-found of a resource nothing ever looked for. Reported under the same handler envelope
+/// and the same verdict either way: both answers are the read handler failing to find a
+/// resource.
+pub fn absent_resource_refusal(
+    native: &NativeResources,
+    region: &str,
+    type_name: &str,
+    identifier: &str,
+) -> String {
+    let detail = native
+        .provider(type_name)
+        .and_then(|provider| provider.unresolvable_reference_detail(region, identifier));
+    match detail {
+        Some(detail) => {
+            handler_failure_message(type_name, &detail, HANDLER_ERROR_NOT_FOUND, &mint_token())
+        }
+        None => resource_not_found_refusal(type_name, identifier),
+    }
+}
+
+/// The `Message` a READ refuses a call the role the request handed this service may not make
+/// with.
+///
+/// The read path CLASSIFIES such a refusal as the authorization failure it is
+/// ([`native::HANDLER_ERROR_ACCESS_DENIED`]) and states the handler's own sentence about the
+/// call that did not happen ([`native::denied_call`]), inside the envelope every synchronous
+/// handler verdict is reported in ([`handler_failure_message`]). Nothing of the policy
+/// evaluation travels out, so a refused read tells the caller which grant the role is missing
+/// and nothing about the account.
+pub fn withheld_read_refusal(type_name: &str, withheld: &native::WithheldCall) -> String {
+    handler_failure_message(
+        type_name,
+        &native::denied_call(withheld.call()),
+        native::HANDLER_ERROR_ACCESS_DENIED,
+        &mint_token(),
+    )
+}
+
+/// The `Message` a LISTING refuses such a call with.
+///
+/// The enumeration path maps the refusal to no verdict of its own — it is the owning service's
+/// answer about a call, which is "invalid input from the user" to the handler that made it
+/// ([`native::HANDLER_ERROR_INVALID_REQUEST`]) — and PROPAGATES that service's own account of
+/// the refused call where the type's handler states one
+/// ([`native::NativeResourceProvider::withheld_call_account`]): the sentence naming the
+/// principal, the action and the resource, with the client's rendering of the call around it.
+/// So a caller learns which downstream action was denied, which is the only actionable part of
+/// it.
+pub fn withheld_listing_refusal(
+    type_name: &str,
+    provider: &dyn native::NativeResourceProvider,
+    withheld: &native::WithheldCall,
+) -> String {
+    let detail = provider
+        .withheld_call_account(withheld.refusal())
+        .unwrap_or_else(|| native::downstream_failure(withheld.call()));
+    handler_failure_message(
+        type_name,
+        &detail,
+        native::HANDLER_ERROR_INVALID_REQUEST,
+        &mint_token(),
+    )
+}
+
+/// The `Message` a LISTING refuses a continuation token no earlier call of it issued with, or
+/// `None` for a type whose owning service publishes no such sentence.
+///
+/// A listing of a type another service holds the resources of IS that service's own
+/// enumeration call, so a token this service cannot resume from reaches the type's LIST handler
+/// and is refused there, in the owning service's own words
+/// ([`native::NativeResourceProvider::unresumable_page_token_detail`]) inside the handler
+/// envelope — which is what tells a caller the request reached the resource type at all, and
+/// gives it the request id and the token to correlate the failure by.
+pub fn unresumable_page_token_refusal(
+    native: &NativeResources,
+    type_name: &str,
+) -> Option<String> {
+    let detail = native
+        .provider(type_name)?
+        .unresumable_page_token_detail()?;
+    Some(handler_failure_message(
+        type_name,
+        &detail,
+        native::HANDLER_ERROR_INVALID_REQUEST,
+        &mint_token(),
+    ))
 }
 
 /// How a mutating operation words a refusal caused by the request itself, with the
@@ -2477,17 +2608,15 @@ const WRITE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::AppConfig::HostedConfigurationVersion",
         &["LatestVersionNumber"],
     ),
-    // `AWS::CloudFormation::Stack`: a stack's own read reports neither the template it was
-    // deployed from nor the policy document it carries, so neither is in the model a patch
-    // is applied to.
+    // `AWS::CloudFormation::Stack`: the template and the policy document a deployment is made
+    // from BY REFERENCE, and the policy document by value — none of which a stack's own read
+    // reports, so none is in the model a patch is applied to. The template BY VALUE is not one
+    // of them: `cloudformation:GetTemplate` answers the template the stack was deployed from,
+    // which is what this type's read handler reports it with, so a patch may change it in place
+    // and the update that follows deploys it.
     (
         "AWS::CloudFormation::Stack",
-        &[
-            "TemplateBody",
-            "TemplateURL",
-            "StackPolicyBody",
-            "StackPolicyURL",
-        ],
+        &["TemplateURL", "StackPolicyBody", "StackPolicyURL"],
     ),
     // `AWS::Lambda::Function`: the MEMBERS of the deployment package a create deploys — the
     // inline source, the Amazon S3 object holding the package, the image and the key the

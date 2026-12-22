@@ -6,8 +6,8 @@
 //!
 //! * **a patch is applied to the model the resource type's READ handler REPORTS — the
 //!   properties the resource carries, nothing materialised beside them — so an operation
-//!   whose pointer that model does not carry resolves to nothing, whichever operation it
-//!   is**, while
+//!   whose pointer that model does not carry resolves to nothing, whichever operation READS
+//!   that pointer**, while
 //! * **`add` is the operation that puts a property there: it creates the member the model
 //!   reported nothing at, and every operation naming it then resolves**, and
 //! * **the model the patch leaves behind carries the properties that HAVE a value and no
@@ -17,6 +17,11 @@
 //!
 //! The rows differ along the patch operation, the property named, and the resource type that
 //! declares it — two types, because which properties a read reports is each type's own.
+//!
+//! A `move` is not one of the operations the first rule bears on: it REMOVES the value at its
+//! source and writes it at its target, so a source the model does not carry leaves the target
+//! without a value instead of refusing the document — `patch_absent_source_move` holds that
+//! rule.
 
 use serde_json::{json, Value};
 
@@ -77,12 +82,6 @@ async fn an_operation_naming_a_property_the_model_does_not_report_resolves_to_no
             "asserting a value for it",
             json!([{ "op": "test", "path": "/RetentionInDays", "value": null }]),
             "TEST",
-            "/RetentionInDays",
-        ),
-        (
-            "moving its value into another property",
-            json!([{ "op": "move", "from": "/RetentionInDays", "path": "/KmsKeyId" }]),
-            "MOVE",
             "/RetentionInDays",
         ),
         (
@@ -295,9 +294,9 @@ async fn a_pointer_the_schema_declares_nothing_at_still_resolves_to_nothing() {
             "/NoSuchProperty",
         ),
         (
-            "moving from one",
-            json!([{ "op": "move", "from": "/NoSuchProperty", "path": "/RetentionInDays" }]),
-            "MOVE",
+            "removing one",
+            json!([{ "op": "remove", "path": "/NoSuchProperty" }]),
+            "REMOVE",
             "/NoSuchProperty",
         ),
         (

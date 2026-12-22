@@ -27,6 +27,15 @@ use ::std::time::SystemTime;
 use ::serde_json::{Map, Value};
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 
+/// The workspace's ONE rendering of the envelope an SDK layer states around a call it relayed,
+/// which is how this provider reports the owning service's own answers to the calls its read
+/// handler makes.
+use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
+
+/// The client this type's handler reaches the owning service through, named once for every
+/// type of that service ([`super::log_groups::SDK_CLIENT`]).
+use super::log_groups::SDK_CLIENT;
+
 use super::{
     epoch_millis, require_value, LogsState, NativeRefusal, NativeResourceProvider,
     UnreadableReference,
@@ -74,6 +83,11 @@ const READ_GROUP_MEMBER: &str = "logGroupName";
 /// travels on rather than against one rule for both.
 const READ_STREAM_PREFIX_MEMBER: &str = "logStreamNamePrefix";
 
+/// The owning service's API action that call IS, as an IAM action names it: what the role a
+/// request hands this service has to be allowed to do for a read or a listing of this type to
+/// happen at all ([`super::RolePermissions`]).
+const DESCRIBE_CALL: &str = "logs:DescribeLogStreams";
+
 /// The CloudWatch Logs log streams of one engine, as Cloud Control API resources.
 pub struct LogStreamProvider {
     /// The owning service's store. A handle, so every answer is read from the live store.
@@ -98,16 +112,21 @@ impl NativeResourceProvider for LogStreamProvider {
     }
 
     /// The owning service's calls this provider's handler makes: `logs:CreateLogStream`,
-    /// which creates a stream, and `logs:DeleteLogStream`, which removes one. The type's
-    /// schema declares nothing an update could apply, so an update names no call either.
+    /// which creates a stream, `logs:DeleteLogStream`, which removes one, and
+    /// `logs:DescribeLogStreams`, which is how both the read and the listing report one. The
+    /// type's schema declares nothing an update could apply, so an update names no call either.
     fn handler_calls(&self, operation: &str) -> &'static [&'static str] {
         // The create.
         const CREATE: &[&str] = &["logs:CreateLogStream"];
         // The removal.
         const REMOVE: &[&str] = &["logs:DeleteLogStream"];
+        // The read and the listing alike: both report a stream through the same call of the
+        // owning service, filtered by name for the one and unfiltered for the other.
+        const DESCRIBE: &[&str] = &[DESCRIBE_CALL];
         match operation {
             crate::state::OPERATION_CREATE => CREATE,
             crate::state::OPERATION_DELETE => REMOVE,
+            crate::state::ACTION_READ | crate::state::ACTION_LIST => DESCRIBE,
             _ => &[],
         }
     }
@@ -118,6 +137,50 @@ impl NativeResourceProvider for LogStreamProvider {
     fn resource_arn(&self, region: &str, identifier: &str) -> Option<String> {
         let (group, stream) = segments(identifier)?;
         Some(logs::log_stream_arn(region, group, stream))
+    }
+
+    /// The resource the owning service authorizes a stream listing on: an enumeration names
+    /// neither the group nor the stream, so the ARN that call is taken on carries neither.
+    fn enumerated_resource(&self, region: &str) -> Option<String> {
+        Some(logs::log_stream_arn(region, "", ""))
+    }
+
+    /// The owning service's own refusal of a `nextToken` its stream listing will not resume
+    /// from ([`logs::PAGINATION_TOKEN_INVALID_MESSAGE`]), inside this handler's client's
+    /// account of the refused call.
+    fn unresumable_page_token_detail(&self) -> Option<String> {
+        Some(relayed_refusal_message(
+            logs::PAGINATION_TOKEN_INVALID_MESSAGE,
+            RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+        ))
+    }
+
+    /// The owning service's refusal of a call the role may not make, inside this handler's
+    /// client's account of it — the same account the group type's handler states, both
+    /// handlers reaching that service through the one client.
+    fn withheld_call_account(&self, sentence: &str) -> Option<String> {
+        Some(relayed_refusal_message(
+            sentence,
+            RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+        ))
+    }
+
+    /// A stream lives UNDER its log group, and the call this type's read handler makes names
+    /// that group: `logs:DescribeLogStreams` lists the streams OF ONE GROUP, so a group the
+    /// owning service does not hold is refused by that call before it answers anything about a
+    /// stream. The read comes back with that service's own sentence about the group, which is
+    /// a different diagnosis from the stream being absent — and the only one that tells a
+    /// caller the group is what is missing.
+    fn unresolvable_reference_detail(&self, region: &str, identifier: &str) -> Option<String> {
+        let _ = region;
+        let (group, _) = segments(identifier)?;
+        if self.state.lock().log_groups.contains_key(group) {
+            return None;
+        }
+        Some(relayed_refusal_message(
+            &logs::resource_not_found_message(logs::LOG_GROUP_RESOURCE_KIND),
+            RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+        ))
     }
 
     /// The read forwards the two segments of the reference to `logs:DescribeLogStreams` at

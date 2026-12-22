@@ -86,15 +86,23 @@ const LOG_GROUP_ARN: &str = "LogGroupArn";
 /// its `LogGroupName` property.
 const READ_PREFIX_MEMBER: &str = "logGroupNamePrefix";
 
+/// The owning service's API action that call IS, as an IAM action names it: what the role a
+/// request hands this service has to be allowed to do for a read or a listing of this type to
+/// happen at all ([`super::RolePermissions`]).
+const DESCRIBE_CALL: &str = "logs:DescribeLogGroups";
+
 /// The CloudWatch Logs client this type's handler reaches the owning service through, named as
 /// that client's rendering of an exception names the service.
 ///
-/// Stated for the one refusal this provider relays THAT client's rendering of
+/// Stated for the refusals this provider relays THAT client's rendering of
 /// ([`unreadable_reference`]): a reference the handler could not turn into a `resourceArn` at
 /// all is refused by the owning service, so its own sentence travels out with the client's
 /// account of the refused call around it — which service answered, with what status and under
 /// which request id.
-const SDK_CLIENT: &str = "CloudWatchLogs";
+///
+/// Published to this module's siblings because the handler of every type of the SAME owning
+/// service reaches it through that one client, so no two of them may name it differently.
+pub(super) const SDK_CLIENT: &str = "CloudWatchLogs";
 
 /// The class of the log group (`LogGroupClass`).
 const LOG_GROUP_CLASS: &str = "LogGroupClass";
@@ -183,7 +191,8 @@ impl NativeResourceProvider for LogGroupProvider {
     }
 
     /// The owning service's calls this provider's handler makes: `logs:CreateLogGroup`, which
-    /// creates a group, and `logs:DeleteLogGroup`, which removes one. The properties an
+    /// creates a group, `logs:DeleteLogGroup`, which removes one, and `logs:DescribeLogGroups`,
+    /// which is how both the read and the listing report one. The properties an
     /// update applies are each changed by a call of that service's own — a retention policy,
     /// a tag set, a key association — so this catalogue names none for an update and nothing
     /// about one is decided here.
@@ -192,9 +201,13 @@ impl NativeResourceProvider for LogGroupProvider {
         const CREATE: &[&str] = &["logs:CreateLogGroup"];
         // The removal.
         const REMOVE: &[&str] = &["logs:DeleteLogGroup"];
+        // The read and the listing alike: both report a group through the same call of the
+        // owning service, filtered by name for the one and unfiltered for the other.
+        const DESCRIBE: &[&str] = &[DESCRIBE_CALL];
         match operation {
             crate::state::OPERATION_CREATE => CREATE,
             crate::state::OPERATION_DELETE => REMOVE,
+            crate::state::ACTION_READ | crate::state::ACTION_LIST => DESCRIBE,
             _ => &[],
         }
     }
@@ -203,6 +216,36 @@ impl NativeResourceProvider for LogGroupProvider {
     /// the same spelling this provider reports as the group's `Arn`.
     fn resource_arn(&self, region: &str, identifier: &str) -> Option<String> {
         Some(logs::log_group_arn(region, identifier, true))
+    }
+
+    /// The resource the owning service authorizes its unfiltered `logs:DescribeLogGroups` on:
+    /// a listing names no group, so the ARN that call is taken on carries neither a group nor a
+    /// stream — the form that service builds for a call that names neither
+    /// (`logs::log_stream_arn`).
+    fn enumerated_resource(&self, region: &str) -> Option<String> {
+        Some(logs::log_stream_arn(region, "", ""))
+    }
+
+    /// The owning service's own refusal of a `nextToken` its group listing will not resume
+    /// from, which is what a listing of this type hands that call
+    /// ([`logs::INVALID_NEXT_TOKEN_MESSAGE`]), inside this handler's client's account of the
+    /// refused call.
+    fn unresumable_page_token_detail(&self) -> Option<String> {
+        Some(relayed_refusal_message(
+            logs::INVALID_NEXT_TOKEN_MESSAGE,
+            RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+        ))
+    }
+
+    /// The owning service's refusal of a call the role may not make, inside this handler's
+    /// client's account of it: that service answers such a call under the client-error status
+    /// its own model gives every refusal of the class
+    /// ([`crate::state::HANDLER_REFUSED_CALL_STATUS`]).
+    fn withheld_call_account(&self, sentence: &str) -> Option<String> {
+        Some(relayed_refusal_message(
+            sentence,
+            RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+        ))
     }
 
     /// The read forwards the reference to `logs:DescribeLogGroups` at its

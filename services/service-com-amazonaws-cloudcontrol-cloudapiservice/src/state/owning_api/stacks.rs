@@ -25,10 +25,12 @@
 //! as a list of `Parameter` structures), its tags as a list of `{ Key, Value }` pairs, a
 //! count as a number and a flag as a boolean.
 //!
-//! The template is a `writeOnlyProperties` member of this type: a stack's own read does not
-//! report the document it was deployed from, so a model a client round-trips carries none —
-//! which is what makes an update of this type an update that reuses the stack's own template
-//! ([`update`]).
+//! The template is reported BY VALUE and asked for by either: a stack's own read answers the
+//! document it was deployed from (`cloudformation:GetTemplate`), so a model a client
+//! round-trips carries it and a patch that changes it deploys the changed document
+//! ([`update`]); the `TemplateURL` it may be fetched from, and the stack policy, are
+//! `writeOnlyProperties` of this type, which no read reports. An update whose model carries no
+//! template at all is the update that reuses the stack's own ([`update`]).
 //!
 //! ## What a refusal carries
 //!
@@ -58,9 +60,14 @@ pub const IDENTIFIER_PROPERTY: &str = "StackId";
 /// change while the stack stays the same stack.
 const STACK_NAME: &str = "StackName";
 
-/// The template the stack is deployed from, by value and by reference — both
-/// `writeOnlyProperties` of this type, because a stack's read reports neither.
+/// The template the stack is deployed from, by value — which a stack's read DOES report: the
+/// handler reads it with `cloudformation:GetTemplate` ([`with_template`]), so a model a client
+/// round-trips carries the document the stack was deployed from and a patch may change it in
+/// place.
 const TEMPLATE_BODY: &str = "TemplateBody";
+
+/// The same template BY REFERENCE, a `writeOnlyProperties` member of this type: a stack's read
+/// reports the document itself rather than where it was fetched from.
 const TEMPLATE_URL: &str = "TemplateURL";
 
 /// The stack policy the stack carries, by value and by reference — write-only for the same
@@ -160,8 +167,51 @@ pub async fn read(
     region: &str,
     identifier: &str,
 ) -> Option<Value> {
-    let stack = held(&in_process_cloudformation(ctx, region), identifier).await?;
-    (status_of(&stack) != DELETE_COMPLETE).then(|| model(&stack))
+    let client = in_process_cloudformation(ctx, region);
+    let stack = held(&client, identifier).await?;
+    if status_of(&stack) == DELETE_COMPLETE {
+        return None;
+    }
+    Some(with_template(&client, identifier, model(&stack)).await)
+}
+
+/// `model` with the template the stack was DEPLOYED FROM added, as the type's read handler
+/// reports it: that document is not on the record CloudFormation's own `DescribeStacks`
+/// answers, so the handler reads it with the call that does answer it
+/// (`cloudformation:GetTemplate`) and reports it at the schema's own [`TEMPLATE_BODY`].
+///
+/// A template that call does not answer leaves the property out rather than reporting it
+/// empty: the model carries what the stack HAS.
+///
+/// The LISTING does not take this call: a listing of this type is its LIST handler answering,
+/// and what that handler answers for each row is the row's IDENTITY — the properties the
+/// schema points `primaryIdentifier` at and nothing else
+/// ([`crate::state::listed_resource_description`]) — so a template read there would be
+/// projected away before any client saw it, at the cost of one call per stack in the page.
+async fn with_template(
+    client: &::aws_sdk_cloudformation::Client,
+    identifier: &str,
+    model: Value,
+) -> Value {
+    let Some(body) = client
+        .get_template()
+        .stack_name(identifier)
+        // "To get the user-submitted template, specify Original": what the stack was DEPLOYED
+        // FROM is the document the caller submitted, which is what a model it round-trips has
+        // to carry.
+        .template_stage(::aws_sdk_cloudformation::types::TemplateStage::Original)
+        .send()
+        .await
+        .ok()
+        .and_then(|answered| answered.template_body)
+    else {
+        return model;
+    };
+    let mut model = model;
+    if let Some(properties) = model.as_object_mut() {
+        properties.insert(TEMPLATE_BODY.to_string(), Value::from(body));
+    }
+    model
 }
 
 /// The stacks CloudFormation holds in `region`, as `(primary identifier, resource model)`
@@ -269,10 +319,11 @@ const NO_STACK_ID: &str = "CloudFormation reported no StackId for the stack it c
 
 /// Apply the resource model `properties` to the stack `identifier` names in `region`.
 ///
-/// The type's template properties are write-only, so the model a patch was applied to
-/// carries no template at all: such an update is CloudFormation's own
-/// `UsePreviousTemplate` update — the stack's own template with the parameters, tags,
-/// capabilities, topics and role the model carries.
+/// The model a patch was applied to carries the template the stack's own read reported, so such
+/// an update deploys the document the patch left behind — the stack's own where nothing changed
+/// it, and the changed one where something did. A model carrying no template at all is
+/// CloudFormation's own `UsePreviousTemplate` update: the stack's own template with the
+/// parameters, tags, capabilities, topics and role the model carries.
 pub async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -396,10 +447,13 @@ pub async fn progress(
         ));
     }
     // A delete leaves no resource to report a model of; a create and an update leave the
-    // model the owning service now holds.
+    // model the owning service now holds — the template it deployed included, which is what
+    // the type's own read reports ([`with_template`]).
     match operation == crate::state::OPERATION_DELETE {
         true => Progress::Settled(None),
-        false => Progress::Settled(Some(model(&stack))),
+        false => Progress::Settled(Some(
+            with_template(&client, identifier, model(&stack)).await,
+        )),
     }
 }
 

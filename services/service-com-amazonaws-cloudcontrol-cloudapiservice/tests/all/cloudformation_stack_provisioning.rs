@@ -506,11 +506,13 @@ async fn a_stack_is_read_listed_and_patched_where_it_lives() {
             "case {case:?}: expected the read to report the status CloudFormation computed, \
              got {model:?}"
         );
-        // The template is a write-only property of this type: a stack's own read reports no
-        // template, so the model a client round-trips carries none.
-        assert!(
-            model.get("TemplateBody").is_none(),
-            "case {case:?}: expected the read to report no template body, got {model:?}"
+        // The template is reported BY VALUE: a stack's own read answers the document it was
+        // deployed from, so the model a client round-trips carries it.
+        assert_eq!(
+            model.get("TemplateBody").and_then(Value::as_str),
+            Some(template.as_str()),
+            "case {case:?}: expected the read to report the template the stack was deployed \
+             from, got {model:?}"
         );
         for (property, expected) in row.carries.as_object().cloned().unwrap_or_default() {
             assert_eq!(
