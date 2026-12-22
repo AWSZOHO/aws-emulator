@@ -297,10 +297,23 @@ pub const MAX_INTRINSIC_DEPTH: usize = 16;
 /// `Fn::Join` list). Chosen.
 pub const MAX_RESOLVED_LIST_LEN: usize = 256;
 
-/// The most bytes one evaluated value may carry. Chosen: `Output$OutputValue` carries an
-/// identifier, not a payload, and this keeps a template that joins a body into itself
-/// from growing one.
-pub const MAX_RESOLVED_TEXT_BYTES: usize = 8 * 1024;
+/// The documented maximum size of ONE template parameter's value, 4,096 bytes ("Parameters
+/// — maximum size of a parameter value: 4,096 bytes", the published CloudFormation quotas):
+/// the largest single value a request hands the evaluator to compose with.
+pub const MAX_PARAMETER_VALUE_BYTES: usize = 4_096;
+
+/// The most bytes one evaluated value may carry.
+///
+/// An expression RESOLVES to far more than the text that spells it: a `Fn::Join` over
+/// [`MAX_RESOLVED_LIST_LEN`] references to parameters, each carrying up to
+/// [`MAX_PARAMETER_VALUE_BYTES`], composes that product out of a few lines of template. So
+/// the ceiling is that product — past the biggest template this service reads at all
+/// ([`super::TEMPLATE_MAX_BYTES`]) — and every value a template can legitimately compose
+/// resolves WHOLE: what judges a value too long for the resource it is declared for is the
+/// owning service's own member length (a secret's value is bounded at 65,536 bytes there, a
+/// state machine's definition at 1,048,576), reached by making the call, and never this
+/// reader dropping the property and reporting a resource created without it.
+pub const MAX_RESOLVED_TEXT_BYTES: usize = MAX_RESOLVED_LIST_LEN * MAX_PARAMETER_VALUE_BYTES;
 
 /// The total work one template deployment may do: the nodes its expressions evaluate,
 /// weighted by the bytes they produce (see [`Budget`]).

@@ -243,33 +243,33 @@ fn a_resources_properties_are_evaluated_against_the_stacks_other_resources() {
 /// DROPPED, on the same bound the stack's outputs are held to — so the create request a
 /// stack hands the owning service cannot be amplified by the template that declared it.
 ///
-/// The rows differ in which intrinsic does the amplifying and in whether the result fits:
-/// a `Fn::Join` inside the bound, one past it, and a nested pair whose product is past it.
+/// The rows differ in which intrinsic does the amplifying and in whether the result fits: a
+/// `Fn::Join` of references that lands exactly ON the bound, the same join one delimiter
+/// per part past it, and a nested pair whose product is past it. Each is composed out of
+/// REFERENCES to a parameter carrying the documented maximum one parameter value may hold,
+/// which is how a template amplifies a few lines into a value this size.
 #[test]
 fn a_property_that_would_outgrow_the_value_bound_is_dropped() {
-    // The bound on one evaluated value, from the reader's own published constant.
+    // The bound on one evaluated value, and the parameter value it is derived from, both
+    // from the reader's own published constants.
     let bound = template::MAX_RESOLVED_TEXT_BYTES;
-    let piece = |bytes: usize| "x".repeat(bytes);
+    let chunk = "x".repeat(template::MAX_PARAMETER_VALUE_BYTES);
+    // As many references as fill the bound exactly, each resolving to one whole chunk.
+    let parts: Vec<Value> = (0..bound / chunk.len())
+        .map(|_| json!({ "Ref": "Prefix" }))
+        .collect();
+    let at_the_bound = json!({ "Fn::Join": ["", parts.clone()] });
 
     let rows: [(&str, Value, bool); 3] = [
+        ("a join that fits exactly", at_the_bound.clone(), true),
         (
-            "a join that fits",
-            json!({ "Fn::Join": ["", [piece(bound / 4), piece(bound / 4)]] }),
-            true,
-        ),
-        (
-            "a join one past the bound",
-            json!({ "Fn::Join": ["", [piece(bound / 2 + 1), piece(bound / 2 + 1)]] }),
+            "the same join one delimiter per part past the bound",
+            json!({ "Fn::Join": ["-", parts] }),
             false,
         ),
         (
             "a join whose delimiter is itself a join",
-            json!({
-                "Fn::Join": [
-                    { "Fn::Join": ["", [piece(bound / 2), piece(bound / 2)]] },
-                    ["", "", "", ""]
-                ]
-            }),
+            json!({ "Fn::Join": [at_the_bound, ["", "", ""]] }),
             false,
         ),
     ];
@@ -277,7 +277,7 @@ fn a_property_that_would_outgrow_the_value_bound_is_dropped() {
     for (case, declared, kept) in rows {
         let resources = deployed(
             &template_with(json!({ "ExtendedS3DestinationConfiguration": { "Prefix": declared } })),
-            &[],
+            &[("Prefix", chunk.as_str())],
         );
         let properties = &resource(&resources, "Stream").properties;
         let present = properties["ExtendedS3DestinationConfiguration"]
