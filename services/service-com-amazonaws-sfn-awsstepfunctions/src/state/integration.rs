@@ -1351,75 +1351,6 @@ const COPY_OBJECT_OPERATION: &str = "CopyObject";
 /// See [`HEAD_BUCKET_OPERATION`].
 const LIST_BUCKETS_OPERATION: &str = "ListBuckets";
 
-/// The members of one integration's ANSWER whose kind is not the text its wire form
-/// carried, each with the kind the invoked model gives it ([`member_kinds::Kinds`]).
-///
-/// Keyed by the service's ARN namespace and the OPERATION the `Resource`'s action named,
-/// because what a member of an answer holds is the invoked OPERATION's own fact however
-/// the `Resource` spelled the action that named it. An integration with no entry carries
-/// no such member: an AWS JSON answer gives every member its own type, and the REST
-/// answers bound here that carry text alone are text throughout.
-///
-/// Amazon S3's are read from its own model
-/// (`smithy_query(query="operation",operation="ListObjectsV2,HeadObject,GetObject,
-/// DeleteObject,HeadBucket",model_path="services/service-com-amazonaws-s3-amazons3/
-/// smithy-model/com-amazonaws-s3-amazons3.json")`): the listing's `Contents` and
-/// `CommonPrefixes` are `xmlFlattened` lists and its `KeyCount` and `MaxKeys` are
-/// integers beside the `IsTruncated` boolean, each entry of `Contents` carries the
-/// object's `Size` (a long, `smithy_query(query="shape",shape="Object")`), `HeadObject`
-/// and `GetObject` bind `ContentLength` (a long) and `LastModified` (an instant, in the
-/// `http-date` form a header carries) with the `DeleteMarker` and `BucketKeyEnabled`
-/// booleans and the `MissingMeta`, `PartsCount` and `TagCount` integers, `DeleteObject`
-/// binds the same `DeleteMarker`, and `HeadBucket` binds the `AccessPointAlias` boolean.
-const ANSWER_KINDS: &[(&str, member_kinds::Kinds)] = &[
-    (
-        S3_LIST_OBJECTS_INTEGRATION,
-        &[
-            ("Contents", member_kinds::Kind::Flattened),
-            ("CommonPrefixes", member_kinds::Kind::Flattened),
-            ("KeyCount", member_kinds::Kind::Number),
-            ("MaxKeys", member_kinds::Kind::Number),
-            ("Size", member_kinds::Kind::Number),
-            ("IsTruncated", member_kinds::Kind::Flag),
-        ],
-    ),
-    (S3_HEAD_OBJECT_INTEGRATION, S3_OBJECT_METADATA_KINDS),
-    (S3_GET_OBJECT_INTEGRATION, S3_OBJECT_METADATA_KINDS),
-    (
-        S3_DELETE_OBJECT_INTEGRATION,
-        &[("DeleteMarker", member_kinds::Kind::Flag)],
-    ),
-    (
-        S3_HEAD_BUCKET_INTEGRATION,
-        &[("AccessPointAlias", member_kinds::Kind::Flag)],
-    ),
-];
-
-/// The kinds the two reads of one object's metadata share: `HeadObject`'s output is
-/// `GetObject`'s "except that there is no response body", so the members their answers
-/// carry are the same members of the same kinds.
-const S3_OBJECT_METADATA_KINDS: member_kinds::Kinds = &[
-    ("ContentLength", member_kinds::Kind::Number),
-    ("MissingMeta", member_kinds::Kind::Number),
-    ("PartsCount", member_kinds::Kind::Number),
-    ("TagCount", member_kinds::Kind::Number),
-    ("DeleteMarker", member_kinds::Kind::Flag),
-    ("BucketKeyEnabled", member_kinds::Kind::Flag),
-    ("LastModified", member_kinds::Kind::HttpDate),
-];
-
-/// The integrations [`ANSWER_KINDS`] states those kinds for, as that table is keyed:
-/// S3's own namespace and the operation named.
-const S3_LIST_OBJECTS_INTEGRATION: &str = "s3:ListObjectsV2";
-/// See [`S3_LIST_OBJECTS_INTEGRATION`].
-const S3_HEAD_OBJECT_INTEGRATION: &str = "s3:HeadObject";
-/// See [`S3_LIST_OBJECTS_INTEGRATION`].
-const S3_GET_OBJECT_INTEGRATION: &str = "s3:GetObject";
-/// See [`S3_LIST_OBJECTS_INTEGRATION`].
-const S3_DELETE_OBJECT_INTEGRATION: &str = "s3:DeleteObject";
-/// See [`S3_LIST_OBJECTS_INTEGRATION`].
-const S3_HEAD_BUCKET_INTEGRATION: &str = "s3:HeadBucket";
-
 /// The member a dataset read reports the answer's BODY under: `GetObject`'s own
 /// `Body`, which that operation binds as its `httpPayload`, and — for the listing,
 /// whose protocol carries its document as the whole body — that document's text.
@@ -4116,6 +4047,10 @@ pub async fn call_api_as(
     let region = addressed.as_deref().unwrap_or(region);
     match dispatch(callback, api, region, built, signing).await {
         Ok(answered) => {
+            // How the answer NAMED the request it answered, which a refusal of it reports
+            // ([`Refused`]).
+            let named_request = answered.header(REQUEST_ID_HEADER);
+            let extended_request = answered.header(EXTENDED_REQUEST_ID_HEADER);
             let read = match call.rest {
                 // A REST answer's members are spread over its status, its headers and
                 // its body, so the operation's own bindings are what reads it; a
@@ -4144,7 +4079,10 @@ pub async fn call_api_as(
                         answered.status,
                         answered.error_type.as_deref(),
                         &answered.payload,
-                        answered.header(REQUEST_ID_HEADER).as_deref(),
+                        Refused {
+                            request_id: named_request.as_deref(),
+                            extended_request_id: extended_request.as_deref(),
+                        },
                         answered.query_error_code().as_deref(),
                     ),
                 },
@@ -4319,6 +4257,43 @@ const SDK_RESPONSE_METADATA: &str = "SdkResponseMetadata";
 /// as the response's request id.
 const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 
+/// The header the services that mint an EXTENDED identifier for an answer name it in
+/// (Amazon S3's `x-amz-id-2`, "a special token that helps Amazon Web Services troubleshoot
+/// problems"), which the SDK reports as the response's extended request id. A service that
+/// mints none carries no such field, so a refusal of its call names none
+/// ([`Refused`]).
+const EXTENDED_REQUEST_ID_HEADER: &str = "x-amz-id-2";
+
+/// How the ANSWER to one call NAMED the request it answered.
+///
+/// Every AWS answer names the request by an identifier, and the services that mint an
+/// EXTENDED one name that beside it ([`EXTENDED_REQUEST_ID_HEADER`]) — both of which the
+/// current SDK's own exception message reports, in that order
+/// ([`sdk_attempt_metadata`]), so a `Catch` path reading the cause finds the very ids the
+/// answer carried. The two travel together because they name ONE answer.
+///
+/// A field the answer did not carry is `None` rather than invented: a call that was never
+/// made names no request at all, and a service that mints no extended id names none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Refused<'a> {
+    /// The identifier the answer named the request by.
+    pub request_id: Option<&'a str>,
+    /// The extended identifier it named beside that one.
+    pub extended_request_id: Option<&'a str>,
+}
+
+impl<'a> Refused<'a> {
+    /// An answer naming the request `request_id` and nothing beside it, which is every
+    /// answer of a service that mints no extended identifier.
+    #[must_use]
+    pub fn named(request_id: Option<&'a str>) -> Self {
+        Self {
+            request_id,
+            extended_request_id: None,
+        }
+    }
+}
+
 /// How many milliseconds one second holds, which is the whole of the conversion
 /// between the wire form of a timestamp and the SDK's.
 const MILLIS_PER_SECOND: f64 = 1_000.0;
@@ -4454,10 +4429,11 @@ fn bound_field(rest: Option<&Rest>, carried: &str) -> String {
 /// raises. The cause is that exception's own message ([`sdk_exception_cause`]).
 /// A refusal with no code at all is left as ASL's own [`TASK_FAILED_ERROR`].
 ///
-/// `request_id` is the identifier the answer named the request it refused by in a HEADER,
-/// which the SDK reports in the exception's metadata; an answer that names it in the error
-/// ENVELOPE instead — which is where a form protocol carries it — is read out of the
-/// document ([`envelope_request_id`]), and a refusal naming none anywhere is reported
+/// `refused` is how the ANSWER named the request it refused in its HEADERS, which the SDK
+/// reports in the exception's metadata; an answer that names the request in the error
+/// ENVELOPE instead — which is where a form protocol carries it, and where a REST-XML one
+/// carries the extended identifier — is read out of the document ([`envelope_request_id`],
+/// [`envelope_extended_request_id`]), and a refusal naming none anywhere is reported
 /// without one rather than with an invented identifier. `query_code` is the legacy query
 /// code the answer named the class by for a service whose model is query-compatible
 /// ([`Api::query_compatible`]), which is the code such a service's own client reports.
@@ -4468,7 +4444,7 @@ fn answer_of(
     status: u16,
     error_type: Option<&str>,
     payload: &[u8],
-    request_id: Option<&str>,
+    refused: Refused<'_>,
     query_code: Option<&str>,
 ) -> Answer {
     let Called {
@@ -4492,9 +4468,18 @@ fn answer_of(
         return Ok(document.unwrap_or_else(|| Value::Object(Map::new())));
     }
     let shape = error_shape(error_type, document.as_ref());
-    let named_request = request_id
+    let named_request = refused
+        .request_id
         .map(str::to_string)
         .or_else(|| document.as_ref().and_then(envelope_request_id));
+    let named_extended = refused
+        .extended_request_id
+        .map(str::to_string)
+        .or_else(|| document.as_ref().and_then(envelope_extended_request_id));
+    let named = Refused {
+        request_id: named_request.as_deref(),
+        extended_request_id: named_extended.as_deref(),
+    };
     let message = document
         .as_ref()
         .and_then(error_message)
@@ -4534,7 +4519,7 @@ fn answer_of(
                 &message,
                 query_code.unwrap_or_else(|| bare_name(&shape)),
                 status,
-                named_request.as_deref(),
+                named,
             ),
         ),
         None => (
@@ -4608,7 +4593,7 @@ fn sdk_exception_cause(
     message: &str,
     code: &str,
     status: u16,
-    request_id: Option<&str>,
+    refused: Refused<'_>,
 ) -> String {
     let Called {
         api,
@@ -4620,7 +4605,7 @@ fn sdk_exception_cause(
         true => format!("{} refused the '{operation}' call with {code}", api.sdk_id),
         false => message.to_string(),
     };
-    sdk_exception_message(api, client, &message, code, status, request_id)
+    sdk_exception_message(api, client, &message, code, status, refused)
 }
 
 /// One SDK exception as its own client renders it: the service's sentence, then the
@@ -4633,9 +4618,9 @@ fn sdk_exception_cause(
 ///
 /// * the current AWS SDK's message is the sentence followed by ONE parenthesised group of
 ///   COMMA-separated fields — the service as that SDK's own client names it
-///   ([`Api::sdk_error_prefix`]), the status, and the refused request — and then a second
-///   group naming how many attempts the call took ([`sdk_attempt_metadata`]). It names no
-///   error code and no proxy;
+///   ([`Api::sdk_error_prefix`]), the status, and EVERY id the answer named the refused
+///   request by ([`Refused`]) — and then a second group naming how many attempts the call
+///   took ([`sdk_attempt_metadata`]). It names no error code and no proxy;
 /// * the EARLIER generation of clients writes the sentence followed by
 ///   SEMICOLON-separated fields: the name that client carries ([`Api::sdk_client`]), the
 ///   status, the code the answer named the class by, the refused request, and the proxy
@@ -4643,23 +4628,25 @@ fn sdk_exception_cause(
 ///
 /// Public to this crate because a refusal the emulator answers FOR the invoked service
 /// ([`super::task_authorization`]) is the same exception reaching the state the same
-/// way: one rendering, so the two cannot drift. `request_id` is the identifier the
-/// answer named the request by, left out where there is none — a call that was never
-/// made has no request to name.
+/// way: one rendering, so the two cannot drift. `refused` is how the answer named the
+/// request it refused, left out where there is none — a call that was never made has no
+/// request to name.
 pub fn sdk_exception_message(
     api: &Api,
     client: SdkClient,
     message: &str,
     code: &str,
     status: u16,
-    request_id: Option<&str>,
+    refused: Refused<'_>,
 ) -> String {
     match client {
         SdkClient::Current => {
-            sdk_attempt_metadata(api.sdk_error_prefix, message, status, request_id)
+            sdk_attempt_metadata(api.sdk_error_prefix, message, status, refused)
         }
         SdkClient::Earlier => {
-            let request = request_id.map_or_else(String::new, |id| format!("Request ID: {id}; "));
+            let request = refused
+                .request_id
+                .map_or_else(String::new, |id| format!("Request ID: {id}; "));
             format!(
                 "{message}{SDK_SERVICE_FIELD}{}{SDK_FIELD_SEPARATOR}{SDK_STATUS_FIELD}{status}\
                  {SDK_FIELD_SEPARATOR}Error Code: {code}{SDK_FIELD_SEPARATOR}{request}Proxy: null)",
@@ -4710,6 +4697,9 @@ const SDK_SERVICE_FIELD: &str = " (Service: ";
 const SDK_FIELD_SEPARATOR: &str = "; ";
 /// The field that rendering names the refused request by.
 const SDK_REQUEST_FIELD: &str = "Request ID: ";
+/// The field the current SDK's rendering names the EXTENDED identifier of that request by,
+/// for a service whose answers carry one ([`EXTENDED_REQUEST_ID_HEADER`]).
+const SDK_EXTENDED_REQUEST_FIELD: &str = "Extended Request ID: ";
 
 /// The refusal `cause` as the CURRENT AWS SDK renders it, for a cause the EARLIER
 /// generation of clients rendered.
@@ -4752,7 +4742,7 @@ pub fn current_sdk_rendering(cause: &str) -> Option<String> {
         api.sdk_error_prefix,
         message,
         status?,
-        request_id,
+        Refused::named(request_id),
     ))
 }
 
@@ -4762,15 +4752,24 @@ pub fn current_sdk_rendering(cause: &str) -> Option<String> {
 /// `pub(super)` because a KMS refusal this service relays ([`super::encryption`]) reached
 /// it through a client of that same generation, so it is rendered here too rather than
 /// worded a second time. `service` is the name that SDK's own client gives the service.
+///
+/// The ids the answer named the refused request by are written in the order that SDK's own
+/// message states them — the request id, and the extended one after it where the answer
+/// carried one ([`Refused`]) — and a field the answer did not carry is written by nothing.
 pub(super) fn sdk_attempt_metadata(
     service: &str,
     message: &str,
     status: u16,
-    request_id: Option<&str>,
+    refused: Refused<'_>,
 ) -> String {
-    let request = request_id.map_or_else(String::new, |id| format!(", Request ID: {id}"));
+    let request = refused
+        .request_id
+        .map_or_else(String::new, |id| format!(", {SDK_REQUEST_FIELD}{id}"));
+    let extended = refused
+        .extended_request_id
+        .map_or_else(String::new, |id| format!(", {SDK_EXTENDED_REQUEST_FIELD}{id}"));
     format!(
-        "{message} (Service: {service}, {SDK_STATUS_FIELD}{status}{request}) \
+        "{message} (Service: {service}, {SDK_STATUS_FIELD}{status}{request}{extended}) \
          (SDK Attempt Count: {SDK_ATTEMPTS})"
     )
 }
@@ -4832,6 +4831,20 @@ fn error_message(document: &Value) -> Option<String> {
 /// out of the cause comes from.
 fn envelope_request_id(document: &Value) -> Option<String> {
     ["RequestId", "RequestID"]
+        .iter()
+        .find_map(|member| document.get(*member).and_then(Value::as_str))
+        .filter(|named| !named.is_empty())
+        .map(str::to_string)
+}
+
+/// The EXTENDED identifier a refusal's own envelope names the answer by, which a REST-XML
+/// error document carries as its `HostId` element beside the request id.
+///
+/// It is the identifier the SDK reports as the response's extended request id, which is
+/// what its exception message names after the request id ([`sdk_attempt_metadata`]) — so a
+/// refusal of a service that mints one carries both ids a client correlates the call by.
+fn envelope_extended_request_id(document: &Value) -> Option<String> {
+    ["HostId", "HostID"]
         .iter()
         .find_map(|member| document.get(*member).and_then(Value::as_str))
         .filter(|named| !named.is_empty())
@@ -4966,4 +4979,8 @@ pub use resource_form::*;
 /// Whether an AWS SDK family `Resource` names an API that family publishes, which a
 /// definition naming one is judged against at create time beside the form above.
 mod published_sdk_apis;
+/// The members of each integration's ANSWER that are not the text their wire form
+/// carried, each with the kind the invoked model gives them.
+mod answer_kinds;
+use answer_kinds::*;
 pub use published_sdk_apis::*;

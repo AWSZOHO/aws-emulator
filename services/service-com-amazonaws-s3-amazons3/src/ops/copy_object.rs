@@ -1780,14 +1780,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             }),
             // "Version ID of the source object that was copied"
             // (`CopyObjectOutput$CopySourceVersionId`) — read off the stored version the
-            // copy was taken from: the id the source bucket minted for that version, and the
-            // literal `null` where it minted none, which is a bucket whose versioning status
-            // is not `Enabled` as well as one carrying no versioning configuration at all
-            // ([`crate::state::Bucket::copied_source_version_id`] holds that rule for both
-            // copies).
+            // copy was taken from, by the SAME addressing a read of that version reports
+            // ([`crate::state::Bucket::reported_version_id`], which the destination member
+            // below names its own version by too): the id the source bucket minted for that
+            // version, the literal `null` for a version held by a bucket that CARRIES a
+            // versioning status without minting one, and NO member at all for a source
+            // bucket whose versioning state has never been set — such a bucket has no
+            // version ids, so the copy names no source version (recorded behaviour: the
+            // answer to a copy out of such a bucket carries no
+            // `x-amz-copy-source-version-id` header).
             copy_source_version_id: store
                 .bucket(&source.bucket)
-                .map(|bucket| bucket.copied_source_version_id(source_object.version_id.as_deref())),
+                .and_then(|bucket| bucket.reported_version_id(source_object.version_id.as_deref())),
             // "Version ID of the newly created copy": the id the DESTINATION bucket addresses
             // the version this copy created by, which is the unique id a versioning-enabled
             // bucket mints for it and the literal `null` version id in a bucket that carries a

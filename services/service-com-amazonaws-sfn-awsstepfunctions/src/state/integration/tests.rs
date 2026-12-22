@@ -558,7 +558,7 @@ fn an_answer_is_the_result_or_the_error_the_service_named() {
             status,
             error_type,
             body.as_bytes(),
-            Some("a-request-id"),
+            Refused::named(Some("a-request-id")),
             None,
         );
         match (&answer, expected) {
@@ -638,7 +638,7 @@ fn a_query_compatible_refusal_is_named_by_its_shape_and_reports_its_legacy_code(
             400,
             None,
             body.as_bytes(),
-            None,
+            Refused::default(),
             Some(legacy),
         );
         let failed = answer.expect_err("a 400 is a refusal");

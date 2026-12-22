@@ -2398,23 +2398,24 @@ impl Bucket {
         }
     }
 
-    /// The version id a COPY names the SOURCE version it read by, for a version the store
-    /// minted the id `minted` for.
+    /// The version id a PART COPY names the SOURCE version it read by, for a version the
+    /// store minted the id `minted` for.
     ///
-    /// A copy always names the source version it read: "the version of the source object that
-    /// was copied" (`CopyObjectOutput$CopySourceVersionId`, and the same member on
-    /// `UploadPartCopyOutput`) — the id the source bucket minted for that version, and the
-    /// literal `null` where it minted none, which is every version of a bucket whose
-    /// versioning status is not `Enabled` AND every object of a bucket that carries no
-    /// versioning configuration at all (recorded behaviour: the copy of such an object is
-    /// answered `x-amz-copy-source-version-id: null`). That is where this differs from
+    /// `UploadPartCopy` always names the source version it read: "the version of the source
+    /// object that was copied" (`UploadPartCopyOutput$CopySourceVersionId`) — the id the
+    /// source bucket minted for that version, and the literal `null` where it minted none,
+    /// which is every version of a bucket whose versioning status is not `Enabled` AND every
+    /// object of a bucket that carries no versioning configuration at all (recorded
+    /// behaviour: the 200 of a part copy out of such a bucket carries
+    /// `x-amz-copy-source-version-id: null`). That is where this differs from
     /// [`Self::reported_version_id`], which is what a READ of a version reports and which
     /// names no version at all for a bucket that has no version ids — "if you enable
     /// versioning for a bucket, Amazon S3 automatically generates a unique version ID for the
     /// object being stored. Amazon S3 returns this ID in the response"
     /// (`PutObjectOutput$VersionId`), so an unversioned bucket's own read reports nothing.
-    ///
-    /// ONE place, so the two copies cannot name one source version two ways.
+    /// The WHOLE-OBJECT copy names its source version by that read's addressing instead
+    /// ([`crate::ops::copy_object`]), which is recorded behaviour of that operation's own
+    /// answer.
     pub fn copied_source_version_id(&self, minted: Option<&str>) -> String {
         self.reported_version_id(minted)
             .unwrap_or_else(|| NULL_VERSION_ID.to_string())

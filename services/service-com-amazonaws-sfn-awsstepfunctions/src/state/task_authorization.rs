@@ -1273,7 +1273,9 @@ fn refusal(
         &sentence,
         answered.code,
         answered.status,
-        Some(&::service_common::query_error_envelope::new_request_id()),
+        super::integration::Refused::named(Some(
+            &::service_common::query_error_envelope::new_request_id(),
+        )),
     ))
 }
 

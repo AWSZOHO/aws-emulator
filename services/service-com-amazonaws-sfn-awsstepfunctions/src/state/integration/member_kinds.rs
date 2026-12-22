@@ -15,6 +15,7 @@
 //! Pure: the conversion is the answer's own value in another form, so it is pinned by
 //! this module's own tests.
 
+use ::aws_smithy_types::date_time::Format;
 use ::serde_json::Value;
 
 /// The members of ONE integration's answer whose kind is not the text its wire form
@@ -42,6 +43,14 @@ pub enum Kind {
     /// result carries one — so one member is one form however the call that read it was
     /// bound.
     HttpDate,
+    /// A member the invoked model types as an INSTANT the answer carries as an ISO-8601
+    /// date-time (`timestampFormat` `date-time`, the form an XML element carries a date
+    /// in), reported as the instant it is rather than as the text that carried it: a
+    /// service writes such an element at the resolution ITS documents carry — one whose
+    /// fraction is a fixed three digits writes `.000` for an instant on the second — while
+    /// the SDK response a result reports renders the instant itself, so a fractional part
+    /// the instant does not have is written by nothing.
+    DateTime,
     /// A member it types as a LIST whose entries are the ELEMENTS THEMSELVES
     /// (`xmlFlattened`): the document carries one element per entry under the list
     /// member's own name, which a reading of that document reports as one value for one
@@ -138,20 +147,25 @@ fn of_text(text: &str, kind: Kind) -> Value {
             "false" => Value::Bool(false),
             _ => Value::String(text.to_string()),
         },
-        Kind::HttpDate => {
-            date_time(text).map_or_else(|| Value::String(text.to_string()), Value::String)
-        }
+        Kind::HttpDate => read_as(text, Format::HttpDate),
+        Kind::DateTime => read_as(text, Format::DateTime),
         // Read by the shape of what the answer carried rather than by one value's text.
         Kind::Flattened => Value::String(text.to_string()),
     }
 }
 
-/// The instant the HTTP date `text` names, written in the date-time form; `None` for text
-/// that is not an HTTP date at all.
-fn date_time(text: &str) -> Option<String> {
-    use ::aws_smithy_types::date_time::Format;
+/// `text`, which the answer wrote an instant in the form `wrote`, as the value that member
+/// is: the instant in the ONE form a result carries one in — the date-time form, at the
+/// resolution the instant itself has — and the text exactly as it came back where it names
+/// no instant of that form at all.
+fn read_as(text: &str, wrote: Format) -> Value {
+    date_time(text, wrote).map_or_else(|| Value::String(text.to_string()), Value::String)
+}
 
-    ::aws_smithy_types::DateTime::from_str(text, Format::HttpDate)
+/// The instant `text` names, written in the form `wrote`, re-written in the date-time form;
+/// `None` for text that is not an instant of that form at all.
+fn date_time(text: &str, wrote: Format) -> Option<String> {
+    ::aws_smithy_types::DateTime::from_str(text, wrote)
         .ok()?
         .fmt(Format::DateTime)
         .ok()
@@ -170,14 +184,16 @@ mod tests {
         ("Size", Kind::Number),
         ("IsTruncated", Kind::Flag),
         ("LastModified", Kind::HttpDate),
+        ("CreationDate", Kind::DateTime),
     ];
 
     /// Every member the kinds name is reported as the value it IS, and every other member
     /// exactly as the answer carried it.
     ///
     /// The rows differ along the kind: a number, a flag, a list of one, of several and of
-    /// none, an instant, a member nested in a list entry, a member no kind names, and text
-    /// that is not the kind it is named by.
+    /// none, an instant an HTTP date names, an instant an element names with and without
+    /// the fraction a service writes, a member nested in a list entry, a member no kind
+    /// names, and text that is not the kind it is named by.
     #[test]
     fn each_named_member_is_reported_as_the_value_it_is() {
         // (case, what the answer was read as, the value the result carries)
@@ -215,6 +231,30 @@ mod tests {
                 "an instant an HTTP date names",
                 ::serde_json::json!({ "LastModified": "Tue, 15 Nov 2022 12:45:26 GMT" }),
                 ::serde_json::json!({ "LastModified": "2022-11-15T12:45:26Z" }),
+            ),
+            (
+                "an instant an element carries with the fraction its service writes",
+                ::serde_json::json!({ "CreationDate": "2022-11-15T12:45:26.000Z" }),
+                ::serde_json::json!({ "CreationDate": "2022-11-15T12:45:26Z" }),
+            ),
+            (
+                "an instant an element already carries without a fraction",
+                ::serde_json::json!({ "CreationDate": "2022-11-15T12:45:26Z" }),
+                ::serde_json::json!({ "CreationDate": "2022-11-15T12:45:26Z" }),
+            ),
+            (
+                "an instant nested in a list entry",
+                ::serde_json::json!({
+                    "Contents": [{ "Key": "a", "CreationDate": "1970-01-01T00:00:00.000Z" }],
+                }),
+                ::serde_json::json!({
+                    "Contents": [{ "Key": "a", "CreationDate": "1970-01-01T00:00:00Z" }],
+                }),
+            ),
+            (
+                "text that names no instant at all is the text it came as",
+                ::serde_json::json!({ "CreationDate": "whenever" }),
+                ::serde_json::json!({ "CreationDate": "whenever" }),
             ),
             (
                 "a member no kind names is the text it came as",

@@ -29,7 +29,8 @@
 //!    that names its created version by rule 1 instead: its 200 carries `x-amz-version-id: null`
 //!    for a destination bucket that carries a versioning status without minting an id (recorded
 //!    behaviour), beside the `x-amz-copy-source-version-id` that names the source version the
-//!    same way.
+//!    same way — so a source bucket that carries no versioning configuration, and therefore
+//!    addresses no version, leaves that member out.
 //!
 //! Rule 1's rows differ along what it generalises over: the bucket's versioning state and
 //! the ORDER the states were applied in (never set, suspended from the start, enabled then
@@ -458,9 +459,10 @@ async fn a_write_names_only_the_version_id_the_bucket_generated() {
 /// RULE 1 for the SOURCE of a copy: "the version of the source object that was copied"
 /// (`CopyObjectOutput$CopySourceVersionId`) — the id the version the copy read is addressed
 /// by, which is the `null` one for a source bucket carrying a versioning configuration that
-/// is not `Enabled` and for one carrying no configuration at all: a copy always names the
-/// version it read, and `null` is the id of a version its bucket minted none for (recorded
-/// behaviour), where a READ of that same version names no version at all.
+/// is not `Enabled`, and NO id at all for a bucket carrying no configuration: a copy names
+/// the version it read by the very addressing a READ of that version reports, so a bucket
+/// that has no version ids leaves the member out (recorded behaviour of this operation's own
+/// answer).
 #[tokio::test]
 async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
     let router = router();
@@ -484,12 +486,13 @@ async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
             copied.status,
             text(&copied)
         );
-        // A bucket that mints no ids at all addresses its only version by `null` as far as a
-        // copy is concerned, so every row reports an id here.
-        let named = row.addressed.unwrap_or(NULL_VERSION_ID);
+        // A bucket that carries a versioning status addresses its only version by `null`,
+        // and one that carries none addresses no version at all — so the row that never set
+        // versioning expects no member here.
+        let named = row.addressed;
         assert_eq!(
             copied.header("x-amz-copy-source-version-id").as_deref(),
-            Some(named),
+            named,
             "case {case:?}: the source version copied is addressed by {named:?}, got {:?}",
             copied.header("x-amz-copy-source-version-id")
         );
