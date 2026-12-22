@@ -242,11 +242,13 @@ const QUEUED_TIMEOUT_SENTENCE: &str =
 /// number of them), and nothing of the request is interpolated — so the sentence is the
 /// same on every operation that sets that wait and on every value outside its window.
 ///
-/// The rows span both waits and every operation that sets either (a project's
-/// `timeoutInMinutes` and `queuedTimeoutInMinutes` on create and on update, a build's
-/// `timeoutInMinutesOverride` and `queuedTimeoutInMinutesOverride`, and a batch build's
-/// `buildTimeoutInMinutesOverride` and `queuedTimeoutInMinutesOverride`), each with values
-/// below its minimum and past its own maximum, and with each published bound accepted.
+/// The rows span both waits and every operation that sets either with a sentence of
+/// CodeBuild's own (a project's `timeoutInMinutes` and `queuedTimeoutInMinutes` on create and
+/// on update, a build's `timeoutInMinutesOverride` and `queuedTimeoutInMinutesOverride`, and a
+/// batch build's `queuedTimeoutInMinutesOverride`), each with values below its minimum and past
+/// its own maximum, and with each published bound accepted. The wait a BATCH build gives each
+/// of its builds is not among them: recorded behaviour refuses it with the shared constraint
+/// envelope instead, which is `start_build_batch_build_timeout_window`'s subject.
 #[tokio::test]
 async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
     let router = emulator();
@@ -254,7 +256,7 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
 
     // (operation, the member that carries the wait, the sentence it is refused with, the
     // maximum of that member's own window) — every operation that sets either wait.
-    let waits: [(&str, &str, &str, i64); 8] = [
+    let waits: [(&str, &str, &str, i64); 7] = [
         (
             "CreateProject",
             "timeoutInMinutes",
@@ -270,12 +272,6 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
         (
             "StartBuild",
             "timeoutInMinutesOverride",
-            BUILD_TIMEOUT_SENTENCE,
-            2160,
-        ),
-        (
-            "StartBuildBatch",
-            "buildTimeoutInMinutesOverride",
             BUILD_TIMEOUT_SENTENCE,
             2160,
         ),

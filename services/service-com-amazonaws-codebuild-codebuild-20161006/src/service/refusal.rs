@@ -149,11 +149,29 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::EnumValue(_) if is_artifact_namespace(violation) => {
             Some(INVALID_ARTIFACT_NAMESPACE_MESSAGE.to_string())
         }
-        // The ACCESS an artifact destination grants the bucket's owner, outside its enum:
-        // CodeBuild states its own artifacts sentence, which names the member and the values
-        // it takes and nothing of the request.
-        ViolationKind::EnumValue(_) if is_bucket_owner_access(violation) => {
-            Some(INVALID_BUCKET_OWNER_ACCESS_MESSAGE.to_string())
+        // The ACCESS a destination grants the bucket's owner, outside its enum: CodeBuild
+        // names the configuration BLOCK the value arrived in and the values the member takes,
+        // and nothing of the request ([`bucket_owner_access_block`]).
+        ViolationKind::EnumValue(_) if is_bucket_owner_access(violation) => Some(
+            invalid_bucket_owner_access_message(bucket_owner_access_block(&path)),
+        ),
+        // The kind of CACHE a build reads and writes, outside its enum: CodeBuild names the
+        // block and the kind of value it could not read, and quotes neither the rejected value
+        // nor the set the type admits. Keyed to the enumerated type, so a cache is refused
+        // alike wherever one is configured — on the project that stores it and on the override
+        // one start carries for one run.
+        ViolationKind::EnumValue(_) if is_cache_type(violation) => {
+            Some(INVALID_CACHE_TYPE_MESSAGE.to_string())
+        }
+        // The compute a START overrides for one run, outside its enum: CodeBuild names the kind
+        // of value it could not read and nothing of the request. Keyed to the OVERRIDE member,
+        // because the compute a project is stored with is judged at the front door and keeps
+        // the shared envelope naming the member, quoting the value and listing the set
+        // ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
+        ViolationKind::EnumValue(_)
+            if path == COMPUTE_TYPE_OVERRIDE_PATH && is_compute_type(violation) =>
+        {
+            Some(INVALID_COMPUTE_TYPE_MESSAGE.to_string())
         }
         // The TYPE an environment variable is given, outside its enum: CodeBuild names the
         // kind of value it could not read and quotes the value back, naming neither the
@@ -248,9 +266,32 @@ fn required_nested_member_sentence(kind: &ViolationKind, path: &str) -> Option<S
 fn required_member_message(member: &str, structure: &str) -> Option<String> {
     let mut characters = member.chars();
     let first = characters.next()?;
+    // An ARTIFACTS destination is the one such structure CodeBuild words the other way round,
+    // naming the destination first and the member after it ([`ARTIFACTS_STRUCTURE_MEMBERS`]).
+    if ARTIFACTS_STRUCTURE_MEMBERS.contains(&structure) {
+        return Some(format!("{ARTIFACTS_STRUCTURE_NOUN} {member} is required"));
+    }
     let stated: String = first.to_uppercase().chain(characters).collect();
     Some(format!("{stated} is required for {structure}"))
 }
+
+/// The members of this service's inputs that carry an ARTIFACTS destination — the structure
+/// whose required members CodeBuild names destination-first.
+///
+/// The destination a project is created or updated with (`artifacts`) and the one a start
+/// overrides it with for one run (`artifactsOverride`), which is every input member the model
+/// types with `ProjectArtifacts` itself;
+/// `tests::every_artifacts_structure_member_is_typed_as_an_artifacts_destination` pins that
+/// against the model. A destination carried as an element of a LIST (`secondaryArtifacts` and
+/// its override) is not among them: a member nested inside a collection keeps the shared
+/// constraint envelope ([`required_nested_member_sentence`]).
+const ARTIFACTS_STRUCTURE_MEMBERS: [&str; 2] = [ARTIFACTS_BLOCK, "artifactsOverride"];
+
+/// How CodeBuild names an artifacts destination at the START of the sentence that refuses a
+/// request omitting one of its required members ("Artifacts type is required"): the structure's
+/// own name, capitalized as the first word of a sentence. The member keeps the spelling the
+/// MODEL gives it. Recorded behaviour — the model states no message for the error.
+const ARTIFACTS_STRUCTURE_NOUN: &str = "Artifacts";
 
 
 ///
@@ -863,8 +904,40 @@ const INVALID_ARTIFACT_NAMESPACE_MESSAGE: &str = "Invalid type provided: Artifac
 /// secondary one alike. Recorded behaviour — the model states no message for the error — and
 /// the values it names are the enumerated type's own
 /// (`smithy_query(query="shape",shape="BucketOwnerAccess")`: NONE, READ_ONLY, FULL).
-const INVALID_BUCKET_OWNER_ACCESS_MESSAGE: &str =
-    "Invalid artifacts: BucketOwnerAccess must be NONE, READ_ONLY, or FULL";
+fn invalid_bucket_owner_access_message(block: &str) -> String {
+    format!("Invalid {block}: BucketOwnerAccess must be NONE, READ_ONLY, or FULL")
+}
+
+/// Which configuration block the `bucketOwnerAccess` a violation is about arrived in, as
+/// CodeBuild names that block in the sentence above.
+///
+/// Two shapes of this model declare the member, and the sentence names the block each belongs
+/// to rather than the member path the request carried it on: the S3 LOGS configuration, reached
+/// through the `s3Logs` member of a logs configuration wherever one is set or overridden, and
+/// the ARTIFACTS destination everywhere else — the primary destination, each secondary one, and
+/// the override of either. `tests::bucket_owner_access_is_declared_by_the_two_blocks_it_names`
+/// pins both halves against the model.
+fn bucket_owner_access_block(path: &str) -> &'static str {
+    if path.split('.').any(|segment| segment == S3_LOGS_MEMBER) {
+        return LOGS_CONFIG_BLOCK;
+    }
+    ARTIFACTS_BLOCK
+}
+
+/// The name the model gives the member a logs configuration carries its S3 logs on — the one
+/// member through which `S3LogsConfig` is reached, on the project's own `logsConfig` and on the
+/// `logsConfigOverride` a start carries alike.
+const S3_LOGS_MEMBER: &str = "s3Logs";
+
+/// How CodeBuild names the LOGS configuration block in the sentence above: the member the
+/// project carries it on, which is the name stated for the override as well.
+const LOGS_CONFIG_BLOCK: &str = "logsConfig";
+
+/// How CodeBuild names the ARTIFACTS destination block, in the sentence above and in the one
+/// that refuses a destination missing a required member ([`ARTIFACTS_STRUCTURE_MEMBERS`]): the
+/// member the project carries it on, stated for a secondary destination and for an override of
+/// either as well.
+const ARTIFACTS_BLOCK: &str = "artifacts";
 
 /// The validation path of the input member that names the criterion a listing is sorted BY.
 ///
@@ -1047,6 +1120,54 @@ fn is_bucket_owner_access(violation: &Violation) -> bool {
     is_value_of(violation, crate::ops::types::BUCKET_OWNER_ACCESS_VALUES)
 }
 
+/// `true` when `violation` is a value outside the model's `CacheType` value set — the kind of
+/// cache a build project reads and writes.
+///
+/// Keyed to the enumerated TYPE for the reason [`is_sort_order`] is, so every member the model
+/// types with it is refused alike: the cache a project is created or updated with, and the one
+/// a build, a batch build or a sandbox overrides it with.
+fn is_cache_type(violation: &Violation) -> bool {
+    is_value_of(violation, crate::ops::types::CACHE_TYPE_VALUES)
+}
+
+/// What CodeBuild states as the reason a cache was configured with a type `CacheType` does not
+/// define, carried by the modelled `InvalidInputException`.
+///
+/// The sentence is FIXED: it names the block at fault and the kind of value it could not read,
+/// and quotes neither the rejected value, the member path nor the set the type admits — so it
+/// is the same wherever a cache is configured or overridden. Recorded behaviour — the model
+/// states no message for the error.
+const INVALID_CACHE_TYPE_MESSAGE: &str = "Invalid cache: unknown cache type";
+
+/// `true` when `violation` is a value outside the model's `ComputeType` value set — the compute
+/// a build runs on.
+///
+/// Keyed to the enumerated type for the reason [`is_sort_order`] is, and asked only of the
+/// member that OVERRIDES the compute for one run ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
+fn is_compute_type(violation: &Violation) -> bool {
+    is_value_of(violation, crate::ops::types::COMPUTE_TYPE_VALUES)
+}
+
+/// What CodeBuild states as the reason a start was given a compute `ComputeType` does not
+/// define, carried by the modelled `InvalidInputException`.
+///
+/// The sentence is FIXED: it names the kind of value that could not be read and quotes neither
+/// the rejected value, the member path nor the set the type admits, so it is the same on both
+/// operations that override the compute and for every value outside the type. Recorded
+/// behaviour — the model states no message for the error.
+const INVALID_COMPUTE_TYPE_MESSAGE: &str = "Invalid compute type provided";
+
+/// The validation path of the input member that overrides, for ONE run, the compute a build
+/// runs on.
+///
+/// Both operations that start a run name it this way (`StartBuild` and `StartBuildBatch`, each
+/// targeting `ComputeType`), so the sentence above covers both. The compute a PROJECT is stored
+/// with (`environment.computeType`, the same type under another member) is judged at the front
+/// door and keeps the shared constraint envelope — the member named, the value quoted as the
+/// request wrote it and the set the model declares listed — which is recorded behaviour of that
+/// member, so the two are told apart by the member the value arrived on.
+const COMPUTE_TYPE_OVERRIDE_PATH: &str = "computeTypeOverride";
+
 /// `true` when `violation` is a value outside the model's `EnvironmentVariableType` value set
 /// — the TYPE an environment variable of a build environment is given.
 ///
@@ -1189,11 +1310,15 @@ fn timeout_windows() -> &'static BTreeMap<String, (&'static str, RangeTrait)> {
 ///
 /// A member that states some OTHER wait is not here: its window is its own and the words
 /// AWS names it by are not recorded, so it keeps the shared constraint envelope naming the
-/// member and the constraint it failed, rather than a sentence guessed for it.
-const TIMEOUT_MEMBERS: [(&str, &str); 5] = [
+/// member and the constraint it failed, rather than a sentence guessed for it. The wait a
+/// BATCH build gives each of its builds
+/// (`crate::state::BATCH_BUILD_TIMEOUT_OVERRIDE_MEMBER`) is not here for the opposite
+/// reason: recorded behaviour refuses it with that envelope — the member named, the value
+/// the request sent quoted and the enforced bound stated — so the envelope is what it
+/// keeps, and the window it is held to is the one that operation's own handler applies.
+const TIMEOUT_MEMBERS: [(&str, &str); 4] = [
     ("timeoutInMinutes", BUILD_WAIT),
     ("timeoutInMinutesOverride", BUILD_WAIT),
-    ("buildTimeoutInMinutesOverride", BUILD_WAIT),
     ("queuedTimeoutInMinutes", QUEUED_WAIT),
     ("queuedTimeoutInMinutesOverride", QUEUED_WAIT),
 ];
@@ -1565,8 +1690,9 @@ mod tests {
     use aws_smithy_schema_server::constraints::EnumTrait;
 
     /// RULE: a required member of a structure an input NESTS is refused naming that member and
-    /// the structure it belongs to; a member of the input ITSELF, a member nested deeper or
-    /// inside a collection, and a violation of any other kind keep the shared envelope.
+    /// the structure it belongs to — the ARTIFACTS destination the other way round, naming the
+    /// destination first; a member of the input ITSELF, a member nested deeper or inside a
+    /// collection, and a violation of any other kind keep the shared envelope.
     ///
     /// The rows differ along what the rule generalises over: which structure the member belongs
     /// to, how its name is spelled (one word, two), and the paths and kinds the rule leaves to
@@ -1603,13 +1729,13 @@ mod tests {
                 "the output artifacts' type",
                 ViolationKind::MissingRequiredMember,
                 "artifacts.type",
-                Some("Type is required for artifacts"),
+                Some("Artifacts type is required"),
             ),
             (
                 "the same structure under an override member",
                 ViolationKind::MissingRequiredMember,
                 "artifactsOverride.type",
-                Some("Type is required for artifactsOverride"),
+                Some("Artifacts type is required"),
             ),
             (
                 "a member of the input itself",
@@ -2784,7 +2910,7 @@ mod tests {
     /// refused at the front door with the envelope.
     #[test]
     fn an_enumerated_refusal_is_keyed_to_the_type_and_to_the_input() {
-        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 10] = [
+        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 19] = [
             (
                 "a batch-build listing filtering on a state no build reaches",
                 enum_violation(
@@ -2881,6 +3007,92 @@ mod tests {
                 Some("DescribeCodeCoverages"),
                 None,
             ),
+            (
+                "the access an artifacts destination grants the bucket's owner",
+                enum_violation(
+                    "artifacts.bucketOwnerAccess",
+                    "WRITE",
+                    crate::ops::types::BUCKET_OWNER_ACCESS_VALUES,
+                ),
+                Some("CreateProject"),
+                Some("Invalid artifacts: BucketOwnerAccess must be NONE, READ_ONLY, or FULL"),
+            ),
+            (
+                "the same access on the destination a build overrides it with",
+                enum_violation(
+                    "artifactsOverride.bucketOwnerAccess",
+                    "full",
+                    crate::ops::types::BUCKET_OWNER_ACCESS_VALUES,
+                ),
+                Some("StartBuild"),
+                Some("Invalid artifacts: BucketOwnerAccess must be NONE, READ_ONLY, or FULL"),
+            ),
+            (
+                "the same access inside the S3 LOGS block a build overrides",
+                enum_violation(
+                    "logsConfigOverride.s3Logs.bucketOwnerAccess",
+                    "WRITE",
+                    crate::ops::types::BUCKET_OWNER_ACCESS_VALUES,
+                ),
+                Some("StartBuild"),
+                Some("Invalid logsConfig: BucketOwnerAccess must be NONE, READ_ONLY, or FULL"),
+            ),
+            (
+                "the same access inside the S3 logs block a project stores",
+                enum_violation(
+                    "logsConfig.s3Logs.bucketOwnerAccess",
+                    "READ",
+                    crate::ops::types::BUCKET_OWNER_ACCESS_VALUES,
+                ),
+                Some("CreateProject"),
+                Some("Invalid logsConfig: BucketOwnerAccess must be NONE, READ_ONLY, or FULL"),
+            ),
+            (
+                "the kind of cache a build overrides the project's with",
+                enum_violation(
+                    "cacheOverride.type",
+                    "NOCACHE",
+                    crate::ops::types::CACHE_TYPE_VALUES,
+                ),
+                Some("StartBuild"),
+                Some("Invalid cache: unknown cache type"),
+            ),
+            (
+                "the same kind on the cache a project is created with",
+                enum_violation("cache.type", "local", crate::ops::types::CACHE_TYPE_VALUES),
+                Some("CreateProject"),
+                Some("Invalid cache: unknown cache type"),
+            ),
+            (
+                "the compute a build overrides the project's with",
+                enum_violation(
+                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "BUILD_GENERAL1_TINY",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("StartBuild"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the same compute overridden for a batch build",
+                enum_violation(
+                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "build_general1_small",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("StartBuildBatch"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the compute a PROJECT is stored with, the same value set",
+                enum_violation(
+                    "environment.computeType",
+                    "BUILD_GENERAL1_TINY",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("CreateProject"),
+                None,
+            ),
         ];
 
         for (case, violation, operation, expected) in rows {
@@ -2894,6 +3106,128 @@ mod tests {
                 stated.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: the members whose required-member sentence names the
+    /// ARTIFACTS destination first are exactly the input members the model types AS an artifacts
+    /// destination — so the sentence can neither be claimed for a member carrying some other
+    /// structure nor be missed on one the model adds.
+    #[test]
+    fn every_artifacts_structure_member_is_typed_as_an_artifacts_destination() {
+        /// The structure the model declares an artifacts destination as
+        /// (`smithy_query(query="shape", shape="ProjectArtifacts")`).
+        const ARTIFACTS_STRUCTURE: &str = "ProjectArtifacts";
+
+        let shapes = model_shapes();
+        let inputs: BTreeSet<&str> = super::super::INPUT_SCHEMAS
+            .iter()
+            .map(|input| input.shape_id().shape_name())
+            .collect();
+        let mut typed: BTreeSet<String> = BTreeSet::new();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" || !inputs.contains(simple_name(shape_id)) {
+                continue;
+            }
+            let serde_json::Value::Object(members) = &shape["members"] else {
+                continue;
+            };
+            for (member, declared) in members {
+                let destination = declared["target"]
+                    .as_str()
+                    .is_some_and(|target| simple_name(target) == ARTIFACTS_STRUCTURE);
+                if destination {
+                    typed.insert(member.clone());
+                }
+            }
+        }
+        let keyed: BTreeSet<String> = ARTIFACTS_STRUCTURE_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .collect();
+        assert_eq!(
+            keyed, typed,
+            "the members worded destination-first must be the ones typed as an artifacts \
+             destination; keyed {keyed:?}, the model says {typed:?}"
+        );
+    }
+
+    /// RULE applied to the whole model: the two blocks the bucket-owner-access sentence names
+    /// are the only shapes declaring that member, the logs one is reached through exactly the
+    /// member the sentence tells it by, and every position the member arrives at is stated with
+    /// its own block.
+    #[test]
+    fn bucket_owner_access_is_declared_by_the_two_blocks_it_names() {
+        /// The member the sentence is about, as the model names it.
+        const BUCKET_OWNER_ACCESS_MEMBER: &str = "bucketOwnerAccess";
+        /// The two structures a REQUEST carries it on
+        /// (`smithy_query(query="shape", shape="ProjectArtifacts,S3LogsConfig")`), one per
+        /// block the sentence names.
+        const DECLARING_SHAPES: [&str; 2] = ["ProjectArtifacts", "S3LogsConfig"];
+        /// The third shape of this model that declares the member: the artifacts a build
+        /// REPORTS (`smithy_query(query="shape", shape="BuildArtifacts")`), which is an output
+        /// shape no request carries, so no refusal is ever stated at it.
+        const REPORTED_SHAPE: &str = "BuildArtifacts";
+
+        let shapes = model_shapes();
+        let mut declaring: BTreeSet<String> = BTreeSet::new();
+        let mut reaching: BTreeSet<String> = BTreeSet::new();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" {
+                continue;
+            }
+            if !shape["members"][BUCKET_OWNER_ACCESS_MEMBER].is_null() {
+                declaring.insert(simple_name(shape_id).to_string());
+            }
+            let serde_json::Value::Object(members) = &shape["members"] else {
+                continue;
+            };
+            for (member, declared) in members {
+                let logs = declared["target"]
+                    .as_str()
+                    .is_some_and(|target| simple_name(target) == DECLARING_SHAPES[1]);
+                if logs {
+                    reaching.insert(member.clone());
+                }
+            }
+        }
+        let named: BTreeSet<String> = DECLARING_SHAPES
+            .iter()
+            .copied()
+            .chain([REPORTED_SHAPE])
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            declaring, named,
+            "the sentence names one block per structure a request carries the member on, beside \
+             the reported shape; the model says {declaring:?}"
+        );
+        assert_eq!(
+            reaching,
+            BTreeSet::from([S3_LOGS_MEMBER.to_string()]),
+            "the logs block must be reached through {S3_LOGS_MEMBER:?} alone, the model says \
+             {reaching:?}"
+        );
+
+        // (the position the member arrived at, the block the sentence names for it)
+        for (path, block) in [
+            ("artifacts.bucketOwnerAccess", ARTIFACTS_BLOCK),
+            ("artifactsOverride.bucketOwnerAccess", ARTIFACTS_BLOCK),
+            (
+                "secondaryArtifactsOverride.member.bucketOwnerAccess",
+                ARTIFACTS_BLOCK,
+            ),
+            ("logsConfig.s3Logs.bucketOwnerAccess", LOGS_CONFIG_BLOCK),
+            (
+                "logsConfigOverride.s3Logs.bucketOwnerAccess",
+                LOGS_CONFIG_BLOCK,
+            ),
+        ] {
+            let stated = bucket_owner_access_block(path);
+            assert_eq!(
+                stated, block,
+                "case {path:?}: expected the block {block:?}, got {stated:?}"
             );
         }
     }

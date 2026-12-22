@@ -262,6 +262,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message));
         }
 
+        // The wait this batch would give each of its builds is held to the window CodeBuild
+        // enforces for it, which is shorter than the one the model's own shape declares — so
+        // the member is judged here rather than at the boundary
+        // (`crate::state::batch_build_timeout_override_violation`). Refused before anything is
+        // resolved, the way the project name above is: a value outside the window is bad input
+        // rather than a batch that could not be started.
+        if let Some(message) = input
+            .build_timeout_in_minutes_override
+            .and_then(crate::state::batch_build_timeout_override_violation)
+        {
+            return Err(invalid_input(message));
+        }
+
         // Refused BEFORE the state lock is taken, because the model puts no `@length`
         // on `EnvironmentVariables`: the count is the caller's alone, and it is one of
         // the two factors of the per-request work below that nothing else bounds (the

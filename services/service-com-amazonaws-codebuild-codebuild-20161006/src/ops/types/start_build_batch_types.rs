@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-codebuild-codebuild-20161006.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codebuild#StartBuildBatchInput")]
+// `buildTimeoutInMinutesOverride` carries `skip_validation` because CodeBuild holds the wait a
+// batch build gives each of its builds to a SHORTER window than the shape the member targets
+// declares (`crate::state::batch_build_timeout_override_violation` states which, and why), and
+// a boundary walk can only judge a member against the model — it would state the shape's own
+// ceiling where the service enforces its own. The window is applied by this operation's
+// handler, which states the same clause the walk would have stated; `skip_validation` drops
+// only this member's constraint traits, so `projectName`, the secondary source lists and every
+// other bounded member are still judged at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codebuild#StartBuildBatchInput",
+    skip_validation = ["buildTimeoutInMinutesOverride"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartBuildBatchInput {
     pub project_name: String,

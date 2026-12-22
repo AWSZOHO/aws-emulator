@@ -444,7 +444,8 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
 /// only, the corresponding setting resolved from the stored project; a member the
 /// request leaves out keeps the project's value. The table spans the override class —
 /// scalars, enums, structures, the source members and the two timeouts at the bounds
-/// the model publishes (`BuildTimeOut` `@range(min: 5, max: 2160)`, `TimeOut`
+/// each is held to (the wait each build of the batch gets, 5 to
+/// `state::BATCH_BUILD_TIMEOUT_OVERRIDE_MAX_MINUTES`, and `TimeOut`
 /// `@range(min: 5, max: 480)`).
 #[tokio::test]
 async fn each_override_replaces_the_project_setting_for_that_batch_build_only() {
@@ -478,10 +479,13 @@ async fn each_override_replaces_the_project_setting_for_that_batch_build_only() 
             json!(5),
         ),
         (
-            "build timeout at the published maximum",
-            json!({"buildTimeoutInMinutesOverride": 2160}),
+            // The wait a batch gives each of its builds is held to the window CodeBuild
+            // enforces for it (`state::BATCH_BUILD_TIMEOUT_OVERRIDE_MAX_MINUTES`), which is
+            // shorter than the shape's own ceiling.
+            "build timeout at the enforced maximum",
+            json!({"buildTimeoutInMinutesOverride": 480}),
             vec!["buildTimeoutInMinutes"],
-            json!(2160),
+            json!(480),
         ),
         (
             "queued timeout at the published minimum",
@@ -668,7 +672,7 @@ async fn each_override_replaces_the_project_setting_for_that_batch_build_only() 
         ),
         (
             "build timeout past the maximum",
-            json!({"buildTimeoutInMinutesOverride": 2161}),
+            json!({"buildTimeoutInMinutesOverride": 481}),
         ),
         (
             "queued timeout below the minimum",

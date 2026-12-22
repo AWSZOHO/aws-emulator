@@ -9,7 +9,8 @@
 //!
 //! * a NESTED configuration structure of an input — the build environment, the source, the
 //!   output artifacts — given no value for a member the model marks `@required` is refused
-//!   `400 InvalidInputException` naming that member and the structure it belongs to, and
+//!   `400 InvalidInputException` naming that member and the structure it belongs to (the
+//!   artifacts destination the other way round: the destination first, then the member), and
 //!   nothing is created or started;
 //! * an environment variable whose `type` is outside `EnvironmentVariableType`
 //!   (`smithy_query(query="shape", shape="EnvironmentVariableType")`) is refused `400
@@ -119,10 +120,12 @@ async fn a_required_member_of_a_nested_structure_is_refused_naming_it() {
             "Type is required for source",
         ),
         (
+            // The ARTIFACTS destination is the structure CodeBuild words the other way round:
+            // the destination first, then the member.
             "the artifacts' type left out",
             "CreateProject",
             json!({"artifacts": {}}),
-            "Type is required for artifacts",
+            "Artifacts type is required",
         ),
         // The same rule on the other operation that writes a project's configuration: the
         // sentence is keyed to the member the model gives the structure, not to the operation.

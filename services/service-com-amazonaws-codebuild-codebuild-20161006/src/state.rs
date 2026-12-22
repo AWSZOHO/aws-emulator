@@ -54,6 +54,8 @@ mod artifacts;
 /// Which files of a build's working tree its artifacts are made of, and where in the
 /// account's object store those objects go.
 mod artifact_upload;
+/// The window the wait a batch build gives each of its builds is held to.
+mod batch_build_timeout;
 /// How a batch build fans out into builds: the plan, its pacing, and one group's build.
 mod batch_fan_out;
 /// The phases a batch build reports, and the phase it is in at each point of its life.
@@ -146,6 +148,7 @@ pub use reported_resources::*;
 pub use arn_fields::*;
 pub use artifact_upload::*;
 pub use artifacts::*;
+pub use batch_build_timeout::*;
 pub use batch_fan_out::*;
 pub use batch_phases::*;
 pub use batch_restrictions::*;
