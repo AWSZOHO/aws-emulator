@@ -363,6 +363,176 @@ async fn a_task_target_pinned_to_a_deregistered_revision_launches_nothing_until_
     );
 }
 
+/// One row of the table below: the revisions the family holds when the event fires, which of
+/// them have been DEREGISTERED, the reference the target's block pins, and what the firing then
+/// runs.
+#[derive(Debug, Clone, Copy)]
+struct StatusRow {
+    /// What the row is about.
+    case: &'static str,
+    /// How many revisions of the one family are registered, in order, before the event.
+    registered: usize,
+    /// Which of those revisions are deregistered afterwards, by revision number.
+    deregistered: &'static [usize],
+    /// The revision the block pins, or `None` for a block naming the family alone.
+    pinned: Option<usize>,
+    /// The revision the firing runs, or `None` when it runs nothing at all.
+    launches: Option<usize>,
+}
+
+/// WHICH revision a firing runs is resolved against Amazon ECS's own state at the instant of
+/// the firing, so the STATUS of the revision the target's reference resolves to decides the
+/// launch: a pin names one revision and keeps naming it however the family grows afterwards, so
+/// a pin to a deregistered revision runs nothing — "you can't use an INACTIVE task definition to
+/// run new tasks" — and a newer revision registered beside it is no substitute, while a block
+/// naming the family alone takes "the latest ACTIVE revision", which steps over the revisions
+/// that have been deregistered and resolves to nothing once every one of them has.
+///
+/// The rows differ along what the rule generalises over: how many revisions the family holds,
+/// which of them have been deregistered, and whether the reference pins a revision or names the
+/// family alone — so every combination of a resolved revision's status with the form of the
+/// reference that resolved it is covered, and the launch of each is read back where a client
+/// reads it.
+#[tokio::test]
+async fn a_task_targets_firing_follows_the_status_of_the_revision_its_reference_resolves_to() {
+    let rows: [StatusRow; 7] = [
+        StatusRow {
+            case: "a pin to the family's only revision, deregistered",
+            registered: 1,
+            deregistered: &[1],
+            pinned: Some(1),
+            launches: None,
+        },
+        StatusRow {
+            case: "a pin to a deregistered revision, with a newer one registered beside it",
+            registered: 2,
+            deregistered: &[1],
+            pinned: Some(1),
+            launches: None,
+        },
+        StatusRow {
+            case: "a pin to a deregistered revision, with two newer ones beside it",
+            registered: 3,
+            deregistered: &[1],
+            pinned: Some(1),
+            launches: None,
+        },
+        StatusRow {
+            case: "a pin to the latest revision while an older one is deregistered",
+            registered: 2,
+            deregistered: &[1],
+            pinned: Some(2),
+            launches: Some(2),
+        },
+        StatusRow {
+            case: "the family alone while its first revision is deregistered",
+            registered: 2,
+            deregistered: &[1],
+            pinned: None,
+            launches: Some(2),
+        },
+        StatusRow {
+            case: "the family alone while its latest revision is deregistered",
+            registered: 2,
+            deregistered: &[2],
+            pinned: None,
+            launches: Some(1),
+        },
+        StatusRow {
+            case: "the family alone once every revision of it is deregistered",
+            registered: 2,
+            deregistered: &[1, 2],
+            pinned: None,
+            launches: None,
+        },
+    ];
+
+    for row in rows {
+        assert_status_row(row).await;
+    }
+}
+
+/// Drive ONE row of that table: register the family's revisions, deregister the ones the row
+/// names, fire the rule once, and read back what the firing ran.
+async fn assert_status_row(row: StatusRow) {
+    let case = row.case;
+    let emulator = emulator();
+    let subnet = given_subnet(&emulator, case).await;
+    let cluster = given_cluster(&emulator, case, "resolved-status").await;
+    let family = "ebecs-status";
+    let mut registered = Vec::new();
+    for _ in 0..row.registered {
+        registered.push(given_revision(&emulator, case, family, None).await);
+    }
+    for revision in row.deregistered {
+        let held = registered.get(revision - 1).unwrap_or_else(|| {
+            panic!("case {case:?}: the row deregisters revision {revision}, which it registered")
+        });
+        ecs_ok(
+            &emulator,
+            case,
+            "DeregisterTaskDefinition",
+            &json!({ "taskDefinition": held }),
+        )
+        .await;
+    }
+    let reference = match row.pinned {
+        Some(revision) => family_arn(&registered[0], &format!("{family}:{revision}")),
+        None => family_arn(&registered[0], family),
+    };
+    let role = given_role(
+        &emulator,
+        "events-run-task",
+        SERVICE_PRINCIPAL,
+        Some(RUN_TASK_ACTION),
+    )
+    .await;
+    given_rule(
+        &emulator,
+        "to-the-task",
+        ecs_target(&cluster, &role, fargate_parameters(&reference, &subnet)),
+    )
+    .await;
+
+    publish(&emulator).await;
+
+    let Some(expected) = row.launches else {
+        // Nothing the reference resolves to may be run, so the firing places no task and the
+        // delivery FAILS — which is what a client sees, rather than a silent nothing.
+        let blocked = tasks_of(&emulator, case, &cluster).await;
+        assert!(
+            blocked.is_empty(),
+            "case {case:?}: expected the firing to run no task, got {blocked:?}"
+        );
+        let recorded = invocations(&emulator);
+        assert_eq!(
+            recorded.len(),
+            1,
+            "case {case:?}: expected one handover, got {recorded:?}"
+        );
+        assert!(
+            matches!(recorded[0].2, InvocationOutcome::Failed { .. }),
+            "case {case:?}: expected the blocked launch to be a FAILED delivery, got {recorded:?}"
+        );
+        return;
+    };
+
+    let arns = tasks_until(&emulator, case, &cluster, 1).await;
+    assert_eq!(
+        arns.len(),
+        1,
+        "case {case:?}: one firing runs one task, got {arns:?} ({:?})",
+        invocations(&emulator)
+    );
+    let tasks = described(&emulator, case, &cluster, &arns).await;
+    assert_eq!(
+        tasks[0]["taskDefinitionArn"].as_str(),
+        Some(registered[expected - 1].as_str()),
+        "case {case:?}: expected the firing to run revision {expected} of {family}, got {}",
+        tasks[0]["taskDefinitionArn"]
+    );
+}
+
 /// The `AssignPublicIp` of a task target's network configuration governs the REAL public
 /// address of the interface the launched task runs on: "whether the task's elastic network
 /// interface receives a public IP address" (`AwsVpcConfiguration$assignPublicIp`), which is
