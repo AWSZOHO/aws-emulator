@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTemplateGroupAccessControlEntries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTemplateGroupAccessControlEntries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTemplateGroupAccessControlEntries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The group access control entries of ONE template, in creation order, a page at a
+//! time.
+//!
+//! A listing scoped to a parent reports only that parent's children and resolves the
+//! parent first: a request naming a template this service does not hold is the
+//! modelled `ResourceNotFoundException` (404) naming the template and the ARN the
+//! request supplied, not an empty page — an empty page is what a template that exists
+//! and carries no entry answers.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +171,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTemplateGroupAccessControlEntries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTemplateGroupAccessControlEntriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // IAM decides before anything is read: the request names the template whose
+        // entries it reads over, so that ARN is what the action is judged against —
+        // taken from the request, so the decision is independent of whether the
+        // template exists and a refusal discloses nothing about whether it does. An
+        // entry has no ARN of its own, so the template it belongs to IS the resource.
+        if let Some(message) =
+            crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.template_arn)
+        {
+            return Err(
+                ListTemplateGroupAccessControlEntriesErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListTemplateGroupAccessControlEntriesErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the pca-connector-ad state store is unavailable".to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The page this call asks for: the shared bounds every list operation of this
+        // service serves pages by, read before any resource is resolved because the
+        // token is part of the REQUEST. `None` is a `NextToken` the service never
+        // issued, which is refused rather than honoured as a cursor.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTemplateGroupAccessControlEntries"))
+        // A pagination-token failure is answered by the layer that READS the token,
+        // not by this operation's own modelled error shape: it carries the same status
+        // and error code, and its body keys the text at the lowercase `message` member
+        // that layer writes (`crate::scaffolded`) — which is where a client reads this
+        // class of refusal out of. Every other refusal of this operation is a modelled
+        // error shape.
+        let (page_size, after) =
+            crate::state::page_bounds(input.max_results, input.next_token.as_deref()).ok_or_else(
+                || {
+                    ListTemplateGroupAccessControlEntriesError::validation(
+                        crate::state::pagination_token_message(
+                            Self::NAME,
+                            input.next_token.as_deref().unwrap_or_default(),
+                        ),
+                    )
+                },
+            )?;
+
+        // A pure read: neither a template nor an access control entry carries a
+        // clock-owed transition, so nothing here is materialised on the way.
+        let store = state.lock();
+
+        // The parent is resolved before its children are reported, so a template this
+        // service does not hold is refused rather than answered with the empty page a
+        // template carrying no entry has.
+        if !store.templates.contains_key(&input.template_arn) {
+            return Err(
+                ListTemplateGroupAccessControlEntriesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::not_found_message(
+                            crate::state::RESOURCE_TYPE_TEMPLATE,
+                            &input.template_arn,
+                        ),
+                        resource_id: input.template_arn.clone(),
+                        resource_type: crate::state::RESOURCE_TYPE_TEMPLATE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let remaining = store.access_control_entries_after(&input.template_arn, after);
+        let page: Vec<&crate::state::AccessControlEntryRecord> =
+            remaining.iter().copied().take(page_size).collect();
+        // A token only on a page that does not exhaust this template's entries, so the
+        // last page carries none.
+        let has_more = remaining.len() > page.len();
+        let access_control_entries: Vec<AccessControlEntrySummary> = page
+            .iter()
+            .map(|record| AccessControlEntrySummary {
+                template_arn: Some(record.template_arn.clone()),
+                group_security_identifier: Some(record.group_security_identifier.clone()),
+                group_display_name: Some(record.group_display_name.clone()),
+                access_rights: Some(record.access_rights.clone()),
+                created_at: Some(::aws_smithy_types::DateTime::from(record.created_at)),
+                updated_at: Some(::aws_smithy_types::DateTime::from(record.updated_at)),
+            })
+            .collect();
+
+        // The cursor is the `seq` of the last record this page served, taken from that
+        // record rather than computed as an index into the collection.
+        let next_token = if has_more {
+            page.last()
+                .map(|record| crate::state::encode_page_token(record.seq))
+        } else {
+            None
+        };
+
+        Ok(ListTemplateGroupAccessControlEntriesOutput {
+            access_control_entries: Some(access_control_entries),
+            next_token,
+        })
     }
 }

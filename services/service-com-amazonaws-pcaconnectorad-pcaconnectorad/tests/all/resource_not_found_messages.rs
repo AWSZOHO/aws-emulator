@@ -163,6 +163,18 @@ fn missing_cases() -> Vec<MissingCase> {
             ),
             body: None,
             resource_type: "Template",
+            identifier: unknown_template.clone(),
+        },
+        MissingCase {
+            case: "ListTemplateGroupAccessControlEntries, a parent template never created"
+                .to_string(),
+            method: "GET",
+            target: format!(
+                "/templates/{}/accessControlEntries",
+                encode_label(&unknown_template)
+            ),
+            body: None,
+            resource_type: "Template",
             identifier: unknown_template,
         },
         MissingCase {

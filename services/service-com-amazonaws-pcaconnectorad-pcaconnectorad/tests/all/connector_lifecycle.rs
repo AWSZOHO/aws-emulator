@@ -3357,6 +3357,469 @@ async fn deleting_one_group_entry_leaves_every_other_entry_where_it_was() {
     );
 }
 
+// --- Listing the group access control entries of ONE template ----------------
+
+/// `ListTemplateGroupAccessControlEntries` for `template_arn`, with `query`
+/// appended to the query string.
+///
+/// The template this listing is scoped to is a path label rather than a query
+/// parameter
+/// (`smithy_query(query="operation",operation="ListTemplateGroupAccessControlEntries")`),
+/// so its ARN is escaped the way an SDK escapes a non-greedy `@httpLabel`.
+async fn list_entries(
+    router: &MultiServiceRouter,
+    template_arn: &str,
+    query: &str,
+) -> (u16, Value) {
+    let path = entries_path(template_arn);
+    let target = if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{query}")
+    };
+    call(router, "GET", &target, None).await
+}
+
+/// The `GroupSecurityIdentifier` of every summary in a listing response, in the
+/// order the service returned them.
+fn listed_group_identifiers(listed: &Value) -> Vec<String> {
+    listed["AccessControlEntries"]
+        .as_array()
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter_map(|summary| summary["GroupSecurityIdentifier"].as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One parent of the entry-listing table: the template's name and which rows of
+/// [`entry_cases`] are created on it. The rows span an empty collection, a single
+/// child and several — what a parent-scoped listing generalises over.
+struct EntryListingCase {
+    template_name: &'static str,
+    entries: &'static [usize],
+}
+
+const ENTRY_LISTING_CASES: &[EntryListingCase] = &[
+    EntryListingCase {
+        template_name: "EntryListingSeveral",
+        entries: &[0, 2, 4],
+    },
+    EntryListingCase {
+        template_name: "EntryListingOne",
+        entries: &[3],
+    },
+    EntryListingCase {
+        template_name: "EntryListingNone",
+        entries: &[],
+    },
+];
+
+#[tokio::test]
+async fn list_group_entries_reports_only_the_entries_of_the_template_it_addresses() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let cases = entry_cases();
+
+    // Every parent is created before any listing, so each answer below comes out of
+    // a store that also holds the other templates' entries.
+    let mut parents: Vec<String> = Vec::new();
+    for listing in ENTRY_LISTING_CASES {
+        let (status, parsed) = create_template(
+            &router,
+            &connector_arn,
+            listing.template_name,
+            &template_v2(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup {}: CreateTemplate must answer the modelled 200, got {status} / {parsed}",
+            listing.template_name
+        );
+        let template_arn = parsed["TemplateArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup {}: no TemplateArn: {parsed}", listing.template_name))
+            .to_string();
+        for index in listing.entries {
+            let (status, parsed) = create_entry(&router, &template_arn, &cases[*index].body()).await;
+            assert_eq!(
+                status, 200,
+                "setup {} / {}: the create must succeed, got {status} / {parsed}",
+                listing.template_name, cases[*index].name
+            );
+        }
+        parents.push(template_arn);
+    }
+
+    for (listing, template_arn) in ENTRY_LISTING_CASES.iter().zip(parents.iter()) {
+        let (status, parsed) = list_entries(&router, template_arn, "").await;
+        assert_eq!(
+            status, 200,
+            "case {}: the listing must answer 200 for a template this service holds, \
+             got {status} / {parsed}",
+            listing.template_name
+        );
+        let expected: Vec<String> = listing
+            .entries
+            .iter()
+            .map(|index| cases[*index].group_security_identifier.clone())
+            .collect();
+        assert_eq!(
+            listed_group_identifiers(&parsed),
+            expected,
+            "case {}: the listing must report this template's entries, in creation order, \
+             and no other template's — got {parsed}",
+            listing.template_name
+        );
+        assert!(
+            parsed["NextToken"].is_null(),
+            "case {}: a page that exhausts the collection carries no token, got {parsed}",
+            listing.template_name
+        );
+        // A template that carries no entry answers an EMPTY page, which is what
+        // distinguishes it from a template that does not exist at all.
+        assert!(
+            parsed["AccessControlEntries"].is_array(),
+            "case {}: the listing must carry the modelled list member, got {parsed}",
+            listing.template_name
+        );
+
+        let summaries = parsed["AccessControlEntries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {}: no list member: {parsed}", listing.template_name))
+            .clone();
+        for (position, index) in listing.entries.iter().enumerate() {
+            let summary = &summaries[position];
+            assert_eq!(
+                summary["TemplateArn"].as_str(),
+                Some(template_arn.as_str()),
+                "case {} / {}: a summary must name the template it was listed under, \
+                 got {summary}",
+                listing.template_name,
+                cases[*index].name
+            );
+            // The listing reports the record the implemented reader reports: every
+            // member the two shapes share is read back through
+            // `GetTemplateGroupAccessControlEntry`.
+            let (status, read) = get_entry(
+                &router,
+                template_arn,
+                &cases[*index].group_security_identifier,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {} / {}: the read must answer 200 for a listed entry, got {status} / {read}",
+                listing.template_name, cases[*index].name
+            );
+            for member in [
+                "TemplateArn",
+                "GroupSecurityIdentifier",
+                "GroupDisplayName",
+                "AccessRights",
+                "CreatedAt",
+                "UpdatedAt",
+            ] {
+                assert_eq!(
+                    &read["AccessControlEntry"][member], &summary[member],
+                    "case {} / {}: the listing and the read must report {member} alike, \
+                     got {summary} against {read}",
+                    listing.template_name, cases[*index].name
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn list_group_entries_pages_through_every_entry_of_one_template_once() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let mut template_arns = Vec::new();
+    for name in ["EntryPaging", "EntryPagingOther"] {
+        let (status, parsed) =
+            create_template(&router, &connector_arn, name, &template_v2()).await;
+        assert_eq!(
+            status, 200,
+            "setup {name}: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+        );
+        template_arns.push(
+            parsed["TemplateArn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("setup {name}: no TemplateArn: {parsed}"))
+                .to_string(),
+        );
+    }
+    let cases = entry_cases();
+    // Every group on BOTH templates, so the other template's entries are in the
+    // store while the pages below are served and must never appear in them.
+    let mut created: Vec<String> = Vec::new();
+    for template_arn in &template_arns {
+        for case in &cases {
+            let (status, parsed) = create_entry(&router, template_arn, &case.body()).await;
+            assert_eq!(
+                status, 200,
+                "setup {template_arn} / {}: the create must succeed, got {status} / {parsed}",
+                case.name
+            );
+            if template_arn == &template_arns[0] {
+                created.push(case.group_security_identifier.clone());
+            }
+        }
+    }
+
+    // The page sizes span "divides evenly", "leaves a remainder", "equals the
+    // collection" and "larger than it", up to the modelled maximum.
+    for page_size in [1usize, 2, 4, 5, 1000] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let query = match &token {
+                Some(token) => format!(
+                    "MaxResults={page_size}&NextToken={}",
+                    encode_label(token)
+                ),
+                None => format!("MaxResults={page_size}"),
+            };
+            let (status, parsed) = list_entries(&router, &template_arns[0], &query).await;
+            assert_eq!(
+                status, 200,
+                "case page_size={page_size}: the listing must answer 200, got {status} / {parsed}"
+            );
+            let page = parsed["AccessControlEntries"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case page_size={page_size}: no list member: {parsed}"));
+            assert!(
+                !page.is_empty() && page.len() <= page_size,
+                "case page_size={page_size}: a page holds 1..={page_size} items, got {}",
+                page.len()
+            );
+            seen.extend(listed_group_identifiers(&parsed));
+            pages += 1;
+            assert!(
+                pages <= created.len() + 1,
+                "case page_size={page_size}: paging did not terminate after {pages} pages"
+            );
+            match parsed["NextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen, created,
+            "case page_size={page_size}: paging must yield every entry of this template \
+             exactly once in creation order"
+        );
+        assert_eq!(
+            seen.iter().collect::<BTreeSet<_>>().len(),
+            created.len(),
+            "case page_size={page_size}: paging must not duplicate an entry, got {seen:?}"
+        );
+    }
+
+    // A `NextToken` this service never issued is not honoured as a cursor. The
+    // token below satisfies the modelled `NextToken` pattern, so what refuses it is
+    // the cursor read and not the boundary validator; the wrapping schema the
+    // refusal names is the one this token's own payload declares — four zero
+    // sextets, so an all-zero payload (see `pagination_token_refusals`).
+    let (status, parsed) = list_entries(
+        &router,
+        &template_arns[0],
+        &format!("NextToken={}", encode_label("AAAA")),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case a foreign token: a cursor this service never issued is refused with 400, \
+         got {status} / {parsed}"
+    );
+    assert_eq!(
+        parsed["__code"].as_str(),
+        Some("ValidationException"),
+        "case a foreign token: expected ValidationException, got {parsed}"
+    );
+    let expected = "Pagination token exception in operation \
+                    'ListTemplateGroupAccessControlEntries': invalid payload wrapping schema 0";
+    assert_eq!(
+        parsed["message"].as_str(),
+        Some(expected),
+        "case a foreign token: expected message {expected:?}, got {parsed}"
+    );
+}
+
+#[tokio::test]
+async fn listing_the_group_entries_of_a_template_that_does_not_exist_is_resource_not_found() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let case = &entry_cases()[0];
+
+    // A template that DOES exist and carries an entry, so every refusal below is a
+    // store that holds entries answering and not an empty one.
+    let present = template_for_entries(&router, "EntryListingPresent").await;
+    let (status, parsed) = create_entry(&router, &present, &case.body()).await;
+    assert_eq!(
+        status, 200,
+        "setup: the create must succeed, got {status} / {parsed}"
+    );
+
+    // A template addressed after a delete that named it is as absent as one never
+    // created: a delete of an entry on a template this service does not hold mints
+    // nothing, so the listing still refuses the template rather than reporting the
+    // empty page a template carrying no entry has.
+    let deleted_from = unminted_template_arn(&connector_arn);
+    let (status, parsed) =
+        delete_entry(&router, &deleted_from, &case.group_security_identifier).await;
+    assert_eq!(
+        status, 200,
+        "setup: the delete of an absent entry must answer the modelled 200, \
+         got {status} / {parsed}"
+    );
+
+    let absent = [
+        (
+            "a template never created under an existing connector",
+            deleted_from,
+        ),
+        (
+            "a template under a connector that was never created",
+            unminted_template_arn(&format!(
+                "{}99999999-8888-4777-a666-555555555555",
+                connector_arn_prefix()
+            )),
+        ),
+    ];
+
+    for (name, template_arn) in absent {
+        let (status, parsed) = list_entries(&router, &template_arn, "").await;
+        assert_eq!(
+            status, 404,
+            "case {name}: a template that does not exist is a 404, got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {name}: expected ResourceNotFoundException, got {parsed}"
+        );
+        let expected = format!("Template was not found: {template_arn}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {name}: expected message {expected:?}, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceId"].as_str(),
+            Some(template_arn.as_str()),
+            "case {name}: the refusal must echo the identifier as supplied, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some("Template"),
+            "case {name}: the refusal must name the resource type, got {parsed}"
+        );
+    }
+
+    // The refusals above reported nothing of the template that does exist, which
+    // still lists its own entry.
+    let (status, parsed) = list_entries(&router, &present, "").await;
+    assert_eq!(
+        status, 200,
+        "case the template that exists: the listing must still be served, \
+         got {status} / {parsed}"
+    );
+    assert_eq!(
+        listed_group_identifiers(&parsed),
+        vec![case.group_security_identifier.clone()],
+        "case the template that exists: its own entry must be reported, got {parsed}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_group_entry_leaves_the_listing_and_a_created_one_joins_it() {
+    let router = router();
+    let template_arn = template_for_entries(&router, "EntryListingAfterWrites").await;
+    let cases = entry_cases();
+
+    // An empty collection is an empty page, not a refusal: the template exists.
+    let (status, parsed) = list_entries(&router, &template_arn, "").await;
+    assert_eq!(
+        status, 200,
+        "case no entries yet: a template that carries none answers an empty page, \
+         got {status} / {parsed}"
+    );
+    assert!(
+        listed_group_identifiers(&parsed).is_empty(),
+        "case no entries yet: nothing may be reported, got {parsed}"
+    );
+
+    // Each create joins the listing, at the end: the order is the order they were
+    // created in.
+    let mut expected: Vec<String> = Vec::new();
+    for case in &cases {
+        let (status, parsed) = create_entry(&router, &template_arn, &case.body()).await;
+        assert_eq!(
+            status, 200,
+            "case {}: the create must succeed, got {status} / {parsed}",
+            case.name
+        );
+        expected.push(case.group_security_identifier.clone());
+        let (status, parsed) = list_entries(&router, &template_arn, "").await;
+        assert_eq!(
+            status, 200,
+            "case {}: the listing must answer 200, got {status} / {parsed}",
+            case.name
+        );
+        assert_eq!(
+            listed_group_identifiers(&parsed),
+            expected,
+            "case {}: a created entry must join the listing in creation order, got {parsed}",
+            case.name
+        );
+    }
+
+    // Each delete takes exactly its own entry out of the listing and leaves the
+    // order of the rest alone.
+    for case in &cases {
+        let (status, parsed) =
+            delete_entry(&router, &template_arn, &case.group_security_identifier).await;
+        assert_eq!(
+            status, 200,
+            "case {}: the delete must answer the modelled 200, got {status} / {parsed}",
+            case.name
+        );
+        expected.retain(|identifier| identifier != &case.group_security_identifier);
+        let (status, parsed) = list_entries(&router, &template_arn, "").await;
+        assert_eq!(
+            status, 200,
+            "case {}: the listing must answer 200 after the delete, got {status} / {parsed}",
+            case.name
+        );
+        assert_eq!(
+            listed_group_identifiers(&parsed),
+            expected,
+            "case {}: a deleted entry must leave the listing and the rest must keep their \
+             order, got {parsed}",
+            case.name
+        );
+    }
+
+    // A read never changes what a later read sees: the listing is still empty, and
+    // still a served page rather than a refusal.
+    let (status, parsed) = list_entries(&router, &template_arn, "").await;
+    assert_eq!(
+        status, 200,
+        "case every entry deleted: the listing must still be served, got {status} / {parsed}"
+    );
+    assert!(
+        listed_group_identifiers(&parsed).is_empty(),
+        "case every entry deleted: nothing may be reported, got {parsed}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The address a connector ANNOUNCES its enrollment policy server at
 // ---------------------------------------------------------------------------

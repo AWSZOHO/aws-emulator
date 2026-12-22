@@ -158,9 +158,15 @@ async fn rollouts(
     list(&body, "serviceDeployments", case)
 }
 
-/// RULE 1, applied to one reported service: the phase its rollout is in, asserting that
-/// every member that reports it agrees about it.
-fn phase_of(case: &str, label: &str, service_view: &Value, rollout: &Value) -> Phase {
+/// RULE 1, applied to one reported service: the phase its rollout is in when every member
+/// that reports it agrees about it, and `None` when they do not.
+///
+/// Each member's own value is still held to the domain the model gives it. What this does
+/// NOT decide is whether a disagreement is the contradiction rule 1 forbids: a snapshot is
+/// assembled from two calls, so the clock can settle the rollout between them and leave the
+/// earlier reader under way and the later one taken over without either being wrong.
+/// [`phase`] looks again at such a snapshot and fails only on a disagreement that survives.
+fn phase_of(case: &str, label: &str, service_view: &Value, rollout: &Value) -> Option<Phase> {
     let deployment = primary(service_view, case);
     let rollout_state = string(&deployment, "rolloutState", case);
     let recorded_status = string(rollout, "status", case);
@@ -199,17 +205,20 @@ fn phase_of(case: &str, label: &str, service_view: &Value, rollout: &Value) -> P
         Phase::TakenOver
     };
 
-    assert_eq!(
-        (by_share, by_record),
-        (by_rollout_state, by_rollout_state),
-        "case {case:?} ({label}): the share a deployment holds, the rollout state it \
-         reports and the status of the service deployment that records it are one fact, \
-         got {deployment} and {rollout}"
-    );
-    by_rollout_state
+    ((by_share, by_record) == (by_rollout_state, by_rollout_state)).then_some(by_rollout_state)
 }
 
-/// Read the deployment and the record of the same rollout, and assert they agree.
+/// Read the deployment and the record of the same rollout, and answer the ONE phase every
+/// member that reports it agrees on.
+///
+/// A client has no call that reports both halves at once, so a snapshot of them is two
+/// calls and the clock can settle the rollout between them — a straddle in which the
+/// deployment read first is still under way and the record read after it has taken the
+/// service over. That is not the contradiction rule 1 forbids, and it is not something the
+/// emulator could avoid: the rule is about what ONE instant reports, so the snapshot is
+/// taken again when its halves disagree. A disagreement that survives — a reader stuck
+/// reporting a phase the others left — still fails, with both bodies, once the shared
+/// deadline passes.
 async fn phase(
     router: &MultiServiceRouter,
     cluster: &str,
@@ -217,20 +226,43 @@ async fn phase(
     case: &str,
     label: &str,
 ) -> Phase {
-    let service_view = describe(router, cluster, service_name, case).await;
-    let recorded = rollouts(router, cluster, service_name, case).await;
-    let current = string(&service_view, "currentServiceDeployment", case);
-    let rollout = recorded
-        .iter()
-        .find(|entry| string(entry, "serviceDeploymentArn", case) == current)
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?} ({label}): the rollout the service reports as current must \
-                 be one the history holds, got {current:?} and {recorded:?}"
-            )
-        });
-    phase_of(case, label, &service_view, &rollout)
+    let agreed = poll_until(
+        case,
+        &format!(
+            "({label}) the share a deployment holds, the rollout state it reports and the \
+             status of the service deployment that records it to be one fact"
+        ),
+        || async {
+            let service_view = describe(router, cluster, service_name, case).await;
+            let recorded = rollouts(router, cluster, service_name, case).await;
+            let current = string(&service_view, "currentServiceDeployment", case);
+            let rollout = recorded
+                .iter()
+                .find(|entry| string(entry, "serviceDeploymentArn", case) == current)
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?} ({label}): the rollout the service reports as current \
+                         must be one the history holds, got {current:?} and {recorded:?}"
+                    )
+                });
+            match phase_of(case, label, &service_view, &rollout) {
+                Some(phase) => json!({ "phase": format!("{phase:?}") }),
+                None => json!({
+                    "deployment": primary(&service_view, case),
+                    "rollout": rollout,
+                }),
+            }
+        },
+        |answered| answered.get("phase").is_some(),
+    )
+    .await;
+
+    match agreed["phase"].as_str() {
+        Some("UnderWay") => Phase::UnderWay,
+        Some("TakenOver") => Phase::TakenOver,
+        other => panic!("case {case:?} ({label}): expected a phase, got {other:?}"),
+    }
 }
 
 #[tokio::test]

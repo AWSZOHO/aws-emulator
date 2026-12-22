@@ -642,6 +642,27 @@ impl ComAmazonawsPcaconnectoradPcaconnectoradState {
             .is_some()
     }
 
+    /// Every group access control entry of `template_arn` whose `seq` is past
+    /// `after`, in creation order — the page a listing of ONE template's entries is
+    /// served from.
+    ///
+    /// Scoped to the parent: `AccessControlEntryRecord::template_arn` is the parent
+    /// link, so an entry of another template is not a record of this collection at
+    /// all, and the cursor is compared inside the scope the caller addressed.
+    pub fn access_control_entries_after(
+        &self,
+        template_arn: &str,
+        after: u64,
+    ) -> Vec<&AccessControlEntryRecord> {
+        let mut found: Vec<&AccessControlEntryRecord> = self
+            .access_control_entries
+            .values()
+            .filter(|entry| entry.template_arn == template_arn && entry.seq > after)
+            .collect();
+        found.sort_by_key(|entry| entry.seq);
+        found
+    }
+
     /// How many group access control entries `template_arn` already carries, against
     /// [`MAX_ACCESS_CONTROL_ENTRIES_PER_TEMPLATE`].
     pub fn access_control_entry_count(&self, template_arn: &str) -> usize {
