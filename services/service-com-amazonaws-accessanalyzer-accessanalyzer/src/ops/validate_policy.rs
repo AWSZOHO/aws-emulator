@@ -36,11 +36,15 @@
 //! resource ARN is wrong. What these checks deliberately do NOT cover, so that silence
 //! here is not read as a pass:
 //!
-//! * the catalogs of NAMES. No check validates an action, a condition operator or a
-//!   condition key against the set of services, operators and keys AWS publishes, so a
-//!   typo in a known-shaped name (`StringEqualss`, `aws:Principalrn`, `s3:GetObjekt`) is
-//!   not reported. Those catalogs are not in this service's model and are not invented
-//!   here. The per-service condition-key checks that DO run are the DynamoDB ones above,
+//! * most catalogs of NAMES. No check validates a condition operator or a condition key
+//!   against the set of operators and keys AWS publishes, so a typo in a known-shaped
+//!   name (`StringEqualss`, `aws:Principalrn`) is not reported; nor is a service prefix
+//!   no service answers to, since the set of services is no catalog this emulator keeps.
+//!   Those catalogs are not in this service's model and are not invented here. The ACTION
+//!   names are the exception, and only per service: [`action_names`] reads an action
+//!   element against the names the service that owns them publishes, for the services
+//!   whose own crate in this emulator keeps that list, and reports an action no name of
+//!   theirs matches. The per-service condition-key checks that DO run are the DynamoDB ones above,
 //!   whose keys, value sets and actions that carry them that service's own API declares;
 //!   the small catalogs the checks beside them carry (the services that do not authorize
 //!   on a resource tag, the services whose ARNs carry no account id, the condition keys
@@ -168,6 +172,12 @@ mod condition_types;
 /// issue code a malformed `Resource` entry is reported under.
 #[path = "validate_policy/arn_fields.rs"]
 mod arn_fields;
+
+/// The check over the NAME an action element writes: whether the action it names is one a
+/// service defines at all. Declared with the same explicit path as the modules above, for the
+/// same reason.
+#[path = "validate_policy/action_names.rs"]
+mod action_names;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -590,7 +600,18 @@ fn child(path: &[PathElement], element: PathElement) -> Vec<PathElement> {
     extended
 }
 
-/// The path element for an object key.
+/// The path element that steps INTO the value a policy element holds: the union's `value`,
+/// "the value associated with a given key in a JSON object"
+/// (`smithy_query(query="shape", shape="PathElement")`). A finding is about the value an
+/// element holds — the effect it names, the actions it lists, the condition it tests — so
+/// every step of the walk down to it is one of these.
+fn member(name: &str) -> PathElement {
+    PathElement::Value(name.to_string())
+}
+
+/// The path element that names a KEY of a JSON object — "a key in a JSON object" — which is
+/// what a finding about the key ITSELF points at, as opposed to the value under it: a member
+/// name the policy grammar does not define, where the name is the thing to change.
 fn key(name: &str) -> PathElement {
     PathElement::Key(name.to_string())
 }
@@ -1136,7 +1157,7 @@ impl Linter<'_> {
             );
             return;
         };
-        let path = vec![key("Version")];
+        let path = vec![member("Version")];
         match as_string(&property.value) {
             Some(version) if POLICY_VERSIONS.contains(&version) => {}
             Some(version) => self.flag(
@@ -1172,7 +1193,7 @@ impl Linter<'_> {
             );
             return;
         };
-        let path = vec![key("Statement")];
+        let path = vec![member("Statement")];
         match &property.value {
             JsonValue::Object(statement) => {
                 if !self.admit_statement() {
@@ -1260,7 +1281,7 @@ impl Linter<'_> {
         let Some(property) = element(statement, "Sid") else {
             return;
         };
-        let location = doc.location(child(path, key("Sid")), property.value.range());
+        let location = doc.location(child(path, member("Sid")), property.value.range());
         match as_string(&property.value) {
             Some("") => self.flag(
                 FINDING_TYPE_SUGGESTION,
@@ -1297,7 +1318,7 @@ impl Linter<'_> {
             );
             return None;
         };
-        let location = doc.location(child(path, key("Effect")), property.value.range());
+        let location = doc.location(child(path, member("Effect")), property.value.range());
         match as_string(&property.value) {
             Some(effect) if EFFECTS.contains(&effect) => Some(effect.to_string()),
             Some(effect) => {
@@ -1367,7 +1388,11 @@ impl Linter<'_> {
                 if !self.keep_going() {
                     break;
                 }
-                if !is_well_formed_action(&entry.value) {
+                if is_well_formed_action(&entry.value) {
+                    // The value could name an action, so the NAME it writes is read against
+                    // the actions the service it names publishes ([`action_names`]).
+                    self.lint_action_exists(entry);
+                } else {
                     self.flag(
                         FINDING_TYPE_ERROR,
                         INVALID_ACTION,
@@ -1472,7 +1497,7 @@ impl Linter<'_> {
                             "{name} is not supported in a {}: the policy is attached to the principal it applies to. Remove the element.",
                             self.policy_type
                         ),
-                        vec![doc.location(child(path, key(name)), property.range())],
+                        vec![doc.location(child(path, member(name)), property.range())],
                     );
                 }
             }
@@ -1500,7 +1525,7 @@ impl Linter<'_> {
         name: &str,
     ) -> Vec<Entry> {
         let doc = self.doc;
-        let path = child(path, key(name));
+        let path = child(path, member(name));
         match &property.value {
             JsonValue::StringLit(_) => self.values_of(&property.value, &path, name, None),
             JsonValue::Object(principals) => {
@@ -1517,7 +1542,7 @@ impl Linter<'_> {
                     if !self.keep_going() {
                         break;
                     }
-                    let typed = child(&path, key(principal_type.name.as_str()));
+                    let typed = child(&path, member(principal_type.name.as_str()));
                     entries.extend(self.values_of(
                         &principal_type.value,
                         &typed,
@@ -1549,7 +1574,7 @@ impl Linter<'_> {
         let Some(property) = element(statement, "Condition") else {
             return;
         };
-        let path = child(path, key("Condition"));
+        let path = child(path, member("Condition"));
         let JsonValue::Object(condition) = &property.value else {
             self.flag(
                 FINDING_TYPE_ERROR,
@@ -1576,7 +1601,7 @@ impl Linter<'_> {
                 return;
             }
             let operator_name = operator.name.as_str();
-            let operator_path = child(&path, key(operator_name));
+            let operator_path = child(&path, member(operator_name));
             // `Null` asks whether a key is absent, and `IfExists` asks to skip the
             // test when it is: together they test nothing.
             if condition_operator(operator_name).eq_ignore_ascii_case("NullIfExists") {
@@ -1622,7 +1647,7 @@ impl Linter<'_> {
         let JsonValue::Object(condition) = &property.value else {
             return Vec::new();
         };
-        let condition_path = child(path, key("Condition"));
+        let condition_path = child(path, member("Condition"));
         let mut clauses = Vec::new();
         for operator in &condition.properties {
             if !self.keep_going() {
@@ -1631,12 +1656,12 @@ impl Linter<'_> {
             let JsonValue::Object(keys) = &operator.value else {
                 continue;
             };
-            let operator_path = child(&condition_path, key(operator.name.as_str()));
+            let operator_path = child(&condition_path, member(operator.name.as_str()));
             for clause in &keys.properties {
                 if !self.keep_going() {
                     break;
                 }
-                let clause_path = child(&operator_path, key(clause.name.as_str()));
+                let clause_path = child(&operator_path, member(clause.name.as_str()));
                 clauses.push(Clause {
                     operator: operator.name.as_str(),
                     key: clause.name.as_str(),
@@ -1701,7 +1726,7 @@ impl Linter<'_> {
                     ALLOW_WITH_NOT_PRINCIPAL,
                     "Using NotPrincipal with Allow grants access to every principal the element does not name. Use Principal to name who is allowed."
                         .to_string(),
-                    vec![doc.location(child(path, key("NotPrincipal")), property.range())],
+                    vec![doc.location(child(path, member("NotPrincipal")), property.range())],
                 );
             }
 
@@ -1802,7 +1827,7 @@ impl Linter<'_> {
         name: &str,
         empty_code: Option<&'static str>,
     ) -> Vec<Entry> {
-        let element_path = child(path, key(name));
+        let element_path = child(path, member(name));
         self.values_of(&property.value, &element_path, name, empty_code)
     }
 

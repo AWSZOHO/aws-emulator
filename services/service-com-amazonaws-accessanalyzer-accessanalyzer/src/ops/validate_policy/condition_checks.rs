@@ -261,7 +261,7 @@ impl Linter<'_> {
         if clauses.iter().any(Clause::names_a_source) {
             return;
         }
-        let principal_path = child(path, key("Principal"));
+        let principal_path = child(path, member("Principal"));
         self.flag(
             FINDING_TYPE_SECURITY_WARNING,
             RESTRICT_ACCESS_TO_SERVICE_PRINCIPAL,
@@ -270,7 +270,7 @@ impl Linter<'_> {
                 or_list(SOURCE_CONDITION_KEYS)
             ),
             vec![doc.location(
-                child(&principal_path, key(service.name.as_str())),
+                child(&principal_path, member(service.name.as_str())),
                 service.range(),
             )],
         );

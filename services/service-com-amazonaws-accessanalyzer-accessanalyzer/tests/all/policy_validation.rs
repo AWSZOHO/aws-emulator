@@ -647,15 +647,19 @@ async fn every_reported_span_is_a_real_span_of_the_document() {
                     start <= end,
                     "case {case:?}: {code} reported the span {start}..{end}, which ends before it starts"
                 );
-                // A path is a sequence of key/index elements, each naming one step.
+                // A path is a sequence of elements, each naming one step: the value under
+                // a member of an object, a member name itself, or an index into an array
+                // (`smithy_query(query="shape", shape="PathElement")`).
                 let path = location
                     .get("path")
                     .and_then(Value::as_array)
                     .expect("path is a required member");
                 for step in path {
                     assert!(
-                        step.get("key").is_some() || step.get("index").is_some(),
-                        "case {case:?}: {code} reported the path step {step}, which names neither a key nor an index"
+                        step.get("value").is_some()
+                            || step.get("key").is_some()
+                            || step.get("index").is_some(),
+                        "case {case:?}: {code} reported the path step {step}, which names neither a member nor an index"
                     );
                 }
             }
@@ -722,13 +726,13 @@ async fn a_finding_points_at_the_element_it_is_about() {
             })
             .collect();
         assert!(
-            paths.iter().any(|path| path.contains(&json!({"key": "Resource"}))),
+            paths.iter().any(|path| path.contains(&json!({"value": "Resource"}))),
             "case {case:?}: expected a path naming the Resource element, got {paths:?}"
         );
         assert!(
             paths
                 .iter()
-                .any(|path| path.first() == Some(&json!({"key": "Statement"}))),
+                .any(|path| path.first() == Some(&json!({"value": "Statement"}))),
             "case {case:?}: expected every path to start at Statement, got {paths:?}"
         );
     }
@@ -756,12 +760,311 @@ async fn a_finding_names_the_statement_it_came_from() {
     assert_eq!(
         path,
         vec![
-            json!({"key": "Statement"}),
+            json!({"value": "Statement"}),
             json!({"index": 2}),
-            json!({"key": "Action"}),
+            json!({"value": "Action"}),
         ],
         "expected the path to name the third statement's Action, got {path:?}"
     );
+}
+
+/// One action element of one statement, and what validating it must report.
+#[derive(Debug)]
+struct ActionRow {
+    case: &'static str,
+    /// The element the action is written under: `Action` or `NotAction`.
+    element: &'static str,
+    /// The JSON the element holds, spelled as the document writes it: one string, or an
+    /// array of them.
+    value: &'static str,
+    /// The action an `INVALID_ACTION` finding must name, or `None` when the document must
+    /// draw none.
+    nonexistent: Option<&'static str>,
+    /// The index inside the element the finding's path must carry, for an element holding
+    /// an array; `None` for an element holding one string, whose path names no index.
+    at: Option<i64>,
+}
+
+/// An action element names an action that EXISTS, or the statement grants nothing.
+///
+/// The rows differ along what the rule generalises over: the element (`Action` and its
+/// negation), the JSON form it holds (one string or an array, and where in the array the
+/// offending entry sits), the wildcard form of the value, the casing, and the service
+/// namespace — including one whose action names this emulator carries none of, which must
+/// stay silent rather than guess. The existing and non-existing names are read off the
+/// catalog the service that OWNS them publishes (Amazon S3's own
+/// `state::policy_action_scope::PUBLISHED_ACTIONS`, the Service Authorization Reference's
+/// "Actions defined by Amazon S3" table), and none of them is the action the recorded case
+/// used.
+const ACTION_ROWS: &[ActionRow] = &[
+    ActionRow {
+        case: "an action no service defines, alone in an Action list",
+        element: "Action",
+        value: r#"["s3:GetObjectFoundation"]"#,
+        nonexistent: Some("s3:GetObjectFoundation"),
+        at: Some(0),
+    },
+    ActionRow {
+        case: "an action no service defines, written as one string",
+        element: "Action",
+        value: r#""s3:GetObjekt""#,
+        nonexistent: Some("s3:GetObjekt"),
+        at: None,
+    },
+    ActionRow {
+        case: "the second entry of an Action list",
+        element: "Action",
+        value: r#"["s3:GetObject","s3:PutObjectt"]"#,
+        nonexistent: Some("s3:PutObjectt"),
+        at: Some(1),
+    },
+    ActionRow {
+        case: "an action no service defines under NotAction",
+        element: "NotAction",
+        value: r#"["s3:ListBuckets"]"#,
+        nonexistent: Some("s3:ListBuckets"),
+        at: Some(0),
+    },
+    ActionRow {
+        case: "a pattern that covers no action the service defines",
+        element: "Action",
+        value: r#""s3:NoSuchThing*""#,
+        nonexistent: Some("s3:NoSuchThing*"),
+        at: None,
+    },
+    ActionRow {
+        case: "an action the service defines",
+        element: "Action",
+        value: r#""s3:PutObjectRetention""#,
+        nonexistent: None,
+        at: None,
+    },
+    ActionRow {
+        case: "the same action spelled in another case",
+        element: "Action",
+        value: r#""S3:PUTOBJECTRETENTION""#,
+        nonexistent: None,
+        at: None,
+    },
+    ActionRow {
+        case: "a pattern that covers actions the service defines",
+        element: "Action",
+        value: r#"["s3:Get*","s3:*Object"]"#,
+        nonexistent: None,
+        at: None,
+    },
+    ActionRow {
+        case: "an action of a service whose action names the emulator carries none of",
+        element: "Action",
+        value: r#""ec2:RunInstancez""#,
+        nonexistent: None,
+        at: None,
+    },
+    ActionRow {
+        case: "the bare wildcard, which stands for every action of every service",
+        element: "Action",
+        value: r#""*""#,
+        nonexistent: None,
+        at: None,
+    },
+];
+
+/// The reference anchor an `ERROR`/`INVALID_ACTION` finding links to, built from the
+/// finding type and the issue code the way the policy check reference names its anchors.
+const INVALID_ACTION_LINK: &str = "https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-reference-policy-checks.html#access-analyzer-reference-policy-checks-error-invalid-action";
+
+/// An action element naming an action no service defines is reported as one ERROR finding,
+/// worded as the service words that check and located at the offending element.
+#[tokio::test]
+async fn an_action_no_service_defines_is_reported_as_an_error_finding() {
+    let emulator = Emulator::new();
+    for row in ACTION_ROWS {
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","{}":{},"Resource":"*"}}]}}"#,
+            row.element, row.value
+        );
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {:?}: expected HTTP 200, got {} ({})",
+            row.case,
+            reply.status,
+            reply.code()
+        );
+        let reported: Vec<&Value> = reply
+            .findings()
+            .into_iter()
+            .filter(|finding| string(finding, "issueCode") == "INVALID_ACTION")
+            .collect();
+        let Some(action) = row.nonexistent else {
+            assert!(
+                reported.is_empty(),
+                "case {:?}: expected no INVALID_ACTION finding, got {:?}",
+                row.case,
+                reply.issue_codes()
+            );
+            continue;
+        };
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {:?}: expected one INVALID_ACTION finding, got {:?}",
+            row.case,
+            reply.issue_codes()
+        );
+        let finding = reported[0];
+        assert_eq!(
+            string(finding, "findingType"),
+            ERROR,
+            "case {:?}: expected an ERROR finding, got {:?}",
+            row.case,
+            string(finding, "findingType")
+        );
+        assert_eq!(
+            string(finding, "findingDetails"),
+            format!("The action {action} does not exist."),
+            "case {:?}: expected the finding to name the action, got {:?}",
+            row.case,
+            string(finding, "findingDetails")
+        );
+        assert_eq!(
+            string(finding, "learnMoreLink"),
+            INVALID_ACTION_LINK,
+            "case {:?}: expected the invalid-action anchor, got {:?}",
+            row.case,
+            string(finding, "learnMoreLink")
+        );
+        let locations = finding
+            .get("locations")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {:?}: locations is a required member", row.case));
+        assert_eq!(
+            locations.len(),
+            1,
+            "case {:?}: expected one location, got {locations:?}",
+            row.case
+        );
+        // The path addresses the offending element of the statement it is in, down to the
+        // entry of the list when the element holds one.
+        let mut expected = vec![
+            json!({"value": "Statement"}),
+            json!({"index": 0}),
+            json!({"value": row.element}),
+        ];
+        if let Some(at) = row.at {
+            expected.push(json!({ "index": at }));
+        }
+        let path = locations[0]
+            .get("path")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {:?}: path is a required member", row.case))
+            .clone();
+        assert_eq!(
+            path, expected,
+            "case {:?}: expected the path to address the action, got {path:?}",
+            row.case
+        );
+        // And the span covers that action string in the document the caller submitted.
+        let covered = slice(&document, locations[0].get("span").expect("a span"));
+        assert_eq!(
+            covered,
+            format!("\"{action}\""),
+            "case {:?}: expected the span to cover the action, got {covered:?}",
+            row.case
+        );
+    }
+}
+
+/// One path case: a document, the check it draws, and the path that finding's first
+/// location must carry, written as the JSON the response holds.
+#[derive(Debug)]
+struct PathRow {
+    case: &'static str,
+    document: &'static str,
+    issue_code: &'static str,
+    path: &'static str,
+}
+
+/// How a finding's path steps through the document.
+///
+/// `PathElement` is a union (`smithy_query(query="shape", shape="PathElement")`): `value`
+/// is "the value associated with a given key in a JSON object", `key` is "a key in a JSON
+/// object", and `index` "an index in a JSON array". A finding is about the VALUE an element
+/// holds, so each step down to it names that element as `value`; the one finding about a
+/// key ITSELF — a member name the policy grammar does not define, where the name is what
+/// the author has to change — names it as `key`. The rows span the elements a path walks
+/// through: the document's own members, a statement of the array, an element of a
+/// statement, a condition operator and the condition key under it.
+const PATH_ROWS: &[PathRow] = &[
+    PathRow {
+        case: "a top-level key the grammar does not define",
+        document: r#"{"Version":"2012-10-17","Statements":[]}"#,
+        issue_code: "INVALID_POLICY_ELEMENT",
+        path: r#"[{"key":"Statements"}]"#,
+    },
+    PathRow {
+        case: "a statement element the grammar does not define",
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*","Conditions":{}}]}"#,
+        issue_code: "INVALID_POLICY_ELEMENT",
+        path: r#"[{"value":"Statement"},{"index":0},{"key":"Conditions"}]"#,
+    },
+    PathRow {
+        case: "the document's own Version",
+        document: r#"{"Version":"2020-01-01","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"#,
+        issue_code: "INVALID_VERSION",
+        path: r#"[{"value":"Version"}]"#,
+    },
+    PathRow {
+        case: "a statement's Effect",
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Permit","Action":"s3:GetObject","Resource":"*"}]}"#,
+        issue_code: "INVALID_EFFECT",
+        path: r#"[{"value":"Statement"},{"index":0},{"value":"Effect"}]"#,
+    },
+    PathRow {
+        case: "a statement's Resource",
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"my-bucket"}]}"#,
+        issue_code: "INVALID_ARN",
+        path: r#"[{"value":"Statement"},{"index":0},{"value":"Resource"}]"#,
+    },
+    PathRow {
+        case: "a condition operator",
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*","Condition":{"NullIfExists":{"aws:TokenIssueTime":"true"}}}]}"#,
+        issue_code: "NULL_WITH_IF_EXISTS",
+        path: r#"[{"value":"Statement"},{"index":0},{"value":"Condition"},{"value":"NullIfExists"}]"#,
+    },
+];
+
+/// Every step of a finding's path names the element it walks through as the union member
+/// that element is: the value under a key, or the key itself where the key is the defect.
+#[tokio::test]
+async fn a_path_names_each_element_it_walks_through() {
+    let emulator = Emulator::new();
+    for row in PATH_ROWS {
+        let reply = validate(&emulator, row.document, IDENTITY).await;
+        let finding = reply.finding(row.issue_code).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected a {} finding, got {:?}",
+                row.case,
+                row.issue_code,
+                reply.issue_codes()
+            )
+        });
+        let path = finding
+            .get("locations")
+            .and_then(Value::as_array)
+            .and_then(|locations| locations.first())
+            .and_then(|location| location.get("path"))
+            .cloned()
+            .unwrap_or_else(|| panic!("case {:?}: the finding reported no path", row.case));
+        let expected: Value =
+            serde_json::from_str(row.path).expect("the expected path is written as JSON");
+        assert_eq!(
+            path, expected,
+            "case {:?}: expected the path {expected}, got {path}",
+            row.case
+        );
+    }
 }
 
 /// A repeated `Sid` is reported once, with a location for every statement that carries
@@ -1893,7 +2196,7 @@ async fn the_dynamodb_condition_key_checks_read_each_key_against_the_action() {
             assert!(
                 paths
                     .iter()
-                    .any(|path| path.contains(&json!({"key": "Condition"}))),
+                    .any(|path| path.contains(&json!({"value": "Condition"}))),
                 "case {:?}: expected {issue_code} to point at the Condition it read, got {paths:?}",
                 row.case
             );
@@ -2949,11 +3252,11 @@ async fn the_type_mismatch_finding_names_the_operator_and_points_at_the_value() 
         assert_eq!(
             locations[0].get("path"),
             Some(&json!([
-                {"key": "Statement"},
+                {"value": "Statement"},
                 {"index": 0},
-                {"key": "Condition"},
-                {"key": operator},
-                {"key": condition_key},
+                {"value": "Condition"},
+                {"value": operator},
+                {"value": condition_key},
             ])),
             "case {case:?}: expected the path of the value, got {:?}",
             locations[0].get("path")

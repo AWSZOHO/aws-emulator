@@ -171,7 +171,7 @@ impl Linter<'_> {
             if !self.keep_going() {
                 return;
             }
-            let clause_path = child(operator_path, key(clause.name.as_str()));
+            let clause_path = child(operator_path, member(clause.name.as_str()));
             // A clause lists either one value or an array of them, and a condition is met
             // when ANY listed value matches — so each one is read on its own.
             let listed: Vec<(Vec<PathElement>, &JsonValue<'_>)> = match &clause.value {
