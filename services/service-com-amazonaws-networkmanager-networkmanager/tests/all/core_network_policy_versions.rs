@@ -1486,3 +1486,389 @@ async fn a_policy_document_may_claim_each_edge_region_once() {
         );
     }
 }
+
+/// The `ErrorCode` a repeated definition is refused with, one per list of named definitions.
+/// The model types `CoreNetworkPolicyError$ErrorCode` as a free-form string and enumerates no
+/// values (`smithy_query shape=CoreNetworkPolicyError`).
+const NON_UNIQUE_SEGMENT_DEFINITION: &str = "NON_UNIQUE_SEGMENT_DEFINITION";
+/// See [`NON_UNIQUE_SEGMENT_DEFINITION`].
+const NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION: &str =
+    "NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION";
+/// See [`NON_UNIQUE_SEGMENT_DEFINITION`]; carried by an `asn-ranges` entry holding no AS
+/// number.
+const INVALID_ASN_RANGE: &str = "INVALID_ASN_RANGE";
+
+/// The document's own key name for each list of named definitions, as the published Cloud WAN
+/// core network policy schema spells it.
+const SEGMENTS: &str = "segments";
+/// See [`SEGMENTS`].
+const NETWORK_FUNCTION_GROUPS: &str = "network-function-groups";
+
+/// A policy document carrying `asn_ranges`, `segments` and `groups` over one edge location.
+///
+/// The key names are the published Cloud WAN core network policy schema's, the same ones
+/// [`policy_document`] above builds with.
+fn document_with(asn_ranges: &[&str], segments: &[&str], groups: &[&str]) -> String {
+    json!({
+        "version": "2021.12",
+        "core-network-configuration": {
+            "asn-ranges": asn_ranges,
+            "edge-locations": [{ "location": "us-west-2" }],
+        },
+        "segments": segments
+            .iter()
+            .map(|name| json!({ "name": name }))
+            .collect::<Vec<Value>>(),
+        "network-function-groups": groups
+            .iter()
+            .map(|name| json!({ "name": name }))
+            .collect::<Vec<Value>>(),
+    })
+    .to_string()
+}
+
+/// A fresh global network plus, inside it, a core network created WITHOUT a policy document,
+/// answering the minted `CoreNetworkId`.
+async fn core_network_without_policy(emulator: &Emulator, case: &str) -> String {
+    let global_network_id = emulator.create_global_network(case).await;
+    let (status, bare) = emulator
+        .post(
+            "/core-networks",
+            json!({ "GlobalNetworkId": global_network_id }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateCoreNetwork without a document expected 200, got {status} with {bare}"
+    );
+    bare["CoreNetwork"]["CoreNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkId in {bare}"))
+        .to_string()
+}
+
+/// Assert that `core_network_id` holds no policy version, that the next document it accepts
+/// is version 1 carrying `Description`, and that the listing then reports exactly that one
+/// version, aliased LATEST and carrying that description.
+///
+/// This is what a refused document costs: nothing. The version allocator advances only on a
+/// STORED version, so a refusal leaves the history empty, the first accepted document is
+/// version 1, and the alias and the description submitted with it land on that version.
+async fn assert_refusal_stored_nothing(emulator: &Emulator, case: &str, core_network_id: &str) {
+    assert!(
+        listed_versions(emulator, case, core_network_id)
+            .await
+            .is_empty(),
+        "case {case:?}: a refused document must store no policy version"
+    );
+
+    let description = format!("the first document {case:?} got right");
+    let (status, accepted) = put_policy(
+        emulator,
+        core_network_id,
+        json!({
+            "PolicyDocument": document_with(&["64512-64555"], &["accepted"], &[]),
+            "Description": description,
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, policy(&accepted)["PolicyVersionId"].as_i64()),
+        (200, Some(1)),
+        "case {case:?}: the first accepted document must be version 1, got {status} with {accepted}"
+    );
+
+    let (status, listed) = emulator
+        .get(&format!(
+            "/core-networks/{core_network_id}/core-network-policy-versions"
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListCoreNetworkPolicyVersions expected 200, got {status} with {listed}"
+    );
+    let versions = listed["CoreNetworkPolicyVersions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        versions.len(),
+        1,
+        "case {case:?}: exactly the accepted version must be listed, got {listed}"
+    );
+    assert_eq!(
+        (
+            versions[0]["PolicyVersionId"].as_i64(),
+            versions[0]["Alias"].as_str(),
+            versions[0]["Description"].as_str(),
+        ),
+        (Some(1), Some("LATEST"), Some(description.as_str())),
+        "case {case:?}: the accepted version must be version 1, aliased LATEST, carrying the submitted description, got {listed}"
+    );
+}
+
+/// Refuse `document` through BOTH operations that take one — `CreateCoreNetwork` and
+/// `PutCoreNetworkPolicy` — asserting each answers `CoreNetworkPolicyException` with the fixed
+/// message and exactly the `expected` error entries, and that the put stored nothing.
+async fn assert_document_refused(case: &str, document: &str, expected: &[Value]) {
+    let emulator = Emulator::new();
+
+    // The rule is the DOCUMENT's and not one operation's, so the create that carries a
+    // document is judged by it too.
+    let global_network_id = emulator.create_global_network(case).await;
+    let (status, created) = emulator
+        .post(
+            "/core-networks",
+            json!({ "GlobalNetworkId": global_network_id, "PolicyDocument": document }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&created), created["Message"].as_str()),
+        (400, "CoreNetworkPolicyException", Some(INCORRECT_POLICY)),
+        "case {case:?}: CreateCoreNetwork must refuse the document, got {status} with {created}"
+    );
+    assert_eq!(
+        created["Errors"],
+        json!(expected),
+        "case {case:?}: the create's refusal must name every offending node, got {created}"
+    );
+
+    let core_network_id = core_network_without_policy(&emulator, case).await;
+    let (status, refused) = put_policy(
+        &emulator,
+        &core_network_id,
+        json!({ "PolicyDocument": document, "Description": "refused" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused), refused["Message"].as_str()),
+        (400, "CoreNetworkPolicyException", Some(INCORRECT_POLICY)),
+        "case {case:?}: PutCoreNetworkPolicy must refuse the document, got {status} with {refused}"
+    );
+    assert_eq!(
+        refused["Errors"],
+        json!(expected),
+        "case {case:?}: the put's refusal must name every offending node, got {refused}"
+    );
+
+    assert_refusal_stored_nothing(&emulator, case, &core_network_id).await;
+}
+
+/// One row of the named-definition uniqueness table.
+struct DefinitionCase {
+    /// Names the case in every assertion message.
+    name: &'static str,
+    /// The names the document's `segments` defines, in order.
+    segments: Vec<&'static str>,
+    /// The names the document's `network-function-groups` defines, in order.
+    groups: Vec<&'static str>,
+    /// The `(list key, repeat index, first-definition index)` triples the refusal must
+    /// report, in document order; empty for a document whose names are all distinct.
+    repeats: Vec<(&'static str, usize, usize)>,
+}
+
+/// A name is the identity of the object it defines, so a list of named definitions may define
+/// a given name only ONCE: the entry repeating a name an earlier entry of the same list
+/// already defined is refused with `CoreNetworkPolicyException`, naming the repeat and the
+/// entry that defined that name first, and stores no policy version.
+///
+/// The rows span what the rule generalises over: which list defines the names, where in the
+/// list the repeat falls, how far apart the two entries are, how many names are repeated and
+/// how often one name is repeated. The counter-case — a document whose names are all distinct
+/// — is the last row.
+#[tokio::test]
+async fn a_policy_document_may_define_each_name_once() {
+    let cases = [
+        DefinitionCase {
+            name: "the same segment twice",
+            segments: vec!["stores", "stores"],
+            groups: Vec::new(),
+            repeats: vec![(SEGMENTS, 1, 0)],
+        },
+        DefinitionCase {
+            name: "a repeat of the first segment after another",
+            segments: vec!["stores", "production", "stores"],
+            groups: Vec::new(),
+            repeats: vec![(SEGMENTS, 2, 0)],
+        },
+        DefinitionCase {
+            name: "one segment defined three times",
+            segments: vec!["shared", "shared", "shared"],
+            groups: Vec::new(),
+            repeats: vec![(SEGMENTS, 1, 0), (SEGMENTS, 2, 0)],
+        },
+        DefinitionCase {
+            name: "two segments each defined twice",
+            segments: vec!["stores", "production", "stores", "production"],
+            groups: Vec::new(),
+            repeats: vec![(SEGMENTS, 2, 0), (SEGMENTS, 3, 1)],
+        },
+        DefinitionCase {
+            name: "the same network function group twice",
+            segments: vec!["stores"],
+            groups: vec!["inspection", "inspection"],
+            repeats: vec![(NETWORK_FUNCTION_GROUPS, 1, 0)],
+        },
+        DefinitionCase {
+            name: "a repeat in each list",
+            segments: vec!["stores", "stores"],
+            groups: vec!["inspection", "inspection"],
+            repeats: vec![(SEGMENTS, 1, 0), (NETWORK_FUNCTION_GROUPS, 1, 0)],
+        },
+        DefinitionCase {
+            name: "every name distinct",
+            segments: vec!["stores", "production", "shared"],
+            groups: vec!["inspection", "egress"],
+            repeats: Vec::new(),
+        },
+    ];
+
+    for DefinitionCase {
+        name: case,
+        segments,
+        groups,
+        repeats,
+    } in cases
+    {
+        let document = document_with(&["64512-64555"], &segments, &groups);
+        let expected: Vec<Value> = repeats
+            .iter()
+            .map(|(key, repeat, first)| {
+                let noun = if *key == SEGMENTS {
+                    "segment"
+                } else {
+                    "network function group"
+                };
+                let code = if *key == SEGMENTS {
+                    NON_UNIQUE_SEGMENT_DEFINITION
+                } else {
+                    NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION
+                };
+                json!({
+                    "ErrorCode": code,
+                    "Message": format!("$.{key}[{repeat}]: {noun} already defined at $.{key}[{first}]"),
+                    "Path": format!("$.{key}[{repeat}]"),
+                })
+            })
+            .collect();
+
+        if expected.is_empty() {
+            let emulator = Emulator::new();
+            let core_network_id = core_network_without_policy(&emulator, case).await;
+            let (status, accepted) = put_policy(
+                &emulator,
+                &core_network_id,
+                json!({ "PolicyDocument": document }),
+            )
+            .await;
+            assert_eq!(
+                (status, policy(&accepted)["PolicyVersionId"].as_i64()),
+                (200, Some(1)),
+                "case {case:?}: a document defining each name once must be accepted as version 1, got {status} with {accepted}"
+            );
+            continue;
+        }
+        assert_document_refused(case, &document, &expected).await;
+    }
+}
+
+/// One row of the ASN range table.
+struct AsnRangeCase {
+    /// Names the case in every assertion message.
+    name: &'static str,
+    /// The `asn-ranges` entries the document carries, in order.
+    ranges: Vec<&'static str>,
+    /// The `(index, first ASN, last ASN)` triples the refusal must report, in document
+    /// order; empty for a document whose ranges all hold at least one ASN.
+    empty: Vec<(usize, i64, i64)>,
+}
+
+/// An `asn-ranges` entry is the range of AS numbers a core network's edges are assigned from,
+/// written `"<first>-<last>"`, so an entry whose first number is past its last holds no AS
+/// number at all: the document is refused with `CoreNetworkPolicyException` naming that entry,
+/// and stores no policy version.
+///
+/// The rows span what the rule generalises over: where in the list the empty range falls, how
+/// many entries are empty, and how wide the range is — including a range of exactly one ASN
+/// and one spanning the published 32-bit AS number domain, which both hold an ASN and are
+/// accepted (the AS number domain is 1..=4294967295, `networkmanager::state::ASN_MIN` /
+/// `ASN_MAX`). The counter-cases — ascending ranges and a single number — are the last rows.
+#[tokio::test]
+async fn an_asn_range_of_a_policy_document_may_not_start_past_its_end() {
+    let cases = [
+        AsnRangeCase {
+            name: "a range that starts past its end",
+            ranges: vec!["64705-64700"],
+            empty: vec![(0, 64705, 64700)],
+        },
+        AsnRangeCase {
+            name: "an empty range after a usable one",
+            ranges: vec!["64512-64555", "64600-64590"],
+            empty: vec![(1, 64600, 64590)],
+        },
+        AsnRangeCase {
+            name: "two empty ranges",
+            ranges: vec!["64520-64515", "64530-64525"],
+            empty: vec![(0, 64520, 64515), (1, 64530, 64525)],
+        },
+        AsnRangeCase {
+            name: "a range inverted across the whole AS number domain",
+            ranges: vec!["4294967295-1"],
+            empty: vec![(0, 4_294_967_295, 1)],
+        },
+        AsnRangeCase {
+            name: "a range of exactly one ASN",
+            ranges: vec!["64700-64700"],
+            empty: Vec::new(),
+        },
+        AsnRangeCase {
+            name: "the whole AS number domain",
+            ranges: vec!["1-4294967295"],
+            empty: Vec::new(),
+        },
+        AsnRangeCase {
+            name: "a single number and two ascending ranges",
+            ranges: vec!["64600", "64512-64555", "64700-64750"],
+            empty: Vec::new(),
+        },
+    ];
+
+    for AsnRangeCase {
+        name: case,
+        ranges,
+        empty,
+    } in cases
+    {
+        let document = document_with(&ranges, &["stores"], &[]);
+        let expected: Vec<Value> = empty
+            .iter()
+            .map(|(index, first, last)| {
+                json!({
+                    "ErrorCode": INVALID_ASN_RANGE,
+                    "Message": format!(
+                        "$.core-network-configuration.asn-ranges[{index}]: start ASN {first} is greater than end ASN {last}"
+                    ),
+                    "Path": format!("$.core-network-configuration.asn-ranges[{index}]"),
+                })
+            })
+            .collect();
+
+        if expected.is_empty() {
+            let emulator = Emulator::new();
+            let core_network_id = core_network_without_policy(&emulator, case).await;
+            let (status, accepted) = put_policy(
+                &emulator,
+                &core_network_id,
+                json!({ "PolicyDocument": document }),
+            )
+            .await;
+            assert_eq!(
+                (status, policy(&accepted)["PolicyVersionId"].as_i64()),
+                (200, Some(1)),
+                "case {case:?}: a document whose ranges each hold an ASN must be accepted as version 1, got {status} with {accepted}"
+            );
+            continue;
+        }
+        assert_document_refused(case, &document, &expected).await;
+    }
+}

@@ -12,7 +12,9 @@ use super::*;
 /// the `version` and `core-network-configuration` the schema requires must be present and
 /// of the right type, a `segments` list, when given, must be a list of objects that
 /// each name themselves, no list may carry more entries than its cap allows, so a
-/// stored document expands into a bounded topology, and the Regions the configuration's
+/// stored document expands into a bounded topology, the names a list of named definitions
+/// gives its entries must be DISTINCT, since a name is the identity of the object it
+/// defines, and the Regions the configuration's
 /// `edge-locations` claim must be DISTINCT, since a core network holds at most one edge per
 /// Region. The deeper semantics of the document
 /// (which segments may share routes, which attachments map where) belong to the operations
@@ -132,6 +134,28 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
         }
     }
 
+    // Every `asn-ranges` entry is a range of AS numbers the core network's edges are
+    // assigned from ([`AsnPool`]), written `"<first>-<last>"`. A range whose FIRST number
+    // is past its last holds no AS number at all, so it is refused rather than stored as a
+    // range no edge can ever be given an ASN out of. The walk is bounded by the cap the
+    // pool itself reads the list under ([`MAX_POLICY_ASN_RANGES`]).
+    let asn_ranges = root
+        .get(POLICY_CONFIGURATION)
+        .and_then(::serde_json::Value::as_object)
+        .and_then(|configuration| configuration.get(POLICY_ASN_RANGES))
+        .and_then(::serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for (index, entry) in asn_ranges.iter().enumerate().take(MAX_POLICY_ASN_RANGES) {
+        if let Some((first, last)) = asn_range_bounds(entry).filter(|(first, last)| first > last) {
+            let path = asn_range_path(index);
+            errors.push(policy_error(
+                POLICY_ERROR_INVALID_ASN_RANGE,
+                format!("{path}: start ASN {first} is greater than end ASN {last}"),
+                &path,
+            ));
+        }
+    }
+
     // The per-value lengths the shapes this topology is reported through allow. Capping
     // them is what bounds the derived topology in BYTES as well as in entries.
     //
@@ -183,24 +207,54 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
         }
     }
 
-    for (key, cap) in [
-        (POLICY_SEGMENTS, MAX_POLICY_SEGMENTS),
+    // The two lists that DEFINE named objects of the core network. A name is the identity
+    // of the object it defines — every other part of the document addresses a segment or a
+    // network function group by it — so inside one list a name defines at most ONE object:
+    // the entry repeating a name an earlier entry of the same list already defined defines
+    // nothing and is refused, naming the entry that defined it first. The first definition
+    // is found by looking back over the entries already walked, exactly as the
+    // edge-location walk above does, so the look-back is bounded by the list's own cap.
+    for (key, cap, repeat_code, noun) in [
+        (
+            POLICY_SEGMENTS,
+            MAX_POLICY_SEGMENTS,
+            POLICY_ERROR_NON_UNIQUE_SEGMENT_DEFINITION,
+            POLICY_NOUN_SEGMENT,
+        ),
         (
             POLICY_NETWORK_FUNCTION_GROUPS,
             MAX_POLICY_NETWORK_FUNCTION_GROUPS,
+            POLICY_ERROR_NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION,
+            POLICY_NOUN_NETWORK_FUNCTION_GROUP,
         ),
     ] {
-        for (index, entry) in root
+        let defined = root
             .get(key)
             .and_then(::serde_json::Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .enumerate()
-            .take(cap)
-        {
+            .map_or(&[][..], Vec::as_slice);
+        for (index, entry) in defined.iter().enumerate().take(cap) {
             let Some(name) = entry.get(POLICY_NAME).and_then(::serde_json::Value::as_str) else {
                 continue;
             };
+            // A name is matched as written: two entries define the same object only when
+            // they spell its name the same way.
+            let first = defined[..index].iter().position(|earlier| {
+                earlier
+                    .get(POLICY_NAME)
+                    .and_then(::serde_json::Value::as_str)
+                    == Some(name)
+            });
+            if let Some(first) = first {
+                let path = policy_definition_path(key, index);
+                errors.push(policy_error(
+                    repeat_code,
+                    format!(
+                        "{path}: {noun} already defined at {}",
+                        policy_definition_path(key, first)
+                    ),
+                    &path,
+                ));
+            }
             let length = name.chars().count();
             if length > MAX_POLICY_NAME_CHARS {
                 errors.push(policy_error(
@@ -2121,12 +2175,42 @@ pub const POLICY_ERROR_INVALID_VALUE: &str = "INVALID_VALUE";
 /// Region an earlier entry of the same list already claimed, since a core network holds at
 /// most one edge per Region.
 pub const POLICY_ERROR_LOCATION_ALREADY_USED: &str = "LOCATION_ALREADY_USED";
+/// See [`POLICY_ERROR_INVALID_JSON`]; raised for the `segments` entry whose `name` an
+/// earlier entry of the same list already defined, since a name is the identity of the
+/// segment it defines.
+pub const POLICY_ERROR_NON_UNIQUE_SEGMENT_DEFINITION: &str = "NON_UNIQUE_SEGMENT_DEFINITION";
+/// See [`POLICY_ERROR_INVALID_JSON`]; raised for an `asn-ranges` entry holding no AS
+/// number, its first past its last ([`asn_range_bounds`]).
+pub const POLICY_ERROR_INVALID_ASN_RANGE: &str = "INVALID_ASN_RANGE";
+/// See [`POLICY_ERROR_NON_UNIQUE_SEGMENT_DEFINITION`], for the `network-function-groups`
+/// list, whose entries are named and addressed the same way.
+pub const POLICY_ERROR_NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION: &str =
+    "NON_UNIQUE_NETWORK_FUNCTION_GROUP_DEFINITION";
+
+/// What one entry of a named-definition list defines, as the refusal of a repeated
+/// definition names it: the object the entry would have defined.
+pub(super) const POLICY_NOUN_SEGMENT: &str = "segment";
+/// See [`POLICY_NOUN_SEGMENT`].
+pub(super) const POLICY_NOUN_NETWORK_FUNCTION_GROUP: &str = "network function group";
+
+/// The JSON path of the entry at `index` of the document's named-definition list `key`,
+/// which is both where a refusal about that entry is reported and what a repeat of its
+/// name names as the entry that defined it first.
+pub(super) fn policy_definition_path(key: &str, index: usize) -> String {
+    format!("$.{key}[{index}]")
+}
 
 /// The JSON path of the `location` of the `edge-locations` entry at `index` of a document's
 /// `core-network-configuration`, which is both where a refusal about that entry is reported
 /// and what a repeat of its Region names as the position that claimed it first.
 pub(super) fn edge_location_path(index: usize) -> String {
     format!("$.{POLICY_CONFIGURATION}.{POLICY_EDGE_LOCATIONS}[{index}].{POLICY_LOCATION}")
+}
+
+/// The JSON path of the `asn-ranges` entry at `index` of a document's
+/// `core-network-configuration`, where a refusal about that entry is reported.
+pub(super) fn asn_range_path(index: usize) -> String {
+    format!("$.{POLICY_CONFIGURATION}.{POLICY_ASN_RANGES}[{index}]")
 }
 
 /// One entry of a `CoreNetworkPolicyException`'s `Errors` list.
@@ -2259,17 +2343,29 @@ impl AsnPool {
 /// BGP AS number lives in, names no assignable ASN and is answered `None` — an entry no
 /// assignment can be made from, rather than one that is quietly reinterpreted.
 pub(super) fn parse_asn_range(value: &::serde_json::Value) -> Option<(i64, i64)> {
-    let (low, high) = if let Some(single) = value.as_i64() {
-        (single, single)
-    } else {
-        let text = value.as_str()?.trim();
-        match text.split_once('-') {
-            Some((low, high)) => (low.trim().parse::<i64>().ok()?, high.trim().parse::<i64>().ok()?),
-            None => {
-                let single = text.parse::<i64>().ok()?;
-                (single, single)
-            }
-        }
-    };
+    let (low, high) = asn_range_bounds(value)?;
     (low <= high && low >= ASN_MIN && high <= ASN_MAX).then_some((low, high))
+}
+
+/// The `(first, last)` AS numbers an `asn-ranges` entry is WRITTEN with, or `None` for an
+/// entry that is not written as a range at all.
+///
+/// Only the form is read here, so an entry whose first number is past its last — a range
+/// holding no AS number, which [`validate_policy_document`] refuses — is answered as
+/// written rather than as nothing.
+pub(super) fn asn_range_bounds(value: &::serde_json::Value) -> Option<(i64, i64)> {
+    if let Some(single) = value.as_i64() {
+        return Some((single, single));
+    }
+    let text = value.as_str()?.trim();
+    match text.split_once('-') {
+        Some((low, high)) => Some((
+            low.trim().parse::<i64>().ok()?,
+            high.trim().parse::<i64>().ok()?,
+        )),
+        None => {
+            let single = text.parse::<i64>().ok()?;
+            Some((single, single))
+        }
+    }
 }
