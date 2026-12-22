@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_in_force = application.version_id;
         let token_in_force = application.conditional_token.clone();
         let runtime_environment = application.runtime_environment.clone();
-        let attached = application.cloud_watch_logging_options.len();
+        let attached = application.described_logging_options();
 
         // The change is made against a NAMED version of the application, by whichever of
         // the two members the caller supplied — the rule every operation of this service
@@ -297,6 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             store.record_completed_operation(&name, Self::NAME, now)
         };
+        // The version this change minted is part of what the operation DID, so it is recorded
+        // on the operation's own record, which `DescribeApplicationOperation` reports.
+        store.record_version_change(&name, &operation_id);
 
         // Answered out of the store, so what the caller receives is exactly what a later
         // DescribeApplication will report.
@@ -309,16 +312,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How many CloudWatch log streams one stored application carries.
-///
-/// The model publishes no bound on `CloudWatchLoggingOptions` and AWS publishes the quota
-/// as adjustable, so this ceiling is the emulator's OWN bound on growth a caller drives:
-/// every accepted call attaches another description that is held for the life of the
-/// process, and only `DeleteApplicationCloudWatchLoggingOption` takes one away. It is set
-/// high enough that no ordinary workflow meets it, and a caller that does is refused with
-/// the modelled `InvalidArgumentException` this operation declares rather than having its
-/// configuration silently trimmed.
-const MAX_LOGGING_OPTIONS: usize = 50;
+/// How many CloudWatch log streams one stored application carries: the store's own ceiling
+/// ([`crate::state::MAX_LOGGING_OPTIONS_PER_APPLICATION`], which states why there is one),
+/// so this handler and the writer it calls hold to ONE number. A caller that reaches it is
+/// refused with the modelled `InvalidArgumentException` this operation declares rather than
+/// having its configuration silently trimmed.
+const MAX_LOGGING_OPTIONS: usize = crate::state::MAX_LOGGING_OPTIONS_PER_APPLICATION;
 
 /// Lift the shared refusal of the version this change is addressed to onto this operation's
 /// modelled errors: a request that addresses no version carries a parameter value that is

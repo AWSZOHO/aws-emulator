@@ -300,6 +300,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             store.record_completed_operation(&name, Self::NAME, now)
         };
+        // The version this change minted is part of what the operation DID, so it is recorded
+        // on the operation's own record, which `DescribeApplicationOperation` reports.
+        store.record_version_change(&name, &operation_id);
 
         // Answered out of the store, so what the caller receives is exactly what a later
         // DescribeApplication will report — including the ABSENCE of the member for an

@@ -548,6 +548,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             store.record_completed_operation(&name, Self::NAME, now)
         };
+        // The version this update minted is part of what the operation DID, so it is recorded
+        // on the operation's own record: `DescribeApplicationOperation` reports it as the
+        // `ApplicationVersionChangeDetails` of this operation.
+        store.record_version_change(&name, &operation_id);
 
         // Read the answer back out of the store, so what the caller receives is exactly
         // what a later DescribeApplication will report.

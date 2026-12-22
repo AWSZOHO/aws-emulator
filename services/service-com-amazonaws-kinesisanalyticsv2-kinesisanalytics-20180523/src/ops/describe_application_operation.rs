@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeApplicationOperation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeApplicationOperation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeApplicationOperation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports one stored operation of the application the request names, read off
+//! the log every writer of this store keeps. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +141,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeApplicationOperation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeApplicationOperationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeApplicationOperation"))
+        // `ApplicationName`'s and `OperationId`'s length and pattern are refused at the
+        // boundary with HTTP 400 before this handler runs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeApplicationOperationErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(
+                            "this service is not mounted on a stateful engine, so no \
+                             application operation can be read"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+        // Reporting, not mutating: settling materialises only the completion this
+        // application's outstanding operation was already owed, so an operation whose end
+        // had come reports `SUCCESSFUL` with the timestamp it was owed at — which is what
+        // tracking the progress of an asynchronous operation through this reader means.
+        store.settle_named(&input.application_name);
+
+        let Some(application) = store.applications.get(&input.application_name) else {
+            return Err(
+                DescribeApplicationOperationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_application_message(
+                            &input.application_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "This operation is supported only for Managed Service for Apache Flink" (this
+        // operation's doc), the same sentence the version readers carry: an operation log is
+        // kept for an application of that kind, so a SQL application or a Studio notebook is
+        // refused with the modelled `UnsupportedOperationException` (HTTP 400) whatever
+        // operation it names. Decided against the runtime the STORED application runs on.
+        if !crate::state::is_flink_runtime(&application.runtime_environment) {
+            return Err(
+                DescribeApplicationOperationErrorModeled::UnsupportedOperationException(
+                    UnsupportedOperationException {
+                        message: Some(crate::state::unsupported_for_runtime_message(
+                            Self::NAME,
+                            &application.runtime_environment,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The detail is the stored record of the operation the id names, so what a caller
+        // reads back is what the writer that performed it recorded.
+        let Some(application_operation_info_details) =
+            application.operation_details(&input.operation_id)
+        else {
+            return Err(
+                DescribeApplicationOperationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_application_operation_message(
+                            &input.operation_id,
+                            &input.application_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeApplicationOperationOutput {
+            application_operation_info_details: Some(application_operation_info_details),
+        })
     }
 }
+
+/// What this reader reports, driven over the wire.
+///
+/// The `#[path]` is what points the child at `ops/describe_application_operation/`: this
+/// module is declared from the generated operation list, so a bare `mod tests;` would be
+/// looked for beside that list instead.
+#[cfg(test)]
+#[path = "describe_application_operation/tests.rs"]
+mod tests;

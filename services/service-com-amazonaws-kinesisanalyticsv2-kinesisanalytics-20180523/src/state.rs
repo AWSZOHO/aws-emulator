@@ -20,7 +20,8 @@
 //! Beside the records themselves this module owns the two projections every reader
 //! needs ([`Application::detail`], [`Application::summary`]), the per-version records a
 //! version reader reports ([`Application::version_detail`],
-//! [`Application::version_summaries`]), the tag list the tagging operations read and write
+//! [`Application::version_summaries`]), the record of one operation an operation reader
+//! reports ([`Application::operation_details`]), the tag list the tagging operations read and write
 //! ([`Application::tag_list`]), the resolution of a `ResourceARN` to the application it
 //! names ([`ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::application_by_arn`]),
 //! the merge an update applies
@@ -59,9 +60,10 @@ use crate::ops::types::{
     ApplicationCodeConfigurationDescription, ApplicationConfiguration,
     ApplicationConfigurationDescription, ApplicationConfigurationUpdate, ApplicationDetail,
     ApplicationEncryptionConfigurationDescription,
-    ApplicationMaintenanceConfigurationDescription, ApplicationSnapshotConfigurationDescription,
+    ApplicationMaintenanceConfigurationDescription, ApplicationOperationInfoDetails,
+    ApplicationSnapshotConfigurationDescription,
     ApplicationSummary, ApplicationSystemRollbackConfigurationDescription,
-    ApplicationVersionSummary,
+    ApplicationVersionChangeDetails, ApplicationVersionSummary,
     CatalogConfigurationDescription, CheckpointConfigurationDescription, CodeContentDescription,
     CustomArtifactConfigurationDescription, DeployAsApplicationConfigurationDescription,
     EnvironmentPropertyDescriptions, FlinkApplicationConfigurationDescription,
@@ -134,6 +136,13 @@ pub struct AppOperation {
     pub status: String,
     pub start_time: DateTime,
     pub end_time: Option<DateTime>,
+    /// "Information about the version changes that the operation applied to the
+    /// application" (`ApplicationVersionChangeDetails`), for an operation that minted a new
+    /// version; `None` for one that moved no version, such as a start or a stop. Held on the
+    /// record the change belongs to, so a reader of an older operation reports the change
+    /// THAT operation made rather than the application's latest one
+    /// ([`ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::record_version_change`]).
+    pub version_change: Option<ApplicationVersionChangeDetails>,
 }
 
 /// One stored snapshot of an application's state.
@@ -271,6 +280,50 @@ impl Application {
         self.pending = None;
     }
 
+    /// The record of one operation performed on this application, or `None` when its log
+    /// holds no operation under that id.
+    ///
+    /// An operation is read within the application it was performed on, so an id this
+    /// application holds no record of names no operation, whatever another application's log
+    /// holds.
+    pub fn operation(&self, operation_id: &str) -> Option<&AppOperation> {
+        self.operations
+            .iter()
+            .find(|operation| operation.operation_id == operation_id)
+    }
+
+    /// The `ApplicationOperationInfoDetails` `DescribeApplicationOperation` reports for one
+    /// operation of this application, read off the record its writer stored.
+    ///
+    /// `EndTime` is a required member, so an operation still outstanding reports the instant
+    /// its completion is OWED — the one its pending transition is stamped with, which is the
+    /// same instant the record carries once it settles ([`Application::settle`]) — rather
+    /// than an instant chosen per read, so repeated reads of one operation report the same
+    /// end. An operation that carries neither reports the instant it started, which is the
+    /// only instant known of it.
+    pub fn operation_details(&self, operation_id: &str) -> Option<ApplicationOperationInfoDetails> {
+        let operation = self.operation(operation_id)?;
+        let owed_end = self
+            .pending
+            .as_ref()
+            .filter(|pending| pending.operation_id == operation.operation_id)
+            .map(|pending| pending.due_wall);
+        Some(ApplicationOperationInfoDetails {
+            operation: operation.operation.clone(),
+            start_time: operation.start_time,
+            end_time: operation
+                .end_time
+                .or(owed_end)
+                .unwrap_or(operation.start_time),
+            operation_status: operation.status.clone(),
+            application_version_change_details: operation.version_change.clone(),
+            // `OperationFailureDetails` "provides a description of the operation failure",
+            // and no operation this service accepts fails: one it does not accept is refused
+            // with a modelled error instead, so no stored record is in a failed status.
+            operation_failure_details: None,
+        })
+    }
+
     /// Whether this application's stored configuration carries the code its runtime would
     /// run: `ApplicationCodeConfigurationDescription.CodeContentDescription` naming
     /// non-empty inline text, an S3 object, or a non-empty zip the creator uploaded (which
@@ -321,6 +374,15 @@ impl Application {
             .and_then(|cfg| cfg.sql_application_configuration_description.as_ref())
             .and_then(|sql| sql.input_descriptions.as_ref())
             .map_or(0, Vec::len)
+    }
+
+    /// How many CloudWatch log streams this application is already monitored through — the
+    /// count `AddApplicationCloudWatchLoggingOption` holds to
+    /// [`MAX_LOGGING_OPTIONS_PER_APPLICATION`].
+    ///
+    /// Read off the STORED descriptions, for the reason [`Self::described_outputs`] is.
+    pub fn described_logging_options(&self) -> usize {
+        self.cloud_watch_logging_options.len()
     }
 
     /// The `ApplicationDetail` `CreateApplication` and `DescribeApplication` return.
@@ -951,6 +1013,21 @@ pub const MAX_STREAMING_SOURCES_PER_APPLICATION: usize = 1;
 /// application still writes to.
 pub const MAX_OUTPUTS_PER_APPLICATION: usize = 3;
 
+/// How many CloudWatch log streams ONE application is monitored through.
+///
+/// The model publishes no bound on `CloudWatchLoggingOptions` and AWS publishes the quota as
+/// adjustable, so the NUMBER here is the emulator's own: every accepted
+/// `AddApplicationCloudWatchLoggingOption` appends one description to the stored application
+/// and to each version retained of it, and only
+/// `DeleteApplicationCloudWatchLoggingOption` takes one away, so without a ceiling a caller
+/// repeating the operation grows one application's configuration — and the answer that
+/// reports it — without limit. Same reasoning as [`MAX_OUTPUTS_PER_APPLICATION`], and
+/// REFUSED rather than trimmed for the same reason: a log stream dropped to make room would
+/// be one the caller believes its application is still monitored through. Held to in
+/// [`ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::add_logging_option`] as
+/// well as in the handler, so no writer can grow the list past it.
+pub const MAX_LOGGING_OPTIONS_PER_APPLICATION: usize = 50;
+
 /// The ceiling on user-defined application tags, from the `CreateApplication$Tags`,/// `TagResource` and `TooManyTagsException` docs: "the maximum number of application tags
 /// includes system tags. The maximum number of user-defined application tags is 50". The
 /// modelled `Tags` bound (`@length 1..200`) counts the system tags too, so this ceiling is
@@ -1088,6 +1165,10 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
                 status: status.to_string(),
                 start_time,
                 end_time,
+                // Recorded by the writer that minted a version, if this operation did
+                // ([`Self::record_version_change`]); an operation that moves no version
+                // never carries one.
+                version_change: None,
             });
             if app.operations.len() > MAX_OPERATIONS_PER_APPLICATION {
                 let excess = app.operations.len() - MAX_OPERATIONS_PER_APPLICATION;
@@ -1095,6 +1176,37 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             }
         }
         operation_id
+    }
+
+    /// Record on `operation_id` the version change the application has just made.
+    ///
+    /// `ApplicationVersionChangeDetails` "contains information about the version changes that
+    /// the operation applied to the application", so the change belongs to the operation
+    /// record rather than to the application: call this from a writer that advanced the
+    /// version ([`Self::advance_version`]) in the SAME call, right after recording its
+    /// operation. The two versions are read off the stored application — the one it moved on
+    /// from and the one now in force — so the record can never disagree with the application
+    /// about the change it made. Does nothing when no application is stored under `name`,
+    /// when the log holds no operation under that id, or when the application has left no
+    /// earlier version.
+    pub fn record_version_change(&mut self, name: &str, operation_id: &str) {
+        let Some(app) = self.applications.get_mut(name) else {
+            return;
+        };
+        let Some(updated_from) = app.version_updated_from else {
+            return;
+        };
+        let updated_to = app.version_id;
+        if let Some(operation) = app
+            .operations
+            .iter_mut()
+            .find(|operation| operation.operation_id == operation_id)
+        {
+            operation.version_change = Some(ApplicationVersionChangeDetails {
+                application_version_updated_from: updated_from,
+                application_version_updated_to: updated_to,
+            });
+        }
     }
 
     /// Move `name` into `transient_status` now and owe `settled_status` to the clock.
@@ -1717,13 +1829,22 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// The whole accepted mutation of `AddApplicationCloudWatchLoggingOption`, in one place
     /// beside the other writers of this store: the description (with the id the service
     /// assigns it), the version advance, and the answer read back out of what was stored.
-    /// `None` when no application is stored under `application`.
+    /// `None` when no application is stored under `application`, and when the one stored is
+    /// already monitored through [`MAX_LOGGING_OPTIONS_PER_APPLICATION`] log streams — the
+    /// second line of defence behind the handler's own check, so no writer can grow one
+    /// application's configuration past it. Nothing is written and no version is consumed on
+    /// either.
     pub fn add_logging_option(
         &mut self,
         application: &str,
         option: &CloudWatchLoggingOption,
         now: DateTime,
     ) -> Option<(i64, Vec<CloudWatchLoggingOptionDescription>)> {
+        if self.applications.get(application)?.described_logging_options()
+            >= MAX_LOGGING_OPTIONS_PER_APPLICATION
+        {
+            return None;
+        }
         // Described exactly as a create describes the log streams it attaches, so one
         // added after the fact carries the same id form and the same members.
         let described = self.describe_logging_options(std::slice::from_ref(option));
@@ -2616,6 +2737,14 @@ pub const TRANSITION_UPDATED: &str = "Updated";
 /// [`missing_application_message`] uses for the application itself.
 pub fn missing_application_version_message(version_id: i64, application: &str) -> String {
     format!("Application version '{version_id}' does not exist for application {application}.")
+}
+
+/// How this service words a lookup miss on one OPERATION of an application: the id the
+/// caller asked for and the application it was looked for in, in the sentence shape
+/// [`missing_application_version_message`] uses for one version of an application and
+/// [`missing_snapshot_operation_message`] for one operation of an enhanced snapshot.
+pub fn missing_application_operation_message(operation_id: &str, application: &str) -> String {
+    format!("Application operation '{operation_id}' does not exist for application {application}.")
 }
 
 /// How this service words a call refused because the operation it names is supported only
