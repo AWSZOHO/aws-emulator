@@ -60,9 +60,9 @@ pub use tag_requests::*;
 mod sign_in_options;
 pub use sign_in_options::*;
 
-/// Where a client fetches the portal icon of an application-provider catalog entry, and the
-/// image this emulator answers there. Re-exported, so `crate::state::provider_icon_url` and
-/// friends stay the paths the two provider reads and the serving route ask them through.
+/// Where the published catalog serves the portal icon of an application-provider catalog entry.
+/// Re-exported, so `crate::state::provider_icon_url` and friends stay the paths the two provider
+/// reads ask them through.
 mod provider_icons;
 pub use provider_icons::*;
 

@@ -400,8 +400,8 @@ pub(crate) fn assert_display_data(
     );
 
     // `IconUrl` is the icon of the entry's OWN asset, reported for EVERY entry at the address
-    // this emulator serves it at. `application_provider_published_icons.rs` owns the suite
-    // that states this rule and follows the address.
+    // the published catalog serves that asset at. `application_provider_published_icons.rs`
+    // owns the suite that states this rule.
     let icon_url = display_data["IconUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("case {id:?}: expected a reported IconUrl, got {display_data}"));

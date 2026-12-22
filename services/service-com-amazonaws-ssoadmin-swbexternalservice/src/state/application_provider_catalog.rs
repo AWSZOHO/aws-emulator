@@ -54,9 +54,8 @@ pub struct BuiltInApplicationProvider {
     /// Per-entry published data: the asset id belongs to the catalog entry, not to the
     /// provider's id or display name. Every entry of the catalog publishes an icon
     /// ([`Self::icon_asset_id`]), so an entry no recorded address names is published under the
-    /// asset id derived from its own id ([`derived_icon_asset_id`]) — an asset of this
-    /// emulator's own, which is the namespace the published address is composed in
-    /// ([`provider_icon_url`]).
+    /// asset id derived from its own id ([`derived_icon_asset_id`]), reported in the same
+    /// published address form every other entry's asset is reported in ([`provider_icon_url`]).
     pub recorded_icon_asset_id: Option<&'static str>,
 }
 
@@ -166,20 +165,20 @@ impl BuiltInApplicationProvider {
         }
     }
 
-    /// This provider's `DisplayData$IconUrl`: the address of the icon of the entry's own
-    /// asset ([`Self::icon_asset_id`]) on `endpoint_base`, the endpoint THIS emulator answers
-    /// requests at ([`provider_icon_url`]), which is where this service serves that icon
-    /// (`crate::service::provider_icon`).
-    pub fn icon_url(&self, endpoint_base: &str) -> String {
-        provider_icon_url(endpoint_base, &self.icon_asset_id())
+    /// This provider's `DisplayData$IconUrl`: the address the published catalog reports the icon
+    /// of the entry's own asset ([`Self::icon_asset_id`]) at ([`provider_icon_url`]) — the
+    /// catalog's own published asset address, which nothing of the request that read the entry
+    /// reaches.
+    pub fn icon_url(&self) -> String {
+        provider_icon_url(&self.icon_asset_id())
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
-    /// composed from it, and the address of the entry's own portal icon on `endpoint_base`.
-    pub fn display_data(&self, endpoint_base: &str) -> DisplayData {
+    /// composed from it, and the published address of the entry's own portal icon.
+    pub fn display_data(&self) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: Some(self.icon_url(endpoint_base)),
+            icon_url: Some(self.icon_url()),
             description: Some(self.description()),
         }
     }
@@ -241,8 +240,8 @@ impl BuiltInApplicationProvider {
     /// projection `ListApplicationProviders` reports, holding exactly what
     /// `DescribeApplicationProvider` reports for the same entry, under this provider's ARN
     /// in the `aws` partition.
-    pub fn to_shape(&self, endpoint_base: &str) -> ApplicationProvider {
-        self.to_shape_under_arn(self.arn(), endpoint_base)
+    pub fn to_shape(&self) -> ApplicationProvider {
+        self.to_shape_under_arn(self.arn())
     }
 
     /// This provider as the modeled `ApplicationProvider` shape, reported under
@@ -252,15 +251,11 @@ impl BuiltInApplicationProvider {
     /// ([`built_in_application_provider`] matches on the id alone), so a read that was
     /// ASKED about one partition reports the entry under the ARN it was asked about; an
     /// enumeration, which is asked about no ARN at all, reports [`Self::arn`].
-    pub fn to_shape_under_arn(
-        &self,
-        application_provider_arn: String,
-        endpoint_base: &str,
-    ) -> ApplicationProvider {
+    pub fn to_shape_under_arn(&self, application_provider_arn: String) -> ApplicationProvider {
         ApplicationProvider {
             application_provider_arn,
             federation_protocol: Some(self.federation_protocol.to_string()),
-            display_data: Some(self.display_data(endpoint_base)),
+            display_data: Some(self.display_data()),
             resource_server_config: self.resource_server_config(),
         }
     }
@@ -396,8 +391,9 @@ const fn published_consent_text(
 /// here leads with the entries the recorded catalog publishes first
 /// (`catalog/Statuspage`, `catalog/DuoNetworkGateway`, `catalog/DruvaInSync`, the Glue
 /// provider, `catalog/AdobeConnect`, `catalog/CMNTY`, `catalog/Dmarcian`,
-/// `catalog/Buildkite`, the Athena provider, `catalog/Jamf` and the `codewhisperer`
-/// provider a portal displays as `Kiro`), so the first page a client sees is the
+/// `catalog/Buildkite`, the Athena provider, `catalog/Jamf`, the `codewhisperer`
+/// provider a portal displays as `Kiro` and `catalog/Accredible`), so the first page a client
+/// sees is the
 /// published one; the entries after them are the ones this emulator publishes, in the order
 /// written here, which is not the published order of any larger catalog.
 /// An entry's DISPLAY NAME is per-entry published data too — the label a portal shows,
@@ -405,8 +401,8 @@ const fn published_consent_text(
 /// entry's id — and so is the asset its icon is published under.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
-/// is the icon of the entry's own asset, reported for EVERY entry at the address this
-/// emulator serves it at ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
+/// is the icon of the entry's own asset, reported for EVERY entry at the address the published
+/// catalog serves that asset at ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
 /// two forms above; and a `ResourceServerConfig` exactly when it publishes access scopes,
 /// each scope reported with the consent text the catalog records for it, or the trusted
 /// identity propagation sentence naming the service it propagates an identity into
@@ -425,7 +421,8 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // `app-8169e7e8bc808e26`, the CMNTY entry's under `app-f30329fdb4bfce81`, the Dmarcian
     // entry's under `app-e033e0abe6cf11d2`, the Athena provider's under
     // `app-ef2b73498322a6ec`, the Jamf entry's under `app-6609afc77952eb2a`, the Kiro
-    // provider's under `app-2c5d6d7f36b1cdfa` and the custom provider's under
+    // provider's under `app-2c5d6d7f36b1cdfa`, the Accredible entry's under
+    // `app-4ab34e9999a1985f` and the custom provider's under
     // `app-efbe0dd582ec4f87`. An asset
     // id is per-entry data, so an entry whose published asset id is not written out here is
     // published under the asset derived from its own id
@@ -493,8 +490,52 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         "6609afc77952eb2a",
     ),
     recorded_icon(
-        aws_managed_provider("codewhisperer", "Kiro", &[]),
+        aws_managed_provider(
+            "codewhisperer",
+            "Kiro",
+            // The access scopes the published catalog reports on this entry's resource server,
+            // each with the consent text it publishes for that scope. Recorded behavior: a scope
+            // of this provider is consent to one capability of the application rather than to a
+            // trusted identity propagation, so the propagation sentence does not state it and the
+            // published text is carried per scope.
+            &[
+                published_consent_text(
+                    propagation_scope("codewhisperer:analysis", "Kiro"),
+                    "Details on analysis",
+                    "Enable security scans with suggestions to help remediate issues.",
+                ),
+                published_consent_text(
+                    propagation_scope("codewhisperer:transformations", "Kiro"),
+                    "Details on code transformations",
+                    "Enable automated language upgrade tasks.",
+                ),
+                published_consent_text(
+                    propagation_scope("codewhisperer:completions", "Kiro"),
+                    "Details on completions",
+                    "Enable inline code suggestions based on existing code and comments.",
+                ),
+                published_consent_text(
+                    propagation_scope("codewhisperer:taskassist", "Kiro"),
+                    "Details on feature development",
+                    "Enable generation of plan and code to implement new functionality across \
+                     the user's workspace.",
+                ),
+                published_consent_text(
+                    propagation_scope("codewhisperer:conversations", "Kiro"),
+                    "Details on conversations",
+                    "Enable users to ask software development questions, request explanations \
+                     for their code, etc. via chat.",
+                ),
+            ],
+        ),
         "2c5d6d7f36b1cdfa",
+    ),
+    // The entry the recorded catalog publishes immediately after the Kiro provider: the first
+    // pre-integrated application of the catalog's alphabetical tail, published under the asset id
+    // written out here.
+    recorded_icon(
+        catalog_application("catalog/Accredible", "Accredible"),
+        "4ab34e9999a1985f",
     ),
     // ---- AWS managed providers -------------------------------------------------------
     aws_managed_provider("emr", "Amazon EMR", &[]),
