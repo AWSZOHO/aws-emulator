@@ -66,11 +66,11 @@ pub const REVOCATION_TYPE_CRL: &str = "CRL";
 /// The message a call whose revocation file nothing can be fetched at is refused with, under
 /// the modelled `RevocationContentNotFound`.
 ///
-/// Elastic Load Balancing words this refusal as a FIXED sentence about the file — neither
-/// the bucket nor the key the request named is in it — exactly as it words the same refusal
-/// about a CA certificates bundle
+/// Elastic Load Balancing words this refusal as a FIXED sentence about the revocation CONTENT —
+/// the member name the request carries the address under — with neither the bucket nor the key
+/// in it, exactly as it words the same refusal about a CA certificates bundle
 /// ([`super::CA_CERTIFICATES_BUNDLE_NOT_FOUND_MESSAGE`]).
-pub const REVOCATION_CONTENT_NOT_FOUND_MESSAGE: &str = "Provided revocation file was not found";
+pub const REVOCATION_CONTENT_NOT_FOUND_MESSAGE: &str = "Provided revocation content was not found";
 
 /// The message a call whose revocation file could be fetched and is no certificate
 /// revocation list is refused with, under the modelled `InvalidRevocationContent`.

@@ -2491,6 +2491,25 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DeleteTargetGroup",
         SdkDiagnostic::Attempts,
     ),
+    // The `AWS::ElasticLoadBalancingV2::TrustStoreRevocation` type's provider words the
+    // ATTEMPT-counting shape too, where that service's entry above carries the bare envelope its
+    // LISTENER RULE provider words. Read from the recorded `ResourceStatusReason` of a revocation
+    // file pointed at an Amazon S3 object nothing staged (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__elbv2__s3.cfn-truststorerevocation-\
+    // missing-s3-object-rejected`, whose reason reads `<the service's sentence> (Service:
+    // ElasticLoadBalancingV2, Status Code: 400, Request ID: …) (SDK Attempt Count: …)`). The
+    // removal beside the add is the same provider's other call, which words the shape it words; a
+    // recording of it is what would correct it.
+    (
+        "elasticloadbalancing",
+        "AddTrustStoreRevocations",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "elasticloadbalancing",
+        "RemoveTrustStoreRevocations",
+        SdkDiagnostic::Attempts,
+    ),
     // The calls that act on a listener's CERTIFICATE LIST are CloudFormation's own, not a
     // registry provider's: an `AWS::ElasticLoadBalancingV2::ListenerCertificate` is deployed by
     // a handler CloudFormation ships ([`provisioning::elbv2_listener_certificate`]), built

@@ -310,6 +310,12 @@ impl Owner {
             Self::ElbListenerCertificate => {
                 elbv2_listener_certificate::create(ctx, region, resource).await
             }
+            // A revocation FILE carries no tags of its own either: it is not a resource, but one
+            // revocation list in force in the trust store it names, so CloudFormation propagates
+            // none to it.
+            Self::ElbTrustStoreRevocation => {
+                elbv2_trust_store_revocation::create(ctx, region, resource).await
+            }
             // A DISTRIBUTION is taggable: its `Tags` property is the tag list the create that
             // carries tags takes, so it carries the tags CloudFormation gives it beside its
             // own. An origin access control is not: that type publishes no `Tags` property
@@ -673,6 +679,9 @@ impl Owner {
             // A certificate is in the listener's certificate list the moment
             // `AddListenerCertificates` answers.
             Self::ElbListenerCertificate => Ok(Readiness::Ready),
+            // A revocation file is in the trust store the moment `AddTrustStoreRevocations`
+            // answers: that service reports no state one of them is still being taken in in.
+            Self::ElbTrustStoreRevocation => Ok(Readiness::Ready),
             // A custom domain exists as `CreateDomainName` answers; a MAPPING is reported
             // `PROCESSING` until AppSync has deployed it, which that arm waits out
             // ([`appsync_domain_names::readiness`]).
@@ -1033,6 +1042,10 @@ impl Owner {
             // A certificate attachment publishes no attribute at all: Elastic Load Balancing
             // mints no handle for a certificate-list entry, so there is nothing to read for it.
             Self::ElbListenerCertificate => Ok(BTreeMap::new()),
+            // Nor does a revocation file: what that service reports about one is read back
+            // through its own read of the trust store's revocation files rather than published as
+            // an attribute of the resource.
+            Self::ElbTrustStoreRevocation => Ok(BTreeMap::new()),
         }
     }
 
@@ -1248,6 +1261,9 @@ impl Owner {
             // `RemoveListenerCertificates` takes the certificate off the list as it answers, so
             // there is nothing to wait for either.
             Self::ElbListenerCertificate => Ok(Removal::Gone),
+            // `RemoveTrustStoreRevocations` takes the revocation file off the trust store as it
+            // answers, so there is nothing to wait for either.
+            Self::ElbTrustStoreRevocation => Ok(Removal::Gone),
             // `DeleteDomainName` takes the domain away as it answers — the mapping it
             // carried with it — and `DisassociateApi` leaves the domain carrying none, so
             // there is nothing to wait for either.
@@ -1624,6 +1640,10 @@ impl Owner {
             Self::ElbListenerCertificate => {
                 elbv2_listener_certificate::update(ctx, region, resource, declared).await
             }
+            // A revocation file takes no change at all: Elastic Load Balancing publishes no call
+            // that re-points one, so every property of the type is create-only and the deployment
+            // replaces the resource ([`elbv2_trust_store_revocation::update`]).
+            Self::ElbTrustStoreRevocation => Ok(elbv2_trust_store_revocation::update()),
             // A domain takes its DESCRIPTION, which is the one member `UpdateDomainName`
             // carries, and a mapping takes its API, `AssociateApi` on a domain that already
             // carries one replacing the mapping ([`appsync_domain_names::update`]).
@@ -2008,6 +2028,9 @@ impl Owner {
             // A certificate attachment is not taggable at all: neither call that acts on a
             // certificate list carries a tag, so nothing is asked about its tags.
             Self::ElbListenerCertificate => Ok(()),
+            // Nor is a revocation file: neither call that acts on one carries a tag, so nothing
+            // is asked about its tags.
+            Self::ElbTrustStoreRevocation => Ok(()),
             // Nor are the tags of a custom domain that already exists; a mapping is not
             // taggable at all.
             Self::AppSyncDomainName(_) => Ok(()),
@@ -2328,6 +2351,11 @@ impl Owner {
             Self::ElbListenerCertificate => {
                 elbv2_listener_certificate::delete(ctx, region, resource).await
             }
+            // Nor of a revocation file: there is no such call, so a `Snapshot` deletion policy on
+            // one removes it with no snapshot invented for it.
+            Self::ElbTrustStoreRevocation => {
+                elbv2_trust_store_revocation::delete(ctx, region, resource).await
+            }
             // AppSync takes no snapshot of a custom domain or of a mapping on the way out:
             // there is no such call, so a `Snapshot` deletion policy on either type deletes
             // the resource with no snapshot invented for it.
@@ -2592,6 +2620,9 @@ impl Owner {
             Self::ElbListenerCertificate => {
                 elbv2_listener_certificate::actual_configuration(ctx, region, resource).await?
             }
+            Self::ElbTrustStoreRevocation => {
+                elbv2_trust_store_revocation::actual_configuration(ctx, region, resource).await?
+            }
             Self::AppSyncDomainName(kind) => {
                 appsync_domain_names::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -2764,6 +2795,8 @@ impl Owner {
             // ([`Self::reported_by_a_resource_provider`]), so there is no provider wording to
             // add: what that service answered stands as it came.
             Self::ElbListenerCertificate => message.to_string(),
+            // And so does the revocation-file provider.
+            Self::ElbTrustStoreRevocation => message.to_string(),
             // AppSync's does the same.
             Self::AppSyncDomainName(_) => message.to_string(),
             // And so does its Event API and merged-API provider.
@@ -3152,6 +3185,11 @@ pub(in crate::state) enum Owner {
     /// own but one or more ENTRIES of the certificate list of the listener it names, which
     /// `AddListenerCertificates` adds and `RemoveListenerCertificates` removes.
     ElbListenerCertificate,
+    /// `AWS::ElasticLoadBalancingV2::TrustStoreRevocation`, whose arms are
+    /// [`elbv2_trust_store_revocation`]'s: the resource is no resource of Elastic Load Balancing's
+    /// own but ONE revocation file in force in the trust store it names, which
+    /// `AddTrustStoreRevocations` adds and `RemoveTrustStoreRevocations` takes away.
+    ElbTrustStoreRevocation,
     /// One of the four `AWS::AppConfig::*` types [`appconfig_resources`] creates in AWS
     /// AppConfig: the application, an environment of it, a configuration profile of it and the
     /// deployment strategy a rollout follows. Which of them it is travels with the owner, as
@@ -3382,6 +3420,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == elbv2_listener_certificate::ELB_LISTENER_CERTIFICATE {
         return Some(Owner::ElbListenerCertificate);
+    }
+    if resource_type == elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION {
+        return Some(Owner::ElbTrustStoreRevocation);
     }
     if let Some(kind) = cloudfront_resources::kind_of(resource_type) {
         return Some(Owner::CloudFrontResource(kind));

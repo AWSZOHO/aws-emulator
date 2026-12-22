@@ -1018,6 +1018,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "AWS::ElasticLoadBalancingV2::TargetGroup",
     "AWS::ElasticLoadBalancingV2::TrustStore",
+    // The REVOCATION FILE a template adds to one of those trust stores, added in Elastic Load
+    // Balancing itself (`super::provisioning`): `AddTrustStoreRevocations` puts the certificate
+    // revocation list the declaration names in Amazon S3 into the trust store, and
+    // `RemoveTrustStoreRevocations` takes it out again.
+    crate::state::provisioning::elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION,
     // Amazon OpenSearch Service's predecessor
     "AWS::Elasticsearch::Domain",
     // Amazon EventBridge

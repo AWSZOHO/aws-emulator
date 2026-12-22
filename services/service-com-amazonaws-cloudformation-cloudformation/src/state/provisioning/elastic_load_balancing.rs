@@ -108,8 +108,10 @@ const NOT_FOUND_CODES: &[&str] = &[
 
 /// The code Elastic Load Balancing refuses a call naming a TRUST STORE it does not hold with:
 /// the `awsQueryError` of `TrustStoreNotFoundException`, which every call that addresses a
-/// trust store by ARN answers — the delete and the read of one included.
-const TRUST_STORE_NOT_FOUND: &str = "TrustStoreNotFound";
+/// trust store by ARN answers — the delete and the read of one included, and every call about a
+/// REVOCATION FILE of one ([`super::elbv2_trust_store_revocation`]), where it is what says the
+/// files went with the trust store.
+pub(super) const TRUST_STORE_NOT_FOUND: &str = "TrustStoreNotFound";
 
 /// The code Elastic Load Balancing refuses a call naming a LISTENER it does not hold with: the
 /// `awsQueryError` of `ListenerNotFoundException`, which every call that addresses a listener

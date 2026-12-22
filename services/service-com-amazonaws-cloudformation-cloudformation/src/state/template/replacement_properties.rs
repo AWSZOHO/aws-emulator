@@ -2122,6 +2122,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING => {
             crate::state::provisioner::acm_resources::ACME_EXTERNAL_ACCOUNT_BINDING_REPLACEMENT_PROPERTIES
         }
+        // A trust store REVOCATION FILE keeps everything it was added with: Elastic Load Balancing
+        // publishes no call that re-points one at another object or moves one to another trust
+        // store — `AddTrustStoreRevocations` and `RemoveTrustStoreRevocations` are all there is —
+        // so a declaration stating either property differently asks for a DIFFERENT revocation
+        // file ([`crate::state::provisioning::elbv2_trust_store_revocation::TRUST_STORE_REVOCATION_REPLACEMENT_PROPERTIES`],
+        // read here rather than copied, so the replacement decision and that arm's own reading of
+        // a change it cannot apply cannot disagree).
+        crate::state::provisioning::elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION => {
+            crate::state::provisioning::elbv2_trust_store_revocation::TRUST_STORE_REVOCATION_REPLACEMENT_PROPERTIES
+        }
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }

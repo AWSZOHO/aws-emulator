@@ -981,6 +981,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // returns the stream name, which is what every Kinesis call addresses a stream by.)
         || resource_type == KINESIS_CHANNEL
         || resource_type == KINESIS_STREAM_CONSUMER
+        // An `AWS::ElasticLoadBalancingV2::TrustStoreRevocation` is one more, for the reason its
+        // own module records ([`crate::state::provisioning::elbv2_trust_store_revocation`]): the
+        // resource is ONE revocation file of a trust store, Elastic Load Balancing MINTS the
+        // `RevocationId` every call about one takes, and the type declares no name at all — so the
+        // identity in force is the pair that service answered rather than anything a naming rule
+        // could compute.
+        || resource_type
+            == crate::state::provisioning::elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION
         // The two Amazon GameLift Servers types are two more: neither `CreateBuild` nor
         // `CreateScript` takes an identifier for the resource — a template declares the
         // name, the runtime and the Amazon S3 storage location the code is shipped from —
@@ -2260,6 +2268,18 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // instead ([`crate::state::provisioner::devops_agent_resources::association_identity`]).
         crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION => {
             crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION_IDENTITY
+        }
+        // An `AWS::ElasticLoadBalancingV2::TrustStoreRevocation` is identified by the trust store
+        // the revocation file is in and the `RevocationId` Elastic Load Balancing minted for the
+        // file, which `RemoveTrustStoreRevocations`, `DescribeTrustStoreRevocations` and
+        // `GetTrustStoreRevocationContent` each take together to address one file, the type
+        // declaring no name of its own. The id is that service's to MINT, so the row says what a
+        // client names one by while [`composite_identity`] answers `None` for a declaration that
+        // carries no `RevocationId` to join, and the identity is built from what that service
+        // answered instead
+        // ([`crate::state::provisioning::elbv2_trust_store_revocation::revocation_identity`]).
+        crate::state::provisioning::elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION => {
+            crate::state::provisioning::elbv2_trust_store_revocation::TRUST_STORE_REVOCATION_IDENTITY
         }
         _ => &[],
     }

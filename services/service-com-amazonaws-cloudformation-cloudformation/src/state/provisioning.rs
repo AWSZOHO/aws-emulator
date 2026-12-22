@@ -429,6 +429,12 @@ pub(super) mod elastic_load_balancing;
 /// certificate list of a listener, added in Elastic Load Balancing itself
 /// ([`elbv2_listener_certificate`]).
 mod elbv2_listener_certificate;
+/// `AWS::ElasticLoadBalancingV2::TrustStoreRevocation`: the revocation file a stack adds to a
+/// trust store, added in Elastic Load Balancing itself. Visible to the rest of this service's
+/// state because the type's own NAME, the identity it publishes and the properties a revocation
+/// file cannot take a new value for live here, beside the arm that provisions it
+/// ([`elbv2_trust_store_revocation`]).
+pub(in crate::state) mod elbv2_trust_store_revocation;
 mod iam_policy;
 /// `AWS::IoT::Authorizer`: the custom authorizer a stack declares, created in AWS IoT
 /// itself ([`iot_authorizer`]).
