@@ -261,6 +261,18 @@ const NOT_RUN: &str = "ERR this cache could not run the script to an answer";
 /// code for "busy running a script", with what really happened.
 const BUSY: &str = "BUSY this cache is already running as many scripts at once as it may";
 
+/// How many scripts ONE node is running right now, shared by every session on it — the
+/// engine's own count of "scripts in execution" on the node a session is connected to, which
+/// is what `SCRIPT KILL` is answered out of. A run on ANOTHER cache of this process is another
+/// node's run and is counted on that node, so an idle node is idle whatever else this process
+/// is running.
+pub type SharedRunCount = Arc<::std::sync::atomic::AtomicUsize>;
+
+/// A node that is running nothing: the count one cache's socket starts with.
+pub fn run_count() -> SharedRunCount {
+    Arc::new(::std::sync::atomic::AtomicUsize::new(0))
+}
+
 /// The run slots [`MAX_CONCURRENT_RUNS`] declares, over every cache of this process.
 ///
 /// Held as an `Arc` so a permit is OWNED by the run it bounds rather than by the task awaiting
@@ -384,6 +396,10 @@ pub struct ScriptNode {
     pub serving_slots: Option<(u16, u16)>,
     /// The whole partition, for the `-MOVED` that names the owner of a slot.
     pub cluster_slots: Vec<ShardRouting>,
+    /// How many scripts THIS node is running, counted for as long as each run lasts: a run
+    /// started here adds to it and ends by taking itself off it, which is how a session on
+    /// this node knows whether anything is in execution ([`SharedRunCount`]).
+    pub running: SharedRunCount,
 }
 
 /// What one run came to: the reply the client is answered with, and whether the body
@@ -411,8 +427,11 @@ pub async fn evaluate(
             compiled: false,
         };
     };
-    on_a_thread_of_its_own(permit, move || run_script(&source, &keys, &argv, &node))
-        .await
+    let counted = Arc::clone(&node.running);
+    on_a_thread_of_its_own(permit, Some(counted), move || {
+        run_script(&source, &keys, &argv, &node)
+    })
+    .await
         .unwrap_or_else(|| ScriptOutcome {
             reply: Reply::Error(NOT_RUN.to_string()),
             compiled: false,
@@ -426,7 +445,9 @@ pub async fn compiles(source: Vec<u8>) -> Result<(), String> {
     let Some(permit) = run_slot().await else {
         return Err(BUSY.to_string());
     };
-    on_a_thread_of_its_own(permit, move || compile_check(&source))
+    // A compile check RUNS nothing of the body, so it is no script in execution on the node:
+    // only the process's own bound counts it.
+    on_a_thread_of_its_own(permit, None, move || compile_check(&source))
         .await
         .unwrap_or_else(|| Err(NOT_RUN.to_string()))
 }
@@ -446,20 +467,28 @@ pub async fn compiles(source: Vec<u8>) -> Result<(), String> {
 /// are still alive is refused rather than queued behind them.
 async fn on_a_thread_of_its_own<T: Send + 'static>(
     permit: ::tokio::sync::OwnedSemaphorePermit,
+    node_runs: Option<SharedRunCount>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (answering, answered) = ::tokio::sync::oneshot::channel();
     live_runs().fetch_add(1, Ordering::Relaxed);
+    if let Some(runs) = node_runs.as_ref() {
+        runs.fetch_add(1, Ordering::Relaxed);
+    }
+    let counted = node_runs.clone();
     let spawned = ::std::thread::Builder::new()
         .name(RUN_THREAD_NAME.to_string())
         .stack_size(RUN_STACK_BYTES)
         .spawn(move || {
             // Counted until THIS thread ends, on every path out of it.
-            let _live = LiveRun;
+            let _live = LiveRun(counted);
             let _ = answering.send(work());
         });
     if spawned.is_err() {
         live_runs().fetch_sub(1, Ordering::Relaxed);
+        if let Some(runs) = node_runs.as_ref() {
+            runs.fetch_sub(1, Ordering::Relaxed);
+        }
         return None;
     }
     let produced = ::tokio::time::timeout(CALLER_WAIT_CEILING, answered).await;
@@ -492,26 +521,25 @@ async fn run_slot() -> Option<::tokio::sync::OwnedSemaphorePermit> {
 /// How many runs of this process are ALIVE: started and not yet ended, counting the ones a
 /// session gave up waiting for.
 ///
-/// Public because the session answers `SCRIPT KILL` out of it: with no run in flight, that is
-/// the engine's own `NOTBUSY`.
-pub fn runs_in_flight() -> usize {
-    live_runs().load(Ordering::Relaxed)
-}
-
-/// How many runs of this process are ALIVE: started and not yet ended, counting the ones a
-/// session gave up waiting for.
+/// This is the bound on what the INTERPRETERS of this process hold, which is why it spans
+/// every cache of it. What one node is running is counted on that node instead
+/// ([`SharedRunCount`]), because that is the question a session asks of the node it is on.
 fn live_runs() -> &'static ::std::sync::atomic::AtomicUsize {
     static LIVE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
     &LIVE
 }
 
 /// One live run, counted for as long as its thread lasts: the count is released on EVERY path
-/// out of that thread, so a run that was abandoned stops counting when it really ends.
-struct LiveRun;
+/// out of that thread, so a run that was abandoned stops counting when it really ends. It
+/// carries the count of the NODE the run is on, where the run is counted for the same span.
+struct LiveRun(Option<SharedRunCount>);
 
 impl Drop for LiveRun {
     fn drop(&mut self) {
         live_runs().fetch_sub(1, Ordering::Relaxed);
+        if let Some(runs) = self.0.as_ref() {
+            runs.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1363,6 +1391,7 @@ mod tests {
             cluster_enabled: false,
             serving_slots: None,
             cluster_slots: Vec::new(),
+            running: run_count(),
         }
     }
 

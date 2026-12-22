@@ -1048,6 +1048,10 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         // And one script cache per socket, for the same reason: a script is loaded on the
         // NODE it was sent to ([`scripting`]).
         scripts: Arc::new(Mutex::new(scripting::ScriptCache::default())),
+        // And one count of the scripts in execution per socket, for the same reason: a run
+        // belongs to the node it was sent to, so a session asking this node whether anything
+        // is running is answered about THIS node ([`scripting::SharedRunCount`]).
+        running_scripts: scripting::run_count(),
         // The CloudWatch Logs store of this same engine, which is where a slow-log
         // `LogDeliveryConfiguration` naming a log group delivers. Read once, when the
         // socket is opened: the HANDLE is to the one shared store, so a group created later

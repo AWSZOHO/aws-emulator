@@ -37,15 +37,20 @@ use crate::harness::{params, poll_until, Emulator, Reply, REGION};
 ///
 /// The rows differ along what the rules generalise over: the SIZE of the value (none, a
 /// word, a value far longer than one frame's worth of bytes) and the shape of the key name.
-struct Written {
+///
+/// `pub(crate)` for the reason the data-plane helpers are: a second suite that drives a
+/// snapshot's data set over the wire writes and reads back the same set of keys
+/// ([`crate::restored_cluster_shape_serves_the_captured_keyspace`]), and a second copy of
+/// them would be a second thing to keep correct.
+pub(crate) struct Written {
     case: &'static str,
     key: &'static str,
     value: String,
 }
 
 /// The keys every flow in this suite writes, built once per flow so the long value is not
-/// repeated in the source.
-fn written() -> Vec<Written> {
+/// repeated in the source. See [`Written`] for why this is reachable from a sibling suite.
+pub(crate) fn written() -> Vec<Written> {
     vec![
         Written {
             case: "a word",
@@ -72,7 +77,7 @@ fn written() -> Vec<Written> {
 }
 
 /// Write every row of `written` on `session` and assert each `SET` was accepted.
-async fn write_all(case: &str, session: &mut Session, rows: &[Written]) {
+pub(crate) async fn write_all(case: &str, session: &mut Session, rows: &[Written]) {
     for row in rows {
         let reply = command(case, session, &["SET", row.key, &row.value]).await;
         assert_eq!(
@@ -85,7 +90,7 @@ async fn write_all(case: &str, session: &mut Session, rows: &[Written]) {
 }
 
 /// Assert `session` reads back every row of `written`, and that `absent` is not there.
-async fn assert_reads_back(case: &str, session: &mut Session, rows: &[Written], absent: &[&str]) {
+pub(crate) async fn assert_reads_back(case: &str, session: &mut Session, rows: &[Written], absent: &[&str]) {
     for row in rows {
         let reply = command(case, session, &["GET", row.key]).await;
         assert_eq!(
@@ -606,7 +611,7 @@ async fn a_scaled_shard_moves_its_primary_role_and_keeps_the_data_written_before
 
 /// Read one cache cluster back once the clock has made it `available` and its node is
 /// provisioned, so the endpoint it publishes is there to be read.
-async fn cluster_available(emulator: &Emulator, id: &str) -> Reply {
+pub(crate) async fn cluster_available(emulator: &Emulator, id: &str) -> Reply {
     poll_until(
         emulator,
         REGION,
@@ -624,7 +629,11 @@ async fn cluster_available(emulator: &Emulator, id: &str) -> Reply {
 ///
 /// `extra` carries whatever the row adds beside the identity — the `SnapshotName` a restore
 /// names, for the rows that restore one.
-async fn cache_cluster(emulator: &Emulator, id: &str, extra: &[(&str, &str)]) -> (String, String) {
+pub(crate) async fn cache_cluster(
+    emulator: &Emulator,
+    id: &str,
+    extra: &[(&str, &str)],
+) -> (String, String) {
     let mut pairs = params(&[
         ("CacheClusterId", id),
         ("Engine", "redis"),
@@ -657,7 +666,7 @@ async fn cache_cluster(emulator: &Emulator, id: &str, extra: &[(&str, &str)]) ->
 /// Take one snapshot named `name` of the cache cluster `cluster` and wait until the clock
 /// has made it `available` — the state a client's own `_wait_snapshot_available` waits for
 /// before naming it as a restore source.
-async fn cluster_snapshot(emulator: &Emulator, name: &str, cluster: &str) {
+pub(crate) async fn cluster_snapshot(emulator: &Emulator, name: &str, cluster: &str) {
     cluster_available(emulator, cluster).await;
     let created = emulator
         .call(
@@ -675,7 +684,7 @@ async fn cluster_snapshot(emulator: &Emulator, name: &str, cluster: &str) {
 
 /// Read one cache-cluster snapshot back once the clock has made it `available`, whether it
 /// was `creating` or `restoring` before.
-async fn snapshot_available(emulator: &Emulator, name: &str) -> Reply {
+pub(crate) async fn snapshot_available(emulator: &Emulator, name: &str) -> Reply {
     poll_until(
         emulator,
         REGION,

@@ -66,6 +66,12 @@ pub struct CacheSocket {
     /// on it, as the engine's own script cache is shared by every client of one node
     /// ([`scripting`]).
     pub scripts: SharedScripts,
+    /// How many scripts the node this socket serves is RUNNING — shared by every session on
+    /// it, as the runs of one node are, and counted for as long as each run lasts. A session
+    /// is answered `SCRIPT KILL` out of this and not out of what the process is running, so a
+    /// run on another cache leaves this node's sessions reading an idle node
+    /// ([`scripting::SharedRunCount`]).
+    pub running_scripts: scripting::SharedRunCount,
     /// The CloudWatch Logs store of the same shared engine, where an active slow-log
     /// `LogDeliveryConfiguration` of this cache delivers its records. `None` on an engine
     /// that holds no such store.
@@ -616,10 +622,10 @@ impl Session {
             // The engine's own two subcommands this cache does not serve, each answered for
             // what it is rather than as a subcommand that does not exist. A run here is held
             // to the budget it was given rather than stopped from another session, so a KILL
-            // with nothing running is the engine's own `NOTBUSY`, and one with a run in flight
-            // says what ends a run instead.
+            // with nothing running ON THIS NODE is the engine's own `NOTBUSY`, and one with a
+            // run in flight here says what ends a run instead.
             "kill" => {
-                if scripting::runs_in_flight() == 0 {
+                if self.socket.running_scripts.load(Ordering::Relaxed) == 0 {
                     Reply::Error("NOTBUSY No scripts in execution right now.".to_string())
                 } else {
                     Reply::Error(
@@ -711,6 +717,9 @@ impl Session {
             cluster_enabled: facts.cluster_enabled,
             serving_slots: facts.serving_slots,
             cluster_slots: facts.cluster_slots.clone(),
+            // The runs of the NODE this session is on, which this run joins for as long as it
+            // lasts: what a `SCRIPT KILL` on this node is answered out of.
+            running: Arc::clone(&self.socket.running_scripts),
         };
         let outcome = scripting::evaluate(source.clone(), keys, argv, node).await;
         // A body the node RAN is a body it holds, exactly as the engine caches what it

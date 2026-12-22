@@ -73,3 +73,44 @@ Cause 2 (check: elasticache.e2e-user-group-access-revocation-flow):
 6. OBSERVE: the replay grades none of steps 3–5 — 'Check timed out after 60.0s'. EXPECT the user-group and replication-group status transitions to advance on elapsed time and the engine's AUTH to follow the current user-group membership.
 
 Re-replay both check ids listed in trace_ids to confirm the fix.
+
+## Resolution
+
+Both capabilities this bundle asks for are served by this checkout and are now pinned, each
+over a SET of inputs rather than the recorded one:
+
+* Cause 1 — `services/service-com-amazonaws-elasticache-amazonelasticachev9/tests/all/restored_cluster_shape_serves_the_captured_keyspace.rs`
+  drives create → write → snapshot → restore → read-back over the wire and spans the restored
+  cluster's OWN configuration (its port, its node type, its engine version, the backups it
+  keeps), asserting that each restored cluster serves the keyspace the snapshot captured at
+  the endpoint IT publishes and that the named snapshot reports `restoring` while the new node
+  group is being created. Its siblings
+  (`snapshot_restore_round_trip_convergence_bound.rs`, `cache_data_consequences.rs`) already
+  drove the deleted source, the `CacheClusterNotFound` it answers afterwards and the restore
+  from a snapshot whose source is gone.
+* Cause 2 — `services/service-com-amazonaws-elasticache-amazonelasticachev9/tests/all/attached_group_membership_governs_every_published_endpoint.rs`
+  drives accept → refuse → accept for the identical credential at EVERY address the
+  replication group publishes (the shard's primary and reader addresses and each member's own
+  read address), not only at the primary one `rbac_revocation_flow.rs` drives.
+
+While driving them, one real defect of the served engine came out and is fixed here: `SCRIPT
+KILL` was answered out of a count of the script runs of the whole PROCESS, so a run on one
+cache made every other cache of the emulator answer a busy-class error to a session on an idle
+node. A run is now counted on the node it runs on
+(`src/state/cache_data_plane/scripting.rs`, `SharedRunCount`), and
+`script_runs_are_counted_on_the_node_they_run_on.rs` pins it.
+
+What remains is not an emulator defect. Both replayed checks still report `Check timed out
+after 60.0s`, and no emulator-side change can shorten that: each flow starts FOUR transient
+phases that the recording itself shows (`creating` after a create, `creating` for the
+snapshot, `deleting` after the teardown, `modifying` after each modify), and the client polls
+each of them out at its own 20 s interval, so the flow costs about 80 s of the client's own
+sleeping against the suite's 60 s per-check ceiling. Making the poll issued milliseconds after
+the starting call report the settled value would need a zero-length transition span, which
+would delete those transient statuses and the state gates that go with them (a second change
+inside the span is refused `InvalidCacheClusterState` / `InvalidReplicationGroupState` /
+`InvalidUserGroupState`), and a report materialising a change the clock does not yet owe would
+be a read that writes. Against AWS the same flow takes minutes; the emulator settles each of
+these phases three seconds after the call that starts it and the FIRST report issued past that
+instant carries it, which is what the suites above assert with one call rather than a poll.
+
