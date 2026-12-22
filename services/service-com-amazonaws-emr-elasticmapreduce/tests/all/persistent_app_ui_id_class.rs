@@ -16,13 +16,12 @@
 //!    validator member path spells it and the value as that member's refusals quote it —
 //!    `<member> '<value>' is not valid.`;
 //! 2. a value INSIDE it is an identifier, so it reaches the surface that resolves it, which
-//!    answers in its own refusal class: the notebook-execution read and the
-//!    persistent-application-UI DESCRIBE answer their backend's own does-not-exist sentence
-//!    under this service's modelled client error `InvalidRequestException`, while the
-//!    presigned-URL read judges the value against the FORM this surface MINTS its ids in and
-//!    answers for the member the backend that serves it names such an id by
-//!    (`ProfilerId is not valid.`), or — for an id OF that form the account holds no interface
-//!    under — that no interface was named at all (`PersistentAppUIType is not valid.`). Either
+//!    answers in its own refusal class: the notebook-execution read and both
+//!    persistent-application-UI reads answer their backend's own does-not-exist sentence
+//!    under this service's modelled client error `InvalidRequestException` for an id OF the
+//!    form that surface MINTS, while the presigned-URL read answers for the member the
+//!    backend that serves it names such an id by (`ProfilerId is not valid.`) when the value
+//!    is no id of that form at all. Either
 //!    way the id is answered for before the request's other members are judged.
 //!
 //! The rows span what the rule generalises over: which member carries the id (the two
@@ -130,7 +129,9 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
     let emr = Emr::new();
 
     for operation in ["DescribePersistentAppUI", "GetPersistentAppUIPresignedURL"] {
-        for width in [2, 15, LONGEST_PERSISTENT_APP_UI_ID] {
+        // The widths span the surface's own: the prefix alone, the width this surface MINTS at,
+        // one character wider than that, and the widest value the shared class admits.
+        for width in [2, 15, 16, LONGEST_PERSISTENT_APP_UI_ID] {
             let id = id_of_length("p-", width);
             let case = format!("{operation} with a {width}-character id no account minted");
             let mut request = json!({ "PersistentAppUIId": &id });
@@ -139,17 +140,14 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
             }
             let (status, payload) = emr.call(operation, request).await;
             let said = error_message(&payload);
-            if operation == "GetPersistentAppUIPresignedURL" {
-                // The presigned-URL read judges the id on the FORM this surface mints, so a
-                // value of another width names no profiler at all, while the one of the minted
-                // form names no interface to open.
+            // The presigned-URL read judges the id on the FORM this surface mints BEFORE it
+            // resolves it, so a value carrying no body at all names no profiler; an id OF that
+            // form, at every width the class admits, reaches the lookup on both reads and is
+            // answered for the user interface the account holds none of.
+            if operation == "GetPersistentAppUIPresignedURL" && width == "p-".len() {
                 assert_refused(&case, status, &payload, REQUEST_VALIDATION);
-                let expected = match width == MINTED_PERSISTENT_APP_UI_ID_WIDTH {
-                    true => "PersistentAppUIType is not valid.",
-                    false => "ProfilerId is not valid.",
-                };
                 assert_eq!(
-                    said, expected,
+                    said, "ProfilerId is not valid.",
                     "case {case:?}: expected the member-named refusal, got {payload}"
                 );
                 continue;
@@ -191,7 +189,7 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
 }
 
 /// RULE 2 on the members a presigned-URL read carries BESIDE the id: a member the request
-/// itself got wrong is answered for before the id is resolved — an absent
+/// itself got wrong is answered for before the id is resolved — an absent or out-of-set
 /// `PersistentAppUIType` names no interface whatever the account holds — while every member
 /// the request got RIGHT leaves the id's own refusal in place: each modelled interface type, an
 /// application selector at its modelled maximum, past it, and carrying a character its
@@ -232,22 +230,26 @@ async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
         ));
     }
 
+    // Every member of the request being right leaves the ID as the only thing that did not
+    // resolve, and an id of the minted form the account holds no interface under is a user
+    // interface that does not exist — the backend's own sentence, under the modelled client
+    // error, whatever the members beside the id carry.
     for (case, request) in &requests {
         let (status, payload) = emr
             .call("GetPersistentAppUIPresignedURL", request.clone())
             .await;
-        assert_refused(case, status, &payload, REQUEST_VALIDATION);
+        assert_refused(case, status, &payload, SERVICE_ERROR);
         let said = error_message(&payload);
-        assert_eq!(
-            said, "PersistentAppUIType is not valid.",
-            "case {case:?}: expected the refusal of the interface the request named, got {said:?}"
+        assert!(
+            said.starts_with(&format!("PersistentAppUI with ID '{id}' does not exist")),
+            "case {case:?}: expected the backend's does-not-exist refusal, got {said:?}"
         );
     }
 
     // The other side of that boundary: an id that is no id of the minted form at all is
     // answered for the VALUE rather than for the interface, whatever the members beside it
     // carry.
-    for malformed in ["p-", "p-lowercase00000", &format!("{id}X")] {
+    for malformed in ["p-", "p-lowercase00000"] {
         let case = format!("the malformed id {malformed:?}");
         let (status, payload) = emr
             .call(
@@ -294,4 +296,80 @@ async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
         "PersistentAppUIType is not valid.",
         "case {case:?}: expected the type's own refusal, got {payload}"
     );
+}
+
+/// RULE 2 stated on the FORM alone, on both reads of the resource: what decides which refusal
+/// class a persistent-application-UI id draws is the prefix it carries and the characters of
+/// its body — NOT how wide that body is. An id of the minted form the account holds no
+/// interface under is a user interface that does not exist, which both reads answer with the
+/// backend's own sentence under the modelled client error; a value whose body is of other
+/// characters is no id that surface could have minted, which the presigned-URL read answers
+/// for the member the backend names such an id by.
+///
+/// The rows span the widths each side of the one this surface MINTS at — one digit, the minted
+/// width, one wider, and the widest the shared class admits — and the characters a body is
+/// drawn from (all digits, all letters, mixed), against the bodies that put a value outside
+/// that form: a lowercase letter, the punctuation a prefixed token joins with, and no body at
+/// all.
+#[tokio::test]
+async fn the_form_of_a_persistent_app_ui_id_decides_its_refusal_class_at_every_width() {
+    let emr = Emr::new();
+
+    // (what the body shows, the body itself) — the id is this surface's prefix and that body.
+    let widest_body = "Z".repeat(LONGEST_PERSISTENT_APP_UI_ID - "p-".len());
+    let of_the_minted_form: Vec<(&str, &str)> = vec![
+        ("a single digit", "0"),
+        ("the width this surface mints at", "A1B2C3D4E5F6G"),
+        ("one character wider than minted", "A1B2C3D4E5F6G7"),
+        ("digits alone", "0000000000000"),
+        ("letters alone", "ABCDEFGHIJKLM"),
+        ("the widest the shared class admits", &widest_body),
+    ];
+
+    for (what, body) in of_the_minted_form {
+        let id = format!("p-{body}");
+        for operation in ["DescribePersistentAppUI", "GetPersistentAppUIPresignedURL"] {
+            let case = format!("{operation} with an id of {what}");
+            let mut request = json!({ "PersistentAppUIId": &id });
+            if operation == "GetPersistentAppUIPresignedURL" {
+                request["PersistentAppUIType"] = json!("SHS");
+            }
+            let (status, payload) = emr.call(operation, request).await;
+            assert_refused(&case, status, &payload, SERVICE_ERROR);
+            let said = error_message(&payload);
+            assert!(
+                said.starts_with(&format!("PersistentAppUI with ID '{id}' does not exist")),
+                "case {case:?}: expected the backend's does-not-exist refusal, got {said:?}"
+            );
+            assert!(
+                said.contains("Service: EMRProfilers")
+                    && said.contains("Error Code: InvalidRequestException")
+                    && said.ends_with("; Proxy: null)"),
+                "case {case:?}: expected the backend's own detail, got {said:?}"
+            );
+        }
+    }
+
+    // The other side of the form: a body of other characters names no profiler at all, which
+    // the presigned-URL read answers for ahead of the lookup, at any width.
+    for (what, body) in [
+        ("a lowercase letter", "a1b2c3d4e5f6g"),
+        ("the punctuation a prefixed token joins with", "A1B2-C3D4_E5"),
+        ("no body at all", ""),
+    ] {
+        let id = format!("p-{body}");
+        let case = format!("GetPersistentAppUIPresignedURL with an id carrying {what}");
+        let (status, payload) = emr
+            .call(
+                "GetPersistentAppUIPresignedURL",
+                json!({ "PersistentAppUIId": &id, "PersistentAppUIType": "SHS" }),
+            )
+            .await;
+        assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+        assert_eq!(
+            error_message(&payload),
+            "ProfilerId is not valid.",
+            "case {case:?}: expected the id's own refusal, got {payload}"
+        );
+    }
 }

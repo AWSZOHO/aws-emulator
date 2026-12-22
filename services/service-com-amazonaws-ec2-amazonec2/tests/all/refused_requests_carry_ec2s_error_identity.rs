@@ -999,9 +999,22 @@ async fn a_name_outside_the_ami_name_rule_earns_one_code_and_one_sentence() {
 // ---------------------------------------------------------------------------
 
 /// EC2's sentence for a parameter that only has a meaning together with another one the
-/// request left out: both members named plainly, the one the request GAVE first.
-fn dependency_message(dependent: &str, required: &str) -> String {
-    format!("The parameter {dependent} requires the parameter {required} to be set.")
+/// request left out: both members named, the one the request GAVE first, written as the
+/// surface that answers writes it (`dependent_as_named`).
+fn dependency_message(dependent_as_named: &str, required: &str) -> String {
+    format!("The parameter {dependent_as_named} requires the parameter {required} to be set.")
+}
+
+/// How `action` NAMES the member the request gave in that sentence.
+///
+/// RECORDED: the volume create brackets it, every other surface of this service that answers
+/// the dependency names it bare — one fact per operation, so the sentence itself stays one
+/// template.
+fn dependent_as_named_by(action: &str, dependent: &str) -> String {
+    match action {
+        "CreateVolume" => format!("[{dependent}]"),
+        _ => dependent.to_string(),
+    }
 }
 
 /// A KMS key identifier of the form AWS KMS publishes.
@@ -1010,17 +1023,19 @@ const A_KMS_KEY_ID: &str = "1234abcd-12ab-34cd-56ef-1234567890ab";
 /// RULE: `KmsKeyId` only names HOW something is encrypted, so a request that names one without
 /// asking for encryption is a parameter DEPENDENCY — EC2's `InvalidParameterDependency`,
 /// naming the member the request gave and the member it left out, as the model declares them —
-/// wherever the pair appears, rather than each operation inventing a sentence of its own.
+/// wherever the pair appears, rather than each operation inventing a sentence of its own. The
+/// one thing that varies between surfaces is how that sentence WRITES the member the request
+/// gave ([`dependent_as_named_by`]): the volume create brackets it, the others name it bare.
 ///
 /// The rows are four of the operations that take the pair: an AMI copy, a volume create and
-/// the two imports. The snapshot copy and the volume copy take it too and are driven over the
+/// the two imports — so both wordings are driven here, each against the operation recorded to
+/// word it that way. The snapshot copy and the volume copy take it too and are driven over the
 /// same refusal by their own suites (`super::copy_snapshot`, `super::copy_volumes`), each of
 /// which needs a stored source to copy. Each row also shows the pair HELD together is served,
 /// so the dependency is about the pair and not about the operation.
 #[tokio::test]
 async fn a_kms_key_without_the_encryption_it_belongs_to_is_a_parameter_dependency() {
     let router = emulator();
-    let expected = dependency_message("KmsKeyId", "Encrypted");
     let visible = a_visible_ami("a KMS key without the encryption", &router).await;
 
     // (case, the operation, the fields beside the key)
@@ -1045,6 +1060,7 @@ async fn a_kms_key_without_the_encryption_it_belongs_to_is_a_parameter_dependenc
     for (case, action, fields) in rows {
         let mut params = fields;
         params.push(p("KmsKeyId", A_KMS_KEY_ID));
+        let expected = dependency_message(&dependent_as_named_by(action, "KmsKeyId"), "Encrypted");
         refused(
             &router,
             case,

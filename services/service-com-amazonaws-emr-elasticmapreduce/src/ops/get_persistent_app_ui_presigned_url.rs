@@ -13,10 +13,12 @@
 //! the request does not state is refused with HTTP
 //! 400 `ValidationException` naming that member BEFORE the id is resolved — a member the
 //! request itself got wrong names no interface whatever the account holds — and so is one the
-//! UI it resolved does not publish, and so is an id OF the minted form the account holds no
-//! user interface under: each of the three names no interface this call could open, which is
-//! what that member's own sentence reports
-//! ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]). A value outside the class every
+//! UI it resolved does not publish
+//! ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]). An id OF the minted form the account
+//! holds no user interface under instead names a user interface that does not exist, which is
+//! the backend's own does-not-exist refusal under this operation's modelled
+//! `InvalidRequestException` ([`crate::state::unknown_persistent_app_ui_message`]) — the same
+//! answer the describe beside this read gives. A value outside the class every
 //! identifier member of this service shares never reaches the lookup at all
 //! ([`crate::service::identifier_class`]). An
 //! `ExecutionRoleArn` that is not the ARN of an IAM role is refused the same way, naming its
@@ -198,16 +200,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The UI the URL opens is RESOLVED once the request's own members have been judged: an
-        // id OF the minted form the account holds no user interface under names no interface to
-        // open, which is what the interface-type member reports
-        // ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]) — the same sentence a type the
-        // resolved UI does not publish is refused with below. A value outside the class every
-        // identifier member of this service shares is refused ahead of this lookup, as the id it
-        // is not ([`crate::service::identifier_class`]).
+        // id OF the minted form the account holds no user interface under names a user
+        // interface that does not exist, which is what the backend that serves this surface
+        // answers — its own does-not-exist refusal under this service's modelled client error,
+        // naming the id the request sent
+        // ([`crate::state::unknown_persistent_app_ui_message`]), the same answer the describe
+        // beside this read gives such an id. A value outside the class every identifier member
+        // of this service shares is refused ahead of this lookup, as the id it is not
+        // ([`crate::service::identifier_class`]), and a value that is no id of the minted form
+        // at all is refused for that form above.
         let Some(record) = store.persistent_app_ui_mut(&input.persistent_app_ui_id, now) else {
-            return Err(refuse(
-                crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string(),
-            ));
+            return Err(
+                GetPersistentAppUIPresignedURLErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        error_code: None,
+                        message: Some(crate::state::unknown_persistent_app_ui_message(
+                            &input.persistent_app_ui_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
         };
 
         // A type the UI it resolved does not publish resolves to no interface either, which

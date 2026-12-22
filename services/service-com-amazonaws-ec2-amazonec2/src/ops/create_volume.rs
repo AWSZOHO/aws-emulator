@@ -609,8 +609,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // encryption-by-default setting is — that setting raises the encryption state of
         // the volume this call stores (below), it does not supply the parameter dependency
         // this one asks for.
+        //
+        // This surface words that refusal with the member the request gave in square
+        // brackets, which is what RECORDED behavior shows the volume create answering, while
+        // the AMI copy, the snapshot copy and the instance launch name the same member bare.
         if input.kms_key_id.is_some() && input.encrypted != Some(true) {
-            return Err(Scaffolded::invalid_parameter_dependency(
+            return Err(Scaffolded::invalid_parameter_dependency_bracketing_the_member(
                 "KmsKeyId", "Encrypted",
             ));
         }

@@ -391,10 +391,36 @@ impl ServiceError {
     /// and that the latter has to be set, so a client matching the published text recognises
     /// the refusal.
     pub fn invalid_parameter_dependency(dependent: &str, required: &str) -> Self {
+        Self::parameter_dependency(dependent, required)
+    }
+
+    /// The same sentence with the member the request GAVE written in square brackets, which
+    /// is how the volume-create surface words this refusal
+    /// ([`Scaffolded::invalid_parameter_dependency_bracketing_the_member`]).
+    ///
+    /// RECORDED behavior: the surface that creates a volume brackets the dependent member's
+    /// name, while every other surface of this service that answers the same error class
+    /// names it bare ([`Self::invalid_parameter_dependency`]). Only the rendering of that one
+    /// name differs — the code, the status and the rest of the sentence are the one template
+    /// both render, so the two wordings cannot come apart.
+    pub fn invalid_parameter_dependency_bracketing_the_member(
+        dependent: &str,
+        required: &str,
+    ) -> Self {
+        Self::parameter_dependency(&format!("[{dependent}]"), required)
+    }
+
+    /// The one parameter-dependency refusal both wordings render: the code, the status and
+    /// the sentence around `dependent_as_named`, which is the dependent member as the surface
+    /// answering writes it.
+    fn parameter_dependency(dependent_as_named: &str, required: &str) -> Self {
         Self::new(
             "InvalidParameterDependency",
             400,
-            format!("The parameter {dependent} requires the parameter {required} to be set."),
+            format!(
+                "The parameter {dependent_as_named} requires the parameter {required} to be \
+                 set."
+            ),
         )
     }
 
@@ -839,6 +865,24 @@ impl<E> Scaffolded<E> {
         Self::ServiceError(ServiceError::invalid_parameter_dependency(
             dependent, required,
         ))
+    }
+
+    /// `InvalidParameterDependency` (HTTP 400) as the VOLUME-CREATE surface words it: the
+    /// same refusal with the member the request gave written in square brackets.
+    ///
+    /// RECORDED behavior: a volume create that names a key without the encryption flag it
+    /// depends on is answered `The parameter [KmsKeyId] requires the parameter Encrypted to
+    /// be set.`, while the AMI copy, the snapshot copy and the instance launch word the same
+    /// dependency with the member name bare ([`Self::invalid_parameter_dependency`]). The
+    /// bracketing is therefore a fact about the surface that answers, not about the member
+    /// pair, so it lives beside the plain wording rather than replacing it.
+    pub fn invalid_parameter_dependency_bracketing_the_member(
+        dependent: &str,
+        required: &str,
+    ) -> Self {
+        Self::ServiceError(
+            ServiceError::invalid_parameter_dependency_bracketing_the_member(dependent, required),
+        )
     }
 
     /// `MissingParameter` (HTTP 400): a parameter the operation needs was not given.

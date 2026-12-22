@@ -1344,9 +1344,17 @@ pub fn persistent_app_ui_id_as_the_id_it_derives_from(value: &str) -> String {
 }
 
 /// Whether `value` has the FORM the persistent-application-UI surface mints its ids in: the
-/// prefix it mints them with ([`PERSISTENT_APP_UI_ID_PREFIX`]) and a body of the uppercase
-/// base-36 digits it draws them from, of the width it mints
+/// prefix it mints them with ([`PERSISTENT_APP_UI_ID_PREFIX`]) and a non-empty body of the
+/// uppercase base-36 digits it draws them from
 /// ([`ComAmazonawsEmrElasticmapreduceState::mint_persistent_app_ui_id`]).
+///
+/// The WIDTH of that body is no part of the form: RECORDED behavior shows an id of this form
+/// reaching the lookup and being answered for the user interface it names none of at every
+/// width up to the widest value this service's identifier class admits
+/// ([`LONGEST_MINTED_ID`], applied ahead of every handler by
+/// [`crate::service::identifier_class`]), not only at the width this surface happens to mint
+/// at — so this reading judges the PREFIX and the characters, and the width is judged once,
+/// for every identifier member of the service, where that class is.
 ///
 /// A value of another form is no id this surface could have minted, whatever the service
 /// holds, which is why the read that resolves such an id answers for the VALUE rather than
@@ -1355,7 +1363,7 @@ pub fn is_persistent_app_ui_id_shaped(value: &str) -> bool {
     value
         .strip_prefix(PERSISTENT_APP_UI_ID_PREFIX)
         .is_some_and(|body| {
-            body.len() == ID_BODY_WIDTH
+            !body.is_empty()
                 && body
                     .bytes()
                     .all(|digit| digit.is_ascii_digit() || digit.is_ascii_uppercase())
