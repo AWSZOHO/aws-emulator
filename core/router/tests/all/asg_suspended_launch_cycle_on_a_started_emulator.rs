@@ -13,8 +13,7 @@
 //! `all/suspended_launch_capacity_intent.rs`, which pins the capacity a withheld change records,
 //! and `all/resumed_launch_brings_members_into_service.rs`, which pins the members a resumption
 //! brings into service; on the started binary the group's lifecycle stays driven beside this
-//! file by [`crate::asg_lifecycle_events_on_a_started_emulator`] and
-//! [`crate::asg_notifications_on_a_started_emulator`].
+//! file by [`crate::asg_held_launch_and_capacity_bounds_on_a_started_emulator`].
 //!
 //! What is knowingly given up: this particular cycle driven with signed, verified calls against
 //! the built binary. The emulator is still built, booted and served on every submit by the merge

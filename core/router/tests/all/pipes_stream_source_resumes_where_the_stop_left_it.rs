@@ -16,8 +16,8 @@
 //! That is the same guarantee a queue-sourced pipe gives for free — a record it did not consume is
 //! still on the queue — stated for the sources whose position is a CURSOR the pipe carries rather
 //! than a backlog the source holds. It is the half of the `DesiredState` toggle that the suites
-//! beside this one (`core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs`,
-//! `core/router/tests/all/pipes_desired_state_toggle_under_long_polling_consumers.rs`,
+//! beside this one
+//! (`core/router/tests/all/pipes_desired_state_toggle_under_long_polling_consumers.rs`,
 //! `core/router/tests/all/pipes_stopped_pipe_holds_its_state_under_repeated_reads.rs`) cannot
 //! observe, because all of them read an Amazon SQS source.
 //!

@@ -22,10 +22,9 @@
 //! (`core/router/tests/all/pipes_stopped_pipe_holds_its_state_under_repeated_reads.rs`), so one
 //! client of these services is written once.
 //!
-//! What is new here is the CONSUMER: the suites that already span this toggle
-//! (`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs`, and
-//! `core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs` on the emulator a
-//! client starts) read their queues with receives that answer at once, so neither says what a
+//! What is new here is the CONSUMER: the suite that already spans this toggle
+//! (`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs`) reads its
+//! queues with receives that answer at once, so it does not say what a
 //! client whose every read is a long poll is told. That is what a client of this toggle actually
 //! does — it waits on the queue rather than spinning on it — and it is the one observation that
 //! distinguishes a pipe that withholds a record from a pipe whose delivery is merely late: a long

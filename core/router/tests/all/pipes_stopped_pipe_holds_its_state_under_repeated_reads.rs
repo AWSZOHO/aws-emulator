@@ -21,9 +21,8 @@
 //! `core/router/tests/all/pipes_withheld_call_is_never_made.rs`.
 //!
 //! What is new here is the WATCHING. The suites that already span this toggle (that one, for a
-//! client whose every queue read is a long poll,
-//! `core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs` against the started
-//! binary, and `services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs` in
+//! client whose every queue read is a long poll, and
+//! `services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs` in
 //! process) each read the pipe's own record ONCE after the stop had settled, so none of them says
 //! what a client polling that record over the whole withholding span is told — and polling it is
 //! what a client of a paused eventing path does, because the pause is what it is waiting to

@@ -15,8 +15,9 @@
 //! > entry's key — and a write answers the `keys` its entries addressed; a transaction DynamoDB
 //! > CANCELLED is reported as that service's own `TransactionCanceledException`, whose
 //! > sentence lists one reason code per entry in that order and whose reasons carry, per entry,
-//! > the code it was cancelled under and — only where the service answered one — the item it was
-//! > weighed against, with nothing written.
+//! > the code it was cancelled under, the sentence stating it and the item it was weighed
+//! > against — that member on EVERY reason, carrying nothing where the service answered no item
+//! > — with nothing written.
 //! > An entry missing what its action takes is
 //! > refused BEFORE the call in AppSync's own wording for that fault — which states the member
 //! > that was LEFT OUT apart from the one that is there and holds nothing — classified as a
@@ -216,14 +217,15 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
          call's own envelope, got {:?}",
         cancelled.1
     );
-    // Each reason carries the code the entry was cancelled under and the sentence stating it,
-    // and the row it was weighed against ONLY where the service answered one: the entry nothing
-    // was wrong with carries those two members and no `item` member at all, so a response half
-    // enumerating or comparing the reason object sees exactly what the reason has.
+    // Each reason carries all three of its members — the code the entry was cancelled under, the
+    // sentence stating it and the row it was weighed against — so the entry nothing was wrong
+    // with carries that last member with NOTHING in it rather than leaving it out, and a
+    // response half enumerating or comparing the reason object sees the same shape on every
+    // entry.
     assert_eq!(
         cancelled.2["cancellationReasons"],
         json!([
-            {"type": "None", "message": "None"},
+            {"type": "None", "message": "None", "item": Value::Null},
             {
                 "type": "ConditionalCheckFailed",
                 "message": "The conditional request failed",
@@ -231,8 +233,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
             },
         ]),
         "case \"a write transaction whose condition check was not met\": expected one reason \
-         per entry, carrying the row the condition was weighed against only where there is \
-         one, got {:?}",
+         per entry, each carrying its item member, got {:?}",
         cancelled.2
     );
     assert_eq!(
@@ -247,6 +248,65 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
         None,
         "case \"a write transaction whose condition check was not met\": the put of the same \
          transaction must not have been applied"
+    );
+
+    // The same cancellation with the return of the weighed row switched OFF carries that member
+    // all the same, with nothing in it: `returnValuesOnConditionCheckFailure` governs WHAT a
+    // reason carries there, never whether the member is reported.
+    let withheld = refused(
+        "a cancelled transaction asking for no returned item",
+        &api,
+        &json!({
+            "query": "mutation Settle($request: String!) { settle(request: $request) }",
+            "variables": {"request": json!({
+                "operation": "TransactWriteItems",
+                "transactItems": [
+                    {
+                        "table": TABLE,
+                        "operation": "PutItem",
+                        "key": {KEY_ATTRIBUTE: {"S": "T-1"}},
+                        "attributeValues": {"qty": {"N": 9}},
+                        "condition": {
+                            "expression": "attribute_not_exists(#k)",
+                            "expressionNames": {"#k": KEY_ATTRIBUTE},
+                            "returnValuesOnConditionCheckFailure": false,
+                        },
+                    },
+                    {
+                        "table": LEDGER,
+                        "operation": "DeleteItem",
+                        "key": {KEY_ATTRIBUTE: {"S": "T-1"}},
+                    },
+                ],
+            }).to_string()},
+        }),
+        "settle",
+    )
+    .await;
+    assert_eq!(
+        withheld.0, "DynamoDB:TransactionCanceledException",
+        "case \"a cancelled transaction asking for no returned item\": expected the class \
+         DynamoDB cancels a transaction under, got {withheld:?}"
+    );
+    assert_eq!(
+        withheld.2["cancellationReasons"],
+        json!([
+            {
+                "type": "ConditionalCheckFailed",
+                "message": "The conditional request failed",
+                "item": Value::Null,
+            },
+            {"type": "None", "message": "None", "item": Value::Null},
+        ]),
+        "case \"a cancelled transaction asking for no returned item\": expected every reason to \
+         carry its item member with nothing in it, got {:?}",
+        withheld.2
+    );
+    assert_eq!(
+        held(&router, TABLE, "T-1").await,
+        Some(json!({KEY_ATTRIBUTE: {"S": "T-1"}, "qty": {"N": "4"}})),
+        "case \"a cancelled transaction asking for no returned item\": a cancelled transaction \
+         must have written nothing"
     );
 
     // And an unconditioned transaction applies EVERY action it carries: the update, the delete

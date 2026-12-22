@@ -14,8 +14,7 @@
 //! already-resolved action is refused with `ValidationError` and releases nothing, and the last
 //! resolution admits the instance to `InService` — is spanned, row for row, by the Amazon EC2 Auto
 //! Scaling crate's own suites in process, and the STARTED-binary channel for this family is pinned
-//! beside this file by [`crate::asg_lifecycle_events_on_a_started_emulator`] and
-//! [`crate::asg_suspended_launch_cycle_on_a_started_emulator`].
+//! beside this file by [`crate::asg_held_launch_and_capacity_bounds_on_a_started_emulator`].
 //!
 //! Why the file is empty rather than absent: this crate's one integration-test target links every
 //! service crate and every router suite, and it had reached the size ceiling the x86-64 release
