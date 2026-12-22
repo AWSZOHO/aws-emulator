@@ -42,6 +42,56 @@ raised at line 143 in `_collect`, called from line 253 in `run`. No status code,
 
 Fixed vs variable: the FIXED requirement is that the named failure be redriven to `deadLetterTargetArn` once `maxReceiveCount` is passed, carrying its body and `MessageAttributes` unchanged and `DeadLetterQueueSourceArn` = the source queue ARN, and that an empty `itemIdentifier` redrive the whole batch. The queue names, message bodies (`reject-wellformed-<token>`), tracer values (`r-<token>`) and message ids in any single run are per-run values that merely fill that template.
 
+## What was found, and what is now pinned
+Every leg of the requirement above HOLDS against this code base, and the effect the report calls
+absent is present. Driven over the exact wiring this check uses — a dead-letter queue, a source
+queue carrying `VisibilityTimeout` and a `RedrivePolicy` whose `maxReceiveCount` is the string
+`"1"` and whose `deadLetterTargetArn` names that queue, two messages each carrying a `tracer`
+message attribute, an execution role written through IAM's own `CreateRole`/`PutRolePolicy`
+granting nothing beyond `sqs:ReceiveMessage`/`sqs:DeleteMessage`/`sqs:GetQueueAttributes` on the
+source plus the log writes, a `python3.12` handler whose report form is read off the record's own
+`eventSourceARN`, and a mapping with `BatchSize` 10 and
+`FunctionResponseTypes: [ReportBatchItemFailures]`:
+
+* the message the report NAMES is left on the source queue and the one it leaves out is deleted;
+* the source queue's own `RedrivePolicy` then moves the named message to its `deadLetterTargetArn`
+  once the one delivery it allows is spent;
+* the moved copy carries its `Body` and its `tracer` entry with the `DataType` it was sent under,
+  and reports `DeadLetterQueueSourceArn` = the source queue's ARN;
+* a report whose only `itemIdentifier` is EMPTY, and one naming an identifier no message of the
+  batch carries, each leave the WHOLE batch behind, so both of that queue's messages are moved the
+  same way.
+
+That is now pinned by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/sqs_partial_batch_report_dead_letters_what_it_left.rs`,
+a table over the FORM of the report (named, empty, unmatched) beside the sibling suites over the
+other halves of the same rule (`tests/all/sqs_event_source_partial_batch_redrive.rs` for how many
+deliveries a named message gets before the move, and
+`tests/all/event_source_mapping_batch_item_failures.rs` for the report reading itself).
+
+The same chain was also driven over the recorded shape on the ASSEMBLED emulator
+(`aws_emulator_router::build_router`, every service on one engine): two source queues with
+`VisibilityTimeout` 15 and their own dead-letter queues, one `python3.12` function of `Timeout` 5
+reading its malformed-source queue name out of its environment, both mappings on that one function,
+and the messages sent BEFORE the mappings were made. The well-formed source's named failure reaches
+its dead-letter queue carrying its tracer and naming its source, and the malformed twin moves both
+of its messages — the whole chain settling 18.4 s after the first call, of which 15.0 s is the
+source queue's own `VisibilityTimeout` lapsing and about 3 s the mapping's modelled `Creating` ->
+`Enabled` window; the emulator's own work over the whole path is under a second.
+
+## What this does NOT change: the recorded check still reaches no verdict
+The replayed check still answers `AssertionError: dead-letter queue held [], still missing
+['reject-wellformed-<token>']`, and no behavioural divergence was found behind it. The two spans the
+check waits out before its dead-letter poll can even start are the ones the model ENUMERATES and a
+client polls — `CreateFunction`'s `Pending` -> `Active` and `CreateEventSourceMapping`'s `Creating`
+-> `Enabled` — and a wait loop of the harness's granularity turns each of them into a round of its
+own; the lapse the poll then waits out is the source queue's own `VisibilityTimeout`, which is AWS's
+span and not this emulator's to shorten. Answering a terminal `State` from either create, or handing
+a message back before the timeout its queue states, would buy the verdict by making the emulator
+less faithful, and is deliberately not done — the same finding, and the same decision, as
+`20261207T065303Z-lambda-sqs-an-enabled-sqs-event-source-mapping--r2.md` reached from the same
+measurements on the neighbouring check.
+
 ## Steps to Reproduce
 Replay the behavioral suite and re-run exactly the check id in trace_ids: lambda__sqs.sqs-esm-empty-item-identifier-in-a-partial-batch-response-fails-the-whole-batch-into-the-dead-letter-queue.
 
