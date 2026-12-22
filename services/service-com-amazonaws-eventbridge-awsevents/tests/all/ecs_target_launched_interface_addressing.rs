@@ -469,7 +469,12 @@ async fn ec2_interface(emulator: &Emulator, case: &str, interface_id: &str) -> S
 /// public address and for one that was not alike, so neither value of `AssignPublicIp` decides
 /// whether the placement reaches the registry its image is held in. Answers the subnet the
 /// tasks go in.
-async fn given_routed_network(emulator: &Emulator, case: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that drives the SAME addressing rule across rewrites of
+/// one stored target (`ecs_target_public_ip_in_force_at_each_delivery`) needs exactly this
+/// placement, for the reason above: with it, nothing but the configuration in force decides the
+/// address of a launched task's interface.
+pub(crate) async fn given_routed_network(emulator: &Emulator, case: &str) -> String {
     let vpc = ec2_element(emulator, case, "CreateVpc", &[("CidrBlock", VPC_CIDR)], "vpcId").await;
     let gateway_subnet = ec2_element(
         emulator,
