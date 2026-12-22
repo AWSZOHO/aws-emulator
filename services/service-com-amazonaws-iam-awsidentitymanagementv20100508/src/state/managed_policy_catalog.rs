@@ -250,12 +250,14 @@ impl AwsManagedPolicy {
     }
 
     /// The document of the version [`Self::default_version_id`] names, as AWS STORES it:
-    /// the policy laid out the way the catalog publishes it ([`published_document_layout`]),
-    /// which is the text every reader of this policy's version serves.
+    /// the policy laid out the way AWS holds THAT policy's text
+    /// ([`published_document_layout`]), which is the text every reader of this policy's
+    /// version serves.
     ///
     /// `None` for an entry whose text this project has not read ([`Self::document`]).
     pub fn stored_document(&self) -> Option<String> {
-        self.document.map(published_document_layout)
+        self.document
+            .map(|document| published_document_layout(self.policy_name, document))
     }
 
     /// This entry as a managed policy record: the `Policy` metadata every reader

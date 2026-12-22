@@ -9,17 +9,19 @@
 //! `Policy$Description`, "a friendly description of the policy", which "is included in
 //! the response to the GetPolicy operation. It is not included in the response to the
 //! ListPolicies operation" — and `PolicyVersion$Document` is the stored document TEXT,
-//! returned URL-encoded per RFC 3986: the bytes AWS holds, which for a published policy
-//! is the layout the catalog publishes it in (one member of an object per line, two
-//! spaces of indentation per nesting level, a space after each member's name), not an
-//! equivalent document written out again by whatever serves it. A client that hashes,
-//! diffs or displays a managed policy's text compares those bytes.
+//! returned URL-encoded per RFC 3986: the bytes AWS holds for THAT policy's version (one
+//! member of an object per line, a space after each member's name, and the indentation
+//! AWS stores that policy's text with — a tab per nesting level for the entries its policy
+//! tooling wrote, two spaces for the oldest ones), not an equivalent document written out
+//! again by whatever serves it. A client that hashes, diffs or displays a managed policy's
+//! text compares those bytes.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the
 //! path the policy is published under, the shape of its document (one statement, a
-//! statement carrying a list of actions, several statements), the length and punctuation
-//! of the published description, a catalog entry whose description this project has not
-//! read, and the operation doing the reading.
+//! statement carrying a list of actions, several statements), which of the two stored
+//! indentations the policy is held at, the length and punctuation of the published
+//! description, a catalog entry whose description this project has not read, and the
+//! operation doing the reading.
 //!
 //! The awsQuery harness (`router`, `call`, `element`, `document_element`) is the one
 //! `tests/all/user_lifecycle.rs` owns and every suite in this crate shares.
@@ -105,32 +107,46 @@ const DESCRIPTIONS: &[(&str, &str, Option<&str>)] = &[
 ];
 
 /// Catalog policies whose document the catalog carries, spanning the document shapes a
-/// read has to serve.
+/// read has to serve and both indentations AWS stores a document at — paired with the
+/// indentation of ONE nesting level of that policy's stored text.
 ///
-/// SOURCE: `state::AWS_MANAGED_POLICIES`, read for the content each entry carries; the
-/// LAYOUT the served text must be in is asserted from the rule itself below rather than
-/// from the catalog.
-const DOCUMENTS: &[(&str, &str)] = &[
-    // One statement whose values are single strings.
-    ("/", "AdministratorAccess"),
+/// SOURCE: `state::AWS_MANAGED_POLICIES`, read for the content each entry carries, and the
+/// text AWS serves for the policy, read for the indentation it is stored at.
+const DOCUMENTS: &[(&str, &str, &str)] = &[
+    // One statement whose values are single strings, stored two spaces per level.
+    ("/", "AdministratorAccess", "  "),
     // A statement whose `Action` is a list.
-    ("/", "AmazonS3FullAccess"),
+    ("/", "AmazonS3FullAccess", "  "),
+    // The same family's read-only half, stored at the tab AWS's policy tooling writes.
+    ("/", "AmazonS3ReadOnlyAccess", "\t"),
     // Several statements, each with a list of actions.
-    ("/", "AmazonSSMManagedInstanceCore"),
+    ("/", "AmazonSSMManagedInstanceCore", "  "),
     // A statement whose `Resource` is an ARN pattern rather than the wildcard.
-    ("/", "CloudWatchLambdaInsightsExecutionRolePolicy"),
+    ("/", "CloudWatchLambdaInsightsExecutionRolePolicy", "  "),
     // Published under AWS's service-role path.
-    ("/service-role/", "AWSLambdaBasicExecutionRole"),
+    ("/service-role/", "AWSLambdaBasicExecutionRole", "  "),
 ];
 
 /// The document AWS stores for the policy granting full administrative access, written
-/// out as AWS publishes it — the one row this suite pins byte for byte, so the layout
-/// the other rows are checked structurally against is anchored to a document AWS's own
-/// answer carries.
+/// out as AWS publishes it — one of the two rows this suite pins byte for byte, so the
+/// layout the other rows are checked structurally against is anchored to a document AWS's
+/// own answer carries.
 const ADMINISTRATOR_ACCESS_DOCUMENT: &str = "{\n  \"Version\": \"2012-10-17\",\n  \
                                              \"Statement\": [\n    {\n      \"Effect\": \
                                              \"Allow\",\n      \"Action\": \"*\",\n      \
                                              \"Resource\": \"*\"\n    }\n  ]\n}";
+
+/// The document AWS stores for the read-only Amazon S3 grant, written out as AWS publishes
+/// it: the second row pinned byte for byte, and the one that anchors the tab indentation
+/// the rest of the catalog is stored at.
+const S3_READ_ONLY_DOCUMENT: &str = "{\n\t\"Version\": \"2012-10-17\",\n\t\
+                                     \"Statement\": [\n\t\t{\n\t\t\t\"Effect\": \
+                                     \"Allow\",\n\t\t\t\"Action\": [\n\t\t\t\t\
+                                     \"s3:Get*\",\n\t\t\t\t\"s3:List*\",\n\t\t\t\t\
+                                     \"s3:Describe*\",\n\t\t\t\t\
+                                     \"s3-object-lambda:Get*\",\n\t\t\t\t\
+                                     \"s3-object-lambda:List*\"\n\t\t\t],\n\t\t\t\
+                                     \"Resource\": \"*\"\n\t\t}\n\t]\n}";
 
 /// The catalog entry behind `arn`, which the emulator must publish for every row here.
 fn entry_of(case: &str, arn: &str) -> &'static state::AwsManagedPolicy {
@@ -210,14 +226,15 @@ async fn a_read_reports_the_description_aws_publishes() {
 }
 
 /// RULE: the document a read serves for a published policy's version is the text AWS
-/// STORES — the catalog's own content, in the layout AWS publishes it in (a member of an
-/// object per line, two spaces of indentation per nesting level, a space after each
-/// member's name), URL-encoded on the wire — and never that content re-written compactly.
+/// STORES — the catalog's own content, in the layout AWS holds THAT policy's text in (a
+/// member of an object per line, a space after each member's name, and that policy's own
+/// indentation per nesting level), URL-encoded on the wire — and never that content
+/// re-written compactly.
 #[tokio::test]
 async fn a_served_version_document_is_the_text_as_it_is_stored() {
     let router = router();
 
-    for (path, policy_name) in DOCUMENTS {
+    for (path, policy_name, indent) in DOCUMENTS {
         let arn = published_arn(path, policy_name);
         let case = arn.clone();
         let entry = entry_of(&case, &arn);
@@ -242,12 +259,14 @@ async fn a_served_version_document_is_the_text_as_it_is_stored() {
         );
 
         // The wire form first: the layout is what is being asserted, so the ENCODED text
-        // has to carry the encoding of a newline and of the indentation.
+        // has to carry the encoding of a newline and of this policy's own indentation —
+        // %09 for the tab, %20 for the space.
         let encoded = element(&body, "Document");
+        let encoded_indent = if *indent == "\t" { "%09" } else { "%20%20" };
         assert!(
-            encoded.contains("%0A") && encoded.contains("%20"),
+            encoded.contains("%0A") && encoded.contains(encoded_indent),
             "case {case:?}: a stored document is laid out across lines, so its RFC 3986 form \
-             carries %0A and %20, got {encoded:?}"
+             carries %0A and {encoded_indent}, got {encoded:?}"
         );
 
         let document = document_element(&body, "Document");
@@ -263,8 +282,9 @@ async fn a_served_version_document_is_the_text_as_it_is_stored() {
              {document:?}"
         );
 
-        // The layout: every line of the document is indented by a multiple of two spaces,
-        // the opening brace stands alone, and each member's name is followed by a space.
+        // The layout: every line of the document is indented by a whole number of this
+        // policy's indentation units, the opening brace stands alone, and each member's
+        // name is followed by a space.
         let lines: Vec<&str> = document.lines().collect();
         assert!(
             lines.len() > 1,
@@ -283,14 +303,16 @@ async fn a_served_version_document_is_the_text_as_it_is_stored() {
              {document:?}"
         );
         for line in &lines {
-            let indent = line.len() - line.trim_start_matches(' ').len();
+            let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
             assert!(
-                indent % 2 == 0,
-                "case {case:?}: every line is indented two spaces per nesting level, got \
+                line.as_bytes()[..leading]
+                    .chunks(indent.len())
+                    .all(|unit| unit == indent.as_bytes()),
+                "case {case:?}: every line is indented {indent:?} per nesting level, got \
                  {line:?}"
             );
             assert!(
-                !line.ends_with(' '),
+                !line.ends_with([' ', '\t']),
                 "case {case:?}: no line of the layout ends in whitespace, got {line:?}"
             );
         }
@@ -307,9 +329,13 @@ async fn a_served_version_document_is_the_text_as_it_is_stored() {
              of it"
         );
 
-        if policy_name == &"AdministratorAccess" {
+        if let Some(pinned) = match *policy_name {
+            "AdministratorAccess" => Some(ADMINISTRATOR_ACCESS_DOCUMENT),
+            "AmazonS3ReadOnlyAccess" => Some(S3_READ_ONLY_DOCUMENT),
+            _ => None,
+        } {
             assert_eq!(
-                document, ADMINISTRATOR_ACCESS_DOCUMENT,
+                document, pinned,
                 "case {case:?}: expected the document AWS stores for this policy"
             );
         }

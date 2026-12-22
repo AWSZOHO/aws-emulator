@@ -5,17 +5,22 @@
 //!
 //! `GetPolicyVersion` returns "the policy document", URL-encoded per RFC 3986, as the
 //! service holds it — the bytes, not an equivalent document: a client that hashes,
-//! diffs or displays a managed policy's text compares those bytes with AWS's. AWS
-//! publishes and stores the documents of its own catalog in the layout the policy
-//! editor writes, one member of an object per line, two spaces of indentation per
-//! nesting level and a space after each member's name, which is the layout written
-//! here.
+//! diffs or displays a managed policy's text compares those bytes with AWS's.
+//!
+//! A managed policy's document is held as the TEXT its version was created with, so the
+//! layout belongs to the POLICY and not to the catalog as a whole: AWS writes its own
+//! catalog's documents one member of an object per line, a space after each member's
+//! name and ONE TAB of indentation per nesting level, and the entries it created before
+//! that convention are still held with two spaces per level. Which entries those are is a
+//! fact about the policy, carried beside the catalog here ([`TWO_SPACE_POLICIES`]) the way
+//! a published description is carried beside it ([`super::published_description`]) — not
+//! read off the entry's row, and not one layout imposed on every policy alike.
 //!
 //! The catalog's tables carry each policy's document as its CONTENT — the statements
 //! AWS publishes for it ([`super::AwsManagedPolicy::document`]) — and this writes that
-//! content out in the layout above, so one rule decides the layout of every entry
-//! instead of each row carrying its own copy of it. The content itself is untouched:
-//! the member order, the values and the statement structure are the entry's.
+//! content out in that policy's layout, so the convention is stated once instead of each
+//! row carrying its own copy of it. The content itself is untouched: the member order,
+//! the values and the statement structure are the entry's.
 //!
 //! Only AWS's OWN catalog is laid out here. A policy this account created is held as
 //! the account wrote it, which is a different store and a different rule.
@@ -26,9 +31,56 @@
 // object's members, so `Version` would follow `Statement`).
 use ::service_common::ordered_json::Document;
 
-/// `document` in the layout AWS stores a catalog policy's document in: every member of
-/// an object on its own line, two spaces of indentation per nesting level, a space
-/// after each member's name, and each element of an array on its own line.
+/// One tab per nesting level: the indentation AWS's policy tooling writes, and so the one
+/// a catalog entry's stored text carries unless that policy is one of the few below.
+const TAB_INDENT: &[u8] = b"\t";
+
+/// Two spaces per nesting level: the indentation the oldest entries of AWS's catalog are
+/// stored with.
+const TWO_SPACE_INDENT: &[u8] = b"  ";
+
+/// The policies of AWS's catalog whose stored document is held two spaces per nesting
+/// level rather than one tab.
+///
+/// SOURCE, for every entry: the text AWS itself serves for that policy — the bytes a read
+/// of its version carries — which is the only thing that settles a stored document's
+/// layout, the model saying nothing about it. Each entry below is a policy whose served
+/// text has been read at that indentation through a read of this catalog's versions; every
+/// other entry of the catalog carries the tab layout AWS's policy tooling writes, which is
+/// why this is the exception list and not the rule. An entry is added here when that
+/// policy's served text is read as two-space indented, and for no other reason: a catalog
+/// entry's own content and instants say nothing about its layout.
+///
+/// Matched by friendly name, the identifier of one policy in AWS's namespace
+/// ([`super::aws_managed_policy_named`]), and without regard to ASCII case, the folding
+/// every IAM name is keyed under.
+const TWO_SPACE_POLICIES: &[&str] = &[
+    // Read as two-space indented in a read of its own default version.
+    "AdministratorAccess",
+    "AWSLambdaBasicExecutionRole",
+    "AWSLambdaSQSQueueExecutionRole",
+    "AmazonEC2ContainerRegistryReadOnly",
+    "AmazonS3FullAccess",
+    "AmazonSSMManagedInstanceCore",
+    "CloudWatchLambdaInsightsExecutionRolePolicy",
+];
+
+/// The indentation one nesting level of `policy_name`'s stored document is written with.
+fn published_document_indent(policy_name: &str) -> &'static [u8] {
+    if TWO_SPACE_POLICIES
+        .iter()
+        .any(|held| held.eq_ignore_ascii_case(policy_name))
+    {
+        TWO_SPACE_INDENT
+    } else {
+        TAB_INDENT
+    }
+}
+
+/// `document` in the layout AWS stores the catalog policy `policy_name`'s document in:
+/// every member of an object on its own line, a space after each member's name, each
+/// element of an array on its own line, and that policy's own indentation per nesting
+/// level ([`published_document_indent`]).
 ///
 /// The layout is the maintained serializer's pretty form, over the order-preserving
 /// reading above, so neither the layout nor the escaping of the text is written by
@@ -36,67 +88,101 @@ use ::service_common::ordered_json::Document;
 /// not a validation, and nothing in the catalog may be laid out into something a client
 /// could not parse.
 #[must_use]
-pub fn published_document_layout(document: &str) -> String {
-    Document::read(document)
-        .ok()
-        .and_then(|parsed| ::serde_json::to_string_pretty(&parsed).ok())
+pub fn published_document_layout(policy_name: &str, document: &str) -> String {
+    laid_out(document, published_document_indent(policy_name))
         .unwrap_or_else(|| document.to_string())
+}
+
+/// `document` written out with `indent` per nesting level, or `None` when it is not a JSON
+/// document at all.
+fn laid_out(document: &str, indent: &[u8]) -> Option<String> {
+    let parsed = Document::read(document).ok()?;
+    let mut written = Vec::new();
+    let mut serializer = ::serde_json::Serializer::with_formatter(
+        &mut written,
+        ::serde_json::ser::PrettyFormatter::with_indent(indent),
+    );
+    ::serde::Serialize::serialize(&parsed, &mut serializer).ok()?;
+    String::from_utf8(written).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: a catalog policy's document is stored in AWS's publication layout — a member
-    /// of an object per line, two spaces per nesting level, a space after each member's
-    /// name — with the document's own content, order included, untouched.
+    /// RULE: a catalog policy's document is stored in the layout AWS holds THAT policy's
+    /// text in — a member of an object per line, a space after each member's name, and
+    /// that policy's own indentation per nesting level — with the document's own content,
+    /// order included, untouched.
     #[test]
     fn a_catalog_document_is_laid_out_as_aws_stores_it() {
         // The rows differ along what the rule generalises over: the nesting of the
         // document (a flat object, a statement list, a list of values, a condition block),
-        // the number of statements, an empty collection, and text that is no document at
-        // all.
-        let rows: [(&str, &str, &str); 6] = [
+        // the number of statements, an empty collection, text that is no document at all,
+        // and which of the two stored layouts the policy is held in — including the same
+        // document under a tab-stored policy and under a two-space-stored one, so the
+        // layout is shown to follow the policy and not the text.
+        let rows: [(&str, &str, &str, &str); 8] = [
             (
                 "one statement whose values are strings",
+                "ReadOnlyAccess",
+                r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#,
+                "{\n\t\"Version\": \"2012-10-17\",\n\t\"Statement\": [\n\t\t{\n\t\t\t\
+                 \"Effect\": \"Allow\",\n\t\t\t\"Action\": \"*\",\n\t\t\t\
+                 \"Resource\": \"*\"\n\t\t}\n\t]\n}",
+            ),
+            (
+                "the same document, under a policy AWS stores two spaces per level",
+                "AdministratorAccess",
                 r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#,
                 "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \
                  \"Effect\": \"Allow\",\n      \"Action\": \"*\",\n      \"Resource\": \"*\"\n    \
                  }\n  ]\n}",
             ),
             (
+                "a name spelled in another case still names that policy",
+                "administratoraccess",
+                r#"{"Statement":[{"Effect":"Allow"}]}"#,
+                "{\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\"\n    }\n  ]\n}",
+            ),
+            (
                 "an action list, whose elements stand one per line",
+                "AmazonS3ReadOnlyAccess",
                 r#"{"Statement":[{"Action":["s3:Get*","s3:List*"]}]}"#,
-                "{\n  \"Statement\": [\n    {\n      \"Action\": [\n        \"s3:Get*\",\n        \
-                 \"s3:List*\"\n      ]\n    }\n  ]\n}",
+                "{\n\t\"Statement\": [\n\t\t{\n\t\t\t\"Action\": [\n\t\t\t\t\"s3:Get*\",\n\t\t\t\t\
+                 \"s3:List*\"\n\t\t\t]\n\t\t}\n\t]\n}",
             ),
             (
                 "two statements",
+                "PowerUserAccess",
                 r#"{"Statement":[{"Effect":"Allow"},{"Effect":"Deny"}]}"#,
-                "{\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\"\n    },\n    {\n      \
-                 \"Effect\": \"Deny\"\n    }\n  ]\n}",
+                "{\n\t\"Statement\": [\n\t\t{\n\t\t\t\"Effect\": \"Allow\"\n\t\t},\n\t\t{\n\t\t\t\
+                 \"Effect\": \"Deny\"\n\t\t}\n\t]\n}",
             ),
             (
                 "a condition block, which nests one level further",
+                "PowerUserAccess",
                 r#"{"Statement":[{"Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}}]}"#,
-                "{\n  \"Statement\": [\n    {\n      \"Condition\": {\n        \
-                 \"StringEquals\": {\n          \"aws:PrincipalOrgID\": \"o-1\"\n        }\n      \
-                 }\n    }\n  ]\n}",
+                "{\n\t\"Statement\": [\n\t\t{\n\t\t\t\"Condition\": {\n\t\t\t\t\
+                 \"StringEquals\": {\n\t\t\t\t\t\"aws:PrincipalOrgID\": \"o-1\"\n\t\t\t\t}\n\t\t\t\
+                 }\n\t\t}\n\t]\n}",
             ),
             (
                 "an empty statement list",
+                "PowerUserAccess",
                 r#"{"Version":"2012-10-17","Statement":[]}"#,
-                "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": []\n}",
+                "{\n\t\"Version\": \"2012-10-17\",\n\t\"Statement\": []\n}",
             ),
             (
                 "text that is not a JSON document at all",
+                "PowerUserAccess",
                 "not a document",
                 "not a document",
             ),
         ];
 
-        for (case, carried, expected) in rows {
-            let actual = published_document_layout(carried);
+        for (case, policy_name, carried, expected) in rows {
+            let actual = published_document_layout(policy_name, carried);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected the stored layout {expected:?}, got {actual:?}"
@@ -116,8 +202,8 @@ mod tests {
                 continue;
             };
             let case = entry.arn();
-            let stored = published_document_layout(carried);
-            let again = published_document_layout(&stored);
+            let stored = published_document_layout(entry.policy_name, carried);
+            let again = published_document_layout(entry.policy_name, &stored);
             assert_eq!(
                 again, stored,
                 "case {case:?}: laying out a stored document must change nothing, got \
@@ -137,6 +223,36 @@ mod tests {
                 "case {case:?}: a stored document is written one member per line, got \
                  {stored:?}"
             );
+        }
+    }
+
+    /// RULE: the two-space entries are the EXCEPTION — every other policy of the catalog
+    /// is stored in the tab layout AWS's policy tooling writes.
+    #[test]
+    fn only_the_entries_carried_as_two_space_are_stored_with_spaces() {
+        for entry in super::super::AWS_MANAGED_POLICIES {
+            let Some(stored) = entry.stored_document() else {
+                continue;
+            };
+            let case = entry.arn();
+            let two_space = TWO_SPACE_POLICIES
+                .iter()
+                .any(|held| held.eq_ignore_ascii_case(entry.policy_name));
+            let second = stored
+                .lines()
+                .nth(1)
+                .unwrap_or_else(|| panic!("case {case:?}: a stored document spans lines"));
+            if two_space {
+                assert!(
+                    second.starts_with("  "),
+                    "case {case:?}: this entry is stored two spaces per level, got {second:?}"
+                );
+            } else {
+                assert!(
+                    second.starts_with('\t'),
+                    "case {case:?}: this entry is stored one tab per level, got {second:?}"
+                );
+            }
         }
     }
 }

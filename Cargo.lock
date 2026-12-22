@@ -17819,6 +17819,7 @@ dependencies = [
  "rcgen",
  "roxmltree",
  "sec1 0.7.3",
+ "serde",
  "serde_json",
  "service-com-amazonaws-iamtoolbox-authrequestservice",
  "service-common",

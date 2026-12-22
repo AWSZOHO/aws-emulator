@@ -20,6 +20,10 @@ tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
+# Writes a published managed policy's document out at the indentation AWS stores that
+# policy's text with, through the serializer's own pretty formatter rather than by
+# re-indenting its output here (`src/state/managed_policy_catalog/published_document_layout.rs`).
+serde = { workspace = true }
 # Reads a SAML provider's metadata document (`CreateSAMLProvider$SAMLMetadataDocument`).
 roxmltree = "0.20"
 # `service-common` carries the ONE reading of the UTC offset an RFC 3339 / `xs:dateTime`
