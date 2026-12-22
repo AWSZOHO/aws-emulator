@@ -170,7 +170,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the state refusal goes on its `ValidationException`.
         if !run.ongoing() {
             return Err(invalid(crate::state::analysis_not_ongoing_message(
-                &run.bot_analyzer_request_id,
                 &run.bot_analyzer_status,
             )));
         }

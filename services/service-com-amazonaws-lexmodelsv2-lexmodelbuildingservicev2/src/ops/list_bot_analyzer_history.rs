@@ -162,6 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The history is of the analyses of ONE locale of a bot version, so a request that
+        // names no locale names nothing to list: the member is modelled optional, so the
+        // boundary validator serves such a request and this guard, ahead of every read, is what
+        // refuses it.
+        let Some(locale_id) = input.locale_id.clone() else {
+            return Err(invalid(crate::state::locale_id_required_message()));
+        };
+
         // "The maximum number of history entries to return in the response. The default is
         // 10." A value outside the modelled range 1..1000 is refused, not reinterpreted.
         let page_size = match input.max_results {
@@ -209,12 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(crate::state::BOT_ID_LABEL, &input.bot_id));
         }
 
-        // "The locale identifier to filter the history. If not specified, returns history for
-        // all locales."
+        // "The locale identifier to filter the history": the history served is that locale's,
+        // which the guard above established the request names.
         let mut page: Vec<BotAnalyzerHistorySummary> = store
             .settled_bot_analyzer_runs_of_bot(
                 &input.bot_id,
-                input.locale_id.as_deref(),
+                Some(locale_id.as_str()),
                 Some(&bot_version),
             )
             .into_iter()
@@ -234,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListBotAnalyzerHistoryOutput {
             bot_id: Some(input.bot_id),
-            locale_id: input.locale_id,
+            locale_id: Some(locale_id),
             bot_version: Some(bot_version),
             bot_analyzer_history_list: Some(page),
             next_token,

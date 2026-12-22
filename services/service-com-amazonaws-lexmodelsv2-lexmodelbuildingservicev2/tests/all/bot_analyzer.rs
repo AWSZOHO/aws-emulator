@@ -25,7 +25,10 @@
 //! * a cancelled analysis settles stopped and generates no recommendations, and a cancel of
 //!   one that is not ongoing is refused;
 //! * deleting an analysis forgets only that run — it leaves the bot's history and a read of
-//!   its recommendations answers 404 — and the history lists a bot's analyses newest first.
+//!   its recommendations answers 404 — and the history lists a bot's analyses newest first;
+//! * every refusal of this plane states the sentence Amazon Lex V2 words for that error class:
+//!   the status a cancel was refused on, the analysis identifier a not-found names, the locale
+//!   a call has to carry, and the set of locales an analysis may be asked for.
 
 use std::time::{Duration, Instant};
 
@@ -33,7 +36,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::bot_lifecycle::{call, emulator, error_code, member, text};
+use crate::bot_lifecycle::{call, emulator, error_code, member, text, AUTHORIZATION};
 use crate::bot_locale::{host_bot, locale_body, locales_uri};
 use crate::intents_and_builds::{create_intent, intent_body, intent_uri};
 use crate::slot_type::host_locale;
@@ -553,13 +556,13 @@ async fn what_an_analysis_finds_is_examined_off_the_locales_configuration() {
     ));
 
     // The same slot with a prompt and a priority: nothing to recommend.
-    add_locale(&router, &bot_id, "en_NZ").await;
+    add_locale(&router, &bot_id, "en_ZA").await;
     let ordered_intent =
-        create_intent(&router, &bot_id, "en_NZ", &sound_intent("OrderPizza")).await;
+        create_intent(&router, &bot_id, "en_ZA", &sound_intent("OrderPizza")).await;
     let ordered_slot = create_slot(
         &router,
         &bot_id,
-        "en_NZ",
+        "en_ZA",
         &ordered_intent,
         "PizzaSize",
         json!({
@@ -576,7 +579,7 @@ async fn what_an_analysis_finds_is_examined_off_the_locales_configuration() {
     order_slots(
         &router,
         &bot_id,
-        "en_NZ",
+        "en_ZA",
         &ordered_intent,
         "OrderPizza",
         &[ordered_slot],
@@ -584,7 +587,7 @@ async fn what_an_analysis_finds_is_examined_off_the_locales_configuration() {
     .await;
     rows.push((
         "a required slot carrying a prompt that its intent orders",
-        "en_NZ",
+        "en_ZA",
         Vec::new(),
     ));
 
@@ -778,14 +781,14 @@ async fn the_analyzer_refuses_what_it_cannot_analyse() {
             "POST",
             analyzer_uri(&bot_id),
             start_body("xx_XX", json!({})),
-            "xx_XX".to_string(),
+            state::ANALYSABLE_LOCALES.join(", "),
         ),
         (
             "a locale Amazon Lex V2 supports that the analyzer does not analyse",
             "POST",
             analyzer_uri(&bot_id),
             start_body("fr_FR", json!({})),
-            "fr_FR".to_string(),
+            state::ANALYSABLE_LOCALES.join(", "),
         ),
         (
             "an analysis scope outside the modelled enum",
@@ -799,7 +802,14 @@ async fn the_analyzer_refuses_what_it_cannot_analyse() {
             "POST",
             analyzer_uri(&bot_id),
             json!({ "analysisScope": state::ANALYSIS_SCOPE_BOT_LOCALE }),
-            "localeId".to_string(),
+            state::locale_id_required_message(),
+        ),
+        (
+            "a history request that names no locale",
+            "POST",
+            history_uri(&bot_id),
+            json!({}),
+            state::locale_id_required_message(),
         ),
         (
             "a page size below the modelled range",
@@ -826,7 +836,7 @@ async fn the_analyzer_refuses_what_it_cannot_analyse() {
             "a next token the history was never paged with",
             "POST",
             history_uri(&bot_id),
-            json!({ "nextToken": "not-a-token-this-service-minted" }),
+            json!({ "localeId": hosted, "nextToken": "not-a-token-this-service-minted" }),
             state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         ),
     ];
@@ -849,8 +859,8 @@ async fn the_analyzer_refuses_what_it_cannot_analyse() {
         );
     }
 
-    // The locale the analyzer does not analyse is named in the refusal, so the caller reads
-    // back which locale it has to replace.
+    // The locale outside the set the analyzer analyses is refused with the values it does
+    // analyse stated, and with no identifier of the request in the sentence.
     let (_, refused) = call(
         &router,
         "POST",
@@ -858,17 +868,23 @@ async fn the_analyzer_refuses_what_it_cannot_analyse() {
         Some(start_body("fr_FR", json!({}))),
     )
     .await;
+    let message = text(&refused, "message");
     assert!(
-        text(&refused, "message").contains("fr_FR") && !text(&refused, "message").contains(&bot_id),
-        "the refusal of a locale the analyzer does not analyse names that locale and no other \
-         identifier, got {refused:?}"
+        !message.contains("fr_FR") && !message.contains(&bot_id),
+        "the refusal of a locale the analyzer does not analyse states the admissible set in \
+         place of the rejected value and names no identifier of the request, got {refused:?}"
     );
 
     // Nothing the refusals named was recorded, and the bot's history stays empty.
     assert!(
-        history(&router, "the refused requests", &bot_id, json!({}))
-            .await
-            .is_empty(),
+        history(
+            &router,
+            "the refused requests",
+            &bot_id,
+            json!({ "localeId": hosted })
+        )
+        .await
+        .is_empty(),
         "a refused analysis records nothing"
     );
 
@@ -1056,9 +1072,9 @@ async fn a_cancelled_analysis_settles_stopped_and_reports_no_recommendations() {
         );
         let message = text(&refused, "message");
         assert!(
-            message.contains(id) && message.contains(status_in),
-            "case {case:?}: the refusal names the analysis and the status it is in, got \
-             {message:?}"
+            message.contains(status_in) && !message.contains(id),
+            "case {case:?}: the refusal states the status the analysis is in and no identifier \
+             of the request, got {message:?}"
         );
     }
 }
@@ -1090,7 +1106,8 @@ async fn deleting_one_analysis_forgets_only_that_run() {
     let first = started_id(&router, case, &bot_id, locale_id).await;
     let second = started_id(&router, case, &bot_id, locale_id).await;
     let elsewhere = started_id(&router, case, &bot_id, other_locale).await;
-    for id in [&first, &second, &elsewhere] {
+    let third = started_id(&router, case, &bot_id, locale_id).await;
+    for id in [&first, &second, &elsewhere, &third] {
         settled_analysis(
             &router,
             case,
@@ -1167,15 +1184,16 @@ async fn deleting_one_analysis_forgets_only_that_run() {
     );
     describe_analysis(&router, case, &bot_id, &elsewhere, json!({})).await;
 
-    // The history lists every analysis the bot still holds, newest first — "ordered by
-    // creation date with the most recent first" — and the deleted one is no longer among them,
-    // while the others are; narrowing it to one locale lists that locale's analyses.
-    let listed = history(&router, case, &bot_id, json!({})).await;
+    // The history lists the analyses of the locale the request names, newest first — "ordered
+    // by creation date with the most recent first" — and the deleted one is no longer among
+    // them, while the others are; the locale the request names is what narrows it.
+    let listed = history(&router, case, &bot_id, json!({ "localeId": locale_id })).await;
     let ids: Vec<String> = listed.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(
         ids,
-        vec![elsewhere.clone(), second.clone()],
-        "the history lists the analyses the bot still holds, newest first, got {listed:?}"
+        vec![third.clone(), second.clone()],
+        "the history lists that locale's analyses the bot still holds, newest first, got \
+         {listed:?}"
     );
     assert!(
         !ids.contains(&first),
@@ -1201,8 +1219,16 @@ async fn deleting_one_analysis_forgets_only_that_run() {
     // Each row is one page size the history is walked at, and the ids it has to serve in that
     // order.
     let rows: Vec<(&str, Value, usize)> = vec![
-        ("one entry per page", json!({ "maxResults": 1 }), 1),
-        ("the page size left to its default", json!({}), ids.len()),
+        (
+            "one entry per page",
+            json!({ "localeId": locale_id, "maxResults": 1 }),
+            1,
+        ),
+        (
+            "the page size left to its default",
+            json!({ "localeId": locale_id }),
+            ids.len(),
+        ),
     ];
     for (case, body, first_page) in rows {
         let mut walked: Vec<String> = Vec::new();
@@ -1245,6 +1271,364 @@ async fn deleting_one_analysis_forgets_only_that_run() {
         assert_eq!(
             walked, ids,
             "case {case:?}: the pages together are the bot's analyses, got {walked:?}"
+        );
+    }
+}
+
+/// Dispatch one request and hand back its status, the error shape the answer names in
+/// `x-amzn-errortype` — the header an SDK resolves an error from, which [`call`] drops — and
+/// its parsed body.
+async fn refusal_naming_error_shape(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (u16, Option<String>, Value) {
+    let payload = body.map_or_else(bytes::Bytes::new, |body| {
+        bytes::Bytes::from(serde_json::to_vec(&body).expect("serialize the request body"))
+    });
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "models-v2-lex.us-east-1.amazonaws.com")
+        .header("content-type", "application/json")
+        .header("authorization", AUTHORIZATION)
+        .body(payload)
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    // `x-amzn-errortype` may carry `shape`, `ns#shape` or `shape:url`, so what is asserted is
+    // the shape it names.
+    let shape = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(|raw| {
+            raw.rsplit('#')
+                .next()
+                .unwrap_or(raw)
+                .split(':')
+                .next()
+                .unwrap_or(raw)
+                .to_string()
+        });
+    let raw = String::from_utf8_lossy(response.body()).into_owned();
+    let parsed = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    (status, shape, parsed)
+}
+
+/// The sentence a cancel is refused with for the status `status_in`: the fixed text with the
+/// status the stored analysis carries, and no identifier of the request.
+fn not_processing_sentence(status_in: &str) -> String {
+    format!("Can only stop analysis that is currently processing. Current status: {status_in}")
+}
+
+/// RULE: a cancel acts only on an analysis that is still processing, and a cancel of one in any
+/// other status is refused with the sentence stating THAT status — the current status is the
+/// only variable part, read off the stored analysis.
+///
+/// One row per status an analysis of this service carries that a cancel cannot act on: the
+/// terminal status a finished analysis reaches, the transient one a cancel itself puts an
+/// analysis in, and the terminal one that transient status settles to.
+#[tokio::test]
+async fn a_cancel_refused_on_status_states_the_status_the_analysis_carries() {
+    let router = emulator();
+    let locale_id = "en_US";
+    let bot_id = host_locale(&router, "AnalyzerStopWordBot", locale_id).await;
+    create_intent(&router, &bot_id, locale_id, &sound_intent("OrderPizza")).await;
+
+    // An analysis whose results are there: started and left to reach its terminal status.
+    let available = started_id(&router, "a finished analysis", &bot_id, locale_id).await;
+    settled_analysis(
+        &router,
+        "a finished analysis",
+        &bot_id,
+        &available,
+        state::BOT_ANALYZER_STATUS_PROCESSING,
+        json!({}),
+    )
+    .await;
+
+    // An analysis whose cancel has taken effect, and — started LAST, so the status it is in
+    // when the rows are checked is the transient one — an analysis being cancelled.
+    let stopped = started_id(&router, "a cancelled analysis", &bot_id, locale_id).await;
+    let (status, cancelled) =
+        call(&router, "PUT", &stop_uri(&bot_id, &stopped), Some(json!({}))).await;
+    assert_eq!(
+        status, 200,
+        "expected the cancel of an ongoing analysis to be accepted, got {status} {cancelled:?}"
+    );
+    settled_analysis(
+        &router,
+        "a cancelled analysis",
+        &bot_id,
+        &stopped,
+        state::BOT_ANALYZER_STATUS_STOPPING,
+        json!({}),
+    )
+    .await;
+    let stopping = started_id(&router, "an analysis being cancelled", &bot_id, locale_id).await;
+    let (status, accepted) = call(
+        &router,
+        "PUT",
+        &stop_uri(&bot_id, &stopping),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the cancel of an ongoing analysis to be accepted, got {status} {accepted:?}"
+    );
+
+    // (case, the analysis, the status it carries now)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "an analysis already being cancelled",
+            &stopping,
+            state::BOT_ANALYZER_STATUS_STOPPING,
+        ),
+        (
+            "an analysis whose results are there",
+            &available,
+            state::BOT_ANALYZER_STATUS_AVAILABLE,
+        ),
+        (
+            "an analysis already cancelled",
+            &stopped,
+            state::BOT_ANALYZER_STATUS_STOPPED,
+        ),
+    ];
+    for (case, request_id, status_in) in rows {
+        let (status, shape, refused) = refusal_naming_error_shape(
+            &router,
+            "PUT",
+            &stop_uri(&bot_id, request_id),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400 refusal, got {status} {refused:?}"
+        );
+        assert_eq!(
+            shape.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected the answer to name ValidationException, got {shape:?}"
+        );
+        let message = text(&refused, "message");
+        assert_eq!(
+            message,
+            not_processing_sentence(status_in),
+            "case {case:?}: expected the refusal sentence for {status_in:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(request_id) && !message.contains(&bot_id),
+            "case {case:?}: the sentence carries no identifier of the request, got {message:?}"
+        );
+    }
+}
+
+/// RULE: a bot analyzer call over an analysis this control plane does not hold is refused with
+/// the service's resource sentence naming that identifier behind the label this service gives
+/// the id an analysis is minted under.
+///
+/// The rows span both operations that resolve an analysis by its id and more than one id, so
+/// what is pinned is the fixed text around the id rather than one value.
+#[tokio::test]
+async fn a_missing_analysis_is_named_behind_the_request_id_label() {
+    let router = emulator();
+    let locale_id = "en_US";
+    let bot_id = host_locale(&router, "AnalyzerMissingBot", locale_id).await;
+
+    // Two ids of the modelled `UUID` shape that nothing was issued under.
+    let unissued = [UNISSUED_REQUEST_ID, "abcdef01-2345-6789-abcd-ef0123456789"];
+    for request_id in unissued {
+        assert!(
+            is_uuid(request_id),
+            "case {request_id:?}: the id a row sends is of the modelled UUID shape"
+        );
+        // (case, method, uri)
+        let rows: Vec<(&str, &str, String)> = vec![
+            (
+                "a delete of an analysis nothing issued",
+                "DELETE",
+                recommendation_uri(&bot_id, request_id),
+            ),
+            (
+                "a cancel of an analysis nothing issued",
+                "PUT",
+                stop_uri(&bot_id, request_id),
+            ),
+        ];
+        for (case, method, uri) in rows {
+            let (status, shape, refused) =
+                refusal_naming_error_shape(&router, method, &uri, Some(json!({}))).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} {request_id:?}: expected a 404 refusal, got {status} {refused:?}"
+            );
+            assert_eq!(
+                shape.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {case:?} {request_id:?}: expected ResourceNotFoundException, got {shape:?}"
+            );
+            let message = text(&refused, "message");
+            assert_eq!(
+                message,
+                format!(
+                    "Failed to retrieve resource with name Request ID {request_id} since it does \
+                     not exist"
+                ),
+                "case {case:?} {request_id:?}: expected the resource sentence, got {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the bot analyzer plane is of ONE locale of a bot version, so a call that carries no
+/// locale is refused with the modelled `ValidationException` stating that a locale id is
+/// required — whatever else the request carries — and serves nothing.
+///
+/// The rows span both operations whose `localeId` the model leaves optional, and bodies that
+/// carry every other member of each around the absent one.
+#[tokio::test]
+async fn a_call_that_carries_no_locale_is_refused_as_required() {
+    let router = emulator();
+    let locale_id = "en_US";
+    let bot_id = host_locale(&router, "AnalyzerNoLocaleBot", locale_id).await;
+    create_intent(&router, &bot_id, locale_id, &sound_intent("OrderPizza")).await;
+    // One analysis the history would have to report if the call were served.
+    started_id(&router, "a locale with an analysis", &bot_id, locale_id).await;
+
+    // (case, method, uri, body)
+    let rows: Vec<(&str, &str, String, Value)> = vec![
+        (
+            "a history request carrying nothing but the bot",
+            "POST",
+            history_uri(&bot_id),
+            json!({}),
+        ),
+        (
+            "a history request that names the version and the page size",
+            "POST",
+            history_uri(&bot_id),
+            json!({ "botVersion": "DRAFT", "maxResults": 1 }),
+        ),
+        (
+            "a start that names only the scope",
+            "POST",
+            analyzer_uri(&bot_id),
+            json!({ "analysisScope": state::ANALYSIS_SCOPE_BOT_LOCALE }),
+        ),
+        (
+            "a start that names the scope and the version",
+            "POST",
+            analyzer_uri(&bot_id),
+            json!({ "analysisScope": state::ANALYSIS_SCOPE_BOT_LOCALE, "botVersion": "DRAFT" }),
+        ),
+    ];
+    for (case, method, uri, body) in rows {
+        let (status, shape, refused) =
+            refusal_naming_error_shape(&router, method, &uri, Some(body.clone())).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400 refusal of {body:?}, got {status} {refused:?}"
+        );
+        assert_eq!(
+            shape.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected the answer to name ValidationException, got {shape:?}"
+        );
+        let message = text(&refused, "message");
+        assert_eq!(
+            message, "Locale ID is required",
+            "case {case:?}: expected the required-locale sentence, got {message:?}"
+        );
+        assert_eq!(
+            member(&refused, "botAnalyzerHistoryList"),
+            Value::Null,
+            "case {case:?}: a refused call serves nothing, got {refused:?}"
+        );
+    }
+}
+
+/// RULE: an analysis may be asked for only in a locale the analyzer analyses, and a locale
+/// outside that set is refused with the constraint sentence that names the member the value was
+/// sent for and lists the values it admits — the set itself, not the rejected value.
+///
+/// The accepted half of the table is every locale of that set
+/// (`crate::state::ANALYSABLE_LOCALES`), so the values the sentence lists are exactly the values
+/// the operation serves; the refused half spans a locale Amazon Lex V2 hosts bots in, an English
+/// one it hosts bots in that the analyzer does not analyse, a locale it hosts none in at all,
+/// and a member of the set miscased.
+#[tokio::test]
+async fn a_locale_outside_the_analysable_set_earns_the_constraint_sentence() {
+    let router = emulator();
+    let analysable = state::ANALYSABLE_LOCALES;
+    let bot_id = host_locale(&router, "AnalyzerLocaleSetBot", analysable[0]).await;
+
+    // Every locale the sentence lists is one an analysis is served for.
+    for locale_id in analysable {
+        if locale_id != analysable[0] {
+            add_locale(&router, &bot_id, locale_id).await;
+        }
+        let started = start_analysis(
+            &router,
+            locale_id,
+            &bot_id,
+            &start_body(locale_id, json!({})),
+        )
+        .await;
+        assert_eq!(
+            text(&started, "localeId"),
+            locale_id,
+            "case {locale_id:?}: an analysable locale is analysed, got {started:?}"
+        );
+    }
+
+    // The sentence a locale outside that set earns: the counted envelope over the clause that
+    // names the member and lists the set.
+    let expected = format!(
+        "1 validation error detected: Value at 'localeId' failed to satisfy constraint: Member \
+         must satisfy enum value set: [{}]",
+        analysable.join(", ")
+    );
+    // (case, the locale the request asks for)
+    let rows: Vec<(&str, &str)> = vec![
+        ("a locale Amazon Lex V2 hosts bots in", "fr_FR"),
+        (
+            "an English locale Amazon Lex V2 hosts bots in that the analyzer does not analyse",
+            "en_NZ",
+        ),
+        ("a locale Amazon Lex V2 hosts no bot in", "xx_XX"),
+        ("a member of the set miscased", "EN_US"),
+    ];
+    for (case, locale_id) in rows {
+        let (status, shape, refused) = refusal_naming_error_shape(
+            &router,
+            "POST",
+            &analyzer_uri(&bot_id),
+            Some(start_body(locale_id, json!({}))),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} {locale_id:?}: expected a 400 refusal, got {status} {refused:?}"
+        );
+        assert_eq!(
+            shape.as_deref(),
+            Some("ValidationException"),
+            "case {case:?} {locale_id:?}: expected ValidationException, got {shape:?}"
+        );
+        let message = text(&refused, "message");
+        assert_eq!(
+            message, expected,
+            "case {case:?} {locale_id:?}: expected the constraint sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(locale_id),
+            "case {case:?}: the sentence lists the admissible set in place of the rejected \
+             value, got {message:?}"
         );
     }
 }

@@ -73,14 +73,15 @@ pub const PRIORITY_LOW: &str = "Low";
 /// slot the bot must fill before the intent can be fulfilled.
 const SLOT_CONSTRAINT_REQUIRED: &str = "Required";
 
-/// The locales the bot analyzer analyses a bot in: the ENGLISH locales of
-/// [`SUPPORTED_LOCALES`], in the order that table lists them.
+/// The locales the bot analyzer analyses a bot in, in ascending order of their ids — which is
+/// the order [`SUPPORTED_LOCALES`] lists the same ids in and the order a refusal of a locale
+/// outside this set lists them in ([`locale_not_analysable_message`]).
 ///
 /// The analysis is AI-powered, and the generative capabilities of Amazon Lex V2 are offered
 /// for fewer locales than a bot can be built in, so the set an analysis may be asked for is
 /// narrower than the locales themselves: a locale a bot holds is not necessarily one the
-/// analyzer analyses.
-pub const ANALYSABLE_LOCALES: [&str; 6] = ["en_AU", "en_GB", "en_IN", "en_NZ", "en_US", "en_ZA"];
+/// analyzer analyses, and not every English locale of [`SUPPORTED_LOCALES`] is one either.
+pub const ANALYSABLE_LOCALES: [&str; 5] = ["en_AU", "en_GB", "en_IN", "en_US", "en_ZA"];
 
 /// Does the bot analyzer analyse a bot in this locale? See [`ANALYSABLE_LOCALES`].
 #[must_use]
@@ -91,27 +92,71 @@ pub fn is_analysable_locale(locale_id: &str) -> bool {
 /// What this control plane says when an analysis is asked for a locale the bot analyzer does
 /// not analyse.
 ///
-/// The fixed text is `The locale ` and ` is not supported for bot analyzer`; the variable part
-/// is the locale the request asked for, copied verbatim, so a caller reading it sees which
-/// locale it has to replace. No other identifier of the request is part of it.
-pub fn locale_not_analysable_message(locale_id: &str) -> String {
-    format!("The locale {locale_id} is not supported for bot analyzer")
+/// The set a locale has to be drawn from is the SERVICE's rather than the model's — `localeId`
+/// targets an unconstrained string — so the request is refused the way a value outside an
+/// enumerated set is refused anywhere else in this tree: the counted envelope over the clause
+/// that names the member the value was sent for and lists the values that member admits
+/// (`::service_common::validation_message`, which spells both for every service), over
+/// [`ANALYSABLE_LOCALES`]. The variable parts are the member name and that set; the locale the
+/// request asked for is NOT echoed, because the clause states the admissible values in place of
+/// the rejected one.
+#[must_use]
+pub fn locale_not_analysable_message() -> String {
+    member_value_set_refusal(LOCALE_ID_MEMBER, &ANALYSABLE_LOCALES)
+}
+
+/// How the modelled requests of this plane name the member a locale is sent in
+/// (`smithy_query(query="operation",operation="StartBotAnalyzer")`), which is how a constraint
+/// clause about that member names it. See [`locale_not_analysable_message`].
+pub const LOCALE_ID_MEMBER: &str = "localeId";
+
+/// The refusal a value outside a set the SERVICE (not the model) restricts a member to earns:
+/// the counted envelope over the member-path clause stating the admissible values.
+///
+/// Neither the envelope nor the clause nor the requirement sentence is spelled here — each is
+/// taken from the shared home for boundary-refusal wording, so a set this service enforces in a
+/// handler is stated with the same words the validating walk states a modelled enum with, and
+/// `values` is listed in the order it is declared in.
+#[must_use]
+fn member_value_set_refusal(member: &str, values: &[&str]) -> String {
+    let violation = ::smithy_server_runtime::Violation {
+        path: member.to_string(),
+        kind: ::smithy_server_runtime::ViolationKind::EnumValue(
+            values.iter().map(|value| (*value).to_string()).collect(),
+        ),
+        // The clause states the set in place of the value, so there is none to echo.
+        value: None,
+        sensitive: false,
+    };
+    let clause = ::service_common::validation_message::valueless_clause(&violation)
+        .unwrap_or_else(|| violation.message());
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// What this plane says when a request does not carry the locale the call is about.
+///
+/// `localeId` is modelled OPTIONAL on the start and on the history, so the boundary validator
+/// serves a request that names none and the operation itself is what refuses it: an analysis is
+/// of ONE locale of a bot version, so a call that names no locale names nothing to analyse or
+/// to list. The sentence has no variable part and names the member the way every other message
+/// of this service names it ([`LOCALE_ID_LABEL`]).
+#[must_use]
+pub fn locale_id_required_message() -> String {
+    format!("{LOCALE_ID_LABEL} is required")
 }
 
 /// What this control plane says when a cancel is asked for an analysis that is not ongoing.
 ///
-/// "Cancels an ongoing bot analysis execution": an analysis that has reached a terminal status
-/// has nothing left to cancel. It is the `Failed to … since …` wording this service gives a
-/// request over a resource it cannot serve ([`named_resource_not_found`]), with the status the
-/// stored analysis carries now as the reason: the fixed text is `Failed to stop resource with
-/// name `, ` since it is in ` and ` status`, and the variable parts are how the service names
-/// the identifier the request carried ([`BOT_ANALYZER_REQUEST_ID_LABEL`]), that identifier, and
-/// that status — so a caller reading it sees why the cancel was refused.
-pub fn analysis_not_ongoing_message(bot_analyzer_request_id: &str, status: &str) -> String {
-    format!(
-        "Failed to stop resource with name {BOT_ANALYZER_REQUEST_ID_LABEL} \
-         {bot_analyzer_request_id} since it is in {status} status"
-    )
+/// "Cancels an ongoing bot analysis execution": only an analysis that is still processing has
+/// anything left to cancel, and the refusal states which status the stored analysis carries
+/// instead. The fixed text is `Can only stop analysis that is currently processing. Current
+/// status: `, and the only variable part is that status, read off the record — a member of the
+/// modelled `BotAnalyzerStatus` set ([`BOT_ANALYZER_STATUS_PROCESSING`]). No identifier of the
+/// request is part of it.
+#[must_use]
+pub fn analysis_not_ongoing_message(status: &str) -> String {
+    format!("Can only stop analysis that is currently processing. Current status: {status}")
 }
 
 /// How long after the call that started it an analysis reaches its terminal status.
@@ -176,7 +221,7 @@ pub const BOT_ID_LABEL: &str = "Bot ID";
 
 /// How it names the id an analysis of a bot was minted under there. See
 /// [`named_resource_not_found`].
-pub const BOT_ANALYZER_REQUEST_ID_LABEL: &str = "Bot Analyzer Request ID";
+pub const BOT_ANALYZER_REQUEST_ID_LABEL: &str = "Request ID";
 
 /// What an analysis of one bot locale is asked for and what it found, as the call that started
 /// it recorded them, and `DescribeBotAnalyzerRecommendation` reads them back.

@@ -194,24 +194,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member optional, so the boundary validator serves a request that names none and the
         // operation itself is what refuses it.
         let Some(locale_id) = input.locale_id.clone() else {
-            return Err(invalid(crate::state::member_not_provided(
-                LOCALE_ID_MEMBER_LABEL,
-                Self::NAME,
-            )));
+            return Err(invalid(crate::state::locale_id_required_message()));
         };
 
         // `localeId` is a plain string in the model, unlike the enum-valued `analysisScope` the
-        // boundary validator checks before this handler runs, so the set of locales the service
-        // supports is checked here — a value outside it names no locale any bot could hold.
-        if crate::state::locale_name(&locale_id).is_none() {
-            return Err(invalid(crate::state::unsupported_locale_message(&locale_id)));
-        }
-        // A locale a bot can be built in is not always one the analyzer analyses, so the set it
-        // does is checked on its own.
+        // boundary validator checks before this handler runs, so the set of locales an analysis
+        // may be asked for is checked here, and a value outside it — a locale Amazon Lex V2
+        // hosts no bot in as much as one it hosts a bot in but the analyzer does not analyse —
+        // is refused with the admissible set stated.
         if !crate::state::is_analysable_locale(&locale_id) {
-            return Err(invalid(crate::state::locale_not_analysable_message(
-                &locale_id,
-            )));
+            return Err(invalid(crate::state::locale_not_analysable_message()));
         }
 
         let mut store = state.lock();
@@ -263,10 +255,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// How this service names the `localeId` member in a message about a request that did not
-/// carry it: the member's own name, as the modelled request states it.
-const LOCALE_ID_MEMBER_LABEL: &str = "localeId";
 
 /// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the
 /// identifier `label` names resolves to no resource this control plane holds.
