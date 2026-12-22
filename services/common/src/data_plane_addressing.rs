@@ -642,6 +642,61 @@ pub fn announced_dns_host(served_base: &str) -> String {
     }
 }
 
+/// The `host[:port]` a plane reached at `authority` is ANNOUNCED at to the client that DIALS
+/// it with its own wire protocol — an encoder, a media publisher, a database or broker client:
+/// a caller OTHER than the one reading the control plane, which resolves the host itself.
+///
+/// The SAME socket, spelled so that resolver answers it:
+///
+/// * an authority whose host is a LOOPBACK ADDRESS LITERAL is announced under the name RFC 6761
+///   reserves for that interface ([`LOOPBACK_ZONE`]) — the two are spellings of one interface,
+///   every resolver answers that name with it, and a client that validates a host field or
+///   presents one in a TLS `server_name` extension can use a name where it cannot use a
+///   literal;
+/// * so is a host AWS publishes its OWN endpoints at ([`addresses_an_aws_endpoint`]), which is
+///   no address of this deployment to announce at all: a client that resolved one would leave
+///   the emulated environment carrying the credentials it holds;
+/// * every other authority is announced AS REACHED — a name an operator serves this emulator
+///   under is already a name, and an address literal of another interface is the one spelling
+///   of that interface a client off this machine can reach, so folding it would send that
+///   client to its own machine instead.
+///
+/// The PORT travels, because it is the port that socket really answers on and a name is only
+/// half of an address: an authority naming none is announced without one (the scheme's own),
+/// and one naming a port no socket can carry is left exactly as it stands rather than becoming
+/// an address nothing answers on. NO label is ever prefixed to the host — a resolver answers
+/// the names a zone reserves and not labels somebody prepended to them, so a composed name is
+/// resolvable only inside this process.
+///
+/// [`announced_dns_host`] is the reading for a member carrying a BARE hostname, where the port
+/// is the protocol's own; [`announced_emulator_authority`] the one for the authority this
+/// emulator is reached at, which is what this reading is applied to for a plane served at the
+/// front door.
+///
+/// Nothing inlines it again — call this module.
+#[must_use]
+pub fn announced_dialable_authority(authority: &str) -> String {
+    let host = host_only(authority);
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    let names_the_loopback_literal = named
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback());
+    if !names_the_loopback_literal && !addresses_an_aws_endpoint(host) {
+        return authority.to_string();
+    }
+    match addressed_port(Some(authority)) {
+        // A port this socket really answers on: the reserved name carries it.
+        Some(port) => match u16::try_from(port).ok() {
+            Some(port) => host_port_authority(LOOPBACK_ZONE, port),
+            // A port no socket can carry names no address of this deployment, so the authority
+            // stands as it is rather than becoming a name without the port it was reached at.
+            None => authority.to_string(),
+        },
+        // No port at all: the plane is reached at its scheme's own.
+        None => LOOPBACK_ZONE.to_string(),
+    }
+}
+
 /// Whether `host` is an address this emulator can ANNOUNCE as a bare hostname for a client to
 /// resolve and dial: a name or address literal and nothing else — no port, no brackets, no
 /// userinfo — naming neither an endpoint of AWS's own ([`addresses_an_aws_endpoint`]) nor
@@ -1915,6 +1970,51 @@ mod tests {
             assert_eq!(
                 zone, *expected,
                 "case {authority:?}: expected the zone {expected:?}, got {zone:?}"
+            );
+        }
+    }
+
+    /// RULE: the authority a plane is announced at to the client that DIALS it is the authority
+    /// of the socket answering it, with a loopback literal (and a host AWS publishes its own
+    /// endpoints at) spelled as the name RFC 6761 reserves for the interface this emulator's
+    /// listeners are bound on, the port kept, and no label ever prefixed.
+    #[test]
+    fn an_announced_dialable_authority_is_the_answering_sockets_in_a_spelling_a_resolver_answers()
+    {
+        // The rows span what the reading generalises over: both loopback literals, a bracketed
+        // IPv6 loopback literal, a loopback authority naming no port, the reserved name itself,
+        // a name an operator serves this emulator under, an address literal of another
+        // interface, a host AWS publishes its own endpoints at, and an authority naming a port
+        // no socket can carry.
+        let cases: &[(&str, &str)] = &[
+            ("127.0.0.1:36119", "localhost:36119"),
+            ("127.0.0.53:9297", "localhost:9297"),
+            ("[::1]:34947", "localhost:34947"),
+            ("127.0.0.1", "localhost"),
+            ("localhost:40305", "localhost:40305"),
+            ("emulator.internal:8443", "emulator.internal:8443"),
+            ("198.51.100.7:8443", "198.51.100.7:8443"),
+            ("ivs.us-east-1.amazonaws.com", "localhost"),
+            ("ivs.us-east-1.amazonaws.com:1935", "localhost:1935"),
+            ("127.0.0.1:99999", "127.0.0.1:99999"),
+        ];
+        for (authority, expected) in cases {
+            let announced = announced_dialable_authority(authority);
+            assert_eq!(
+                announced, *expected,
+                "case {authority:?}: expected the announced authority {expected:?}, got \
+                 {announced:?}"
+            );
+            let host = host_only(&announced);
+            assert!(
+                !addresses_an_aws_endpoint(host),
+                "case {authority:?}: an announced authority names no endpoint of AWS's own, got \
+                 {announced:?}"
+            );
+            assert!(
+                !host.to_ascii_lowercase().ends_with(&format!(".{LOOPBACK_ZONE}")),
+                "case {authority:?}: an announced authority prefixes no label to the reserved \
+                 name, got {announced:?}"
             );
         }
     }

@@ -6,17 +6,17 @@
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. Every address this emulator hands a caller names the plane that answers it, on a port
-//!    that plane really listens at, and never on a host belonging to someone else. The
-//!    address of a plane a client dials WITH ITS OWN WIRE PROTOCOL is a DNS NAME — the
-//!    plane's own labels under this deployment's label, in a zone this emulator answers in —
-//!    rather than the bare address literal of the interface the caller reached it on: so the
-//!    `https` WHIP endpoint carries a name of its own with the port its caller reached this
-//!    emulator at, and the `rtmp`/`rtmps` contribution endpoints carry a name of their own
-//!    with the port the socket this deployment answers RTMP and RTMPS on listens at, plus the
-//!    application path both dial. The `wss` events channel is the one member announced as the
-//!    `host[:port]` its caller reached this emulator at, which is where an SDK opens that
-//!    channel back to.
+//! 1. Every address this emulator hands a caller is an authority THIS DEPLOYMENT IS REACHED
+//!    AT — the `host[:port]` the socket answering that member accepts connections on — with
+//!    no label prefixed to it, so a client's own resolver answers the host as written rather
+//!    than only the register of the planes this emulator serves in process. The `wss` events
+//!    channel and the `https` WHIP endpoint are answered at this emulator's front door, so
+//!    both carry the address their caller reached it at; the `rtmp`/`rtmps` contribution
+//!    endpoints are dialed by an encoder the front door does not serve, so both carry the
+//!    `host:port` the socket this deployment answers RTMP and RTMPS on was bound at, plus the
+//!    application path both dial. No member names a host belonging to someone else, and the
+//!    three members a client OTHER THAN the reading caller dials carry a loopback address
+//!    literal spelled as the name RFC 6761 reserves for that interface.
 //! 2. Every projection of one stage agrees: the create, the read and the update all
 //!    announce the same set for the same caller, and a read announces its own caller's
 //!    address without changing what a later caller is told.
@@ -68,20 +68,9 @@ const FOREIGN_DOMAINS: [&str; 2] = ["live-video.net", "amazonaws.com"];
 /// those endpoints carry, which is the fixed part of their value.
 const CONTRIBUTE_APPLICATION_PATH: &str = "/app/";
 
-/// The account every resource of this emulator is minted under
-/// (`engine::EMULATOR_ACCOUNT_ID`), which is the label this DEPLOYMENT is named by in the
-/// host of the two endpoints whose recorded form carries one.
-const DEPLOYMENT_LABEL: &str = "000000000000";
-
-/// The labels that name each plane in the host of the member it answers, as the recorded
-/// form of those members spells them: the contribution plane the two encoder endpoints
-/// carry, and the WHIP plane.
-const CONTRIBUTE_PLANE_LABELS: &str = "global-contribute";
-const WHIP_PLANE_LABELS: &str = "global-bm.whip";
-
 /// The zone RFC 6761 reserves for the loopback interface the core binds its listeners on,
-/// which is the zone this emulator announces its own names in whenever it is reached at an
-/// address literal (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+/// every name under which a resolver answers with that interface
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
 const LOOPBACK_ZONE: &str = "localhost";
 
 /// A SigV4 `Authorization` header in the credential scope `ivs` uses, which is how a
@@ -185,8 +174,7 @@ impl RealTime {
 }
 
 /// One addressing a client reaches this emulator through: the base the emulator is served
-/// at, the `Host` the client sent, the `host[:port]` it reached this emulator at, and the
-/// zone the names announced to it are composed in.
+/// at, the `Host` the client sent, and the `host[:port]` it reached this emulator at.
 struct Addressing {
     case: &'static str,
     /// The base `OperationContext::endpoint` reports, or `None` for an emulator served on
@@ -195,12 +183,13 @@ struct Addressing {
     /// The host the client addressed, or `None` for a client that names only this
     /// service's published endpoint on the request URI.
     host: Option<&'static str>,
-    /// The `host[:port]` that client reached this emulator at, whose PORT every address
-    /// announced for a plane served at the front door carries.
+    /// The `host[:port]` that client reached this emulator at, which is the authority every
+    /// address announced for a plane served at the front door carries.
     authority: &'static str,
-    /// The zone every name announced to that client is composed in: the name an operator
-    /// serves this emulator under, and otherwise the loopback zone.
-    zone: &'static str,
+    /// The spelling of that same socket the three members a client OTHER THAN this caller
+    /// dials carry — a loopback address literal written as the name RFC 6761 reserves for that
+    /// interface, every other address as reached.
+    dialed: &'static str,
 }
 
 /// The addressings this suite spans: rows differ along what rule 1 generalises over — how
@@ -216,49 +205,49 @@ fn addressings() -> Vec<Addressing> {
             // `smithy_server_runtime::UNSERVED_URL_BASE`: the one base an emulator that is
             // served on no port reports, and still this emulator's own.
             authority: "emulator.invalid",
-            zone: "emulator.invalid",
+            dialed: "emulator.invalid",
         },
         Addressing {
             case: "a client on the loopback address",
             served_at: None,
             host: Some("127.0.0.1:9297"),
             authority: "127.0.0.1:9297",
-            zone: LOOPBACK_ZONE,
+            dialed: "localhost:9297",
         },
         Addressing {
             case: "a client naming the loopback by name, on another port",
             served_at: None,
             host: Some("localhost:40305"),
             authority: "localhost:40305",
-            zone: LOOPBACK_ZONE,
+            dialed: "localhost:40305",
         },
         Addressing {
             case: "a client on an IPv6 literal",
             served_at: None,
             host: Some("[::1]:9297"),
             authority: "[::1]:9297",
-            zone: LOOPBACK_ZONE,
+            dialed: "localhost:9297",
         },
         Addressing {
             case: "a client that resolves AWS's own hosts, on an emulator served on a port",
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("ivs.us-east-1.amazonaws.com"),
             authority: "127.0.0.1:40305",
-            zone: LOOPBACK_ZONE,
+            dialed: "localhost:40305",
         },
         Addressing {
             case: "an SDK client on an emulator served at a name",
             served_at: Some("https://emulator.test:8443"),
             host: None,
             authority: "emulator.test:8443",
-            zone: "emulator.test",
+            dialed: "emulator.test:8443",
         },
         Addressing {
             case: "a client on the loopback address of an emulator served elsewhere",
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("localhost:9297"),
             authority: "localhost:9297",
-            zone: LOOPBACK_ZONE,
+            dialed: "localhost:9297",
         },
     ]
 }
@@ -319,30 +308,9 @@ fn split_url(case: &str, member: &str, url: &str) -> (String, String) {
     }
 }
 
-/// The PORT an authority names, and `None` for one that names none. An IPv6 literal's own
-/// colons live inside its brackets, so the port is read after them.
-fn port_of(authority: &str) -> Option<&str> {
-    let after_host = match authority.find(']') {
-        Some(end) => &authority[end + 1..],
-        None => authority,
-    };
-    let port = after_host.rsplit_once(':')?.1;
-    port.chars().all(|digit| digit.is_ascii_digit()).then_some(port)
-}
-
-/// `host` carrying the port the plane reached at `authority` answers on, which is the form
-/// every announced address takes: a name, plus the port its own plane listens at.
-fn announced_at(host: &str, authority: &str) -> String {
-    match port_of(authority) {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    }
-}
-
-/// Rule 1 on one announced endpoint: it carries its protocol's own scheme, its host is the
-/// one that answers it, it is no foreign host's, it carries the port that plane answers on,
-/// and the path under it is the one its protocol dials. `named` is whether that host must be
-/// a DNS name rather than the address literal of an interface.
+/// Rule 1 on one announced endpoint: it carries its protocol's own scheme, its authority is
+/// the one the socket answering it is reached at (no label prefixed to it), it is no foreign
+/// host's, and the path under it is the one its protocol dials.
 fn assert_announced(
     case: &str,
     member: &str,
@@ -350,7 +318,6 @@ fn assert_announced(
     authority: &str,
     scheme: &str,
     expected_path: &str,
-    named: bool,
 ) {
     let url = endpoints
         .get(member)
@@ -363,14 +330,13 @@ fn assert_announced(
     let (host, path) = split_url(case, member, url);
     assert_eq!(
         host, authority,
-        "case {case:?}: {member} must name the plane that answers it at ({authority:?}), got \
-         host {host:?} in {url:?}"
+        "case {case:?}: {member} must carry the authority the plane answering it is reached \
+         at ({authority:?}), got host {host:?} in {url:?}"
     );
-    let named_host = host.split(':').next().unwrap_or_default().to_string();
+    let named_host = host_of(&host);
     assert!(
-        !named || (named_host.parse::<std::net::IpAddr>().is_err() && !named_host.is_empty()),
-        "case {case:?}: {member} must carry a DNS name rather than an address literal, got \
-         {url:?}"
+        !named_host.is_empty(),
+        "case {case:?}: {member} must name a host, got {url:?}"
     );
     for domain in FOREIGN_DOMAINS {
         assert!(
@@ -384,21 +350,45 @@ fn assert_announced(
     );
 }
 
-/// Rule 1 over every member of one `Stage$endpoints`: the WHIP endpoint on a name of its
-/// own, carrying the port the caller reached this emulator at, the two contribution
-/// endpoints on a name of their own, carrying the port the socket this deployment answers
-/// RTMP and RTMPS on listens at and the application path both dial, and the events channel
-/// on the address its caller reached this emulator at — where an SDK opens that channel
-/// back to.
+/// The HOST of an authority, read through the tree's one reading of that question
+/// (`service_common::data_plane_addressing::host_only`), which keeps the brackets an IPv6
+/// literal's own colons live in.
+fn host_of(authority: &str) -> String {
+    service_common::data_plane_addressing::host_only(authority).to_string()
+}
+
+/// The spelling the two CONTRIBUTION members carry for the socket the core bound for this
+/// deployment's contribution plane: the core binds it on the loopback interface, so the
+/// announced host is the name RFC 6761 reserves for that interface, carrying the port that
+/// socket answers on — stated here from the socket's own port rather than derived the way the
+/// code under test derives it.
+fn contribution_spelling(socket: &str) -> String {
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(socket),
+        "the core binds this deployment's contribution plane on the loopback interface, got \
+         {socket:?}"
+    );
+    let port = socket
+        .rsplit_once(':')
+        .unwrap_or_else(|| panic!("the contribution socket answers on a port, got {socket:?}"))
+        .1;
+    format!("{LOOPBACK_ZONE}:{port}")
+}
+
+/// Rule 1 over every member of one `Stage$endpoints`: the events channel on the address its
+/// caller reached this emulator's front door at, the WHIP endpoint on that same socket in the
+/// spelling a publisher dials, and the two contribution endpoints on the socket this
+/// deployment answers RTMP and RTMPS on, carrying the application path both dial.
 ///
-/// `authority` is the `host[:port]` the caller reached this emulator at, `contribute` the
-/// socket the contribution plane answers on, and `zone` the zone the names are composed in.
+/// `authority` is the `host[:port]` the caller reached this emulator at, `dialed_front_door`
+/// the spelling of that socket the WHIP member carries, and `contribute` the socket the
+/// contribution plane answers on.
 fn assert_announced_endpoints(
     case: &str,
     stage: &Value,
     authority: &str,
+    dialed_front_door: &str,
     contribute: &str,
-    zone: &str,
 ) {
     let arn = stage["arn"]
         .as_str()
@@ -409,34 +399,28 @@ fn assert_announced_endpoints(
         !stage_id_of(arn).is_empty(),
         "case {case:?}: expected the stage arn to carry a resource id, got {arn:?}"
     );
-    // The form each announced name takes: the plane's own labels, under this deployment's
-    // label, in the zone of the address that plane is reached at.
-    let whip = announced_at(
-        &format!("{DEPLOYMENT_LABEL}.{WHIP_PLANE_LABELS}.{zone}"),
-        authority,
-    );
-    let contributed = announced_at(
-        // The contribution plane's name is composed in the zone of the interface the CORE
-        // bound its socket on, which is a loopback address, rather than in the zone of the
-        // front door this caller reached.
-        &format!("{DEPLOYMENT_LABEL}.{CONTRIBUTE_PLANE_LABELS}.{LOOPBACK_ZONE}"),
-        contribute,
-    );
+    let whip = dialed_front_door.to_string();
+    let contributed = contribution_spelling(contribute);
     let endpoints = &stage["endpoints"];
-    assert_announced(case, "events", endpoints, authority, "wss", "", false);
-    for (member, scheme, path, host) in [
-        ("whip", "https", "", &whip),
-        ("rtmp", "rtmp", CONTRIBUTE_APPLICATION_PATH, &contributed),
-        ("rtmps", "rtmps", CONTRIBUTE_APPLICATION_PATH, &contributed),
+    for (member, scheme, path, announced) in [
+        ("events", "wss", "", authority),
+        ("whip", "https", "", whip.as_str()),
+        ("rtmp", "rtmp", CONTRIBUTE_APPLICATION_PATH, contributed.as_str()),
+        (
+            "rtmps",
+            "rtmps",
+            CONTRIBUTE_APPLICATION_PATH,
+            contributed.as_str(),
+        ),
     ] {
-        assert_announced(case, member, endpoints, host, scheme, path, true);
+        assert_announced(case, member, endpoints, announced, scheme, path);
     }
-    // The WHIP plane and the contribution plane are different names, because they are
-    // different sockets speaking different protocols.
+    // The front door and the contribution plane are two sockets speaking two protocols, so
+    // the addresses announced for them differ.
     assert_ne!(
         whip, contributed,
-        "case {case:?}: the WHIP endpoint and the contribution endpoints must name different \
-         hosts, got {whip:?} for both"
+        "case {case:?}: the front door and the contribution plane must be two sockets, got \
+         {whip:?} for both"
     );
 }
 
@@ -451,7 +435,7 @@ async fn every_stage_projection_announces_its_endpoints_on_the_callers_own_addre
             served_at,
             host,
             authority,
-            zone,
+            dialed,
         } = addressing;
         let realtime = match served_at {
             Some(base) => RealTime::served_at(base),
@@ -466,14 +450,14 @@ async fn every_stage_projection_announces_its_endpoints_on_the_callers_own_addre
                 .await;
             let stage = created["stage"].clone();
             let contribute = realtime.contribute_authority();
-            assert_announced_endpoints(&case, &stage, authority, &contribute, zone);
+            assert_announced_endpoints(&case, &stage, authority, dialed, &contribute);
             let arn = stage["arn"].as_str().unwrap_or_default().to_string();
 
             // Rule 2: the read and the update of the same stage agree, for the same caller.
             let read = realtime
                 .ok_as(&case, "GetStage", &json!({ "arn": arn }), host)
                 .await;
-            assert_announced_endpoints(&case, &read["stage"], authority, &contribute, zone);
+            assert_announced_endpoints(&case, &read["stage"], authority, dialed, &contribute);
             assert_eq!(
                 read["stage"]["endpoints"], stage["endpoints"],
                 "case {case:?}: GetStage must announce what the create announced, got {read}"
@@ -486,7 +470,7 @@ async fn every_stage_projection_announces_its_endpoints_on_the_callers_own_addre
                     host,
                 )
                 .await;
-            assert_announced_endpoints(&case, &updated["stage"], authority, &contribute, zone);
+            assert_announced_endpoints(&case, &updated["stage"], authority, dialed, &contribute);
             assert_eq!(
                 updated["stage"]["endpoints"], stage["endpoints"],
                 "case {case:?}: UpdateStage must announce what the create announced, got \
@@ -515,19 +499,90 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
         .unwrap_or_default()
         .to_string();
 
-    // Rows: the addresses three clients of one emulator reach it at, each read twice so
-    // the second round proves a read through one address changed nothing for the others.
-    // Each is an address literal or the loopback name, so every name announced to them is
-    // composed in the loopback zone, carrying that caller's own port.
-    let addresses = ["127.0.0.1:9297", "localhost:40305", "[::1]:8443"];
+    // Rows: the addresses three clients of one emulator reach it at and the spelling of each
+    // the three dialed members carry, each read twice so the second round proves a read through
+    // one address changed nothing for the others.
+    let addresses = [
+        ("127.0.0.1:9297", "localhost:9297"),
+        ("localhost:40305", "localhost:40305"),
+        ("[::1]:8443", "localhost:8443"),
+    ];
     let contribute = realtime.contribute_authority();
     for round in 1..=2 {
-        for host in addresses {
+        for (host, dialed) in addresses {
             let case = format!("round {round} at {host}");
             let read = realtime
                 .ok_as(&case, "GetStage", &json!({ "arn": arn }), Some(host))
                 .await;
-            assert_announced_endpoints(&case, &read["stage"], host, &contribute, LOOPBACK_ZONE);
+            assert_announced_endpoints(&case, &read["stage"], host, dialed, &contribute);
+        }
+    }
+}
+
+/// Rule 1's reachability half, asserted on its own because it is what a client OUTSIDE this
+/// process depends on: every announced host is a host this emulator is REACHED ON — the host
+/// of the front door for the two members it answers, and the host the contribution socket was
+/// bound on for the two an encoder dials — and never that host with labels prefixed to it,
+/// which a resolver outside this process answers nothing for.
+#[tokio::test]
+async fn every_announced_host_is_a_host_this_emulator_is_reached_on() {
+    for addressing in addressings() {
+        let Addressing {
+            case,
+            served_at,
+            host,
+            authority,
+            dialed,
+        } = addressing;
+        let realtime = match served_at {
+            Some(base) => RealTime::served_at(base),
+            None => RealTime::new(),
+        };
+        let created = realtime
+            .ok_as(case, "CreateStage", &json!({ "name": "reachable" }), host)
+            .await;
+        let endpoints = created["stage"]["endpoints"].clone();
+        let contribute = realtime.contribute_authority();
+        let reached_host = host_of(authority);
+        let dialed_front_door = host_of(dialed);
+        let contribute_host = host_of(&contribution_spelling(&contribute));
+
+        for (member, expected_host, socket) in [
+            ("events", &reached_host, authority),
+            ("whip", &dialed_front_door, authority),
+            ("rtmp", &contribute_host, contribute.as_str()),
+            ("rtmps", &contribute_host, contribute.as_str()),
+        ] {
+            let url = endpoints[member].as_str().unwrap_or_default();
+            let (announced, _path) = split_url(case, member, url);
+            let announced_host = host_of(&announced);
+            assert_eq!(
+                &announced_host, expected_host,
+                "case {case:?}: {member} must be announced on the host {expected_host:?} the \
+                 socket answering it is reached on, got {announced_host:?} in {url:?}"
+            );
+            // The defect this rule is stated against: a host composed by prefixing labels to
+            // the one above, which only this process's own register of planes resolves.
+            assert!(
+                !announced_host.ends_with(&format!(".{expected_host}")),
+                "case {case:?}: {member} must prefix no label to {expected_host:?}, got \
+                 {announced_host:?}"
+            );
+            assert!(
+                !announced_host.ends_with(&format!(".{LOOPBACK_ZONE}")),
+                "case {case:?}: {member} must name no host under the loopback zone, for which \
+                 a resolver outside this process answers nothing, got {announced_host:?}"
+            );
+            // A socket bound on the loopback interface is announced by a spelling of that
+            // interface, and one reached under an operator's own name by that name.
+            assert_eq!(
+                service_common::data_plane_addressing::names_the_loopback_interface(
+                    &announced_host
+                ),
+                service_common::data_plane_addressing::names_the_loopback_interface(socket),
+                "case {case:?}: {member} must name the interface the socket answering it is \
+                 reached on, got {announced_host:?}"
+            );
         }
     }
 }
@@ -1254,22 +1309,23 @@ impl RealTime {
         let stage = &created["stage"];
         let announced = member(case, &stage["endpoints"], "rtmp");
         let arn = member(case, stage, "arn");
-        // The announced value is the contribution plane's own NAME, carrying the port the
-        // socket the core bound for it listens on, plus the application path an encoder
-        // appends its key to.
+        // The announced value is the ADDRESS the socket the core bound for this deployment's
+        // contribution plane accepts connections at, plus the application path an encoder
+        // appends its key to — no label prefixed to it, so an encoder outside this process
+        // resolves the host as written.
         let authority = self.contribute_authority();
         let expected = format!(
-            "rtmp://{DEPLOYMENT_LABEL}.{CONTRIBUTE_PLANE_LABELS}.{}{CONTRIBUTE_APPLICATION_PATH}",
-            announced_at(LOOPBACK_ZONE, &authority)
+            "rtmp://{}{CONTRIBUTE_APPLICATION_PATH}",
+            contribution_spelling(&authority)
         );
         assert_eq!(
             announced, expected,
-            "case {case:?}: the announced rtmp endpoint must name this deployment's \
-             contribution plane at the port its socket answers on, got {announced:?}"
+            "case {case:?}: the announced rtmp endpoint must carry the address this \
+             deployment's contribution socket answers at, got {announced:?}"
         );
-        // And the announced name leads to that very socket: a client inside this process
-        // resolves it through the register of the planes this emulator serves, which answers
-        // every spelling of the interface the core bound the contribution socket on.
+        // And the announced address leads to that very socket, in process as well: a client
+        // inside this process resolves it through the register of the planes this emulator
+        // serves, which answers every spelling of the interface the core bound it on.
         let (host, port) = announced
             .trim_start_matches("rtmp://")
             .trim_end_matches(CONTRIBUTE_APPLICATION_PATH)
