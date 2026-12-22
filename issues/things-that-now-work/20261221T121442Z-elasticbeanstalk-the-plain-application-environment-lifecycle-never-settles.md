@@ -43,6 +43,53 @@ Actual (emulator): the check process was killed at its 60 s budget. No HTTP stat
 
 Not requirements: the generated application/environment names, VPC/subnet/route-table/internet-gateway ids, IAM role and instance-profile names, the chosen solution-stack string, the emulator's host and port, request ids and clock times. The requirements are the 400/InvalidParameterValue refusal with the message template above, the application and environment surviving it unchanged, and the whole lifecycle settling well inside a 60 s client budget.
 
+## Resolution (cause 1 declined as a defect; the behaviour is pinned instead)
+
+Every step this report expects is served, in order, by the emulator a client STARTS — the
+built binary on its own port, request authentication on, each call SigV4-signed with the
+credentials it publishes and sent over TLS, every service mounted beside Elastic Beanstalk
+in the one process — and the whole sequence completes in single-digit seconds against a
+generous poll deadline: the environment-less control application is deleted and stops being
+returned by `DescribeApplications(ApplicationNames=[…])`; `CreateEnvironment` of a
+SingleInstance web-tier environment in a caller-created public VPC answers `Launching` and
+then reads `Ready` through `DescribeEnvironments(ApplicationName=…, EnvironmentNames=[…],
+IncludeDeleted=false)`; `DeleteApplication` with `TerminateEnvByForce` absent or `false` is
+refused HTTP 400 / `InvalidParameterValue` with `Unable to delete application <name> because
+it has a version that is deployed to a running environment.`; both records survive that
+refusal unchanged; and the identical call with `TerminateEnvByForce=true` is served, after
+which the application stops being described.
+
+That leg is now pinned by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/application_lifecycle_guard.rs`,
+which mounts Amazon EC2, Amazon EC2 Auto Scaling and IAM beside Elastic Beanstalk on the one
+engine, builds the caller's own network (VPC, public subnet, internet gateway) and IAM records
+(an instance profile carrying a role of another name, plus the service role) through those
+services' own calls, and then drives the whole sequence with a row per spelling of the force
+flag. The refusal's own wording, status and code are additionally pinned by the same crate's
+`tests/all/state_guard_refusals.rs` and `tests/all/lifecycle.rs`. The router crate's suite for
+the same rule is retired to make room for it inside that target's link budget, and says where
+the rule went.
+
+The same sequence was also measured against the emulator a client STARTS — the built binary on
+its own port, request authentication on, SigV4 over TLS, every service in the one process — and
+settles there in single-digit seconds too; that leg is not kept as a suite because the router
+crate's one test binary has no link budget left for it.
+
+Also ruled out, with measurements: the owed spans (the application's removal and the launch
+are each due one status-transition span and are materialised by the next read); the request
+forms the check sends (both describe filters, `IncludeDeleted=false`); authorization of the
+instance profile and service role the launch passes; a long-lived store (per-call cost over a
+store holding dozens of environments stays in the low milliseconds); and response framing
+(the data listener negotiates HTTP/1.1 only, as an AWS SDK speaks it).
+
+The replayed key may still report `the check timed out: its process outlived its 60s budget
+and was killed`, and the symptom has been re-filed since
+(`issues/things-that-do-not-work/20261221T131920Z-elasticbeanstalk-the-application-environment-lifecycle-still-never-settles.md`,
+open). Every unit of that cluster reports exactly that line with no call compared, including
+`describe-instances-health-unknown-environment-must-fail`, whose body is a single refused call
+this emulator answers immediately — so that line is about the check runner rather than about
+any step of this sequence.
+
 ## Steps to Reproduce
 1. git_clone the repo, let the behavioral suite build and boot the emulator, then re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail.
 

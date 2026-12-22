@@ -43,7 +43,12 @@ fn invalid_state_pending_deployment(environment_name: &str) -> String {
 }
 
 /// RULE B's template: the application the request named, and nothing else.
-fn unable_to_delete_application(application_name: &str) -> String {
+///
+/// `pub(crate)` so the suite that drives the same guard across the services the
+/// environment's configuration names (`application_lifecycle_guard`) reads the one
+/// template rather than a second copy of it: a change to the handler's wording then
+/// fails both suites at once instead of moving past one of them.
+pub(crate) fn unable_to_delete_application(application_name: &str) -> String {
     format!(
         "Unable to delete application {application_name} because it has a version that is \
          deployed to a running environment."
