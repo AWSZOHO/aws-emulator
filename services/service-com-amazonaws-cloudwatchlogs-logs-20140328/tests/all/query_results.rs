@@ -1078,13 +1078,13 @@ async fn a_query_computing_more_than_the_budget_admits_is_abandoned() {
 /// A sort orders by one TOTAL order: two values written as numbers as numbers, everything
 /// else as text read in RUNS — a run of digits by the number it writes, so `item2` stands
 /// before `item10` — with a value written as a number after every value that is not one, and a
-/// value the record does not carry after every value it does.
+/// value the record does not carry BEFORE every value it does.
 ///
 /// The rule matters beyond the order it produces: a comparison that ordered two numbers by
 /// their text would cycle (`9` before `10` as numbers, `"10"` before `"1a"` as text), and a
 /// sort driven by a comparison that cycles has no defined result.
 #[tokio::test]
-async fn a_sort_orders_text_before_numbers_and_absent_values_last() {
+async fn a_sort_orders_text_before_numbers_and_absent_values_first() {
     let logs = Logs::new();
     let (_, start_time, end_time) = group_with_events(&logs).await;
     const MIXED_GROUP: &str = "/insights/results-mixed";
@@ -1132,12 +1132,12 @@ async fn a_sort_orders_text_before_numbers_and_absent_values_last() {
     assert_eq!(
         ordered,
         vec![
+            String::new(),
             "1a".to_string(),
             "9".to_string(),
-            "10".to_string(),
-            String::new()
+            "10".to_string()
         ],
-        "case ascending: the text, then the numbers in order, then the event carrying none, got \
+        "case ascending: the event carrying none, then the text, then the numbers in order, got \
          {produced:?}"
     );
 
@@ -1158,10 +1158,10 @@ async fn a_sort_orders_text_before_numbers_and_absent_values_last() {
     assert_eq!(
         ordered,
         vec![
-            String::new(),
             "10".to_string(),
             "9".to_string(),
-            "1a".to_string()
+            "1a".to_string(),
+            String::new()
         ],
         "case descending: the same order reversed, got {produced:?}"
     );
@@ -1313,9 +1313,21 @@ async fn every_documented_stats_aggregate_is_computed_over_the_group() {
     let produced = rows(&answer);
 
     // One row per group, and the event naming no service forms the group reported with no
-    // `svc` member — ordered after every row that carries one, as a sort places a row whose
+    // `svc` member — ordered BEFORE every row that carries one, as a sort places a row whose
     // key it cannot read.
     let expected: [(&str, Vec<(&str, &str)>); 3] = [
+        (
+            "the one event naming no service",
+            vec![
+                ("n", "1"),
+                ("total", "5"),
+                ("mean", "5"),
+                ("fastest", "5"),
+                ("slowest", "5"),
+                ("users", "1"),
+                ("p50", "5"),
+            ],
+        ),
         (
             "the three events of api",
             vec![
@@ -1340,18 +1352,6 @@ async fn every_documented_stats_aggregate_is_computed_over_the_group() {
                 ("slowest", "300"),
                 ("users", "1"),
                 ("p50", "100"),
-            ],
-        ),
-        (
-            "the one event naming no service",
-            vec![
-                ("n", "1"),
-                ("total", "5"),
-                ("mean", "5"),
-                ("fastest", "5"),
-                ("slowest", "5"),
-                ("users", "1"),
-                ("p50", "5"),
             ],
         ),
     ];
@@ -1535,12 +1535,12 @@ async fn the_spread_of_a_groups_values_is_computed_over_the_group() {
 
     // Hand-computed from [`AGGREGATE_EVENTS`]: api holds 10, 20 and 30 around a mean of 20,
     // and db holds 100 and 300 around a mean of 200. The event naming no service forms the
-    // group reported with no `svc` member — one value, so its spread is zero — ordered after
+    // group reported with no `svc` member — one value, so its spread is zero — ordered BEFORE
     // the rows a sort can read its key on.
     let expected: [(&str, f64); 3] = [
+        ("the events naming no service", 0.0),
         ("api", (200.0f64 / 3.0).sqrt()),
         ("db", 100.0),
-        ("the events naming no service", 0.0),
     ];
     assert_eq!(
         produced.len(),

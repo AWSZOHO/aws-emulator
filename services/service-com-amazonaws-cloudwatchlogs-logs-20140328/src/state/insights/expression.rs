@@ -436,7 +436,7 @@ fn binary(op: BinaryOp, left: &Expr, right: &Expr, record: &Record, budget: &Bud
 /// comparison that cycles is not an order a sort may be driven by.
 ///
 /// A missing value compares with nothing, which is what makes a comparison against an absent
-/// field select no record; a SORT orders those last ([`total_ordering`]).
+/// field select no record; a SORT orders those first ([`total_ordering`]).
 pub fn compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
     if matches!(left, Value::Null) || matches!(right, Value::Null) {
         return None;
@@ -454,27 +454,24 @@ pub fn compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
 }
 
 /// The order a SORT drives: the NATURAL order over the values a record carries
-/// ([`natural_ordering`]), with a value the record does NOT carry ordered after every value it
-/// does.
+/// ([`natural_ordering`]), with a value the record does NOT carry ordered BEFORE every value it
+/// does — an absent value is the least of them, so an ascending sort opens with the records
+/// carrying nothing for the key and a descending one closes with them.
 ///
 /// Both query surfaces order by this one rule, so a sort of a pipeline and a SQL `ORDER BY`
-/// place the same rows in the same order, the value a group's `sortsFirst` answers is the
-/// value a sort of that group's values places first, and the comparison a sort is driven by is
-/// total — reflexive, antisymmetric and transitive — over everything a caller's data can
-/// hold.
+/// place the same rows in the same order, and the comparison a sort is driven by is total —
+/// reflexive, antisymmetric and transitive — over everything a caller's data can hold.
 pub fn total_ordering(left: &Value, right: &Value) -> std::cmp::Ordering {
     match (matches!(left, Value::Null), matches!(right, Value::Null)) {
         (true, true) => std::cmp::Ordering::Equal,
-        (true, false) => std::cmp::Ordering::Greater,
-        (false, true) => std::cmp::Ordering::Less,
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
         (false, false) => natural_ordering(left, right),
     }
 }
 
 /// The NATURAL ORDER two values stand in — the order a reader reads values in, which is the
-/// order this service's sorts are driven by ([`total_ordering`]) and the order the selection
-/// aggregates that answer the value "sorting first" (or last) in a group are taken under
-/// ([`AggregateFunction::SortsFirst`]):
+/// order this service's sorts are driven by ([`total_ordering`]):
 ///
 /// * two values written as NUMBERS are ordered as numbers, so a sort of a numeric column is
 ///   numeric however the numbers are written;
@@ -491,6 +488,29 @@ pub fn natural_ordering(left: &Value, right: &Value) -> std::cmp::Ordering {
             .is_none()
             .cmp(&left_number.is_none())
             .then_with(|| natural_text(&left.rendered(), &right.rendered())),
+    }
+}
+
+/// The order the SELECTIONS BY SORT ORDER are taken under — the value a group "sorts first"
+/// under and the one it "sorts last" under ([`AggregateFunction::SortsFirst`]): the natural
+/// order ([`natural_ordering`]) read WITHOUT CASE, so `banana` stands before `Cherry` and
+/// `alpha` before `Beta` rather than being placed by which letters happen to be capitals.
+///
+/// Two values differing only in case stand in the order their own text does, so the order
+/// stays total: the case-folded comparison decides, and the values' own renderings break its
+/// ties.
+pub fn case_insensitive_ordering(left: &Value, right: &Value) -> std::cmp::Ordering {
+    natural_ordering(&case_folded(left), &case_folded(right))
+        .then_with(|| natural_ordering(left, right))
+}
+
+/// `value` with its text read without case, for a comparison that ignores it
+/// ([`case_insensitive_ordering`]). A value that is no text is the value it already is: a
+/// number and a truth value carry no case to fold.
+fn case_folded(value: &Value) -> Value {
+    match value {
+        Value::Text(text) => Value::Text(text.to_lowercase()),
+        other => other.clone(),
     }
 }
 
@@ -656,9 +676,10 @@ pub enum AggregateFunction {
     Earliest,
     /// The same by the LATEST timestamp.
     Latest,
-    /// The value of the group that SORTS FIRST — the least under the NATURAL order over the
-    /// group's values ([`natural_ordering`]) — so the value a reader reading the group's
-    /// values in order would come to first is the value this answers.
+    /// The value of the group that SORTS FIRST — the least under the natural order over the
+    /// group's values read WITHOUT CASE ([`case_insensitive_ordering`]) — so the value a
+    /// reader reading the group's values in order would come to first is the value this
+    /// answers, whichever of them are written in capitals.
     SortsFirst,
     /// The value that sorts LAST under that same order.
     SortsLast,
@@ -749,9 +770,9 @@ pub struct Accumulator {
     earliest: Option<(i64, Value)>,
     /// The same for the LATEST event seen.
     latest: Option<(i64, Value)>,
-    /// The value that sorts FIRST among those seen, under the natural order
-    /// ([`natural_ordering`]) — which is not the order [`Self::least`] is held under, so it is
-    /// held separately.
+    /// The value that sorts FIRST among those seen, under the caseless natural order
+    /// ([`case_insensitive_ordering`]) — which is not the order [`Self::least`] is held under,
+    /// so it is held separately.
     sorts_first: Option<Value>,
     /// The value that sorts LAST under that same order.
     sorts_last: Option<Value>,
@@ -844,27 +865,41 @@ impl Accumulator {
             }
         }
         // A selection by SORT ORDER holds the value standing at each end of the group's values
-        // in the natural order, which is the order that selection is defined in terms of.
+        // in the caseless natural order, which is the order that selection is defined in terms
+        // of ([`case_insensitive_ordering`]).
         if matches!(
             function,
             AggregateFunction::SortsFirst | AggregateFunction::SortsLast
         ) {
-            if self
-                .sorts_first
-                .as_ref()
-                .is_none_or(|held| natural_ordering(value, held) == std::cmp::Ordering::Less)
-            {
+            if self.sorts_first.as_ref().is_none_or(|held| {
+                case_insensitive_ordering(value, held) == std::cmp::Ordering::Less
+            }) {
                 self.sorts_first = Some(value.clone());
             }
-            if self
-                .sorts_last
-                .as_ref()
-                .is_none_or(|held| natural_ordering(value, held) == std::cmp::Ordering::Greater)
-            {
+            if self.sorts_last.as_ref().is_none_or(|held| {
+                case_insensitive_ordering(value, held) == std::cmp::Ordering::Greater
+            }) {
                 self.sorts_last = Some(value.clone());
             }
         }
         !budget.exhausted()
+    }
+
+    /// What this aggregate answers for its group, or `None` when the group SUPPLIED IT NOTHING:
+    /// no record of the group carried a value for what it reads, or what it computes is not
+    /// defined over the values it was given.
+    ///
+    /// A row reports no cell at all for such an aggregate — a group that supplied no value is
+    /// not a group whose value is empty, and a reader telling "no data for this group" from "a
+    /// value that is zero or empty" reads exactly that absence.
+    pub fn answered(&self, function: AggregateFunction) -> Option<Value> {
+        if self.count == 0 {
+            return None;
+        }
+        match self.answer(function) {
+            Value::Null => None,
+            value => Some(value),
+        }
     }
 
     /// What this aggregate answers for its group.

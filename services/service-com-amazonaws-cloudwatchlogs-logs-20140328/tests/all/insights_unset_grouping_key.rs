@@ -189,16 +189,17 @@ async fn a_record_with_no_value_for_a_grouping_key_forms_the_keyless_group() {
         (
             // The issue's own shape: a named capture binds `user` only on the lines the
             // pattern matches, so the five records it did not match form ONE group of their
-            // own, reported with no `user` member at all. A sort orders a row carrying no
-            // value for its key after every row that carries one.
+            // own, reported with no `user` member at all — and with no `total` either, those
+            // records carrying no `nbytes` to total. A sort orders a row carrying no value for
+            // its key before every row that carries one.
             "a named capture group, grouped by the captured field",
             CWLI,
             r"parse @message /^XFER (?<user>\S+) (?<nbytes>\d+)$/ | stats sum(nbytes) as total, count(*) as n by user | sort user asc"
                 .to_string(),
             vec![
+                vec![("n", "5")],
                 vec![("user", "alice"), ("total", "42"), ("n", "2")],
                 vec![("user", "bob"), ("total", "5"), ("n", "1")],
-                vec![("total", "0"), ("n", "5")],
             ],
         ),
         (
@@ -208,9 +209,9 @@ async fn a_record_with_no_value_for_a_grouping_key_forms_the_keyless_group() {
             r#"parse @message "XFER * *" as user, nbytes | stats sum(nbytes) as total, count(*) as n by user | sort user asc"#
                 .to_string(),
             vec![
+                vec![("n", "5")],
                 vec![("user", "alice"), ("total", "42"), ("n", "2")],
                 vec![("user", "bob"), ("total", "5"), ("n", "1")],
-                vec![("total", "0"), ("n", "5")],
             ],
         ),
         (
@@ -221,9 +222,9 @@ async fn a_record_with_no_value_for_a_grouping_key_forms_the_keyless_group() {
             CWLI,
             "stats count(*) as n by svc | sort svc asc".to_string(),
             vec![
+                vec![("n", "6")],
                 vec![("svc", ""), ("n", "1")],
                 vec![("svc", "api"), ("n", "1")],
-                vec![("n", "6")],
             ],
         ),
         (
@@ -291,9 +292,9 @@ async fn a_record_with_no_value_for_a_grouping_key_forms_the_keyless_group() {
                  | stats count() as n by svc | sort svc"
             ),
             vec![
+                vec![("n", "6")],
                 vec![("svc", ""), ("n", "1")],
                 vec![("svc", "api"), ("n", "1")],
-                vec![("n", "6")],
             ],
         ),
     ];

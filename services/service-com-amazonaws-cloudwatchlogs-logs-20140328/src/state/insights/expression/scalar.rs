@@ -73,6 +73,40 @@ pub const SCALAR_FUNCTIONS: [&str; 35] = [
     "isipv6insubnet",
 ];
 
+/// The functions whose value is computed over the value of ONE SUBJECT — the text they measure,
+/// search, re-case, cut or trim, and the address they validate or place in a subnet: a record
+/// carrying no value for that subject gives them nothing to compute over, so they answer
+/// nothing for it ([`call`]).
+///
+/// The functions the query language documents as REPORTING ON ABSENCE are not among them and
+/// answer for a record that carries nothing: `isPresent` ("returns true if the field exists"),
+/// `isEmpty` and `isBlank` ("returns true if the field is missing, is an empty string …") and
+/// `coalesce` ("returns the first non-null value from the list"). Neither are the functions
+/// computed over SEVERAL operands rather than one subject (`concat`, `greatest`, `least`),
+/// which read whatever each operand holds; the arithmetic and datetime functions already answer
+/// nothing where their operand is no number and no instant.
+const READS_A_SUBJECT: [&str; 17] = [
+    // Strings.
+    "strlen",
+    "strcontains",
+    "lower",
+    "tolower",
+    "upper",
+    "toupper",
+    "replace",
+    "substr",
+    "trim",
+    "ltrim",
+    "rtrim",
+    // IP addresses.
+    "isvalidip",
+    "isvalidipv4",
+    "isvalidipv6",
+    "isipinsubnet",
+    "isipv4insubnet",
+    "isipv6insubnet",
+];
+
 /// Evaluate one scalar function call against `record`.
 ///
 /// An aggregate function (`count`, `sum`, `earliest`, …) is NOT evaluated here: it is computed
@@ -82,6 +116,11 @@ pub const SCALAR_FUNCTIONS: [&str; 35] = [
 /// A function reads its arguments as the values they evaluate to, so an argument that is itself
 /// a call is computed first; an argument the record carries no value for evaluates to nothing,
 /// which is the empty text a string function reads and no number an arithmetic one does.
+///
+/// A function computing over the value of ONE SUBJECT ([`READS_A_SUBJECT`]) answers nothing at
+/// all for a record that carries no value for it: there is nothing to measure, search, case,
+/// cut or validate, so the projection that names the call defines no cell on that record rather
+/// than one computed over text the record never held.
 pub(super) fn call(
     name: &str,
     args: &[Expr],
@@ -89,12 +128,25 @@ pub(super) fn call(
     record: &Record,
     budget: &Budget,
 ) -> Value {
+    // The subject, evaluated ONCE for the functions computed over one — a call whose subject is
+    // nothing answers nothing, and every other function reads its arguments as it always has.
+    let subject = READS_A_SUBJECT.contains(&name).then(|| {
+        args.first()
+            .map_or(Value::Null, |expr| super::evaluate(expr, record, budget))
+    });
+    if matches!(subject, Some(Value::Null)) {
+        return Value::Null;
+    }
     // One argument's value, evaluated against the record in hand — nothing for an argument the
     // call was not given, so a function reading an argument that is not there reads no value
     // rather than a value of its own making.
     let value = |index: usize| -> Value {
-        args.get(index)
-            .map_or(Value::Null, |expr| super::evaluate(expr, record, budget))
+        match (index, subject.as_ref()) {
+            (0, Some(held)) => held.clone(),
+            _ => args
+                .get(index)
+                .map_or(Value::Null, |expr| super::evaluate(expr, record, budget)),
+        }
     };
     let text = |index: usize| value(index).rendered();
     let number = |index: usize| value(index).number();

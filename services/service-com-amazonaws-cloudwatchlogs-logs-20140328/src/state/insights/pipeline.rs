@@ -812,6 +812,11 @@ fn rename(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
 /// it, an expression that computes nothing on it — is grouped with the other records that
 /// carry none either, and the row that group reports OMITS the key it has no value for rather
 /// than reporting empty text for it.
+///
+/// A group's row omits an AGGREGATE on the same terms: an aggregate no record of the group
+/// supplied a value for — a `count` of a field none of them carry, a selection with no value
+/// to select, a spread over no numbers — reports no cell at all, so a reader can tell a group
+/// that has no value for the field from one whose value is zero or empty.
 fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
     let (aggregate_text, group_text) = split_on_keyword(arguments, BY);
     // The aggregates of the whole command, in the order the items call them, and one item per
@@ -928,24 +933,26 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
             }
             // What each aggregate answered for the group, under the field the item's
             // expression reads it by ([`aggregate_field`]), so an item that computes over an
-            // aggregate's value computes over the value the group actually produced.
+            // aggregate's value computes over the value the group actually produced. An
+            // aggregate the group supplied NOTHING to compute over puts no field on the row
+            // ([`expression::Accumulator::answered`]), so the item reading it computes nothing
+            // either and the row carries no cell for it.
             for (index, (aggregate, accumulator)) in
                 aggregates.iter().zip(collected.iter()).enumerate()
             {
-                store(
-                    &mut record,
-                    &aggregate_field(index),
-                    accumulator.answer(aggregate.function).rendered(),
-                    budget,
-                );
+                if let Some(value) = accumulator.answered(aggregate.function) {
+                    store(&mut record, &aggregate_field(index), value.rendered(), budget);
+                }
             }
             let values: Vec<(String, String)> = computed
                 .iter()
-                .map(|(name, expression)| {
-                    (
-                        name.clone(),
-                        expression::evaluate(expression, &record, budget).rendered(),
-                    )
+                .filter_map(|(name, expression)| {
+                    match expression::evaluate(expression, &record, budget) {
+                        // An item that computed nothing for this group reports no cell: a group
+                        // with no value for a field is not a group whose value is empty text.
+                        Value::Null => None,
+                        value => Some((name.clone(), value.rendered())),
+                    }
                 })
                 .collect();
             // The aggregates' own values are not columns of the result: only what the command
@@ -1387,7 +1394,9 @@ fn message_pattern(text: &str) -> String {
 /// A key is descending when it says so (`sort level desc`) or when PPL writes it with a
 /// leading `-`; ascending is the default both languages state. The order itself is the one
 /// total order both query surfaces sort by ([`expression::total_ordering`]) — a rendered
-/// timestamp is fixed-width, so ordering one as text orders it by the instant it stands for.
+/// timestamp is fixed-width, so ordering one as text orders it by the instant it stands for —
+/// under which a record carrying NO value for a key stands before every record that carries
+/// one, so an ascending sort opens with the records the key is absent from.
 fn sort(
     rows: &mut Rows,
     arguments: &str,

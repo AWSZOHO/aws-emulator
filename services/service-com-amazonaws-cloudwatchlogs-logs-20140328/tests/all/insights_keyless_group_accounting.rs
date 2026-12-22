@@ -214,7 +214,8 @@ async fn the_group_counts_sum_to_the_matched_events() {
         (
             // A field discovered in a JSON message: four events carry it, one carries it as
             // empty text and seven carry none of it. The keyless row sums the `ms` its own
-            // events carry, so it is the aggregate of those events rather than a bare count.
+            // events carry, so it is the aggregate of those events rather than a bare count,
+            // and a sort places it BEFORE every row carrying a value for the key.
             "a discovered field, over every event of the window",
             CWLI,
             "stats count(*) as n, sum(ms) as s by svc | sort svc asc".to_string(),
@@ -222,17 +223,18 @@ async fn the_group_counts_sum_to_the_matched_events() {
             12.0,
             1,
             vec![
+                vec![("n", "7"), ("s", "7")],
                 vec![("svc", ""), ("n", "1"), ("s", "5")],
                 vec![("svc", "api"), ("n", "2"), ("s", "200")],
                 vec![("svc", "db"), ("n", "1"), ("s", "40")],
                 vec![("svc", "web"), ("n", "1"), ("s", "10")],
-                vec![("n", "7"), ("s", "7")],
             ],
         ),
         (
             // A key a glob `parse` extracts, over the events a `filter` selected: the line the
             // pattern did not match is matched by the query and counted in the keyless row, so
-            // the rows sum to the MATCHED events rather than to the scanned ones.
+            // the rows sum to the MATCHED events rather than to the scanned ones. That row's
+            // events carry no `plat` either, so it reports no total at all.
             "a glob parse over the events a filter selected",
             CWLI,
             format!(
@@ -246,12 +248,13 @@ async fn the_group_counts_sum_to_the_matched_events() {
             vec![
                 vec![("psvc", "alpha"), ("n", "3"), ("s", "420")],
                 vec![("psvc", "beta"), ("n", "2"), ("s", "410")],
-                vec![("n", "1"), ("s", "0")],
+                vec![("n", "1")],
             ],
         ),
         (
             // The same key extracted by a named capture group, with a distinct count over a
-            // field the keyless event does not carry either.
+            // field the keyless event does not carry either — so that row reports no distinct
+            // count, and the sort places it before the rows carrying a key.
             "a named capture over the events a filter selected",
             CWLI,
             format!(
@@ -262,9 +265,9 @@ async fn the_group_counts_sum_to_the_matched_events() {
             6.0,
             1,
             vec![
+                vec![("n", "1")],
                 vec![("rsvc", "alpha"), ("n", "3"), ("u", "3")],
                 vec![("rsvc", "beta"), ("n", "2"), ("u", "2")],
-                vec![("n", "1"), ("u", "0")],
             ],
         ),
         (
@@ -321,11 +324,11 @@ async fn the_group_counts_sum_to_the_matched_events() {
             12.0,
             1,
             vec![
+                vec![("n", "7")],
                 vec![("svc", ""), ("n", "1")],
                 vec![("svc", "api"), ("n", "2")],
                 vec![("svc", "db"), ("n", "1")],
                 vec![("svc", "web"), ("n", "1")],
-                vec![("n", "7")],
             ],
         ),
     ];
