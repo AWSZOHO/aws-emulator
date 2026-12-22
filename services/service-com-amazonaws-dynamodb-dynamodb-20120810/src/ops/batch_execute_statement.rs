@@ -35,7 +35,9 @@
 //! * A batch addresses each item at most once, like every other multi-item path here
 //!   ([`crate::state::DUPLICATE_BATCH_KEYS_MESSAGE`]): two statements addressing one item
 //!   would leave a result that depends on which ran first, so the request is refused rather
-//!   than half-applied.
+//!   than half-applied. Only the statements the batch SERVES address an item: one refused
+//!   for its own form addresses none, so it never turns its own defect into a refusal of
+//!   the whole request ([`check_distinct_item_targets`]).
 //! * Each statement reports what it did in its own slot: a read reports the item it
 //!   found (none at all when the key holds none), a write reports what its `RETURNING`
 //!   clause asked for, every slot that REACHED its table echoes that table under
@@ -652,6 +654,12 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
 /// `BatchGetItem`'s READ list earns as surely as `BatchWriteItem`'s write list). A statement
 /// whose table or key does not resolve addresses no item to collide on: it is left to fail in
 /// its own slot.
+///
+/// The rule counts only the statements this batch SERVES as single-item operations. One
+/// refused for its own form — a read whose clause addresses no single item
+/// ([`addressing_filter`]) — names no item for another statement to collide with, so it is
+/// left to report in its own slot while the rest of the batch is served, rather than turning
+/// one statement's defect into a refusal of the whole request.
 fn check_distinct_item_targets(
     store: &Store,
     region: &str,
@@ -669,9 +677,9 @@ fn check_distinct_item_targets(
         };
         let key = match statement {
             // A batch read addresses the ONE item its clause pins by equality on every key
-            // attribute, which is the item the rule counts; a clause that pins no such item
-            // (and a check this surface does not serve at all) addresses none.
-            crate::state::PartiqlStatement::Select(select) => match select.filter.as_ref() {
+            // attribute, which is the item the rule counts; a statement whose clause pins no
+            // such item — and a check this surface does not serve at all — addresses none.
+            crate::state::PartiqlStatement::Select(select) => match addressing_filter(select) {
                 Some(filter) => crate::state::singleton_key(table, filter),
                 None => continue,
             },
@@ -696,6 +704,32 @@ fn check_distinct_item_targets(
         }
     }
     Ok(())
+}
+
+/// The `WHERE` clause a batch read ADDRESSES its one item by, or `None` when the statement
+/// addresses no single item of a table at all.
+///
+/// "Each read statement in a BatchExecuteStatement must specify an equality condition on all
+/// key attributes. This enforces that each SELECT statement in a batch returns at most a
+/// single item" (the operation's doc): the clause states equality conditions, so a term that
+/// is no equality — a boolean function, a comparison that is not `=`, a membership test, a
+/// range, a branch of an `OR` — is no equality condition on a key attribute
+/// ([`crate::state::states_equalities_only`]); a statement with no clause at all pins
+/// nothing; a source that is a secondary index is not keyed by the table's primary key; and
+/// an order over a result set belongs to a read of more than one item. Each of those asks
+/// for a read no single-item plan serves.
+///
+/// This is the ONE place that decides it, so what a slot is refused for
+/// ([`read_item`]) and what the batch counts as an item addressed
+/// ([`check_distinct_item_targets`]) cannot disagree.
+fn addressing_filter(
+    select: &crate::state::SelectStatement,
+) -> Option<&crate::state::Predicate> {
+    let filter = select.filter.as_ref()?;
+    (select.index.is_none()
+        && select.order_by.is_none()
+        && crate::state::states_equalities_only(filter))
+    .then_some(filter)
 }
 
 /// `SELECT`: the ONE item the statement's `WHERE` clause pins by equality on every key
@@ -745,22 +779,13 @@ fn read_item(
              reports at most one item",
         ));
     }
-    let Some(filter) = select.filter.as_ref() else {
+    // Which item this read addresses, by the ONE rule that decides it
+    // ([`addressing_filter`]): a statement that addresses none is reported in this slot
+    // rather than applied as a filter over the item the equalities beside it address — a
+    // statement this batch cannot serve must not read as one that matched nothing.
+    let Some(filter) = addressing_filter(select) else {
         return Err(SlotFailure::validation(KEY_EQUALITY_MESSAGE));
     };
-    // "Each read statement in a BatchExecuteStatement must specify an equality condition
-    // on all key attributes. This enforces that each SELECT statement in a batch returns
-    // at most a single item" (the operation's doc): the clause states equality conditions,
-    // so a term that is no equality — a boolean function, a comparison that is not `=`, a
-    // membership test, a range, a branch of an `OR` — is no equality condition on a key
-    // attribute and the statement asks for a read no single-item plan serves. It is
-    // reported in this slot, with the sentence the rule is stated in
-    // ([`crate::state::states_equalities_only`]), rather than applied as a filter over the
-    // item the equalities beside it address: a statement this batch cannot serve must not
-    // read as one that matched nothing.
-    if !crate::state::states_equalities_only(filter) {
-        return Err(SlotFailure::validation(KEY_EQUALITY_MESSAGE));
-    }
     let condition = crate::state::parsed_condition(filter)?;
     let table = store.active_table(region, name, now)?;
     // An equality the clause pins on a key attribute is held to what a key value may be at
