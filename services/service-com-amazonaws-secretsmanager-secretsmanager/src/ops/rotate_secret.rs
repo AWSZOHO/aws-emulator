@@ -243,6 +243,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.rotation_lambda_arn.as_deref(),
             ),
         )?;
+        // "If you generate a raw HTTP request to the Secrets Manager service endpoint,
+        // then you must generate a ClientRequestToken and include it in the request."
+        // (`RotateSecretRequest$ClientRequestToken`, this service's Smithy model.) The
+        // token is the request's own, so a request that carries none is refused for the
+        // member it is missing — before the rotation this call would start is resolved at
+        // all, and so before the rotation function it would be driven through. The class
+        // is the one AWS answers a rotation's missing token with: the parameter the
+        // request did not carry (`InvalidParameterException`, "The parameter name or
+        // value is invalid.", this service's Smithy model).
+        if input.client_request_token.is_none() {
+            return Err(invalid_parameter(
+                crate::state::MISSING_CLIENT_REQUEST_TOKEN_MESSAGE.to_string(),
+            ));
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
         let region = crate::state::request_region(ctx.parts());
         // Which service, if any, is making this call as its OWN service principal: the
@@ -522,11 +536,10 @@ fn plan(
     requesting_owner: Option<&crate::state::service_owned::OwningService>,
     under_managed_rotation: bool,
 ) -> Result<Planned, RotateSecretError> {
-    // "A unique identifier for the new version of the secret. ... If you use
-    // the Amazon Web Services CLI or one of the Amazon Web Services SDKs to
-    // call this operation, then you can leave this parameter empty. The CLI
-    // or SDK generates a random UUID for you": the id of the version this
-    // rotation creates, minted here when the caller named none.
+    // "A unique identifier for the new version of the secret": the id of the
+    // version this rotation creates, which is the token the request carried —
+    // required of every rotation, and checked before this plan is made
+    // (`crate::state::MISSING_CLIENT_REQUEST_TOKEN_MESSAGE`).
     let version_id = input
         .client_request_token
         .clone()

@@ -448,35 +448,30 @@ pub(crate) async fn wait_for_steps(
     last
 }
 
-/// One row of the deferred-rotation table: how the call states its schedule, whether it names a
-/// token of its own, and how it names the secret.
+/// One row of the deferred-rotation table: how the call states its schedule and how it names
+/// the secret.
 struct DeferredRow {
     case: &'static str,
     /// The `RotationRules` the call states, which `DescribeSecret` must then report unchanged.
     rules: fn() -> Value,
-    /// Whether the call names a `ClientRequestToken` of its own.
-    names_token: bool,
     /// Whether the call addresses the secret by its ARN rather than by its name.
     by_arn: bool,
 }
 
 const DEFERRED_ROWS: &[DeferredRow] = &[
     DeferredRow {
-        case: "a day-interval schedule, with a token of the caller's own, named by name",
+        case: "a day-interval schedule, named by name",
         rules: || json!({ "AutomaticallyAfterDays": 30 }),
-        names_token: true,
         by_arn: false,
     },
     DeferredRow {
-        case: "a rate() schedule with a rotation window, no token, named by ARN",
+        case: "a rate() schedule with a rotation window, named by ARN",
         rules: || json!({ "ScheduleExpression": "rate(12 hours)", "Duration": "2h" }),
-        names_token: false,
         by_arn: true,
     },
     DeferredRow {
-        case: "a cron() schedule, with a token of the caller's own, named by ARN",
+        case: "a cron() schedule, named by ARN",
         rules: || json!({ "ScheduleExpression": "cron(0 8 1 * ? *)" }),
-        names_token: true,
         by_arn: false,
     },
 ];
@@ -533,24 +528,22 @@ async fn a_deferred_rotation_tests_its_function_with_the_test_step() {
             .to_string();
         let secret_id = if row.by_arn { arn.clone() } else { name.clone() };
 
-        let mut request = json!({
+        let named = token(&format!("deferred{index}"));
+        let request = json!({
             "SecretId": secret_id,
             "RotationLambdaARN": function,
             "RotationRules": (row.rules)(),
             "RotateImmediately": false,
+            // The token every call to this operation names
+            // (`RotateSecretRequest$ClientRequestToken`, that service's Smithy model).
+            "ClientRequestToken": named,
         });
-        let named = token(&format!("deferred{index}"));
-        if row.names_token {
-            request["ClientRequestToken"] = json!(named);
-        }
         let answered = secretsmanager_ok(&router, case, REGION, "RotateSecret", &request).await;
-        if row.names_token {
-            assert_eq!(
-                answered["VersionId"].as_str(),
-                Some(named.as_str()),
-                "case {case:?}: expected the token the call named back, got {answered}"
-            );
-        }
+        assert_eq!(
+            answered["VersionId"].as_str(),
+            Some(named.as_str()),
+            "case {case:?}: expected the token the call named back, got {answered}"
+        );
 
         // The ONE invocation the test performs, waited for by the record the function writes.
         let described = wait_for_steps(&router, case, &name, 1).await;
@@ -685,7 +678,13 @@ async fn a_rotation_arn_that_names_no_function_states_the_form_it_must_have() {
                 &case,
                 region,
                 "RotateSecret",
-                &json!({ "SecretId": name, "RotationLambdaARN": value }),
+                // The token every call to this operation names, so each row is about the
+                // rotation function it states (`RotateSecretRequest$ClientRequestToken`).
+                &json!({
+                    "SecretId": name,
+                    "RotationLambdaARN": value,
+                    "ClientRequestToken": token(&format!("{region}-{shape}")),
+                }),
             )
             .await;
             assert_eq!(
@@ -708,7 +707,10 @@ async fn a_rotation_arn_that_names_no_function_states_the_form_it_must_have() {
             &case,
             region,
             "RotateSecret",
-            &json!({ "SecretId": name }),
+            &json!({
+                "SecretId": name,
+                "ClientRequestToken": token(&format!("{region}-nofunction")),
+            }),
         )
         .await;
         assert_eq!(

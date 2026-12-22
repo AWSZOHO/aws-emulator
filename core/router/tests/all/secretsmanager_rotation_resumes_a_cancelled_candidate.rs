@@ -30,8 +30,8 @@
 //! the cancel has to stop it — a cancelled rotation that went on to its last step would finish
 //! the candidate itself, and the call that resumes it would have nothing left to take up.
 //!
-//! The rows differ along what the rule generalises over: whether the resuming call carries a
-//! `ClientRequestToken` of its own at all, and whether it names the secret by name or by ARN.
+//! The rows differ along what the rule generalises over: whether the resuming call names the
+//! secret by name or by ARN.
 //! Five crates have to agree for the resumed rotation to run — CloudFormation deploys the
 //! rotation function, IAM answers for its execution role and for the grant Secrets Manager
 //! invokes it under, Lambda runs it, Secrets Manager drives it — so the suite lives here, and
@@ -204,23 +204,19 @@ async fn allow_set_secret(router: &MultiServiceRouter, case: &str, secret_id: &s
     .await;
 }
 
-/// One row: whether the resuming call carries a `ClientRequestToken` of its own, and how it
-/// names the secret.
+/// One row: how the resuming call names the secret.
 struct Row {
     case: &'static str,
-    names_token: bool,
     by_arn: bool,
 }
 
 const ROWS: &[Row] = &[
     Row {
-        case: "the resuming call carries a fresh token and names the secret by name",
-        names_token: true,
+        case: "the resuming call names the secret by name",
         by_arn: false,
     },
     Row {
-        case: "the resuming call carries no token and names the secret by ARN",
-        names_token: false,
+        case: "the resuming call names the secret by ARN",
         by_arn: true,
     },
 ];
@@ -269,8 +265,11 @@ async fn a_rotation_after_a_cancel_resumes_the_candidate_the_cancelled_one_left(
             &router,
             case,
             "RotateSecret",
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, Secrets Manager's Smithy model).
             &json!({
                 "SecretId": secret_id,
+                "ClientRequestToken": token(&format!("config{index}")),
                 "RotationLambdaARN": function,
                 "RotationRules": { "AutomaticallyAfterDays": 30 },
                 "RotateImmediately": false,
@@ -387,12 +386,10 @@ async fn a_rotation_after_a_cancel_resumes_the_candidate_the_cancelled_one_left(
         );
 
         // The next rotation RESUMES that candidate: it is served, it reports the candidate's own
-        // id, and it mints no version for the token it carried.
+        // id, and it mints no version for the token it carried — the token every call to this
+        // operation names (`RotateSecretRequest$ClientRequestToken`).
         let fresh = token(&format!("fresh{index}"));
-        let mut request = json!({ "SecretId": secret_id });
-        if row.names_token {
-            request["ClientRequestToken"] = json!(fresh);
-        }
+        let request = json!({ "SecretId": secret_id, "ClientRequestToken": fresh });
         let resumed = secretsmanager_ok(&router, case, "RotateSecret", &request).await;
         assert_eq!(
             resumed["VersionId"].as_str(),
@@ -400,7 +397,7 @@ async fn a_rotation_after_a_cancel_resumes_the_candidate_the_cancelled_one_left(
             "case {case:?}: expected the resumed rotation to report the candidate {stuck:?} \
              rather than the token the call carried, got {resumed}"
         );
-        if row.names_token {
+        {
             let (status, code, message) = secretsmanager_err(
                 &router,
                 case,

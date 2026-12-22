@@ -558,8 +558,18 @@ async fn a_stack_declared_grant_admits_a_clients_own_rotation() {
         // The call the rule is about: a client's own `RotateSecret`, ACCEPTED rather than
         // refused, answering the secret's ARN, its name and the id of the version the rotation
         // creates (`RotateSecretResponse`, the Secrets Manager Smithy model).
-        let (status, started) =
-            secretsmanager(&router, "RotateSecret", &json!({ "SecretId": secret })).await;
+        let (status, started) = secretsmanager(
+            &router,
+            "RotateSecret",
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, the Secrets Manager Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType`.
+            &json!({
+                "SecretId": secret,
+                "ClientRequestToken": "the-clients-own-rotation-0000000",
+            }),
+        )
+        .await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the rotation to be accepted with HTTP 200, got {status} \

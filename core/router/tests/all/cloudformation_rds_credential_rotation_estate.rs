@@ -731,7 +731,13 @@ async fn the_rds_credential_estate_rotates_through_its_function() {
         let (status, answered) = secretsmanager(
             &router,
             "RotateSecret",
-            &json!({ "SecretId": secret_arn }),
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, Secrets Manager's Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType`.
+            &json!({
+                "SecretId": secret_arn,
+                "ClientRequestToken": "client-asked-rotation-0000000000",
+            }),
         )
         .await;
         assert_eq!(

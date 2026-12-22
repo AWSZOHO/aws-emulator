@@ -687,7 +687,13 @@ async fn a_stack_declared_rotation_schedule_really_rotates_its_secret() {
             &router,
             case,
             "RotateSecret",
-            &json!({ "SecretId": secret }),
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, the Secrets Manager Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType`.
+            &json!({
+                "SecretId": secret,
+                "ClientRequestToken": "the-clients-own-rotation-0000000",
+            }),
         )
         .await;
         let staked = started["VersionId"]

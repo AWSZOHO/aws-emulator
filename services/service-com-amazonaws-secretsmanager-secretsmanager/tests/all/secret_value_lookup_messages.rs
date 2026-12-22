@@ -53,6 +53,10 @@ fn emulator() -> MultiServiceRouter {
 
 /// Send one `awsJson1_1` request and return its status and JSON body.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    // A write this service models `ClientRequestToken` on carries one, named here when
+    // the case did not name its own; see
+    // `secret_client_request_token::with_staked_version`.
+    let body = &crate::secret_client_request_token::with_staked_version(operation, body);
     let request = http::Request::builder()
         .method("POST")
         .uri("/")

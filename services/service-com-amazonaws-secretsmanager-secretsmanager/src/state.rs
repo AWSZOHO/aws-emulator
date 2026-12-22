@@ -617,11 +617,14 @@ pub const ROTATION_INTERVAL_HOURS_CEILING: u64 = 24;
 /// rotations, and no span separates a rotation from itself, so the count starts above this.
 pub const ROTATION_INTERVAL_DAYS_FLOOR: u64 = 0;
 
-/// The count a `rate()` stated in DAYS stops short of, stated by the recorded refusal of a
-/// rate outside the bounds ([`rate_in_days_out_of_bounds_message`]). The same count is the
-/// ceiling of the range the OTHER way of naming one interval declares
-/// (`AutomaticallyRotateAfterDaysType`, `@range` 1..1000, this service's Smithy model), which
-/// admits it where a rate stops short of it.
+/// The longest count a `rate()` stated in DAYS may state, which is the longest rotation
+/// interval the service accepts: the ceiling of the range the OTHER way of naming one
+/// interval declares (`AutomaticallyRotateAfterDaysType`, `@range` 1..1000, this service's
+/// Smithy model), since both members state ONE interval and a rate of this many days names
+/// the same span that frequency does. AWS admits a rate of exactly this many days and words
+/// its refusal of a longer one as stopping short of it
+/// ([`rate_in_days_out_of_bounds_message`]), so the sentence states this count while the
+/// count itself is admitted.
 pub const ROTATION_INTERVAL_DAYS_CEILING: u64 = 1_000;
 
 /// What a `rate()` interval stated in HOURS outside [`MIN_ROTATION_INTERVAL_HOURS`]
@@ -642,12 +645,14 @@ pub fn rate_in_hours_out_of_bounds_message() -> String {
 }
 
 /// What a `rate()` interval stated in DAYS outside [`ROTATION_INTERVAL_DAYS_FLOOR`]
-/// ..[`ROTATION_INTERVAL_DAYS_CEILING`] is refused with.
+/// ..=[`ROTATION_INTERVAL_DAYS_CEILING`] is refused with.
 ///
 /// The counterpart of [`rate_in_hours_out_of_bounds_message`] for the other unit a rate
 /// counts in, and the same kind of sentence: the CLASS, the status and the SENTENCE are
 /// AWS's (`InvalidParameterException`, HTTP 400), as a recorded refusal of such a rate
-/// shows, and the two bounds it states are the ones the rate is checked against.
+/// shows, and the two counts it states are the ones the rate is checked against — the
+/// ceiling being a count AWS ADMITS, which is why the rule is `..=` where the sentence
+/// says "less than".
 #[must_use]
 pub fn rate_in_days_out_of_bounds_message() -> String {
     format!(
@@ -690,10 +695,11 @@ struct RateUnit {
     seconds: u64,
     /// The smallest count a rate of this unit may state.
     least: u64,
-    /// The count a rate of this unit stops short of.
-    below: u64,
-    /// The sentence a count outside `least..below` is refused with, which states both of
-    /// those bounds.
+    /// The largest count a rate of this unit may state.
+    most: u64,
+    /// The sentence a count outside `least..=most` is refused with, which states both of
+    /// those bounds — as AWS words them, which for a rate in days words the count it admits
+    /// as one it stops short of.
     message: fn() -> String,
 }
 
@@ -701,7 +707,7 @@ impl RateUnit {
     /// The interval `count` of this unit states, or the `InvalidParameterException` message
     /// a count outside this unit's bounds is refused with.
     fn interval_of(&self, count: u64) -> Result<Duration, String> {
-        if !(self.least..self.below).contains(&count) {
+        if !(self.least..=self.most).contains(&count) {
             return Err((self.message)());
         }
         Ok(Duration::from_secs(count.saturating_mul(self.seconds)))
@@ -719,28 +725,28 @@ const RATE_UNITS: &[RateUnit] = &[
         word: "hour",
         seconds: SECONDS_PER_HOUR,
         least: MIN_ROTATION_INTERVAL_HOURS,
-        below: ROTATION_INTERVAL_HOURS_CEILING,
+        most: ROTATION_INTERVAL_HOURS_CEILING - 1,
         message: rate_in_hours_out_of_bounds_message,
     },
     RateUnit {
         word: "hours",
         seconds: SECONDS_PER_HOUR,
         least: MIN_ROTATION_INTERVAL_HOURS,
-        below: ROTATION_INTERVAL_HOURS_CEILING,
+        most: ROTATION_INTERVAL_HOURS_CEILING - 1,
         message: rate_in_hours_out_of_bounds_message,
     },
     RateUnit {
         word: "day",
         seconds: SECONDS_PER_DAY,
         least: ROTATION_INTERVAL_DAYS_FLOOR + 1,
-        below: ROTATION_INTERVAL_DAYS_CEILING,
+        most: ROTATION_INTERVAL_DAYS_CEILING,
         message: rate_in_days_out_of_bounds_message,
     },
     RateUnit {
         word: "days",
         seconds: SECONDS_PER_DAY,
         least: ROTATION_INTERVAL_DAYS_FLOOR + 1,
-        below: ROTATION_INTERVAL_DAYS_CEILING,
+        most: ROTATION_INTERVAL_DAYS_CEILING,
         message: rate_in_days_out_of_bounds_message,
     },
 ];

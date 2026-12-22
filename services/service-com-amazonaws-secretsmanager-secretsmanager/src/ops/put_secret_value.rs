@@ -313,6 +313,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(no_such_secret());
         }
+        // Which service, if any, is making this write as its OWN service principal: a
+        // secret another service manages is that service's to write
+        // ([`crate::state::service_owned`]).
+        let requesting_owner = crate::state::service_owned::requesting_owner(&*self.engine, ctx);
+        // What the SECRET's own state refuses this write for, decided before anything
+        // about the members the request carries: a write is refused for the state of the
+        // resource it is addressed to — "The secret is scheduled for deletion", a secret
+        // another service manages, a replica — before which value members came with it,
+        // since no correction to those members makes such a secret writable (see
+        // [`state_refusal`]).
+        if let Some(refusal) = {
+            let mut store = state.lock();
+            let now = ::std::time::SystemTime::now();
+            store.expire_due(now);
+            store.settle_replicas_due(now);
+            store
+                .get(&region, &input.secret_id)
+                .and_then(|secret| state_refusal(secret, requesting_owner.as_ref()))
+        } {
+            return Err(refusal);
+        }
         // "Either SecretString or SecretBinary must have a value, but not both."
         if input.secret_string.is_some() && input.secret_binary.is_some() {
             return Err(invalid_parameter(
@@ -343,12 +364,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // Which service, if any, is making this write as its OWN service principal: a
-        // secret another service manages is that service's to write
-        // ([`crate::state::service_owned`]).
-        let requesting_owner =
-            crate::state::service_owned::requesting_owner(&*self.engine, ctx);
 
         // "If you don't include VersionStages, then Secrets Manager automatically
         // moves the staging label AWSCURRENT to this version."
@@ -469,42 +484,8 @@ fn admit(
     let Some(secret) = secret else {
         return Err(no_such_secret());
     };
-    if secret.scheduled_for_deletion() {
-        return Err(PutSecretValueErrorModeled::InvalidRequestException(
-            InvalidRequestException {
-                message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
-            },
-        )
-        .into());
-    }
-    // "The secret is managed by another service, and you must use that service to
-    // update it" (`InvalidRequestException`, this service's Smithy model): a secret
-    // another service manages holds that service's own credentials, so only that
-    // service writes a version of it. The refusal is decided before anything is
-    // encrypted or stored, so no version is staked and no staging label moves.
-    if let Some(owner) = crate::state::service_owned::refusing_owner(
-        secret.owning_service.as_deref(),
-        requesting_owner,
-    ) {
-        return Err(PutSecretValueErrorModeled::InvalidRequestException(
-            InvalidRequestException {
-                message: Some(
-                    crate::state::service_owned::managed_by_another_service_message(owner),
-                ),
-            },
-        )
-        .into());
-    }
-    // A replica is not written in its own Region: "every write goes to the
-    // primary" is what makes the replica a copy of it, so a value is stored on
-    // the primary and propagates from there.
-    if secret.is_replica() {
-        return Err(PutSecretValueErrorModeled::InvalidParameterException(
-            InvalidParameterException {
-                message: Some(crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string()),
-            },
-        )
-        .into());
+    if let Some(refusal) = state_refusal(secret, requesting_owner) {
+        return Err(refusal);
     }
 
     // `ClientRequestToken` is the new version's id and an @idempotencyToken:
@@ -548,6 +529,60 @@ fn admit(
         arn: secret.arn.clone(),
         kms_key_id: secret.kms_key_id.clone(),
     })
+}
+
+/// What the SECRET's OWN STATE refuses this write for, whatever members the request
+/// carries: the refusals that depend on nothing but the stored secret.
+///
+/// They are decided before the request's value members are read at all — a secret in one
+/// of these states accepts no write, so no correction to those members would make this
+/// write succeed — and again when the version is stored, since the store's guard is
+/// released in between.
+fn state_refusal(
+    secret: &crate::state::Secret,
+    requesting_owner: Option<&crate::state::service_owned::OwningService>,
+) -> Option<PutSecretValueError> {
+    // A secret inside its recovery window still exists, so it is refused by its state:
+    // "The secret is scheduled for deletion." (`InvalidRequestException`, this service's
+    // Smithy model.)
+    if secret.scheduled_for_deletion() {
+        return Some(
+            PutSecretValueErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
+            })
+            .into(),
+        );
+    }
+    // "The secret is managed by another service, and you must use that service to
+    // update it" (`InvalidRequestException`, this service's Smithy model): a secret
+    // another service manages holds that service's own credentials, so only that
+    // service writes a version of it. The refusal is decided before anything is
+    // encrypted or stored, so no version is staked and no staging label moves.
+    if let Some(owner) = crate::state::service_owned::refusing_owner(
+        secret.owning_service.as_deref(),
+        requesting_owner,
+    ) {
+        return Some(
+            PutSecretValueErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::service_owned::managed_by_another_service_message(
+                    owner,
+                )),
+            })
+            .into(),
+        );
+    }
+    // A replica is not written in its own Region: "every write goes to the
+    // primary" is what makes the replica a copy of it, so a value is stored on
+    // the primary and propagates from there.
+    if secret.is_replica() {
+        return Some(
+            PutSecretValueErrorModeled::InvalidParameterException(InvalidParameterException {
+                message: Some(crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string()),
+            })
+            .into(),
+        );
+    }
+    None
 }
 
 /// `ResourceNotFoundException` for a `SecretId` that names no stored secret: the

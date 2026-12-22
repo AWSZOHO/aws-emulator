@@ -3,21 +3,21 @@
 //! End-to-end tests for the `ClientRequestToken` a write that creates a secret
 //! version has to carry, driven over the wire through the multi-service router.
 //!
-//! The rule under test: a write that creates a secret version names that version,
-//! and the name is the token the CALLER generates — "If you generate a raw HTTP
-//! request to the Secrets Manager service endpoint, then you must generate a
-//! ClientRequestToken and include it in the request."
+//! The rule under test: every write this service models `ClientRequestToken` on
+//! requires it — "If you generate a raw HTTP request to the Secrets Manager
+//! service endpoint, then you must generate a ClientRequestToken and include it in
+//! the request."
 //! (`CreateSecretRequest$ClientRequestToken`, and the same sentence on
-//! `PutSecretValueRequest$ClientRequestToken` and
-//! `UpdateSecretRequest$ClientRequestToken`, this service's Smithy model.) So:
+//! `PutSecretValueRequest$ClientRequestToken`,
+//! `UpdateSecretRequest$ClientRequestToken` and
+//! `RotateSecretRequest$ClientRequestToken`, this service's Smithy model.) So:
 //!
 //! * a write that creates a secret, or appends a version to one, and names no
 //!   token is refused with `InvalidRequestException` and stores nothing;
-//! * an update that stores no value creates no version, so it needs no token
-//!   ("If you include SecretString or SecretBinary, then Secrets Manager creates a
-//!   new version for the secret, and this parameter specifies the unique
-//!   identifier for the new version",
-//!   `UpdateSecretRequest$ClientRequestToken`);
+//! * an update that stores no value mints no version and still names a token,
+//!   since the member is required of the REQUEST ("If Secrets Manager created a new
+//!   version of the secret during this operation, then VersionId contains the
+//!   unique identifier of the new version", `UpdateSecretResponse$VersionId`);
 //! * a write that names one stakes the version under exactly that id, which is
 //!   what keeps `AWSCURRENT` on the version the caller knows about even after
 //!   further token-less writes are refused.
@@ -48,11 +48,16 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-west-2/secretsmanager/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=deadbeef";
 
-/// The operations whose `ClientRequestToken` names the version they create: the
-/// two that always create one, and the update that creates one only when it
-/// stores a value.
-const ALWAYS_NAMES_A_VERSION: &[&str] = &["CreateSecret", "PutSecretValue"];
-const NAMES_A_VERSION_WITH_A_VALUE: &[&str] = &["UpdateSecret"];
+/// The operations whose request must carry a `ClientRequestToken`: every write this
+/// service models the `@idempotencyToken` member on (`CreateSecretRequest`,
+/// `PutSecretValueRequest`, `UpdateSecretRequest` and `RotateSecretRequest`, this
+/// service's Smithy model).
+const REQUIRES_A_CLIENT_REQUEST_TOKEN: &[&str] = &[
+    "CreateSecret",
+    "PutSecretValue",
+    "UpdateSecret",
+    "RotateSecret",
+];
 
 /// The members a request carries a value in: "You must include SecretBinary or
 /// SecretString, but not both." (`PutSecretValueRequest$SecretString`, this
@@ -94,22 +99,18 @@ pub fn fresh_token() -> String {
     token_of_length(TOKEN_MIN_LEN + 4)
 }
 
-/// `body` with the `ClientRequestToken` a version-creating write must carry, added
-/// when the case named none.
+/// `body` with the `ClientRequestToken` the write must carry, added when the case
+/// named none.
 ///
 /// A case that names its own token keeps it — that is how the suites that assert
 /// on idempotency, on a token collision or on this very rule control the version
-/// id — and an update that stores no value is passed through untouched, since it
-/// creates no version to name.
+/// id — and an operation that models no token is passed through untouched.
 pub fn with_staked_version(operation: &str, body: &Value) -> Value {
     let mut staked = body.clone();
     if let Some(members) = staked.as_object_mut() {
-        let names_a_version = ALWAYS_NAMES_A_VERSION.contains(&operation)
-            || (NAMES_A_VERSION_WITH_A_VALUE.contains(&operation)
-                && VALUE_MEMBERS
-                    .iter()
-                    .any(|member| members.contains_key(*member)));
-        if names_a_version && !members.contains_key("ClientRequestToken") {
+        if REQUIRES_A_CLIENT_REQUEST_TOKEN.contains(&operation)
+            && !members.contains_key("ClientRequestToken")
+        {
             members.insert("ClientRequestToken".to_string(), json!(fresh_token()));
         }
     }
@@ -215,13 +216,13 @@ pub fn value_member(member: &str, value: &str) -> Value {
 
 #[tokio::test]
 async fn a_write_that_creates_a_version_with_no_client_request_token_is_refused() {
-    // The rule: a write that creates a version names it, and the name is the token
-    // the caller generates, so a raw request that names none is refused with
-    // `InvalidRequestException` (HTTP 400, this service's Smithy model) and stores
-    // nothing. The rows run over every write that creates a version and over both
-    // members it can carry the value in — including a create that carries NO value:
-    // a create stakes the secret itself, and its token is what a retry replays, so
-    // it is required whether or not an initial version comes with it.
+    // The rule: every write this service models `ClientRequestToken` on requires it,
+    // and the name is the token the caller generates, so a raw request that names
+    // none is refused (HTTP 400, this service's Smithy model) and stores nothing. The
+    // rows run over those writes and over both members one can carry a value in —
+    // including a create and an update that carry NO value: the token is required
+    // whether or not a version comes with the call, so a client that omits it is
+    // refused rather than served.
     let rows: &[(&str, Option<&str>)] = &[
         ("CreateSecret", Some("SecretString")),
         ("CreateSecret", Some("SecretBinary")),
@@ -230,6 +231,7 @@ async fn a_write_that_creates_a_version_with_no_client_request_token_is_refused(
         ("PutSecretValue", Some("SecretBinary")),
         ("UpdateSecret", Some("SecretString")),
         ("UpdateSecret", Some("SecretBinary")),
+        ("UpdateSecret", None),
     ];
     for (operation, member) in rows {
         let case = format!(
@@ -309,15 +311,14 @@ async fn a_write_that_creates_a_version_with_no_client_request_token_is_refused(
 }
 
 #[tokio::test]
-async fn an_update_that_creates_no_version_needs_no_client_request_token() {
-    // `UpdateSecret`'s own member conditions the requirement on a version being
-    // created: "If you include SecretString or SecretBinary, then Secrets Manager
-    // creates a new version for the secret, and this parameter specifies the unique
-    // identifier for the new version."
-    // (`UpdateSecretRequest$ClientRequestToken`.) An update that stores no value
-    // creates no version to name, so it is accepted with no token — and reports no
-    // `VersionId`, since none was created. The rows run over the metadata members
-    // such an update can name.
+async fn an_update_that_creates_no_version_still_names_a_token_and_mints_nothing() {
+    // An update that stores no value creates no version — "If Secrets Manager created
+    // a new version of the secret during this operation, then VersionId contains the
+    // unique identifier of the new version." (`UpdateSecretResponse$VersionId`, this
+    // service's Smithy model) — and still carries the `ClientRequestToken` every
+    // request to this operation must: the member is required of the REQUEST, not of
+    // the version it may or may not mint. The rows run over the metadata members such
+    // an update can name.
     let router = emulator();
     let token = fresh_token();
     ok(
@@ -345,6 +346,7 @@ async fn an_update_that_creates_no_version_needs_no_client_request_token() {
             .expect("the members are a JSON object")
             .clone();
         body.insert("SecretId".to_string(), json!("metadata-only"));
+        body.insert("ClientRequestToken".to_string(), json!(fresh_token()));
         let updated = ok(&router, "UpdateSecret", &Value::Object(body), case).await;
         assert!(
             updated.get("VersionId").is_none(),
@@ -353,7 +355,7 @@ async fn an_update_that_creates_no_version_needs_no_client_request_token() {
     }
 
     // The secret still holds exactly the one version its create named, so no
-    // metadata update staked a version under an id the caller never chose.
+    // metadata update staked a version under the token it carried.
     let staged = staging_map(&router, "metadata-only", "after the metadata updates").await;
     assert_eq!(
         staged,

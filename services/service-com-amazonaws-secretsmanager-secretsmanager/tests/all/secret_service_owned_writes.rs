@@ -173,7 +173,12 @@ impl Emulator {
 
     /// Send one `awsJson1_1` request signed with `access_key_id`, and return its status and
     /// JSON body.
+    ///
+    /// A write this service models `ClientRequestToken` on carries one, named here when
+    /// the case did not name its own; see
+    /// `secret_client_request_token::with_staked_version`.
     async fn call_as(&self, access_key_id: &str, operation: &str, body: &Value) -> (u16, Value) {
+        let body = crate::secret_client_request_token::with_staked_version(operation, body);
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -188,7 +193,7 @@ impl Emulator {
                 ),
             )
             .body(bytes::Bytes::from(
-                serde_json::to_vec(body).expect("the request body is serializable"),
+                serde_json::to_vec(&body).expect("the request body is serializable"),
             ))
             .expect("a valid request");
         let response = self.router.dispatch(request).await;

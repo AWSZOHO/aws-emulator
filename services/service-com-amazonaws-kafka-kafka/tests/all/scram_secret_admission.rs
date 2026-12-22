@@ -458,7 +458,14 @@ async fn a_secret_moved_onto_a_key_of_its_own_is_admitted_on_the_next_call() {
         .secrets_manager(
             REGION,
             "UpdateSecret",
-            json!({ "SecretId": secret, "KmsKeyId": CUSTOMER_KEY_ARN }),
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`UpdateSecretRequest$ClientRequestToken`, Secrets Manager's Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType`.
+            json!({
+                "SecretId": secret,
+                "KmsKeyId": CUSTOMER_KEY_ARN,
+                "ClientRequestToken": "the-key-change-00000000000000000",
+            }),
         )
         .await;
     assert_eq!(

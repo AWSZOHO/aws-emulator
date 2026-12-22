@@ -470,11 +470,7 @@ async fn rotation_rules_the_service_does_not_allow_are_refused() {
             json!({"ScheduleExpression": "rate(2 hours)"}),
         ),
         (
-            "a rate at the thousand-day ceiling the rate stops short of",
-            json!({"ScheduleExpression": "rate(1000 days)"}),
-        ),
-        (
-            "a rate one day past that ceiling",
+            "a rate one day past the thousand-day ceiling",
             json!({"ScheduleExpression": "rate(1001 days)"}),
         ),
         (

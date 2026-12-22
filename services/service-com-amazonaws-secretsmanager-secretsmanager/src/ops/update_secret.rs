@@ -276,11 +276,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.kms_key_id.as_deref(),
                 ),
         )?;
+        // "If you generate a raw HTTP request to the Secrets Manager service endpoint,
+        // then you must generate a ClientRequestToken and include it in the request."
+        // (`UpdateSecretRequest$ClientRequestToken`, this service's Smithy model.) The
+        // token is the request's own, so a request that carries none is refused for the
+        // member it is missing — whatever else it carries and whatever state the secret
+        // is in — which is why this precedes the store, exactly as it does for the other
+        // writes modelling the same `@idempotencyToken` member (see
+        // [`crate::ops::create_secret`] and [`crate::ops::put_secret_value`]). An update
+        // that stores no value still carries it: the service sees only the request, and
+        // the member it requires does not depend on which other members came with it.
+        let Some(version_id) = input.client_request_token.clone() else {
+            return Err(missing_client_request_token());
+        };
         let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
         // The Region the caller signed for, which is the Region the secret this
         // request names is looked for in — the namespace of a secret name is one
         // Region's.
         let region = crate::state::request_region(ctx.parts());
+        // Which service, if any, is making this update as its OWN service principal: a
+        // secret another service manages is that service's to change
+        // ([`crate::state::service_owned`]).
+        let requesting_owner = crate::state::service_owned::requesting_owner(&*self.engine, ctx);
         // The secret this update is addressed to, resolved BEFORE the rule over
         // which value member it stores: this operation "modifies the details of a
         // secret", so a `SecretId` this Region holds no secret for is answered
@@ -292,6 +309,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .holds_addressed(&region, &input.secret_id, ::std::time::SystemTime::now())
         {
             return Err(not_found());
+        }
+        // What the SECRET's own state refuses this update for, decided before anything
+        // about the members the request carries: an update is refused for the state of
+        // the resource it is addressed to — "The secret is scheduled for deletion", a
+        // secret another service manages, a replica — before which value members came
+        // with it, since no correction to those members makes such a secret writable
+        // (see [`state_refusal`]).
+        if let Some(refusal) = {
+            let mut store = state.lock();
+            let now = ::std::time::SystemTime::now();
+            store.expire_due(now);
+            store.settle_replicas_due(now);
+            store
+                .get(&region, &input.secret_id)
+                .and_then(|secret| state_refusal(secret, requesting_owner.as_ref()))
+        } {
+            return Err(refusal);
         }
         // "Either SecretBinary or SecretString must have a value, but not both."
         // (`UpdateSecretRequest$SecretString`, this service's Smithy model.) A
@@ -342,40 +376,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // "If you include SecretString or SecretBinary, then Secrets Manager
-        // creates a new version for the secret, and this parameter specifies the
-        // unique identifier for the new version."
-        // (`UpdateSecretRequest$ClientRequestToken`.) The token is an
-        // @idempotencyToken: a repeat naming a version that already holds
-        // exactly this value is the same request and is answered from what is
-        // stored, while the same token over a different value would modify an
-        // existing version — "You can't modify an existing version, you can only
-        // create a new version."
+        // The token the request carried is the id of the version this update
+        // creates, where it creates one: it is an @idempotencyToken, so a repeat
+        // naming a version that already holds exactly this value is the same
+        // request and is answered from what is stored, while the same token over a
+        // different value would modify an existing version — "You can't modify an
+        // existing version, you can only create a new version."
+        // (`UpdateSecret`, this service's Smithy model.) An update that stores no
+        // value creates no version, so the id names nothing.
         //
-        // So a call that stores a value has to NAME the version it creates: "If
-        // you generate a raw HTTP request to the Secrets Manager service
-        // endpoint, then you must generate a ClientRequestToken and include it in
-        // the request." It is refused before anything is stored rather than
-        // staking a version under an id the caller never chose. A call that
-        // stores no value creates no version, so it needs no token and the id
-        // below names nothing.
-        if value.is_some() && input.client_request_token.is_none() {
-            return Err(missing_client_request_token());
-        }
-        let version_id = input
-            .client_request_token
-            .clone()
-            .unwrap_or_else(crate::state::new_version_id);
-
         // What this update is refused for, and the key the new value is to be
         // stored under, decided under the store's guard; sealing that value is a
         // call to KMS, which cannot be made while the guard is held.
-        //
-        // Which service, if any, is making this update as its OWN service principal: a
-        // secret another service manages is that service's to change
-        // ([`crate::state::service_owned`]).
-        let requesting_owner =
-            crate::state::service_owned::requesting_owner(&*self.engine, ctx);
         let (target, staged) = {
             let mut store = state.lock();
             let now = ::std::time::SystemTime::now();
@@ -592,44 +604,8 @@ fn admit(
     let Some(secret) = secret else {
         return Err(not_found());
     };
-    // A secret inside its recovery window still exists, so it is refused by
-    // its state: "The secret is scheduled for deletion."
-    // (`InvalidRequestException`, this service's Smithy model.)
-    if secret.scheduled_for_deletion() {
-        return Err(UpdateSecretErrorModeled::InvalidRequestException(
-            InvalidRequestException {
-                message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
-            },
-        )
-        .into());
-    }
-    // "The secret is managed by another service, and you must use that service to
-    // update it" (`InvalidRequestException`, this service's Smithy model): the
-    // details and the value of a secret another service manages are that service's,
-    // so a caller's update of one is refused before anything is sealed or stored.
-    if let Some(owner) = crate::state::service_owned::refusing_owner(
-        secret.owning_service.as_deref(),
-        requesting_owner,
-    ) {
-        return Err(UpdateSecretErrorModeled::InvalidRequestException(
-            InvalidRequestException {
-                message: Some(
-                    crate::state::service_owned::managed_by_another_service_message(owner),
-                ),
-            },
-        )
-        .into());
-    }
-    // A replica tracks its primary, so it is not written in its own Region: the
-    // primary is where a value or a detail of the secret is changed, and the
-    // change reaches the replica from there.
-    if secret.is_replica() {
-        return Err(UpdateSecretErrorModeled::InvalidParameterException(
-            InvalidParameterException {
-                message: Some(crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string()),
-            },
-        )
-        .into());
+    if let Some(refusal) = state_refusal(secret, requesting_owner) {
+        return Err(refusal);
     }
 
     let replay = value.is_some_and(|value| {
@@ -677,9 +653,61 @@ fn admit(
     })
 }
 
+/// What the SECRET's OWN STATE refuses this update for, whatever members the request
+/// carries: the refusals that depend on nothing but the stored secret.
+///
+/// They are decided before the request's value members are read at all — a secret in one
+/// of these states accepts no write, so no correction to those members would make this
+/// update succeed — and again when the update is applied, since the store's guard is
+/// released in between.
+fn state_refusal(
+    secret: &crate::state::Secret,
+    requesting_owner: Option<&crate::state::service_owned::OwningService>,
+) -> Option<UpdateSecretError> {
+    // A secret inside its recovery window still exists, so it is refused by
+    // its state: "The secret is scheduled for deletion."
+    // (`InvalidRequestException`, this service's Smithy model.)
+    if secret.scheduled_for_deletion() {
+        return Some(
+            UpdateSecretErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
+            })
+            .into(),
+        );
+    }
+    // "The secret is managed by another service, and you must use that service to
+    // update it" (`InvalidRequestException`, this service's Smithy model): the
+    // details and the value of a secret another service manages are that service's,
+    // so a caller's update of one is refused before anything is sealed or stored.
+    if let Some(owner) = crate::state::service_owned::refusing_owner(
+        secret.owning_service.as_deref(),
+        requesting_owner,
+    ) {
+        return Some(
+            UpdateSecretErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::service_owned::managed_by_another_service_message(
+                    owner,
+                )),
+            })
+            .into(),
+        );
+    }
+    // A replica tracks its primary, so it is not written in its own Region: the
+    // primary is where a value or a detail of the secret is changed, and the
+    // change reaches the replica from there.
+    if secret.is_replica() {
+        return Some(
+            UpdateSecretErrorModeled::InvalidParameterException(InvalidParameterException {
+                message: Some(crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string()),
+            })
+            .into(),
+        );
+    }
+    None
+}
+
 /// `InvalidRequestException` — "A parameter value is not valid for the current
-/// state of the resource." — for a call that stores a value, and so creates a
-/// version, without naming that version's id (see
+/// state of the resource." — for a call that names no `ClientRequestToken` (see
 /// [`crate::state::MISSING_CLIENT_REQUEST_TOKEN_MESSAGE`]).
 fn missing_client_request_token() -> UpdateSecretError {
     UpdateSecretErrorModeled::InvalidRequestException(InvalidRequestException {

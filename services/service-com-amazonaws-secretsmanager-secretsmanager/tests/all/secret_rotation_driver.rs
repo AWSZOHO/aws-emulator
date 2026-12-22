@@ -150,7 +150,12 @@ fn authorization(service: &str) -> String {
 }
 
 /// One Secrets Manager call (`awsJson1_1`), as its status and parsed body.
+///
+/// A write this service models `ClientRequestToken` on carries one, named here when
+/// the case did not name its own; see
+/// `secret_client_request_token::with_staked_version`.
 async fn sm(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    let body = crate::secret_client_request_token::with_staked_version(operation, body);
     let request = http::Request::builder()
         .method("POST")
         .uri("/")

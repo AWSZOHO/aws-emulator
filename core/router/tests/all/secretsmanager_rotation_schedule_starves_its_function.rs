@@ -798,7 +798,13 @@ async fn a_rotation_its_function_may_not_perform_leaves_the_secret_rotatable() {
             &router,
             case,
             "RotateSecret",
-            &json!({ "SecretId": arn.clone() }),
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, that service's Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType`.
+            &json!({
+                "SecretId": arn.clone(),
+                "ClientRequestToken": "the-next-rotation-00000000000000",
+            }),
         )
         .await;
         assert!(

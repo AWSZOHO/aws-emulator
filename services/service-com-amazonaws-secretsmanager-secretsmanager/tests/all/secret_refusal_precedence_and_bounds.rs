@@ -256,9 +256,11 @@ async fn a_create_separates_a_name_outside_the_character_set_from_one_it_may_not
 }
 
 /// RULE: a `rate()` rotation interval is held to the bounds of the unit it states — at
-/// least four hours and less than a day for a rate in hours, and more than nothing and less
-/// than the thousand-day ceiling for a rate in days — and each unit's refusal is one
-/// sentence stating both of its bounds, whichever of them the rate fell outside.
+/// least four hours and less than a day for a rate in hours, and more than nothing and up to
+/// the thousand-day ceiling for a rate in days, the longest interval the other way of
+/// naming one states (`AutomaticallyRotateAfterDaysType`, `@range` 1..1000) — and each
+/// unit's refusal is one sentence stating both of its bounds, whichever of them the rate
+/// fell outside.
 ///
 /// The rows run over the unit and over the magnitude at each published bound and one past
 /// it.
@@ -315,9 +317,9 @@ async fn a_rate_schedule_is_held_to_the_bounds_of_the_unit_it_states() {
             None,
         ),
         (
-            "at the thousand-day ceiling".to_string(),
+            "at the thousand-day ceiling, the longest interval a rate states".to_string(),
             format!("rate({ROTATION_INTERVAL_DAYS_CEILING} days)"),
-            Some(days_refusal.as_str()),
+            None,
         ),
         (
             "one day past that ceiling".to_string(),
@@ -334,6 +336,9 @@ async fn a_rate_schedule_is_held_to_the_bounds_of_the_unit_it_states() {
             "SecretId": name,
             "RotationLambdaARN": LAMBDA_ARN,
             "RotationRules": {"ScheduleExpression": expression},
+            // The token every request to this operation carries, so the row is about
+            // the schedule alone.
+            "ClientRequestToken": fresh_token(),
             // Nothing is staged, so the row is about the schedule alone.
             "RotateImmediately": false,
         });

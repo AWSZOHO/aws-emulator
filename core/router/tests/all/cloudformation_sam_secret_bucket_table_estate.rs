@@ -708,9 +708,14 @@ async fn rotation_admission() {
         let (status, refused) = secretsmanager(
             &router,
             "RotateSecret",
+            // "you must generate a ClientRequestToken and include it in the request"
+            // (`RotateSecretRequest$ClientRequestToken`, Secrets Manager's Smithy model),
+            // inside the modelled 32..64 length of `ClientRequestTokenType` — so each row is
+            // about the refusal it states.
             &json!({
                 "SecretId": &secret_arn,
                 "RotationLambdaARN": (rotation.lambda_arn)(&function),
+                "ClientRequestToken": "the-refused-rotation-0000000000000",
             }),
         )
         .await;
@@ -779,7 +784,13 @@ async fn rotation_admission() {
     let (status, started) = secretsmanager(
         &router,
         "RotateSecret",
-        &json!({ "SecretId": &secret_arn, "RotationLambdaARN": &function_arn }),
+        // The token the rotation names the version it creates with
+        // (`RotateSecretRequest$ClientRequestToken`), inside the modelled 32..64 length.
+        &json!({
+            "SecretId": &secret_arn,
+            "RotationLambdaARN": &function_arn,
+            "ClientRequestToken": "the-granted-rotation-0000000000000",
+        }),
     )
     .await;
     assert_eq!(

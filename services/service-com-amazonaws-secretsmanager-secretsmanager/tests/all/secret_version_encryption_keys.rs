@@ -43,7 +43,12 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One call that must be served, answering its payload.
+///
+/// A write this service models `ClientRequestToken` on carries one, named here when
+/// the case did not name its own; see
+/// `secret_client_request_token::with_staked_version`.
 async fn ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+    let body = crate::secret_client_request_token::with_staked_version(operation, &body);
     let request = ::http::Request::builder()
         .method("POST")
         .uri("/")

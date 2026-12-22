@@ -341,9 +341,10 @@ async fn every_stored_version_is_named_by_a_token_its_caller_generated() {
             let (status, parsed) = call(&router, write.operation, &Value::Object(body)).await;
 
             match (write.member, write.token.as_ref()) {
-                // A write that would create a version and names no token is
-                // refused, and stakes nothing.
-                (Some(_), None) => {
+                // A write to one of these operations that names no token is
+                // refused, whether or not it would have created a version, and
+                // stakes nothing.
+                (_, None) => {
                     assert_eq!(
                         status, 400,
                         "case {step:?}: expected 400 from a token-less {}, got {status} with \
@@ -376,9 +377,10 @@ async fn every_stored_version_is_named_by_a_token_its_caller_generated() {
                     versions.push(token.clone());
                     current_value = (value, member);
                 }
-                // An update that stores no value creates no version, so it needs
-                // no token and reports none.
-                (None, _) => {
+                // An update that stores no value creates no version, so it
+                // reports none — and still named the token every request to this
+                // operation carries.
+                (None, Some(_)) => {
                     assert_eq!(
                         status, 200,
                         "case {step:?}: expected 200 from a metadata-only update, got {status} \
