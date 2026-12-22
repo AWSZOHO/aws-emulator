@@ -596,7 +596,11 @@ async fn an_association_analysis_rule_read_is_keyed_on_the_association_and_the_t
         emulator
             .store()
             .lock()
-            .configured_table_association_analysis_rule(&deletable_association, RULE_TYPES[2].0)
+            .configured_table_association_analysis_rule(
+                &deletable_membership,
+                &deletable_association,
+                RULE_TYPES[2].0,
+            )
             .is_none(),
         "case cascade: the deleted association must hold no {} analysis rule",
         RULE_TYPES[2].0

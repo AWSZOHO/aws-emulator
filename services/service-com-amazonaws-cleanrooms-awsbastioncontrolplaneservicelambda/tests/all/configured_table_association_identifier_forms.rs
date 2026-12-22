@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the two forms a `configuredTableAssociationIdentifier` takes.
+//! End-to-end tests for the two wordings of a `configuredTableAssociationIdentifier`.
 //!
 //! The rule under test: every operation that addresses a configured table association
 //! under a membership resolves the identifier against the associations THAT membership
 //! holds, by the association's own id or by the id of the configured table it associates
-//! — the model documents both forms for that one member ("Currently accepts the
+//! — the model documents both wordings for that one member ("Currently accepts the
 //! configured table association ID" on
 //! `CreateConfiguredTableAssociationAnalysisRuleInput` and
 //! `UpdateConfiguredTableAssociationInput`, "Currently accepts the configured table ID"
-//! on `GetConfiguredTableAssociationInput` and `DeleteConfiguredTableAssociationInput`)
-//! — and an identifier neither form names under that membership is the modelled 404
-//! `ResourceNotFoundException`.
+//! on `GetConfiguredTableAssociationInput` and `DeleteConfiguredTableAssociationInput`),
+//! and they name one value, because an association's own identity IS the identity of the
+//! configured table it associates (pinned in
+//! `configured_table_association_identity`) — and an identifier neither wording names
+//! under that membership is the modelled 404 `ResourceNotFoundException`.
 //!
 //! The tables vary what the rule generalises over: both identifier forms, several
 //! associations under one membership (so a form that resolves must pick the association

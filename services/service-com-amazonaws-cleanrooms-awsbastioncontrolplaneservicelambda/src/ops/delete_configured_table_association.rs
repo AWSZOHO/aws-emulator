@@ -211,10 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        store.configured_table_associations.remove(&association.id);
+        let key = (
+            association.membership_id.clone(),
+            association.id.clone(),
+        );
+        store.configured_table_associations.remove(&key);
         store
             .configured_table_association_order
-            .retain(|id| id != &association.id);
+            .retain(|held| held != &key);
         // The alias entry goes with the record, so the membership can hold a new association
         // under this alias afterwards.
         store
@@ -223,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An association's analysis rules are reachable only through it, so they go with it.
         store
             .configured_table_association_analysis_rules
-            .retain(|(held, _), _| held != &association.id);
+            .retain(|(membership, held, _), _| (membership, held) != (&key.0, &key.1));
         // Tags are keyed by the resource's ARN, so they go with the resource rather than
         // staying reachable through an ARN nothing is stored at.
         store.tags.remove(&association.arn);

@@ -267,7 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let Some(association) = store.configured_table_associations.get_mut(&association_id) else {
+        let Some(association) = store
+            .configured_table_associations
+            .get_mut(&(input.membership_identifier.clone(), association_id.clone()))
+        else {
             return Err(
                 UpdateConfiguredTableAssociationErrorModeled::InternalServerException(
                     InternalServerException {

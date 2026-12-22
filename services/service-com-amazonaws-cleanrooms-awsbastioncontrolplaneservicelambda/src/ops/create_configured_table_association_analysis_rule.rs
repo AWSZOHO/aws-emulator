@@ -293,7 +293,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // second create under a type the association already holds a rule for collides
         // with the stored rule; the update operation is what replaces its policy.
         if store
-            .configured_table_association_analysis_rule(&association.id, &input.analysis_rule_type)
+            .configured_table_association_analysis_rule(
+                &input.membership_identifier,
+                &association.id,
+                &input.analysis_rule_type,
+            )
             .is_some()
         {
             return Err(
@@ -321,13 +325,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Both members come from the SAME identifier, which is what the recorded response
         // reports: the id it carries and the last segment of the ARN it carries are one
-        // value. So where a caller addresses the association by the id of the configured
-        // table it associates — the second form
-        // `crate::state::configured_table_association_in` accepts, which this service
-        // tolerates and AWS does not — the pair it reports is the pair it was given,
-        // rather than one member answering the request and the other answering the store.
+        // value. An association's identity is the identity of the configured table it
+        // associates (`crate::state::configured_table_association_identity`), so the two
+        // wordings the model gives that identifier name one value; where a record stored
+        // under another id is nonetheless addressed by its table, the pair reported is
+        // the pair the request was given, rather than one member answering the request
+        // and the other answering the store.
         let created_at = st::now();
         store.insert_configured_table_association_analysis_rule(
+            &input.membership_identifier,
             &association.id,
             ConfiguredTableAssociationAnalysisRule {
                 membership_identifier: input.membership_identifier.clone(),
@@ -349,7 +355,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Answer from the store, so the response is the persisted rule rather than a
         // value computed beside it.
         let Some(analysis_rule) = store
-            .configured_table_association_analysis_rule(&association.id, &input.analysis_rule_type)
+            .configured_table_association_analysis_rule(
+                &input.membership_identifier,
+                &association.id,
+                &input.analysis_rule_type,
+            )
             .cloned()
         else {
             return Err(

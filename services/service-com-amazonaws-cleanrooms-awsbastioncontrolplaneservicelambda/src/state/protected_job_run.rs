@@ -392,10 +392,7 @@ fn analysis_of(store: &CleanRoomsState, job: &ProtectedJob) -> Result<Analysis, 
     // names are what a statement of this collaboration can spell at all.
     let associated = || -> Vec<String> {
         store
-            .configured_table_association_order
-            .iter()
-            .filter_map(|id| store.configured_table_associations.get(id))
-            .filter(|association| association.membership_id == job.membership_id)
+            .configured_table_associations_of(&job.membership_id)
             .map(|association| association.name.clone())
             .collect()
     };

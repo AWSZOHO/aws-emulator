@@ -6,6 +6,16 @@
 //! and persists the association in [`crate::state`]; the response is the stored record,
 //! which `GetConfiguredTableAssociation` reads back unchanged.
 //!
+//! The association's own identity is NOT minted here: an association is the one link
+//! between one configured table and one membership, so what names it within that
+//! membership is the configured table it associates
+//! ([`crate::state::configured_table_association_identity`]) — the `id` this answers, the
+//! trailing segment of the `arn` it answers and the
+//! `configuredTableAssociationIdentifier` later calls address are one value. It follows
+//! that a membership holds at most one association per configured table: a second create
+//! for a table it already associates is the same "already exists" conflict a second create
+//! under a taken alias is.
+//!
 //! What the SERVICE decides, rather than echoes, is whether the `roleArn` can be used at
 //! all. The member's modelled syntax is NOT the refusal path (it carries
 //! `skip_validation` on the input struct): the service "will assume this role to access
@@ -321,6 +331,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // An association carries the identity of the configured table it associates
+        // (`st::configured_table_association_identity`), so a second association of the
+        // SAME table under one membership would be a second resource under one identity:
+        // the table is already associated here, whatever alias the request asks for, and
+        // that is the same "already exists" conflict the alias collides on.
+        let id = st::configured_table_association_identity(&configured_table.id);
+        if let Some(existing) = store.configured_table_association_in(&membership.id, &id) {
+            return Err(
+                CreateConfiguredTableAssociationErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(st::configured_table_association_exists_message(
+                            &existing.id,
+                            &membership.id,
+                        )),
+                        resource_id: Some(existing.id.clone()),
+                        resource_type: Some(
+                            st::RESOURCE_TYPE_CONFIGURED_TABLE_ASSOCIATION.to_string(),
+                        ),
+                        reason: Some(st::CONFLICT_REASON_ALREADY_EXISTS.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Last, AFTER the resource-identity checks, so an unknown membership still
         // answers 404 and a repeat create still answers 409 even at the cap: the store
         // grows by one association per call and lives for the life of the process, so past
@@ -344,7 +379,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let id = st::new_uuid();
         let arn = st::configured_table_association_arn(&region, &membership.id, &id);
         let created_at = st::now();
         let association = ConfiguredTableAssociation {
@@ -367,13 +401,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             child_resources: Some(Vec::new()),
         };
 
+        let key = (membership.id.clone(), id.clone());
         if let Some(tags) = input.tags.filter(|tags| !tags.is_empty()) {
             store.tags.insert(arn, tags);
         }
         store
             .configured_table_associations
-            .insert(id.clone(), association);
-        store.configured_table_association_order.push(id.clone());
+            .insert(key.clone(), association);
+        store.configured_table_association_order.push(key.clone());
         store
             .configured_table_association_by_name
             .insert((membership.id.clone(), input.name), id.clone());
@@ -381,7 +416,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Answer from the store, so the response is the persisted resource rather than a
         // value computed beside it.
         let Some(configured_table_association) =
-            store.configured_table_associations.get(&id).cloned()
+            store.configured_table_associations.get(&key).cloned()
         else {
             return Err(
                 CreateConfiguredTableAssociationErrorModeled::InternalServerException(

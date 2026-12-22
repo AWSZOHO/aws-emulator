@@ -13,13 +13,15 @@
 //!   `ValidationException` (HTTP 400). A value outside the modelled `@length` bound is
 //!   still the 400 that bound declares, because that is a fault in the member's value;
 //! * a create with a passable role PERSISTS the association, mints the members the
-//!   service decides (a fresh `UUID` id, the `ConfiguredTableAssociationArn` nested in
-//!   the membership, both timestamps, an empty `analysisRuleTypes`) and copies the
-//!   configured table's and the membership's own identity onto it, and the reader and the
-//!   listing report exactly that record;
-//! * the table alias is "used to query the underlying configured table", so a second
-//!   association of one membership under the same name is a `ConflictException` (409),
-//!   while another name and another membership are accepted;
+//!   service decides (the `ConfiguredTableAssociationArn` nested in the membership, both
+//!   timestamps, an empty `analysisRuleTypes`) and copies the configured table's and the
+//!   membership's own identity onto it — the association's own `id` IS the id of the
+//!   configured table it associates — and the reader and the listing report exactly that
+//!   record;
+//! * an association is the one link between one configured table and one membership, so a
+//!   second association of the same configured table under one membership, and a second
+//!   association under the same table alias, are both a `ConflictException` (409), while
+//!   another configured table and another membership are accepted;
 //! * an identifier the store does not hold — the membership or the configured table — is
 //!   a `ResourceNotFoundException` (404).
 //!
@@ -339,12 +341,31 @@ async fn a_value_outside_the_modelled_length_bound_is_still_input_validation() {
             "case {label:?}: the row must be exactly {len} characters, got {}",
             value.len()
         );
+        // Its OWN configured table: a membership holds one association per configured
+        // table, so each accepted row needs a table of its own to associate.
+        let (status, table) = emulator
+            .create_configured_table(create_body(
+                &format!("rolelen_table_{len}"),
+                "GLUE",
+                "DIRECT_QUERY",
+                None,
+                2,
+            ))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected CreateConfiguredTable 200, got {status} with {table}"
+        );
+        let edge_table_id = table["configuredTable"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {label:?}: no configuredTable.id in {table}"))
+            .to_string();
         let (status, body) = emulator
             .create_table_association(
                 &membership_id,
                 json!({
                     "name": format!("edge_{len}"),
-                    "configuredTableIdentifier": table_id,
+                    "configuredTableIdentifier": edge_table_id,
                     "roleArn": value,
                 }),
             )
@@ -525,7 +546,7 @@ async fn a_created_association_is_persisted_and_read_back() {
 }
 
 #[tokio::test]
-async fn one_membership_holds_one_association_per_table_alias() {
+async fn one_membership_holds_one_association_per_configured_table() {
     let emulator = Emulator::new();
     let (membership_id, table_id) = membership_and_table(&emulator, "alias").await;
     let role = role_arn(account_id(), "clean-rooms-table-role");
@@ -546,61 +567,120 @@ async fn one_membership_holds_one_association_per_table_alias() {
         .as_str()
         .expect("association id")
         .to_string();
+    assert_eq!(
+        first_id, table_id,
+        "the association carries the identity of the table it associates, got {first_id}"
+    );
 
-    // Rows: the same alias again (a conflict, whatever else the request says), and a
-    // different alias over the same configured table (accepted — the alias is the key).
-    let (status, refused) = emulator
-        .create_table_association(
-            &membership_id,
+    // Rows: the same alias again, and a different alias over the SAME configured table.
+    // Both are the one association this membership already holds of that table — the
+    // association's identity IS the table's — so both are the "already exists" conflict.
+    for (case, body) in [
+        (
+            "the same alias",
             create("sales", table_id.clone(), role_arn(account_id(), "other-role")),
-        )
+        ),
+        (
+            "another alias over the same table",
+            create("other_alias", table_id.clone(), role.clone()),
+        ),
+    ] {
+        let (status, refused) = emulator.create_table_association(&membership_id, body).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected 409, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {refused}"
+        );
+        assert_eq!(
+            refused["reason"].as_str(),
+            Some("ALREADY_EXISTS"),
+            "case {case:?}: expected reason ALREADY_EXISTS, got {:?}",
+            refused["reason"]
+        );
+        assert_eq!(
+            refused["resourceId"].as_str(),
+            Some(first_id.as_str()),
+            "case {case:?}: the conflict must name the existing association, got {:?}",
+            refused["resourceId"]
+        );
+    }
+
+    // ANOTHER configured table under the same membership is another association, so what
+    // the refusals above are about is the table's identity and not a cap of one.
+    let (status, second_table) = emulator
+        .create_configured_table(create_body("alias_second_table", "GLUE", "DIRECT_QUERY", None, 2))
         .await;
     assert_eq!(
-        status, 409,
-        "case the same alias: expected 409, got {status} with {refused}"
+        status, 200,
+        "setup: expected CreateConfiguredTable 200, got {status} with {second_table}"
     );
-    assert_eq!(
-        error_code(&refused),
-        "ConflictException",
-        "case the same alias: expected ConflictException, got {refused}"
-    );
-    assert_eq!(
-        refused["reason"].as_str(),
-        Some("ALREADY_EXISTS"),
-        "case the same alias: expected reason ALREADY_EXISTS, got {:?}",
-        refused["reason"]
-    );
-    assert_eq!(
-        refused["resourceId"].as_str(),
-        Some(first_id.as_str()),
-        "case the same alias: the conflict must name the existing association, got {:?}",
-        refused["resourceId"]
-    );
-
+    let second_table_id = second_table["configuredTable"]["id"]
+        .as_str()
+        .expect("configured table id")
+        .to_string();
     let (status, second) = emulator
         .create_table_association(
             &membership_id,
-            create("other_alias", table_id.clone(), role.clone()),
+            create("other_alias", second_table_id.clone(), role.clone()),
         )
         .await;
     assert_eq!(
         status, 200,
-        "case another alias: a second alias over one table must be accepted, got {status} \
+        "case another table: a second configured table must be associable, got {status} \
          with {second}"
     );
+    assert_eq!(
+        second["configuredTableAssociation"]["id"].as_str(),
+        Some(second_table_id.as_str()),
+        "case another table: the association carries that table's identity, got {:?}",
+        second["configuredTableAssociation"]["id"]
+    );
 
-    // Another membership may use the alias the first one took: the key is per membership.
-    let (other_membership_id, other_table_id) = membership_and_table(&emulator, "alias-other").await;
+    // Another membership may associate the very same configured table, under the alias the
+    // first one took: both the identity and the alias are scoped to one membership, and
+    // the ARN is what tells the two associations apart.
+    let (other_membership_id, _) = membership_and_table(&emulator, "alias-other").await;
     let (status, elsewhere) = emulator
         .create_table_association(
             &other_membership_id,
-            create("sales", other_table_id, role.clone()),
+            create("sales", table_id.clone(), role.clone()),
         )
         .await;
     assert_eq!(
         status, 200,
-        "case another membership: the same alias elsewhere must be accepted, got {status} \
+        "case another membership: the same table elsewhere must be accepted, got {status} \
          with {elsewhere}"
+    );
+    let elsewhere = &elsewhere["configuredTableAssociation"];
+    assert_eq!(
+        elsewhere["id"].as_str(),
+        Some(table_id.as_str()),
+        "case another membership: the association of one table carries that table's \
+         identity in every membership, got {:?}",
+        elsewhere["id"]
+    );
+    assert_eq!(
+        elsewhere["arn"].as_str(),
+        Some(association_arn(&other_membership_id, &table_id).as_str()),
+        "case another membership: the ARN must nest the association in ITS membership, got {:?}",
+        elsewhere["arn"]
+    );
+    // And the first membership's association is untouched by it.
+    let (status, mine) = emulator.get_table_association(&membership_id, &table_id).await;
+    assert_eq!(
+        status, 200,
+        "case another membership: the first association must still read back, got {status} \
+         with {mine}"
+    );
+    assert_eq!(
+        mine["configuredTableAssociation"]["arn"].as_str(),
+        Some(association_arn(&membership_id, &table_id).as_str()),
+        "case another membership: the first association keeps its own ARN, got {:?}",
+        mine["configuredTableAssociation"]["arn"]
     );
 
     // Each listing reports only its own membership's associations, in creation order.
@@ -1080,7 +1160,7 @@ async fn deleting_an_association_takes_its_rules_tags_and_alias_with_it() {
         let store = store.lock();
         store
             .configured_table_associations
-            .get(&association_id)
+            .get(&(membership_id.clone(), association_id.clone()))
             .map(|held| held.configured_table_id.clone())
             .expect("the created association")
     };
@@ -1153,10 +1233,20 @@ async fn deleting_an_association_takes_its_rules_tags_and_alias_with_it() {
         status, 200,
         "expected the released alias to be available again, got {status} with {recreated}"
     );
-    assert_ne!(
-        recreated["configuredTableAssociation"]["id"].as_str(),
+    let recreated = &recreated["configuredTableAssociation"];
+    // The association is new — it holds none of the analysis rules the removed one did —
+    // but its identity is the configured table's, so it is the identity the removed one
+    // carried: a caller addresses "the association of this table in this membership" by
+    // one value before and after.
+    assert_eq!(
+        recreated["id"].as_str(),
         Some(association_id.as_str()),
-        "expected a NEW association rather than the removed one, got {recreated}"
+        "expected the re-created association to carry the table's identity, got {recreated}"
+    );
+    assert_eq!(
+        recreated["analysisRuleTypes"],
+        json!([]),
+        "expected a NEW association holding none of the removed one's rules, got {recreated}"
     );
 }
 

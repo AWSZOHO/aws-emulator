@@ -47,11 +47,14 @@
 //! parameters — see [`privacy_budgets`].
 //!
 //! A configured table association is stored the same way, under the membership it was
-//! created for, with `configured_table_association_by_name` as the index that makes a
-//! repeat create under one table alias a conflict rather than a second resource. The
-//! analysis rule an association holds is stored the same way the configured table's is —
-//! as the modelled [`ConfiguredTableAssociationAnalysisRule`], keyed by the `(configured
-//! table association id, analysis rule type)` pair the association analysis-rule
+//! created for: its store key is the `(membership id, association id)` pair, because an
+//! association's own id is the id of the configured table it associates and one table is
+//! associable in several memberships at once, so only the pair identifies one association.
+//! `configured_table_association_by_name` is the index that makes a repeat create under
+//! one table alias a conflict rather than a second resource. The analysis rule an
+//! association holds is stored the same way the configured table's is — as the modelled
+//! [`ConfiguredTableAssociationAnalysisRule`], keyed by the `(membership id, configured
+//! table association id, analysis rule type)` triple the association analysis-rule
 //! operations address it by — and which types an association holds a rule for stays on
 //! the association, in `ConfiguredTableAssociation$analysisRuleTypes`.
 //!
@@ -904,6 +907,20 @@ pub struct ProtectedQueryRecord {
     pub terminal_status: String,
 }
 
+/// What one stored configured table association is keyed by: `(membership id, association
+/// id)`.
+///
+/// An association's own id is the id of the configured table it associates
+/// ([`configured_table_association_identity`]), and the same configured table can be
+/// associated in several memberships of its owner at once, so the id alone names an
+/// association only within one membership — which is exactly what the membership-scoped
+/// `ConfiguredTableAssociationArn` renders.
+pub type AssociationKey = (String, String);
+
+/// What one stored configured table association analysis rule is keyed by: the
+/// [`AssociationKey`] of the association that holds it plus the analysis rule type.
+pub type AssociationRuleKey = (String, String, String);
+
 /// Per-service state for com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
@@ -975,20 +992,26 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// member of the parameters union, so a template of another type configures another
     /// budget rather than restating the same one.
     pub privacy_budget_template_by_collaboration: HashMap<(String, String), String>,
-    /// Configured table associations by `ConfiguredTableAssociation.id`. The modelled
-    /// shape is stored as-is: every one of its members is absolute, so nothing is derived
-    /// per caller.
-    pub configured_table_associations: HashMap<String, ConfiguredTableAssociation>,
-    /// Configured table association ids in creation order — the order a listing pages in.
-    pub configured_table_association_order: Vec<String>,
+    /// Configured table associations by `(membership id, ConfiguredTableAssociation.id)`.
+    /// The modelled shape is stored as-is: every one of its members is absolute, so
+    /// nothing is derived per caller.
+    ///
+    /// The membership is part of the key because an association's own id is the id of the
+    /// configured table it associates ([`configured_table_association_identity`]), and one
+    /// configured table can be associated in several memberships of its owner at once —
+    /// those are different associations, which is what the membership-scoped
+    /// `ConfiguredTableAssociationArn` renders.
+    pub configured_table_associations: HashMap<AssociationKey, ConfiguredTableAssociation>,
+    /// Configured table association keys in creation order — the order a listing pages in.
+    pub configured_table_association_order: Vec<AssociationKey>,
     /// `(membership id, table alias) -> configured table association id`: the index that
     /// makes a repeat create under one alias a conflict rather than a second resource.
     /// The alias is "used to query the underlying configured table"
     /// (`CreateConfiguredTableAssociationInput$name`), so two associations of one
     /// membership cannot share one.
     pub configured_table_association_by_name: HashMap<(String, String), String>,
-    /// Configured table association analysis rules by `(configured table association id,
-    /// analysis rule type)`.
+    /// Configured table association analysis rules by `(membership id, configured table
+    /// association id, analysis rule type)`.
     ///
     /// The modelled `ConfiguredTableAssociationAnalysisRule` is stored as-is, like the
     /// [`ConfiguredTableAssociation`] it belongs to: every one of its members is
@@ -997,11 +1020,11 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// (`/memberships/{membershipIdentifier}/configuredTableAssociations/{configuredTableAssociationIdentifier}/analysisRule/{analysisRuleType}`),
     /// so a read is a lookup and not a scan, and which types an association holds a rule
     /// for stays on the association itself, in
-    /// `ConfiguredTableAssociation$analysisRuleTypes`. The membership is NOT part of the
-    /// key: an association belongs to exactly one membership, which is what scopes the
-    /// lookup (`Self::configured_table_association_in`).
+    /// `ConfiguredTableAssociation$analysisRuleTypes`. The membership is part of the key
+    /// for the same reason it is part of [`Self::configured_table_associations`]' key: an
+    /// association's id alone names one association only within its membership.
     pub configured_table_association_analysis_rules:
-        HashMap<(String, String), ConfiguredTableAssociationAnalysisRule>,
+        HashMap<AssociationRuleKey, ConfiguredTableAssociationAnalysisRule>,
     /// Protected queries by `ProtectedQuery.id`.
     pub protected_queries: HashMap<String, ProtectedQueryRecord>,
     /// Protected query ids in start order — the order a listing pages in.
@@ -1614,6 +1637,26 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         self.privacy_budget_templates.get(id)
     }
 
+    /// Every stored configured table association, in creation order — the order a listing
+    /// pages in and the order a resolution that can match more than one record settles.
+    pub fn configured_table_associations_in_order(
+        &self,
+    ) -> impl Iterator<Item = &ConfiguredTableAssociation> {
+        self.configured_table_association_order
+            .iter()
+            .filter_map(|key| self.configured_table_associations.get(key))
+    }
+
+    /// The configured table associations `membership_id` holds, in creation order.
+    pub fn configured_table_associations_of<'state>(
+        &'state self,
+        membership_id: &str,
+    ) -> impl Iterator<Item = &'state ConfiguredTableAssociation> {
+        let membership_id = membership_id.to_string();
+        self.configured_table_associations_in_order()
+            .filter(move |association| association.membership_id == membership_id)
+    }
+
     /// The configured table association `membership_id` already holds under the table
     /// alias `name`, if any — the record a repeat create collides with.
     pub fn configured_table_association_named(
@@ -1624,7 +1667,8 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         let id = self
             .configured_table_association_by_name
             .get(&(membership_id.to_string(), name.to_string()))?;
-        self.configured_table_associations.get(id)
+        self.configured_table_associations
+            .get(&(membership_id.to_string(), id.clone()))
     }
 
     /// The stored configured table association a `configuredTableAssociationIdentifier`
@@ -1635,51 +1679,50 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// `/memberships/{membershipIdentifier}/configuredTableAssociations/{identifier}`), so
     /// one of another membership is not visible through this one.
     ///
-    /// The identifier itself is NOT only the association's own id: the member is
-    /// documented as accepting either the association ("Currently accepts the configured
-    /// table association ID" —
-    /// `CreateConfiguredTableAssociationAnalysisRuleInput$configuredTableAssociationIdentifier`)
-    /// or the configured table the association was created for ("Currently accepts the
-    /// configured table ID" — `GetConfiguredTableAssociationInput` and
-    /// `DeleteConfiguredTableAssociationInput`). Both are resolved here, in that order, so
-    /// every operation that addresses an association accepts both forms and no caller has
-    /// to know which of the two an operation's doc happens to name. When a membership
-    /// holds several associations of one configured table, the table's id resolves to the
-    /// first of them in creation order, so the answer does not depend on map iteration
-    /// order.
+    /// The identifier is the association's own id, which is the id of the configured table
+    /// it associates ([`configured_table_association_identity`]) — the one value the member
+    /// is documented as accepting under both of its wordings ("Currently accepts the
+    /// configured table association ID" on
+    /// `CreateConfiguredTableAssociationAnalysisRuleInput$configuredTableAssociationIdentifier`,
+    /// "Currently accepts the configured table ID" on `GetConfiguredTableAssociationInput`
+    /// and `DeleteConfiguredTableAssociationInput`). A record stored under an id that is
+    /// not its configured table's is still resolved by the identifier it carries, so the
+    /// lookup does not depend on how the record was minted.
     pub fn configured_table_association_in(
         &self,
         membership_id: &str,
         association_identifier: &str,
     ) -> Option<&ConfiguredTableAssociation> {
         self.configured_table_associations
-            .get(association_identifier)
-            .filter(|association| association.membership_id == membership_id)
+            .get(&(
+                membership_id.to_string(),
+                association_identifier.to_string(),
+            ))
             .or_else(|| {
-                self.configured_table_association_order
-                    .iter()
-                    .filter_map(|id| self.configured_table_associations.get(id))
-                    .find(|association| {
-                        association.membership_id == membership_id
-                            && association.configured_table_id == association_identifier
-                    })
+                self.configured_table_associations_of(membership_id).find(|association| {
+                    association.configured_table_id == association_identifier
+                })
             })
     }
 
     /// The analysis rule of `analysis_rule_type` stored for the configured table
-    /// association `association_id`, if any.
+    /// association `association_id` under `membership_id`, if any.
     ///
-    /// The pair is what the rule is stored under — the association OWNS its rules, which
+    /// The triple is what the rule is stored under — the association OWNS its rules, which
     /// is why `ConfiguredTableAssociation$analysisRuleTypes` can report them — so this is a
     /// lookup rather than a scan. What a REQUEST addresses is the identifier triple it
     /// carries, which is [`Self::configured_table_association_analysis_rule_in`].
     pub fn configured_table_association_analysis_rule(
         &self,
+        membership_id: &str,
         association_id: &str,
         analysis_rule_type: &str,
     ) -> Option<&ConfiguredTableAssociationAnalysisRule> {
-        self.configured_table_association_analysis_rules
-            .get(&(association_id.to_string(), analysis_rule_type.to_string()))
+        self.configured_table_association_analysis_rules.get(&(
+            membership_id.to_string(),
+            association_id.to_string(),
+            analysis_rule_type.to_string(),
+        ))
     }
 
     /// The analysis rule the identifier triple of a request addresses: the rule of
@@ -1698,7 +1741,11 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     ) -> Option<&ConfiguredTableAssociationAnalysisRule> {
         let association =
             self.configured_table_association_in(membership_id, association_identifier)?;
-        self.configured_table_association_analysis_rule(&association.id, analysis_rule_type)
+        self.configured_table_association_analysis_rule(
+            membership_id,
+            &association.id,
+            analysis_rule_type,
+        )
     }
 
     /// Persist `rule` under the configured table association `association_id` holds it,
@@ -1716,11 +1763,13 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// [`Self::insert_configured_table_analysis_rule`] for the association plane.
     pub fn insert_configured_table_association_analysis_rule(
         &mut self,
+        membership_id: &str,
         association_id: &str,
         rule: ConfiguredTableAssociationAnalysisRule,
     ) {
         let rule_type = rule.r#type.clone();
-        if let Some(association) = self.configured_table_associations.get_mut(association_id) {
+        let key = (membership_id.to_string(), association_id.to_string());
+        if let Some(association) = self.configured_table_associations.get_mut(&key) {
             let held = association.analysis_rule_types.get_or_insert_with(Vec::new);
             if !held.contains(&rule_type) {
                 held.push(rule_type.clone());
@@ -1728,7 +1777,7 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             association.update_time = rule.update_time;
         }
         self.configured_table_association_analysis_rules
-            .insert((association_id.to_string(), rule_type), rule);
+            .insert((key.0, key.1, rule_type), rule);
     }
 
     /// Replace the policy of the analysis rule `analysis_rule_type` the association
@@ -1755,9 +1804,11 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .configured_table_association_in(membership_id, association_identifier)?
             .id
             .clone();
-        let rule = self
-            .configured_table_association_analysis_rules
-            .get_mut(&(association_id, analysis_rule_type.to_string()))?;
+        let rule = self.configured_table_association_analysis_rules.get_mut(&(
+            membership_id.to_string(),
+            association_id,
+            analysis_rule_type.to_string(),
+        ))?;
         rule.policy = policy;
         rule.update_time = at;
         Some(rule)
@@ -1783,10 +1834,15 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .configured_table_association_in(membership_id, association_identifier)?
             .id
             .clone();
-        let removed = self
-            .configured_table_association_analysis_rules
-            .remove(&(association_id.clone(), analysis_rule_type.to_string()))?;
-        if let Some(association) = self.configured_table_associations.get_mut(&association_id) {
+        let removed = self.configured_table_association_analysis_rules.remove(&(
+            membership_id.to_string(),
+            association_id.clone(),
+            analysis_rule_type.to_string(),
+        ))?;
+        if let Some(association) = self
+            .configured_table_associations
+            .get_mut(&(membership_id.to_string(), association_id))
+        {
             if let Some(held) = association.analysis_rule_types.as_mut() {
                 held.retain(|type_held| type_held != analysis_rule_type);
             }
@@ -1903,21 +1959,24 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// holding its tags alive. An analysis rule is a sub-resource of ONE association, so
     /// it goes the same way.
     pub fn remove_configured_table_associations_of(&mut self, membership_id: &str) {
-        let ids: Vec<String> = self
+        let keys: Vec<AssociationKey> = self
             .configured_table_associations
-            .values()
-            .filter(|association| association.membership_id == membership_id)
-            .map(|association| association.id.clone())
+            .keys()
+            .filter(|(membership, _)| membership == membership_id)
+            .cloned()
             .collect();
-        for id in ids {
-            if let Some(association) = self.configured_table_associations.remove(&id) {
+        for key in keys {
+            if let Some(association) = self.configured_table_associations.remove(&key) {
                 self.tags.remove(&association.arn);
             }
-            self.configured_table_association_order.retain(|held| held != &id);
+            self.configured_table_association_order
+                .retain(|held| held != &key);
             // An association's analysis rules are reachable only through it, so they go
             // with it rather than staying behind under a key nothing resolves.
             self.configured_table_association_analysis_rules
-                .retain(|(association, _), _| association != &id);
+                .retain(|(membership, association, _), _| {
+                    (membership, association) != (&key.0, &key.1)
+                });
         }
         self.configured_table_association_by_name
             .retain(|(membership, _), _| membership != membership_id);
@@ -2896,11 +2955,12 @@ pub fn analysis_template_exists_message(template_id: &str, membership_id: &str) 
 }
 
 /// The message `CreateConfiguredTableAssociation` reports when the membership already
-/// holds an association under the table alias the request carries.
+/// holds the association the request would create.
 ///
-/// The alias is "used to query the underlying configured table", so it is the value whose
-/// uniqueness the create collides on, and the conflict is reported as the association
-/// stored under it already existing in that membership.
+/// Two things make one: the table alias, which is "used to query the underlying
+/// configured table", and the configured table itself, whose identity the association
+/// carries ([`configured_table_association_identity`]) — so either collision is the same
+/// "already exists" class, reported as the association stored in that membership.
 pub fn configured_table_association_exists_message(
     association_id: &str,
     membership_id: &str,
@@ -3400,6 +3460,26 @@ pub fn configured_table_association_arn(region: &str, membership_id: &str, id: &
         region,
         &format!("membership/{membership_id}/configuredtableassociation/{id}"),
     )
+}
+
+/// The identity a configured table association carries within its membership: the id of
+/// the configured table it associates.
+///
+/// The service does not mint an identity of its own for an association — the association
+/// IS how one configured table reaches one collaboration, so the table it associates is
+/// what names it. That is what the model documents on the identifier every operation
+/// addresses an association by: "Currently accepts the configured table ID"
+/// (`GetConfiguredTableAssociationInput$configuredTableAssociationIdentifier`,
+/// `DeleteConfiguredTableAssociationInput$configuredTableAssociationIdentifier`). The id
+/// this returns is the one the create reports as `ConfiguredTableAssociation$id`, the one
+/// the trailing segment of [`configured_table_association_arn`] carries, and the one later
+/// calls of the same membership address — one identity, used consistently.
+///
+/// It is why a membership holds at most ONE association per configured table, and why the
+/// association ARN nests the membership: the same configured table associated in another
+/// membership of its owner is another association that carries this same id.
+pub fn configured_table_association_identity(configured_table_id: &str) -> String {
+    configured_table_id.to_string()
 }
 
 /// The `tableType` a configured table reports: the `TableReferenceType` of the

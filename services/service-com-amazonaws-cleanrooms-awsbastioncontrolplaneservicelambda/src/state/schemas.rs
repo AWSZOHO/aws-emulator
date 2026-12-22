@@ -103,9 +103,7 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         collaboration_id: &str,
         name: &str,
     ) -> Option<&ConfiguredTableAssociation> {
-        self.configured_table_association_order
-            .iter()
-            .filter_map(|id| self.configured_table_associations.get(id))
+        self.configured_table_associations_in_order()
             .find(|association| {
                 association.name == name
                     && self
@@ -130,9 +128,7 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     ) -> bool {
         !names.is_empty()
             && self
-                .configured_table_association_order
-                .iter()
-                .filter_map(|id| self.configured_table_associations.get(id))
+                .configured_table_associations_in_order()
                 .any(|association| {
                     names.contains(association.name.as_str())
                         && self

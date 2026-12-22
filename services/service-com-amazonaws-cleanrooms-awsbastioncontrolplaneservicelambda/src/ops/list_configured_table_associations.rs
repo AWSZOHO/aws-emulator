@@ -187,10 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the next one. An association belongs to exactly one membership, which is the one
         // this listing is scoped to.
         let summaries: Vec<ConfiguredTableAssociationSummary> = store
-            .configured_table_association_order
-            .iter()
-            .filter_map(|id| store.configured_table_associations.get(id))
-            .filter(|association| association.membership_id == input.membership_identifier)
+            .configured_table_associations_of(&input.membership_identifier)
             .map(st::configured_table_association_summary)
             .collect();
 

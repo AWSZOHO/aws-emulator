@@ -442,10 +442,7 @@ fn configured_table_for<'store>(
     membership_id: &str,
     name: &str,
 ) -> Option<&'store ConfiguredTable> {
-    let association_id = store
-        .configured_table_association_by_name
-        .get(&(membership_id.to_string(), name.to_string()))?;
-    let association = store.configured_table_associations.get(association_id)?;
+    let association = store.configured_table_association_named(membership_id, name)?;
     store.configured_tables.get(&association.configured_table_id)
 }
 

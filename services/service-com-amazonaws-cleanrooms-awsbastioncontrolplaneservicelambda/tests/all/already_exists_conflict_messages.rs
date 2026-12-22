@@ -195,24 +195,6 @@ async fn duplicate_configured_table_association_conflict_is_worded_the_same_way(
     let emulator = Emulator::new();
     let membership = membership_id(&emulator, "association-conflict-wording").await;
 
-    let (status, table) = emulator
-        .create_configured_table(create_body(
-            "association_conflict_table",
-            "GLUE",
-            "DIRECT_QUERY",
-            None,
-            2,
-        ))
-        .await;
-    assert_eq!(
-        status, 200,
-        "setup: expected CreateConfiguredTable 200, got {status} with {table}"
-    );
-    let table_id = table["configuredTable"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("setup: no configuredTable.id in {table}"))
-        .to_string();
-
     let role = format!("arn:aws:iam::{}:role/clean-rooms", account_id());
     let other_role = format!("arn:aws:iam::{}:role/clean-rooms-other", account_id());
 
@@ -232,7 +214,27 @@ async fn duplicate_configured_table_association_conflict_is_worded_the_same_way(
         ),
     ];
 
-    for (label, alias, second_role) in cases {
+    for (row, (label, alias, second_role)) in cases.into_iter().enumerate() {
+        // Each row associates its OWN configured table: a membership holds one association
+        // per configured table, so the alias is what the row's second create collides on.
+        let (status, table) = emulator
+            .create_configured_table(create_body(
+                &format!("association_conflict_table_{row}"),
+                "GLUE",
+                "DIRECT_QUERY",
+                None,
+                2,
+            ))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected CreateConfiguredTable 200, got {status} with {table}"
+        );
+        let table_id = table["configuredTable"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {label:?}: no configuredTable.id in {table}"))
+            .to_string();
+
         let (status, created) = create_table_association(
             &emulator,
             &membership,
