@@ -47,6 +47,14 @@ pub trait SqlReader {
     fn read_relation(&mut self, _relation: &ObjectName) -> ControlFlow<()> {
         ControlFlow::Continue(())
     }
+
+    /// One table factor — a relation, a derived table, a join nested inside one, a table
+    /// function — before anything inside it. The read half of
+    /// [`SqlRewriter::enter_table_factor`], for a reader that has to tell the FORMS of a
+    /// relation apart rather than only read its name.
+    fn read_table_factor(&mut self, _factor: &TableFactor) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
 }
 
 /// The ONE visitor the parser's read walk is generated for in this crate: it forwards each
@@ -70,6 +78,10 @@ impl Visitor for Reading<'_> {
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
         self.0.read_relation(relation)
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Self::Break> {
+        self.0.read_table_factor(factor)
     }
 }
 

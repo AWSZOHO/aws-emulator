@@ -287,7 +287,9 @@ fn update_cases() -> Vec<UpdateCase> {
                     },
                 },
             }),
-            changes: vec![("/Configuration/ResultConfiguration", None)],
+            // Every member of it gone leaves an EMPTY result configuration, which a read of
+            // the workgroup reports as the empty structure it is rather than leaving out.
+            changes: vec![("/Configuration/ResultConfiguration", Some(json!({})))],
         },
         UpdateCase {
             case: "the customer content encryption configuration removed",

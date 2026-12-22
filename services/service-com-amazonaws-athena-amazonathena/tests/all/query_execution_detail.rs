@@ -865,6 +865,30 @@ async fn runtime_statistics(router: &MultiServiceRouter, case: &str, id: &str) -
     body["QueryRuntimeStatistics"].clone()
 }
 
+/// The labels of the columns the result set of `id` reports, in projection order — which is
+/// what the plan's output node names.
+async fn statistics_columns(router: &MultiServiceRouter, case: &str, id: &str) -> Vec<String> {
+    let body = athena_ok(
+        router,
+        case,
+        "GetQueryResults",
+        &json!({ "QueryExecutionId": id }),
+    )
+    .await;
+    body["ResultSet"]["ResultSetMetadata"]["ColumnInfo"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|column| {
+            column["Label"]
+                .as_str()
+                .or_else(|| column["Name"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
 /// A byte counter is a MEASURE of the rows it belongs to: a run that read or returned rows
 /// reports the bytes those rows held, and one that handled none reports no bytes.
 fn assert_bytes_follow_rows(case: &str, member: &str, counters: &Value, rows: i64) {
@@ -901,11 +925,15 @@ struct RuntimeCase {
     input_rows: i64,
     /// The rows it RETURNED.
     output_rows: i64,
+    /// The node names of the stage's plan, depth first, and empty for a statement there is
+    /// no query stage plan for.
+    plan: Vec<&'static str>,
 }
 
 /// The rows: a statement differs from the next along how many rows it reads (none, every row
 /// of a catalog table), how many it returns (none, one, several), whether what it returns is
-/// rows at all (a catalog task returns the engine's text output), and whether it runs.
+/// rows at all (a catalog task returns the engine's text output), where the rows it returns
+/// come from (an inline relation, a stored one), and whether it runs.
 fn runtime_cases() -> Vec<RuntimeCase> {
     vec![
         RuntimeCase {
@@ -915,6 +943,18 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: true,
             input_rows: 0,
             output_rows: 1,
+            plan: vec![OUTPUT_NODE, VALUES_NODE],
+        },
+        RuntimeCase {
+            // Reads nothing out of storage and still returns rows: what fed the stage is the
+            // relation the statement writes out itself.
+            case: "a projection over an inline relation",
+            sql: "SELECT n, n * 2 AS doubled FROM (VALUES 1, 2, 3) AS t(n)",
+            state: QUERY_STATE_SUCCEEDED,
+            counted: true,
+            input_rows: 0,
+            output_rows: 3,
+            plan: vec![OUTPUT_NODE, VALUES_NODE],
         },
         RuntimeCase {
             case: "a projection of three literal rows",
@@ -923,6 +963,7 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: true,
             input_rows: 0,
             output_rows: 3,
+            plan: vec![OUTPUT_NODE, VALUES_NODE],
         },
         RuntimeCase {
             case: "a read of every row of a catalog table",
@@ -931,6 +972,7 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: true,
             input_rows: TABLE_ROWS,
             output_rows: TABLE_ROWS,
+            plan: vec![OUTPUT_NODE, TABLE_SCAN_NODE],
         },
         RuntimeCase {
             // It READS every row of the table and RETURNS one, so the two counters differ.
@@ -940,6 +982,7 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: true,
             input_rows: TABLE_ROWS,
             output_rows: 1,
+            plan: vec![OUTPUT_NODE, TABLE_SCAN_NODE],
         },
         RuntimeCase {
             case: "a read of one row of a catalog table",
@@ -948,15 +991,18 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: true,
             input_rows: TABLE_ROWS,
             output_rows: 1,
+            plan: vec![OUTPUT_NODE, TABLE_SCAN_NODE],
         },
         RuntimeCase {
-            // A catalog task returns no rows at all: its result is the text the task wrote.
+            // A catalog task returns no rows at all: its result is the text the task wrote,
+            // and it is performed by the catalog rather than planned as a query.
             case: "a catalog DDL statement",
             sql: "CREATE DATABASE `statistics_db`",
             state: QUERY_STATE_SUCCEEDED,
             counted: true,
             input_rows: 0,
             output_rows: 0,
+            plan: Vec::new(),
         },
         RuntimeCase {
             case: "a read of a table the catalog does not hold",
@@ -965,8 +1011,27 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             counted: false,
             input_rows: 0,
             output_rows: 0,
+            plan: Vec::new(),
         },
     ]
+}
+
+/// The node a plan is rooted at: the one that hands the result to the caller.
+const OUTPUT_NODE: &str = "Output";
+
+/// The node that produces the rows a statement writes out itself.
+const VALUES_NODE: &str = "Values";
+
+/// The node that reads a relation the data catalog resolves.
+const TABLE_SCAN_NODE: &str = "TableScan";
+
+/// The node NAMES of one plan, depth first.
+fn plan_nodes(node: &Value) -> Vec<String> {
+    let mut names = vec![node["Name"].as_str().unwrap_or_default().to_string()];
+    for child in node["Children"].as_array().into_iter().flatten() {
+        names.extend(plan_nodes(child));
+    }
+    names
 }
 
 /// A read of an execution's RUNTIME statistics reports what that run measured: the timeline
@@ -1090,11 +1155,27 @@ async fn runtime_statistics_report_what_the_run_measured() {
              {stage:?}",
             case.case
         );
-        for member in ["InputRows", "InputBytes", "OutputRows", "OutputBytes"] {
+        // What the stage PUT OUT is what the query returned; what it was FED is what the run
+        // read out of the objects its statement named, and never less than what it put out —
+        // a stage cannot emit rows it was not fed, which is what a statement that writes its
+        // own rows out feeds it.
+        for member in ["OutputRows", "OutputBytes"] {
             assert_eq!(
                 stage[member], counters[member],
-                "case {:?}: OutputStage.{member} must be the measure the run reports, got \
+                "case {:?}: OutputStage.{member} must be what the query returned, got \
                  {stage:?} beside {counters:?}",
+                case.case
+            );
+        }
+        for (member, emitted) in [("InputRows", "OutputRows"), ("InputBytes", "OutputBytes")] {
+            let fed = stage[member].as_i64().unwrap_or_default();
+            let read = counters[member].as_i64().unwrap_or_default();
+            let put_out = counters[emitted].as_i64().unwrap_or_default();
+            assert_eq!(
+                fed,
+                read.max(put_out),
+                "case {:?}: OutputStage.{member} must be what fed the stage, got {stage:?} \
+                 beside {counters:?}",
                 case.case
             );
         }
@@ -1104,10 +1185,114 @@ async fn runtime_statistics_report_what_the_run_measured() {
              {stage:?}",
             case.case
         );
-        assert!(
-            stage["SubStages"].is_null(),
-            "case {:?}: a run performed as one stage feeds no substage, got {stage:?}",
+        assert_eq!(
+            stage["SubStages"],
+            json!([]),
+            "case {:?}: a run performed as one stage feeds no substage, which is an empty \
+             list of them, got {stage:?}",
             case.case
+        );
+
+        // The PLAN the stage performed, read off the statement: the node that hands the
+        // result over, naming the result's columns, over the relations the statement reads.
+        let plan = &stage["QueryStagePlan"];
+        if case.plan.is_empty() {
+            assert!(
+                plan.is_null(),
+                "case {:?}: expected no stage plan, got {plan:?}",
+                case.case
+            );
+            continue;
+        }
+        assert_eq!(
+            plan_nodes(plan),
+            case.plan,
+            "case {:?}: expected the plan nodes {:?}, got {plan:?}",
+            case.case,
+            case.plan
+        );
+        let columns: Vec<String> = statistics_columns(&router, case.case, id).await;
+        assert_eq!(
+            plan["Identifier"],
+            json!(format!("{{\"columnNames\":\"[{}]\"}}", columns.join(", "))),
+            "case {:?}: the output node must name the columns the result reports \
+             ({columns:?}), got {plan:?}",
+            case.case
+        );
+    }
+}
+
+/// The BYTES a query returned are the bytes its result set holds in the engine's pages: one
+/// slot per value, of the width its column's type is held at plus the byte that records
+/// whether it is null, and for a value whose type carries its own length its bytes plus the
+/// offset that locates them and that same byte. Not the size of the saved CSV object, whose
+/// label line and quoting are that file's own rendering of the same rows.
+///
+/// Asserted over a table whose rows differ along what the rule generalises over: how many
+/// columns and rows the result has, and which types they are.
+#[tokio::test]
+async fn the_bytes_a_query_returned_follow_the_types_of_its_columns() {
+    let router = emulator();
+    create_bucket(&router).await;
+
+    // (case, the statement, the bytes its result holds). Each count is written out here
+    // rather than computed, so a changed measure fails this suite instead of agreeing with
+    // itself: a 32-bit integer occupies four bytes and its null byte, a 64-bit one eight and
+    // that byte, and character data its own bytes with four for its offset and that byte.
+    let cases: Vec<(&str, &str, i64)> = vec![
+        ("one row of one 32-bit integer", "SELECT 1 AS one", 4 + 1),
+        (
+            "three rows of two 32-bit integers",
+            "SELECT n, n * 2 AS doubled FROM (VALUES 1, 2, 3) AS t(n)",
+            3 * 2 * (4 + 1),
+        ),
+        (
+            "one row of character data",
+            "SELECT 'abc' AS word",
+            3 + 4 + 1,
+        ),
+        (
+            "one row of an integer beside character data",
+            "SELECT 1 AS n, 'ab' AS word",
+            (4 + 1) + (2 + 4 + 1),
+        ),
+        (
+            "two rows of a 64-bit integer",
+            "SELECT n FROM (VALUES 4294967296, 8589934592) AS t(n)",
+            2 * (8 + 1),
+        ),
+    ];
+
+    let mut started: Vec<(&str, i64, String)> = Vec::new();
+    for (case, sql, expected) in &cases {
+        let id = start(&router, case, sql, GLUE_CATALOG, None).await;
+        started.push((case, *expected, id));
+    }
+
+    for (case, expected, id) in &started {
+        let body = settled(&router, case, id).await;
+        assert_eq!(
+            body["QueryExecution"]["Status"]["State"], QUERY_STATE_SUCCEEDED,
+            "case {case:?}: the execution must settle SUCCEEDED, got {body:?}"
+        );
+        let statistics = runtime_statistics(&router, case, id).await;
+        assert_eq!(
+            statistics["Rows"]["OutputBytes"].as_i64(),
+            Some(*expected),
+            "case {case:?}: expected {expected} bytes returned, got {statistics:?}"
+        );
+        // The stage's own output is the same measure of the same rows, and what fed a stage
+        // that read nothing out of storage is exactly what it put out.
+        assert_eq!(
+            statistics["OutputStage"]["OutputBytes"].as_i64(),
+            Some(*expected),
+            "case {case:?}: expected the stage to put out {expected} bytes, got {statistics:?}"
+        );
+        assert_eq!(
+            statistics["OutputStage"]["InputBytes"].as_i64(),
+            Some(*expected),
+            "case {case:?}: expected the stage to have been fed {expected} bytes, got \
+             {statistics:?}"
         );
     }
 }

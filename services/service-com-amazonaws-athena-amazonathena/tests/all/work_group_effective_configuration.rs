@@ -277,6 +277,114 @@ async fn two_reads_of_one_work_group_report_one_configuration() {
 }
 
 #[tokio::test]
+async fn a_read_reports_the_result_configuration_in_force_on_every_work_group() {
+    let router = build_router();
+
+    // (case, the Configuration the create carries — null for a create that carries none —,
+    // the ConfigurationUpdates a later update carries, and the result configuration the read
+    // must report). The rows differ along what the rule generalises over: whether the create
+    // configured anything at all, whether what it configured names the result configuration,
+    // which of that structure's members it names, and whether a later update emptied it.
+    let cases: Vec<(&str, Value, Value, Value)> = vec![
+        (
+            "a create with no Configuration member at all",
+            Value::Null,
+            Value::Null,
+            json!({}),
+        ),
+        (
+            "a configuration that names another member only",
+            json!({ "PublishCloudWatchMetricsEnabled": true }),
+            Value::Null,
+            json!({}),
+        ),
+        (
+            "a configuration carrying an empty result configuration",
+            json!({ "ResultConfiguration": {} }),
+            Value::Null,
+            json!({}),
+        ),
+        (
+            "a configuration that names where the results go",
+            json!({
+                "ResultConfiguration": { "OutputLocation": "s3://athena-results/reported/" },
+            }),
+            Value::Null,
+            json!({ "OutputLocation": "s3://athena-results/reported/" }),
+        ),
+        (
+            "a configuration that names two of its members",
+            json!({
+                "ResultConfiguration": {
+                    "OutputLocation": "s3://athena-results/reported/",
+                    "ExpectedBucketOwner": "123456789012",
+                },
+            }),
+            Value::Null,
+            json!({
+                "OutputLocation": "s3://athena-results/reported/",
+                "ExpectedBucketOwner": "123456789012",
+            }),
+        ),
+        (
+            "an update that removed every member of it again",
+            json!({
+                "ResultConfiguration": { "OutputLocation": "s3://athena-results/reported/" },
+            }),
+            json!({
+                "ResultConfigurationUpdates": {
+                    "RemoveOutputLocation": true,
+                    "RemoveEncryptionConfiguration": true,
+                    "RemoveExpectedBucketOwner": true,
+                    "RemoveAclConfiguration": true,
+                },
+            }),
+            json!({}),
+        ),
+    ];
+
+    for (index, (case, config, updates, expected)) in cases.into_iter().enumerate() {
+        let name = format!("result-configuration-{index}");
+        let mut request = json!({ "Name": name });
+        if !config.is_null() {
+            request["Configuration"] = config;
+        }
+        let (status, created) = call(&router, "CreateWorkGroup", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the workgroup must be created, got {status} with {created:?}"
+        );
+        if !updates.is_null() {
+            let (status, updated) = call(
+                &router,
+                "UpdateWorkGroup",
+                &json!({ "WorkGroup": name, "ConfigurationUpdates": updates }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: UpdateWorkGroup must answer 200, got {status} with {updated:?}"
+            );
+        }
+
+        let read = configuration(&router, &name).await;
+        assert_eq!(
+            read["ResultConfiguration"], expected,
+            "case {case:?}: expected the result configuration {expected:?}, got {read:?}"
+        );
+    }
+
+    // The account's own default workgroup, which no create registered, reports it too.
+    let read = configuration(&router, "primary").await;
+    assert_eq!(
+        read["ResultConfiguration"],
+        json!({}),
+        "case the account's default workgroup: expected an empty result configuration, got \
+         {read:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_create_cannot_set_the_reported_system_tables_itself() {
     let router = build_router();
     let name = "effective-not-settable";

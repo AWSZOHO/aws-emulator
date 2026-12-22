@@ -158,6 +158,15 @@ pub use result_reuse::*;
 /// The runtime statistics of one query execution: its timeline, its counters and its stage.
 mod runtime_statistics;
 
+/// How many bytes a result set holds, as the engine's own pages hold it. Reached by the
+/// readers of this module alone (`query_results`, `runtime_statistics`), so it is not
+/// re-exported.
+mod result_pages;
+
+/// The plan the stage of one query execution reports, read off the statement it ran. Reached
+/// by `runtime_statistics` alone, so it is not re-exported either.
+mod stage_plan;
+
 /// The EventBridge events every state a query execution moves into is published as.
 mod query_events;
 pub use query_events::*;
@@ -993,6 +1002,13 @@ pub fn attributes_without_name(attributes: Option<&[String]>) -> Option<String> 
 /// Narrowing only ever drops what the catalog holds; it never reports a value the catalog
 /// does not, so a property this answer carries is the catalog's own
 /// ([`to_table_metadata`]).
+///
+/// `Parameters` stays REPORTED whatever the request asked for, as the EMPTY set narrowing
+/// leaves it: it is the one member the catalog always determines for a table — every table
+/// has a property set, and one that names no property simply has an empty one ([
+/// `to_table_metadata`]) — so a narrowed entry carries that set with the properties it was
+/// not asked for dropped out of it, rather than leaving the member out and making a client
+/// tell "no properties" from "nothing said".
 #[must_use]
 pub fn narrowed_table_metadata(
     metadata: TableMetadata,
@@ -1012,7 +1028,7 @@ pub fn narrowed_table_metadata(
         last_access_time: None,
         columns: None,
         partition_keys: None,
-        parameters: None,
+        parameters: Some(::std::collections::HashMap::new()),
     }
 }
 

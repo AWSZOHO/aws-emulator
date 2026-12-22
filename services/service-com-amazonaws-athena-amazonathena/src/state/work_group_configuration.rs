@@ -160,6 +160,14 @@ pub const DEFAULT_WORK_GROUP_METRICS_PUBLISHED: bool = true;
 /// are unknown but one with that switch off, and that is what a read of its configuration
 /// reports: an OFF switch, not an absent member.
 ///
+/// `ResultConfiguration` — "the configuration for the workgroup, which includes the location
+/// in Amazon S3 where query and calculation results are stored" — is reported the same way,
+/// and for the same reason: every submission into the workgroup runs under that structure,
+/// so a workgroup no write set one on holds an EMPTY result configuration rather than an
+/// unknown one, and a read reports the empty structure instead of leaving the member out. A
+/// client that dereferences it to read or merge an output location then finds the structure
+/// it is documented to find.
+///
 /// DERIVED at read time and never written: the record keeps exactly what the create or
 /// update put in it, which is what makes the switch a later update leaves alone the one that
 /// write set. Every other member of the stored configuration is reported as it stands.
@@ -189,6 +197,7 @@ pub fn effective_work_group_configuration(
                 .enable_minimum_encryption_configuration
                 .unwrap_or(WORK_GROUP_SWITCH_UNSET),
         ),
+        result_configuration: Some(stored.result_configuration.clone().unwrap_or_default()),
         system_table_statuses: Some(crate::state::system_table_statuses(system_tables_enabled)),
         query_scheduling_type: Some(
             stored

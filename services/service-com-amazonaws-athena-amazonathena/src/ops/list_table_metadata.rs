@@ -28,7 +28,10 @@
 //! stands for any run of characters, so `events*` selects the `events`-prefixed tables
 //! while `ev_.*` selects `ev_one` and `ev_two`. A listing of these tables through Glue's
 //! own `GetTables` and a listing through this operation therefore select the same tables
-//! for the same pattern. Matching one name is linear in its length and never backtracks,
+//! for the same pattern. A value of no characters at all is no pattern but the ABSENCE of
+//! one — `ExpressionString` is `@length 0..256`, and "if no expression is supplied, metadata
+//! for all tables are listed" — so it narrows the listing by nothing. Matching one name is
+//! linear in its length and never backtracks,
 //! and a value that is no pattern at all, or whose compiled matcher would be larger than
 //! [`::service_com_amazonaws_glue_awsglue::state::MAX_PATTERN_PROGRAM_BYTES`], is refused
 //! with `InvalidRequestException` — so the work one request can buy is that ceiling times
@@ -279,7 +282,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that is no pattern at all, or whose matcher would be larger than that language
         // compiles, is refused BEFORE the catalog's store is reached, so a request that
         // is going to be refused never takes its lock.
-        let filter = match input.expression.as_deref() {
+        //
+        // A filter of NO CHARACTERS is no filter: `ExpressionString` is `@length 0..256`, so
+        // the empty value is one the model accepts, and "if no expression is supplied,
+        // metadata for all tables are listed" is what a request supplying no pattern asks
+        // for — an empty pattern narrows the listing by nothing rather than selecting the
+        // tables whose name is empty, which no table has.
+        let filter = match input.expression.as_deref().filter(|pattern| !pattern.is_empty()) {
             None => None,
             Some(pattern) => match glue_state::compile_name_pattern(pattern) {
                 Ok(matcher) => Some(matcher),

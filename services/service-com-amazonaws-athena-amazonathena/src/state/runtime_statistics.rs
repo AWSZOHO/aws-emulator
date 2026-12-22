@@ -7,9 +7,20 @@
 //! same set of spans the execution reports as its `QueryExecutionStatistics`
 //! (`statistics_at`), member for member, so the two reads of one run can never tell a
 //! client two different stories about it. The ROW and BYTE counters are what the run
-//! measured: the rows and bytes it read out of the objects its statement named, and the
-//! rows and bytes it returned. The OUTPUT STAGE reports those same measures for the one
-//! stage this engine runs a statement as, with the engine's own span as its execution time.
+//! measured: the rows and bytes it READ out of the objects its statement named, and the rows
+//! it returned with the bytes they hold ([`super::result_pages`]).
+//!
+//! The OUTPUT STAGE is a different view of the same run: a stage reports what was fed INTO
+//! it and what came OUT of it, so its counters are the stage's own rather than the query's.
+//! This engine performs a statement as ONE stage, so what feeds that stage is the relations
+//! the statement names — the rows and bytes read out of stored objects, and the rows a
+//! statement that writes its own rows out supplies itself, which never amount to less than
+//! what the stage emitted. That is why a query that read nothing from storage still reports a
+//! stage that was fed the rows it returned, while the query's own counters report the nothing
+//! it read. The stage also carries the PLAN of the statement it performed
+//! ([`super::stage_plan`]) and the substages that plan feeds, which for a one-stage run is
+//! none — an empty list, because a stage that feeds no substage is not a stage whose
+//! substages are unknown.
 //!
 //! Nothing here writes: a read derives what it reports from the stored outcome and the
 //! clock, exactly as every other read of an execution does, so two reads at one instant
@@ -22,7 +33,7 @@ use crate::ops::types::{
 };
 
 use super::query_engine::Outcome;
-use super::{query_results, QueryExecutionRecord};
+use super::{query_results, stage_plan, QueryExecutionRecord};
 
 /// The `StageId` of the stage a statement runs as here.
 ///
@@ -57,28 +68,45 @@ impl QueryExecutionRecord {
             total_execution_time_in_millis: statistics.total_execution_time_in_millis,
         };
         let rows = self.runtime_rows_at(now);
-        let output_stage = rows.as_ref().map(|rows| QueryStage {
-            stage_id: Some(OUTPUT_STAGE_ID),
-            state: Some(STAGE_STATE_FINISHED.to_string()),
-            // The stage's counters are the run's own: there is one stage, so what the
-            // query read and returned is what that stage read and returned.
-            input_rows: rows.input_rows,
-            input_bytes: rows.input_bytes,
-            output_rows: rows.output_rows,
-            output_bytes: rows.output_bytes,
-            // What the engine spent on the statement, the same span the timeline reports.
-            execution_time: timeline.engine_execution_time_in_millis,
-            // This emulator publishes no PLAN for a statement — it compiles and runs it
-            // rather than describing how — so the plan tree is absent rather than
-            // carrying nodes nothing produced, and a single-stage run feeds no substage.
-            query_stage_plan: None,
-            sub_stages: None,
+        let output_stage = rows.as_ref().map(|rows| {
+            let emitted_rows = rows.output_rows.unwrap_or_default();
+            let emitted_bytes = rows.output_bytes.unwrap_or_default();
+            QueryStage {
+                stage_id: Some(OUTPUT_STAGE_ID),
+                state: Some(STAGE_STATE_FINISHED.to_string()),
+                // What the stage was FED: what the run read out of the stored objects its
+                // statement named, and never less than what the stage put out — a stage
+                // cannot emit rows it was not fed, so a statement that supplies its own rows
+                // feeds the stage exactly the rows it emits.
+                input_rows: Some(rows.input_rows.unwrap_or_default().max(emitted_rows)),
+                input_bytes: Some(rows.input_bytes.unwrap_or_default().max(emitted_bytes)),
+                // What came OUT of it: the rows the query returned and the bytes they hold,
+                // which for a run performed as one stage are the query's own.
+                output_rows: Some(emitted_rows),
+                output_bytes: Some(emitted_bytes),
+                // What the engine spent on the statement, the same span the timeline reports.
+                execution_time: timeline.engine_execution_time_in_millis,
+                // The plan of the statement the stage performed, read off that statement
+                // ([`stage_plan`]).
+                query_stage_plan: self.query_stage_plan(),
+                // A run performed as ONE stage feeds no substage, which is an empty list of
+                // them rather than an unknown one.
+                sub_stages: Some(Vec::new()),
+            }
         });
         QueryRuntimeStatistics {
             timeline: Some(timeline),
             rows,
             output_stage,
         }
+    }
+
+    /// The plan the output stage of this execution reports, read off the statement it ran.
+    fn query_stage_plan(&self) -> Option<crate::ops::types::QueryStagePlanNode> {
+        let Some(Outcome::Succeeded { result, .. }) = self.outcome.as_ref() else {
+            return None;
+        };
+        stage_plan::query_stage_plan(&self.query_string, result)
     }
 
     /// The rows and bytes this run read and returned, or `None` while it has reported none.
@@ -100,7 +128,7 @@ impl QueryExecutionRecord {
             input_rows: Some(self.input_rows_at(now)),
             input_bytes: Some(*data_scanned_bytes),
             // What it RETURNED: the data rows of the result set it produced, and the bytes
-            // those rows hold as the results it saved write them.
+            // those rows hold ([`query_results::returned_bytes`]).
             output_rows: Some(i64::try_from(result.rows.len()).unwrap_or(i64::MAX)),
             output_bytes: Some(query_results::returned_bytes(self)),
         })

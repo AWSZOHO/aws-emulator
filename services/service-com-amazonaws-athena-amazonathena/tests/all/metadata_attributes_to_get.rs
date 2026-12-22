@@ -9,7 +9,10 @@
 //! names the member reports THOSE properties and no others, the name always among them
 //! (`TableMetadata$Name` and `Database$Name` are `@required`), while a listing that names no
 //! attributes reports the whole entry. Nothing a listing reports is invented by the
-//! narrowing: it only drops what the catalog holds.
+//! narrowing: it only drops what the catalog holds. A table's PROPERTY SET
+//! (`TableMetadata$Parameters`) travels with every reported table whatever was asked for,
+//! carrying the properties the request asked for and so empty where it asked for none: every
+//! table has such a set, which is why it is reported rather than left out.
 //!
 //! Asserted over a TABLE whose rows differ along what the rule generalises over — which
 //! attributes are asked for, in which order, the empty list, and the member left out
@@ -147,22 +150,25 @@ async fn a_table_listing_reports_the_attributes_the_request_asked_for() {
         TableCase {
             case: "the name alone",
             attributes: Some(json!(["NAME"])),
-            rich_members: vec!["Name"],
-            bare_members: vec!["Name"],
+            // The property set is reported for every table a listing reports, as the empty
+            // set narrowing leaves it: every table has one, so there is no unknown state
+            // for an absent member to stand in for.
+            rich_members: vec!["Name", "Parameters"],
+            bare_members: vec!["Name", "Parameters"],
         },
         TableCase {
             case: "the name and the table type",
             attributes: Some(json!(["NAME", "TABLE_TYPE"])),
-            rich_members: vec!["Name", "TableType"],
+            rich_members: vec!["Name", "Parameters", "TableType"],
             // The catalog holds no type for the bare table, so there is none to report:
             // narrowing drops properties, it never invents one.
-            bare_members: vec!["Name"],
+            bare_members: vec!["Name", "Parameters"],
         },
         TableCase {
             case: "the same two attributes in the other order",
             attributes: Some(json!(["TABLE_TYPE", "NAME"])),
-            rich_members: vec!["Name", "TableType"],
-            bare_members: vec!["Name"],
+            rich_members: vec!["Name", "Parameters", "TableType"],
+            bare_members: vec!["Name", "Parameters"],
         },
         TableCase {
             case: "no attributes named at all",
@@ -213,6 +219,13 @@ async fn a_table_listing_reports_the_attributes_the_request_asked_for() {
         rich["TableType"],
         json!(RICH_TABLE_TYPE),
         "expected the type the catalog holds, got {rich}"
+    );
+    // The property set travels with it, carrying the properties that listing asked for —
+    // none — rather than being left out, even for the table the catalog holds a full set for.
+    assert_eq!(
+        rich["Parameters"],
+        json!({}),
+        "expected a narrowed entry to carry an empty property set, got {rich}"
     );
 }
 

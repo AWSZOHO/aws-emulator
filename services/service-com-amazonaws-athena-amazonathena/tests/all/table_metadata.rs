@@ -638,6 +638,59 @@ async fn the_expression_selects_the_reported_names() {
         "case Expression of several wildcards: every name matches, got {:?}",
         reported_names(&page)
     );
+
+    // `ExpressionString` is `@length 0..256`, so both ends of that range are values a
+    // request may carry. A value of NO CHARACTERS is no pattern but the absence of one — "if
+    // no expression is supplied, metadata for all tables are listed" — so it narrows the
+    // listing by nothing, while a value of the full 256 selects by the pattern it spells
+    // like any other.
+    let boundary_cases: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "no characters at all, which supplies no pattern",
+            String::new(),
+            CATALOG_TABLES.to_vec(),
+        ),
+        (
+            "the longest value the model admits, selecting one name",
+            format!("events|{}", "w".repeat(249)),
+            vec!["events"],
+        ),
+        (
+            "the longest value the model admits, selecting none",
+            "w".repeat(256),
+            Vec::new(),
+        ),
+    ];
+    for (case, expression, expected) in boundary_cases {
+        assert_eq!(
+            expression.chars().count(),
+            if expression.is_empty() { 0 } else { 256 },
+            "case {case:?}: the row must sit on the modelled bound, got {expression:?}"
+        );
+        let page = athena_ok(
+            &router,
+            "ListTableMetadata",
+            &json!({
+                "CatalogName": GLUE_CATALOG,
+                "DatabaseName": "filtered_db",
+                "Expression": expression
+            }),
+        )
+        .await;
+        assert_eq!(
+            reported_names(&page),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reported_names(&page)
+        );
+        // Every reported table carries its property set, whatever the listing selected by.
+        for entry in page["TableMetadataList"].as_array().into_iter().flatten() {
+            assert!(
+                entry["Parameters"].is_object(),
+                "case {case:?}: every reported table carries its property set, got {entry}"
+            );
+        }
+    }
 }
 
 /// One paging row: the page size and pattern to walk the catalog with, and the names the

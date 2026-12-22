@@ -463,14 +463,6 @@ fn results_csv(result: &StoredResultSet) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Just the DATA rows of a result set, rendered as the results object writes them —
-/// everything [`results_csv`] saves except the label line in front of them.
-fn data_rows_csv(result: &StoredResultSet) -> Vec<u8> {
-    let mut text = String::new();
-    push_csv_rows(&mut text, result);
-    text.into_bytes()
-}
-
 /// Append every data row of `result` to `text`, one CSV record each.
 fn push_csv_rows(text: &mut String, result: &StoredResultSet) {
     for row in &result.rows {
@@ -478,10 +470,15 @@ fn push_csv_rows(text: &mut String, result: &StoredResultSet) {
     }
 }
 
-/// How many BYTES the rows `record`'s run RETURNED hold, as the results it saved write
-/// them: the rendering of the data rows, without the column-label line a results object
-/// puts in front of them — that line is the result set's schema rather than a row the
-/// query returned.
+/// How many BYTES the rows `record`'s run RETURNED hold.
+///
+/// A statement whose results are ROWS returns them as the engine's own PAGES hold them
+/// ([`super::result_pages::result_page_bytes`]): that is the measure of the result set
+/// itself, and not the size of the object the results were saved into — that object carries
+/// the column-label line and the CSV quoting of a saved file, which are the file's own
+/// rendering of the same rows rather than anything the run handed on. A statement whose
+/// result IS the engine's text output returns that text, so what it returned is the bytes of
+/// it.
 ///
 /// Zero for a run that returned nothing: one that failed, one a caller cancelled and one
 /// that has not reported wrote no rows to measure.
@@ -489,14 +486,12 @@ pub fn returned_bytes(record: &QueryExecutionRecord) -> i64 {
     let Some(Outcome::Succeeded { result, .. }) = record.outcome.as_ref() else {
         return 0;
     };
-    // Rendered exactly as the object the run saved renders them, so the bytes a read
-    // reports and the bytes a client fetches are one measure of one result set.
-    let rendered = if record.writes_text_output() {
-        text_output(result)
-    } else {
-        data_rows_csv(result)
-    };
-    i64::try_from(rendered.len()).unwrap_or(i64::MAX)
+    if record.writes_text_output() {
+        // Rendered exactly as the object the run saved renders them, so the bytes a read
+        // reports and the bytes a client fetches are one measure of one text output.
+        return i64::try_from(text_output(result).len()).unwrap_or(i64::MAX);
+    }
+    super::result_pages::result_page_bytes(result)
 }
 
 /// The text a statement whose result is the engine's TEXT output saves: the LINES of that
