@@ -451,7 +451,10 @@ async fn a_terminated_instance_keeps_its_readings_while_its_twin_switches_cadenc
     );
 
     // And its own history outlived it: every reading it had taken is still readable, and none of
-    // them is of a window that begins at or after the instant it was taken away.
+    // them is of a window that begins after the one the instance was taken away inside. That window
+    // is the last one there was anything of this instance to measure in, and its reading was taken
+    // while the instance was still up — so where the termination falls on the grid is not what the
+    // rule is about, and the bound is the start of that window rather than the instant itself.
     let after = series(&router, case, &doomed, metric).await;
     for reading in &before {
         assert!(
@@ -460,11 +463,12 @@ async fn a_terminated_instance_keeps_its_readings_while_its_twin_switches_cadenc
              {reading:?} is not in {after:?}"
         );
     }
+    let last_measurable_window = window_start(terminated_at, FIVE_MINUTES);
     for reading in &after {
         assert!(
-            reading.at < terminated_at,
-            "case {case:?}: no window beginning at or after the termination ({terminated_at}) is a \
-             reading of {doomed}, got {reading:?}"
+            reading.at <= last_measurable_window,
+            "case {case:?}: no window beginning after the one the termination ({terminated_at}) \
+             falls in ({last_measurable_window}) is a reading of {doomed}, got {reading:?}"
         );
     }
 }

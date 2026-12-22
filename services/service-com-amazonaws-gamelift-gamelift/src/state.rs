@@ -23,6 +23,7 @@ pub mod matchmaking;
 pub mod matchmaking_events;
 pub mod selector_refusal;
 pub mod session_search;
+pub mod storage_location_trust;
 pub mod upload_session;
 
 pub use fleet_events::*;
@@ -32,6 +33,7 @@ pub use managed_locations::*;
 pub use matchmaking::*;
 pub use matchmaking_events::*;
 pub use selector_refusal::*;
+pub use storage_location_trust::*;
 
 use crate::ops::types::{
     Alias, AnywhereConfiguration, Build, CertificateConfiguration, Compute, DesiredPlayerSession,

@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let invalid = |message: String| -> Self::Error {
             UpdateScriptErrorModeled::InvalidRequestException(InvalidRequestException {
@@ -202,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (the "key"), and a role ARN that allows Amazon GameLift Servers to access the
         // Amazon S3 storage location." The modelled `S3Location` leaves all three members
         // optional, so the documented requirement is enforced where the request is served.
+        let region = crate::state::request_region(ctx);
         if let Some(location) = requested_location {
             for (member, value) in [
                 ("Bucket", &location.bucket),
@@ -215,6 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          Servers read it."
                     )));
                 }
+            }
+            // The revised script file at a location of the caller's own is read ACTING AS the
+            // role that location names — "an IAM role that allows Amazon GameLift Servers to
+            // access the S3 bucket" — so a role whose trust policy holds this service back
+            // from assuming it is a location the service can never read. Refused here, before
+            // any state is locked, so such a request changes nothing about the script
+            // ([`crate::state::storage_location_trust`]).
+            if crate::state::storage_location_role_is_unassumable(ctx, &region, location).await {
+                return Err(invalid(
+                    crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
+                ));
             }
         }
 

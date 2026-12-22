@@ -65,6 +65,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being added.
 automod = { workspace = true }
+# The account's IAM roles live in that service's own store, which is where a suite seeds the
+# role a caller-owned storage location names and the trust document it carries
+# (`state::storage_location_trust`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Amazon SNS and Amazon SQS, mounted beside GameLift on one engine so a matchmaking event is
 # published to a real topic and read off the queue really subscribed to it.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }

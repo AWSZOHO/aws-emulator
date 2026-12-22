@@ -238,6 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => {}
         }
 
+        let region = crate::state::request_region(ctx);
         // "The storage location must specify the Amazon S3 bucket name, the zip file name
         // (the "key"), and a role ARN that allows Amazon GameLift Servers to access the
         // Amazon S3 storage location." The modelled `S3Location` leaves all three members
@@ -255,6 +256,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          Servers read it."
                     )));
                 }
+            }
+            // The script file at a location of the caller's own is read ACTING AS the role
+            // that location names — "an IAM role that allows Amazon GameLift Servers to
+            // access the S3 bucket" — so a role whose trust policy holds this service back
+            // from assuming it is a location the service can never read. Refused here, before
+            // any state is locked, so such a request leaves no script record behind
+            // ([`crate::state::storage_location_trust`]).
+            if crate::state::storage_location_role_is_unassumable(ctx, &region, location).await {
+                return Err(invalid(
+                    crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
+                ));
             }
         }
 
@@ -330,7 +342,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let region = crate::state::request_region(ctx);
         // `ScriptId` matches the modelled `^script-\S+$`, and the ARN the form the model
         // declares for `Script$ScriptArn` (`^arn:.*:script\/script-\S+$`), whose "resource
         // ID matches the ScriptId value". "Script names do not need to be unique", so a

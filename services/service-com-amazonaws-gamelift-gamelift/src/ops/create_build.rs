@@ -245,6 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that names a location at all, since the member itself is optional ("use this
         // parameter only when creating a build with files stored in an Amazon S3 bucket that
         // you own").
+        let region = crate::state::request_region(ctx);
         let requested_location = input.storage_location.as_ref();
         if let Some(location) = requested_location {
             for (member, value) in [
@@ -259,6 +260,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          Servers read it."
                     )));
                 }
+            }
+            // The build files at a location of the caller's own are read ACTING AS the role
+            // that location names — "an IAM role that allows Amazon GameLift Servers to
+            // access the S3 bucket" — so a role whose trust policy holds this service back
+            // from assuming it is a location the service can never read. Refused here, before
+            // any state is locked, so such a request leaves no build record behind
+            // ([`crate::state::storage_location_trust`]).
+            if crate::state::storage_location_role_is_unassumable(ctx, &region, location).await {
+                return Err(invalid(
+                    crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
+                ));
             }
         }
 
@@ -300,7 +312,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let credentials = ctx.credential_store();
         let vends_credentials = requested_location.is_none();
 
-        let region = crate::state::request_region(ctx);
         // The location the response hands back has to REACH something, or the credentials
         // vended with it could upload nowhere: the bucket behind a service-owned location is
         // stood up as part of creating the build, in the one object store this emulator

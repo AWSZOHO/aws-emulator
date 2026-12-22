@@ -80,6 +80,16 @@ impl GameLift {
         router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
             Arc::clone(&engine),
         ));
+        // IAM on the same engine, for the same reason: the role a caller-owned storage location
+        // names is resolved by ASKING IAM for it
+        // (`::service_common::iam_role::held_role_is_unassumable`), so the records
+        // `iam:CreateRole` wrote are what this service reads. It claims only requests scoped to
+        // `iam`, so every call below still reaches GameLift.
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
         Self { router, engine }
     }
 
@@ -102,6 +112,13 @@ impl GameLift {
                 .unwrap_or_else(|| panic!("{base:?} is a usable emulator base URL")),
         );
         emulator
+    }
+
+    /// The engine every service above is mounted on, so a suite can reach the store of a
+    /// service mounted BESIDE GameLift — the IAM store the role a caller-owned storage
+    /// location names is resolved against — exactly as a handler reaches it.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     /// This service's store in that engine, exactly as a handler reaches it
