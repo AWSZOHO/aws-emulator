@@ -240,6 +240,25 @@ pub fn filters(entries: &[(&str, &[&str])]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The form fields of one `NetworkInterfaces` entry at position `index` (counting from 1):
+/// `NetworkInterface.<index>.<member>`, as ec2Query flattens a list of structures
+/// (`RunInstancesRequest$NetworkInterfaces` carries the `ec2QueryName` `NetworkInterface`).
+///
+/// Here with the rest of the request plumbing rather than once per suite: every suite that
+/// launches with interfaces spells the key form the same way, so none of them can drift from
+/// the wire the service reads.
+pub fn launch_interface(index: usize, members: &[(&str, &str)]) -> Vec<(String, String)> {
+    members
+        .iter()
+        .map(|(name, value)| {
+            (
+                format!("NetworkInterface.{index}.{name}"),
+                (*value).to_string(),
+            )
+        })
+        .collect()
+}
+
 /// The `InstanceType` a launch from an AMI built for `architecture` may name — `None` where
 /// the type this harness launches by default already runs it.
 ///

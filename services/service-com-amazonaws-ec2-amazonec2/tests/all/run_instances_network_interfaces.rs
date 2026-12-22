@@ -365,14 +365,11 @@ async fn described_interface(
     reported_interface(node)
 }
 
-/// The form fields of one `NetworkInterfaces` entry: `NetworkInterface.N.<member>`, as
-/// ec2Query flattens a list of structures (`RunInstancesRequest$NetworkInterfaces` carries the
-/// `ec2QueryName` `NetworkInterface`).
+/// The form fields of one `NetworkInterfaces` entry, read through the one builder this crate's
+/// suites share for them ([`super::ec2_query::launch_interface`]), so the `NetworkInterface.N.*`
+/// key form is spelled in one place.
 fn interface(index: usize, members: &[(&str, &str)]) -> Vec<Param> {
-    members
-        .iter()
-        .map(|(name, value)| param(&format!("NetworkInterface.{index}.{name}"), value))
-        .collect()
+    super::ec2_query::launch_interface(index, members)
 }
 
 /// What one row expects of one interface of the launched instance.
