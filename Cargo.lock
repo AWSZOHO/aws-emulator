@@ -22215,6 +22215,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "md-5 0.10.6",
  "rusqlite",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",

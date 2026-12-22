@@ -144,10 +144,9 @@ fn is_a_relation(name: &str) -> String {
 /// bounded ([`super::names`]).
 pub(super) fn resolve_schemas(
     statement: &mut sqlparser::ast::Statement,
-    database: &str,
-    user: &str,
+    catalog: &super::Catalog<'_>,
 ) -> Vec<&'static Relation> {
-    let named = catalog_name(database);
+    let named = catalog_name(catalog.database);
     // The database's name and the session's user are CALLER-SUPPLIED text and the relations
     // below report them as values, so each is written as ONE string literal whatever it
     // holds: the standard doubling of a quote, so a name carrying one states that character
@@ -158,7 +157,10 @@ pub(super) fn resolve_schemas(
         // statement reaching this data plane is run by the user its call authenticated as.
         // A database no call has resolved a user for has no role to report, which is a
         // value the catalog carries no row of its own for either.
-        owner: (!user.is_empty()).then(|| quoted_literal(user)),
+        owner: (!catalog.user.is_empty()).then(|| quoted_literal(catalog.user)),
+        // And the sessions this front door is SERVING, which is what the view of the server's
+        // activity reports ([`Schemas::pg_stat_activity_query`]).
+        sessions: catalog.sessions,
         served: Vec::new(),
     };
     // The visitor cannot break, so the walk always completes.
@@ -174,18 +176,21 @@ pub(super) fn quoted_literal(text: &str) -> String {
 /// The walk that resolves the qualifications. It visits the WHOLE statement, so a catalog
 /// relation read inside a subquery or a common table expression is resolved like one in the
 /// statement's own clauses.
-struct Schemas {
+struct Schemas<'a> {
     /// The name the catalog reports as the database a relation belongs to, already written
     /// as a string literal.
     catalog_name: String,
     /// The role the catalog reports as the owner of the database's objects, already written
     /// as a string literal; `None` where no call has resolved one.
     owner: Option<String>,
+    /// The sessions this front door is serving, which the view of the server's activity
+    /// reports one row of each.
+    sessions: &'a [crate::state::Session],
     /// The catalog relations this walk rewrote, in the order it met them.
     served: Vec<&'static Relation>,
 }
 
-impl VisitorMut for Schemas {
+impl VisitorMut for Schemas<'_> {
     type Break = ();
 
     /// A relation the statement READS FROM, which is the one position a catalog relation
@@ -347,7 +352,7 @@ fn written_parts(name: &ObjectName) -> Option<(String, String)> {
     Some((schema.value.clone(), relation.value.clone()))
 }
 
-impl Schemas {
+impl Schemas<'_> {
     /// The query over the engine's own schema that answers the catalog relation
     /// `relation`, or `None` where the query this module builds for it does not parse.
     fn catalog_query(&self, relation: &'static Relation) -> Option<Box<Query>> {
@@ -355,6 +360,7 @@ impl Schemas {
             (INFORMATION_SCHEMA, "tables") => self.tables_query(),
             (INFORMATION_SCHEMA, "columns") => self.columns_query(),
             (PG_CATALOG, "pg_tables") => self.pg_tables_query(),
+            (PG_CATALOG, "pg_stat_activity") => self.pg_stat_activity_query(),
             // Every entry of [`SERVED`] is answered above; a relation that reached here
             // without one would be a defect of this module rather than of the statement.
             _ => return None,
@@ -458,7 +464,77 @@ impl Schemas {
             relations = is_a_relation("relation.name"),
         )
     }
+    /// `pg_catalog.pg_stat_activity` — PostgreSQL's view with "one row per server process,
+    /// showing information related to the current activity of that process".
+    ///
+    /// One row per SESSION THIS FRONT DOOR IS SERVING, read from the record it keeps of them
+    /// ([`crate::state::sessions`]): a call registers the session serving it before it reaches
+    /// the data plane and the registration goes when the call is answered, so the rows are the
+    /// backends there are — the one asking among them, and any other call still in flight,
+    /// including one whose statement is WAITING and one carried on past a timeout. Every value
+    /// of a row is that session's own: the database its call addressed, the user it
+    /// authenticated as, the backend serving it and the statement it is running. A session
+    /// registered is a session running a statement, which is what `state` says and why the wait
+    /// columns carry no value; `backend_type` is PostgreSQL's own name for a process serving a
+    /// client.
+    ///
+    /// What a client reads this for — whether a statement of an earlier call is still running —
+    /// is therefore answered from the record rather than guessed: a call that has been answered
+    /// has no row, and one that is still being served has one.
+    fn pg_stat_activity_query(&self) -> String {
+        let rows: Vec<String> = self
+            .sessions
+            .iter()
+            .map(|session| {
+                format!(
+                    "SELECT {catalog} AS datname, {backend} AS pid, {user} AS usename, \
+                     '' AS application_name, NULL AS wait_event_type, NULL AS wait_event, \
+                     '{ACTIVE_STATE}' AS state, {query} AS query, \
+                     '{CLIENT_BACKEND}' AS backend_type",
+                    // The database and the user are the SESSION's own, and both are
+                    // caller-supplied text, so each is written as one string literal.
+                    catalog = quoted_literal(catalog_name(&session.database)),
+                    backend = session.backend,
+                    user = match session.user.is_empty() {
+                        true => "NULL".to_string(),
+                        false => quoted_literal(&session.user),
+                    },
+                    query = quoted_literal(&session.query),
+                )
+            })
+            .collect();
+        match rows.is_empty() {
+            // A record holding no session is a server serving none, which is a view with no row
+            // — the engine's own way of saying so, with this view's columns and no row in them.
+            true => "SELECT NULL AS datname, NULL AS pid, NULL AS usename, \
+                 NULL AS application_name, NULL AS wait_event_type, NULL AS wait_event, \
+                 NULL AS state, NULL AS query, NULL AS backend_type WHERE 0"
+                .to_string(),
+            // The engine reads a compound of at most [`crate::state::MAX_COMPOUND_SELECT`]
+            // queries, and the record holds more sessions than that, so the rows are combined
+            // in groups and each group read as a relation of its own.
+            false => rows
+                .chunks(SESSIONS_PER_COMPOUND)
+                .map(|group| format!("SELECT * FROM ({})", group.join(" UNION ALL ")))
+                .collect::<Vec<String>>()
+                .join(" UNION ALL "),
+        }
+    }
 }
+
+/// How many of the view's rows are combined into ONE compound query, leaving room inside the
+/// engine's own limit on how many queries a compound reads
+/// ([`crate::state::MAX_COMPOUND_SELECT`]) for the compound that combines the groups and for
+/// whatever the caller's own statement combines around it.
+const SESSIONS_PER_COMPOUND: usize = 4;
+
+/// What `pg_stat_activity.state` reports for a backend that is running a statement:
+/// PostgreSQL's own value for it, "the backend is executing a query".
+const ACTIVE_STATE: &str = "active";
+
+/// And what `backend_type` reports for a process serving a client: PostgreSQL's own name for
+/// it.
+const CLIENT_BACKEND: &str = "client backend";
 
 /// One relation of a catalog schema this module serves.
 pub(super) struct Relation {
@@ -528,6 +604,21 @@ const SERVED: &[Relation] = &[
             ("hasrules", "bool"),
             ("hastriggers", "bool"),
             ("rowsecurity", "bool"),
+        ],
+    },
+    Relation {
+        schema: PG_CATALOG,
+        name: "pg_stat_activity",
+        columns: &[
+            ("datname", "name"),
+            ("pid", "int4"),
+            ("usename", "name"),
+            ("application_name", "text"),
+            ("wait_event_type", "text"),
+            ("wait_event", "text"),
+            ("state", "text"),
+            ("query", "text"),
+            ("backend_type", "text"),
         ],
     },
 ];

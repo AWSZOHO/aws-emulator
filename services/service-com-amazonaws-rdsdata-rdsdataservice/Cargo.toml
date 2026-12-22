@@ -65,6 +65,11 @@ time = { version = "0.3.55", default-features = false, features = ["formatting",
 # rather than by a loop written here — and this crate's suites write a byte string as
 # hex text for the same reason.
 hex = { workspace = true }
+# `state::text_builtins`: the digest both of this API's engines document their `md5()`
+# built-in as computing ("MD5 hash of the argument, with the result written in
+# hexadecimal"), so a statement hashing a value gets that value's real hash rather than
+# anything this crate makes up.
+md-5 = "0.10"
 # `iam_authorization` / `iam_role`: the tree's ONE evaluation of IAM policy documents
 # against (action, resource), and the readings of a principal ARN, used by the
 # authorization leg of the request precondition chain (`src/state/authorization.rs`).

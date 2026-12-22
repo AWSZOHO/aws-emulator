@@ -72,6 +72,20 @@ impl DataApi {
         transaction.last_used_at = now - idle_for;
     }
 
+    /// Present the Data API's own CALL LIMIT as `limit` on this emulator.
+    ///
+    /// The clock a suite drives, like [`Self::age_transaction`]: the limit a call is
+    /// terminated at is the API's own documented one, far longer than any statement a suite
+    /// runs, so a case about a statement that OUTRUNS that limit shortens it here instead of
+    /// waiting for the documented one to pass.
+    pub(crate) fn shorten_the_call_limit(&self, limit: Duration) {
+        let store = service_com_amazonaws_rdsdata_rdsdataservice::state::service_state(
+            &*self.engine,
+        )
+        .expect("this service's store is in the shared engine");
+        store.lock().call_limit = limit;
+    }
+
     /// Send one request the way an SDK client does, and read the status and body.
     pub(crate) async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         let request = http::Request::builder()
@@ -1739,7 +1753,9 @@ async fn every_schema_a_statement_writes_into_is_bounded() {
 #[tokio::test]
 async fn an_endless_statement_is_aborted_at_its_deadline() {
     let api = DataApi::new();
-    let started = std::time::Instant::now();
+    // The limit a call is terminated at is the API's own documented one; this case is about a
+    // statement that outruns it, so the suite shortens it rather than waiting for it.
+    api.shorten_the_call_limit(Duration::from_secs(2));
     // Counting an endless recursion returns no row until it finishes, so only the
     // deadline can stop it.
     let (status, timed_out) = api
@@ -1749,15 +1765,12 @@ async fn an_endless_statement_is_aborted_at_its_deadline() {
         }))
         .await;
     assert_eq!(status, 400, "case endless statement: got {timed_out}");
+    // The CODE is what says which bound stopped it: the statement's own deadline is the
+    // modelled timeout, where the outer bound on the request would be an internal failure.
     assert_eq!(
         error_code(&timed_out),
         "StatementTimeoutException",
         "case endless statement: got {timed_out}"
-    );
-    assert!(
-        started.elapsed() < service_com_amazonaws_rdsdata_rdsdataservice::state::REQUEST_TIME_BUDGET,
-        "case endless statement: the statement budget must cut in before the request budget, took {:?}",
-        started.elapsed()
     );
 }
 
@@ -1835,11 +1848,10 @@ async fn a_pattern_comparison_is_bounded_and_leaves_the_data_plane_usable() {
     );
 }
 
-/// RULE: EVERY call answers, with a modelled response, inside the budget one
-/// request has — whatever else the data plane is doing. A statement that cannot
-/// finish is aborted at its own deadline, a call that has to WAIT for a data
-/// plane another call is holding is answered at the outer one, and a statement whose
-/// own TEXT is what grows costs work linear in that text, so no request is
+/// RULE: EVERY call answers, with a modelled response, whatever else the data plane is
+/// doing. A statement that cannot finish is aborted at its own deadline, a call that has to
+/// WAIT for a data plane another call is holding is answered all the same, and a statement
+/// whose own TEXT is what grows costs work linear in that text, so no request is
 /// ever left open.
 ///
 /// The rows differ along how many calls contend for the data plane at once: one
@@ -1853,12 +1865,18 @@ async fn every_call_answers_inside_the_request_budget() {
     const ENDLESS: &str = "WITH RECURSIVE forever(x) AS \
                            (SELECT 1 UNION ALL SELECT x + 1 FROM forever) \
                            SELECT count(*) FROM forever";
-    const REQUEST_BUDGET: std::time::Duration =
+    // A GENEROUS deadline for the whole set of calls: every one of them is bounded by the
+    // outer clock one request has, so a set that has not answered inside the budget of all of
+    // them together is a request left open, which is the one thing this pins. It is not a
+    // measurement of how long they took.
+    const LEFT_OPEN: std::time::Duration =
         service_com_amazonaws_rdsdata_rdsdataservice::state::REQUEST_TIME_BUDGET;
 
     for contending in [1_usize, 3] {
         let api = Arc::new(DataApi::new());
-        let started = std::time::Instant::now();
+        // As above: the case is about statements that outrun the call limit, so it is
+        // shortened rather than waited for.
+        api.shorten_the_call_limit(Duration::from_secs(2));
         let calls = (0..contending)
             .map(|_| {
                 let api = Arc::clone(&api);
@@ -1866,9 +1884,13 @@ async fn every_call_answers_inside_the_request_budget() {
             })
             .collect::<Vec<_>>();
         for call in calls {
-            let (status, answered) = call
-                .await
-                .unwrap_or_else(|joined| panic!("case {contending} calls: {joined}"));
+            let (status, answered) = tokio::time::timeout(
+                LEFT_OPEN * u32::try_from(contending).expect("a small count"),
+                call,
+            )
+            .await
+            .unwrap_or_else(|_| panic!("case {contending} calls: a call was left open"))
+            .unwrap_or_else(|joined| panic!("case {contending} calls: {joined}"));
             assert_eq!(
                 status, 400,
                 "case {contending} calls: expected a modelled refusal, got {status} {answered}"
@@ -1879,21 +1901,12 @@ async fn every_call_answers_inside_the_request_budget() {
                 "case {contending} calls: expected the modelled timeout, got {answered}"
             );
         }
-        // Each call is bounded by the request budget, so the whole set is bounded
-        // by the budget of the one that waited for all the others.
-        let bound = REQUEST_BUDGET * u32::try_from(contending).expect("a small count");
-        assert!(
-            started.elapsed() < bound,
-            "case {contending} calls: expected every call answered within {bound:?}, took {:?}",
-            started.elapsed()
-        );
     }
 
     // And a statement whose TEXT is what grows — as many placeholder tokens as the
-    // level bound admits — is answered inside one request's budget too: what the data
-    // plane does per placeholder costs one pass over the statement, not one per
-    // placeholder. A statement past that bound is refused, as the suite that pins the
-    // bound asserts.
+    // level bound admits — is ANSWERED too: what the data plane does per placeholder
+    // costs one pass over the statement, not one per placeholder. A statement past that
+    // bound is refused, as the suite that pins the bound asserts.
     let api = DataApi::new();
     let placeholders = (0..400)
         .map(|index| format!(":p{index}"))
@@ -1902,21 +1915,18 @@ async fn every_call_answers_inside_the_request_budget() {
     let parameters = (0..400)
         .map(|index| parameter(&format!("p{index}"), json!({"stringValue": "a"})))
         .collect::<Vec<_>>();
-    let started = std::time::Instant::now();
-    let (status, answered) = api
-        .execute(json!({
+    let (status, answered) = tokio::time::timeout(
+        LEFT_OPEN,
+        api.execute(json!({
             "sql": format!("SELECT {placeholders}"),
             "parameters": parameters,
-        }))
-        .await;
+        })),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("case four hundred placeholders: the call was left open"));
     assert_eq!(
         status, 200,
         "case four hundred placeholders: expected the statement to run, got {status} {answered}"
-    );
-    assert!(
-        started.elapsed() < REQUEST_BUDGET,
-        "case four hundred placeholders: expected an answer within {REQUEST_BUDGET:?}, took {:?}",
-        started.elapsed()
     );
 }
 

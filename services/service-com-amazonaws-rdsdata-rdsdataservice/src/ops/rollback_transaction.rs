@@ -316,7 +316,7 @@ fn request_failed(error: crate::state::SqlError) -> RollbackTransactionError {
                 TransactionNotFoundException { message },
             )
         }
-        crate::state::SqlError::Timeout => {
+        crate::state::SqlError::Timeout | crate::state::SqlError::CallTimedOut => {
             RollbackTransactionErrorModeled::StatementTimeoutException(StatementTimeoutException {
                 message,
                 db_connection_id: 0,

@@ -291,7 +291,7 @@ fn begin(
 fn request_failed(error: crate::state::SqlError) -> BeginTransactionError {
     let message = Some(error.message());
     match error {
-        crate::state::SqlError::Timeout => {
+        crate::state::SqlError::Timeout | crate::state::SqlError::CallTimedOut => {
             BeginTransactionErrorModeled::StatementTimeoutException(StatementTimeoutException {
                 message,
                 db_connection_id: 0,

@@ -259,6 +259,10 @@ fn commit(
     admitted: &crate::state::preconditions::Admitted,
 ) -> Result<CommitTransactionOutput, crate::state::SqlError> {
     let mut state = store.lock();
+    // ONE budget for this request, from the CALL's own limit the state carries: what the
+    // rebase this commit makes may spend on the engine. The statements that rebase replays
+    // were served once already, so the session does not wait for them again.
+    let mut budget = state.call_budget().replaying_served_waits();
     let cluster = state.cluster_mut(&input.resource_arn)?;
     cluster.resolved(admitted);
     cluster.expire_timed_out_transactions();
@@ -274,10 +278,7 @@ fn commit(
     // itself, so a commit another writer made while this transaction was open is not replaced
     // by this one). An ABORTED transaction installs nothing, so it is not rebased.
     let aborted = cluster.open_transaction_mut(&input.transaction_id)?.is_aborted();
-    let database = cluster.prepare_to_install_writes(
-        &input.transaction_id,
-        &mut crate::state::RequestBudget::new(),
-    )?;
+    let database = cluster.prepare_to_install_writes(&input.transaction_id, &mut budget)?;
     // Ending the transaction hands back the database it was writing into and leaves its
     // id with the cluster, now terminal — so a SECOND commit of the same id is answered
     // for a transaction a previous call ended rather than as an id this service never
@@ -300,6 +301,21 @@ fn commit(
         return Ok(CommitTransactionOutput {
             transaction_status: Some(crate::state::TRANSACTION_COMMITTED_STATUS.to_string()),
         });
+    }
+    // The checks the transaction's own declarations DEFERRED to this commit: a unique rule
+    // declared `DEFERRABLE INITIALLY DEFERRED` is checked at the end of the transaction, so a
+    // duplicate the transaction's statements were allowed to leave behind is answered here —
+    // the commit fails with the database's own duplicate-key error and the copy it was writing
+    // into is DROPPED, so nothing of the transaction persists. The transaction has already
+    // ended above, exactly as it has when a commit rolls it back, so a later call quoting its
+    // id is answered for a transaction that ended.
+    if let Err(violated) = pending.require_deferred_uniques_hold() {
+        let marks = pending.sequence_marks();
+        drop(pending);
+        if let Some(committed) = cluster.databases.get_mut(&database) {
+            committed.advance_sequences(&marks);
+        }
+        return Err(violated);
     }
     // Applying the transaction's writes: the database it wrote into becomes the
     // cluster's committed database for that name, which is what makes those writes
@@ -335,7 +351,7 @@ fn request_failed(error: crate::state::SqlError) -> CommitTransactionError {
                 TransactionNotFoundException { message },
             )
         }
-        crate::state::SqlError::Timeout => {
+        crate::state::SqlError::Timeout | crate::state::SqlError::CallTimedOut => {
             CommitTransactionErrorModeled::StatementTimeoutException(StatementTimeoutException {
                 message,
                 db_connection_id: 0,

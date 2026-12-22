@@ -67,11 +67,11 @@ use std::ops::ControlFlow;
 
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, CastKind, ColumnDef, ColumnOption, ColumnOptionDef,
-    ConflictTarget, DataType, DoUpdate, ExactNumberInfo, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, ObjectName, ObjectNamePart,
-    ObjectType, OnConflict, OnConflictAction, OnInsert, OrderByKind, Query, SelectItem, SetExpr,
-    Statement, TableConstraint, TableFactor, TableObject, Value, Visit, visit_expressions,
-    visit_expressions_mut, CreateTableOptions, SqlOption,
+    ConflictTarget, ConstraintCharacteristics, DataType, DoUpdate, ExactNumberInfo, Expr,
+    Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, ObjectName,
+    ObjectNamePart, ObjectType, OnConflict, OnConflictAction, OnInsert, OrderByKind, Query,
+    SelectItem, SetExpr, Statement, TableConstraint, TableFactor, TableObject, Value, Visit,
+    visit_expressions, visit_expressions_mut, CreateTableOptions, SqlOption,
 };
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::keywords::Keyword;
@@ -83,6 +83,10 @@ use super::{MAX_DECLARED_ARGUMENT, SqlError};
 
 /// How a name the caller wrote is rendered for the engine.
 mod names;
+
+/// The SET-RETURNING FUNCTIONS a statement reads rows from, rendered as the query that answers
+/// them.
+mod set_returning;
 
 /// The schema a name is resolved in, and the catalog relations that describe the database.
 mod catalog;
@@ -810,6 +814,13 @@ pub struct Plan {
     /// carries: `(placeholder, type)`, which is the type that value has to be a value
     /// OF.
     pub cast_values: Vec<(String, PgType)>,
+    /// The unique rules this statement's own declarations DEFERRED the check of to the commit
+    /// of the work they are part of ([`DeferredUnique`]), which the database remembers and
+    /// every commit checks.
+    pub deferred_constraints: Vec<DeferredUnique>,
+    /// The WAITS this statement asks the session for ([`Wait`]), each already taken out of the
+    /// statement the engine runs.
+    pub waits: Vec<Wait>,
 }
 
 /// A column whose PostgreSQL declaration carries a sequence.
@@ -1035,8 +1046,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // what the bare name does, and a relation of a catalog schema becomes the query over
     // the engine's own schema that answers it, so everything below reads the statement the
     // engine will run (`catalog`).
-    let catalog_relations =
-        catalog::resolve_schemas(&mut statement, catalog.database, catalog.user);
+    let catalog_relations = catalog::resolve_schemas(&mut statement, catalog);
     // The types the statement's own text gives its result columns are read from
     // the parse BEFORE it is rewritten, because the rewrite replaces a cast's
     // PostgreSQL target type with the engine type that holds its values.
@@ -1084,6 +1094,19 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // knows; done before the names are delimited, so the columns this builds are
     // rendered the way the caller's own are.
     plan_upsert(&mut statement, catalog.key_columns);
+    // The WAITS the statement asks for, taken off it for the SESSION to serve: the engine
+    // behind this data plane computes only the expressions an answer reads, so a wait is
+    // served by the session that asked for it ([`WAIT_SERVED`]). Read before the names are
+    // delimited, so the call is recognised under the name the caller wrote.
+    let waits = plan_waits(&mut statement, catalog.engine);
+    // The unique rules whose check the definition DEFERRED to the commit of the work they are
+    // part of, taken out of the definition for the commit to check: read before the names are
+    // delimited, so the columns they cover are the names the engine holds them under.
+    let deferred_constraints = plan_deferred_constraints(&mut statement);
+    // And the SET-RETURNING FUNCTIONS it reads rows from, rendered as the query that answers
+    // each of them ([`set_returning`]): a series of values is a relation of this statement,
+    // and the engine answers it as the recursive query it is.
+    set_returning::plan_set_returning_functions(&mut statement);
     // The names the statement uses are rendered as delimited identifiers, so a
     // word PostgreSQL admits as a name is one the engine's grammar reads as that
     // name too. Done AFTER the rewrites above, so the expressions they build are
@@ -1111,6 +1134,8 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         sequence_columns,
         starting_sequence,
         follow_on,
+        deferred_constraints,
+        waits,
     })
 }
 
@@ -1176,6 +1201,242 @@ fn starting_auto_increment(options: &CreateTableOptions) -> Option<i64> {
 
 /// MySQL's own name for the table option that says which value a table's counter starts at.
 const AUTO_INCREMENT_OPTION: &str = "AUTO_INCREMENT";
+
+/// A UNIQUE rule whose check a declaration DEFERRED to the commit of the work it is part of:
+/// `UNIQUE` or `PRIMARY KEY` declared `DEFERRABLE INITIALLY DEFERRED`.
+#[derive(Debug, Clone)]
+pub struct DeferredUnique {
+    /// The table the rule is declared on, as the engine holds its name.
+    pub table: String,
+    /// The NAME the rule is reported under: the one the declaration gave it, or the name
+    /// PostgreSQL gives one that was not named — `<table>_pkey` for a primary key and
+    /// `<table>_<column…>_key` for any other unique rule, which is how the rest of this front
+    /// end names an unnamed key too (`postgresql_diagnostic`).
+    pub constraint: String,
+    /// The columns the rule is over, as the declaration wrote them.
+    pub columns: Vec<String>,
+    /// Whether the rule is the table's PRIMARY KEY, which is the one unique rule that also
+    /// says its columns hold a value.
+    pub primary: bool,
+}
+
+/// Take the DEFERRED unique rules off a definition, and leave every other constraint it
+/// declares defining exactly what it defined.
+///
+/// PostgreSQL's `CREATE TABLE` takes the constraint characteristics `DEFERRABLE`/`NOT
+/// DEFERRABLE` and `INITIALLY DEFERRED`/`INITIALLY IMMEDIATE`, and they decide WHEN a unique
+/// rule is checked: one declared `DEFERRABLE INITIALLY DEFERRED` is "checked at the end of the
+/// transaction", so a statement inside that transaction may leave a duplicate for a later one
+/// to take away, while every other spelling is checked "after each statement" — which is what
+/// the engine behind this data plane does with every unique rule it holds.
+///
+/// So a rule whose check is deferred is taken OUT of the definition and answered here, for the
+/// commit to check ([`crate::state::Database::require_deferred_uniques_hold`]), and a rule
+/// that is checked immediately keeps its place with the characteristics clause taken off: the
+/// clause says nothing the engine's own immediate check does not already do, and that engine's
+/// grammar has no place for it.
+///
+/// A deferred PRIMARY KEY is taken out with the rest, and the columns it covered keep the NOT
+/// NULL that key gave them: "the primary key constraint … implies NOT NULL" whatever its check
+/// is deferred to.
+fn plan_deferred_constraints(statement: &mut Statement) -> Vec<DeferredUnique> {
+    let Statement::CreateTable(create) = statement else {
+        return Vec::new();
+    };
+    let table = bare_name(&create.name).unwrap_or_default();
+    let mut deferred = deferred_table_constraints(&table, &mut create.constraints);
+    deferred.extend(deferred_column_constraints(&table, &mut create.columns));
+    require_not_null_of(&mut create.columns, &deferred);
+    deferred
+}
+
+/// The deferred rules among a list of TABLE constraints, taken out of it; every other
+/// constraint keeps its place, with its characteristics clause taken off.
+fn deferred_table_constraints(
+    table: &str,
+    constraints: &mut Vec<TableConstraint>,
+) -> Vec<DeferredUnique> {
+    let mut deferred = Vec::new();
+    constraints.retain_mut(|constraint| {
+        let (declared_name, columns, is_primary, characteristics) = match constraint {
+            TableConstraint::Unique {
+                name,
+                columns,
+                characteristics,
+                ..
+            } => (
+                name.clone(),
+                constrained_columns(columns),
+                false,
+                characteristics,
+            ),
+            TableConstraint::PrimaryKey {
+                name,
+                columns,
+                characteristics,
+                ..
+            } => (
+                name.clone(),
+                constrained_columns(columns),
+                true,
+                characteristics,
+            ),
+            _ => return true,
+        };
+        let defers = defers_the_check(characteristics.as_ref());
+        // Either way the clause goes: a deferred rule is answered to the commit, and an
+        // immediate one is the rule the engine already checks after each statement.
+        *characteristics = None;
+        if !defers {
+            return true;
+        }
+        deferred.push(DeferredUnique {
+            table: table.to_string(),
+            constraint: constraint_name(declared_name.as_ref(), table, &columns, is_primary),
+            columns,
+            primary: is_primary,
+        });
+        false
+    });
+    deferred
+}
+
+/// The same for a rule declared on the COLUMN itself, which is the one-column case.
+fn deferred_column_constraints(table: &str, columns: &mut [ColumnDef]) -> Vec<DeferredUnique> {
+    let mut deferred = Vec::new();
+    for column in columns.iter_mut() {
+        let name = column.name.value.clone();
+        column.options.retain_mut(|option| {
+            let ColumnOption::Unique {
+                is_primary,
+                characteristics,
+            } = &mut option.option
+            else {
+                return true;
+            };
+            let is_primary = *is_primary;
+            let defers = defers_the_check(characteristics.as_ref());
+            *characteristics = None;
+            if !defers {
+                return true;
+            }
+            deferred.push(DeferredUnique {
+                table: table.to_string(),
+                constraint: constraint_name(
+                    option.name.as_ref(),
+                    table,
+                    std::slice::from_ref(&name),
+                    is_primary,
+                ),
+                columns: vec![name.clone()],
+                primary: is_primary,
+            });
+            false
+        });
+    }
+    deferred
+}
+
+/// Whether a constraint's characteristics DEFER its check to the end of the transaction: the
+/// clause has to say both that the constraint is deferrable and that its check starts out
+/// deferred, which is what `DEFERRABLE INITIALLY DEFERRED` says. `DEFERRABLE` alone is
+/// `INITIALLY IMMEDIATE`, which is checked after each statement.
+fn defers_the_check(characteristics: Option<&ConstraintCharacteristics>) -> bool {
+    characteristics.is_some_and(|clause| {
+        clause.deferrable != Some(false)
+            && clause.initially == Some(sqlparser::ast::DeferrableInitial::Deferred)
+    })
+}
+
+/// The NAME a unique rule is reported under: the one its declaration gave it, or the name
+/// PostgreSQL gives an unnamed one.
+fn constraint_name(
+    declared: Option<&Ident>,
+    table: &str,
+    columns: &[String],
+    is_primary: bool,
+) -> String {
+    if let Some(declared) = declared {
+        return declared.value.clone();
+    }
+    if is_primary {
+        return format!("{table}_pkey");
+    }
+    format!("{table}_{}_key", columns.join("_"))
+}
+
+/// The columns one constraint's column list names, as the declaration wrote them.
+fn constrained_columns(columns: &[sqlparser::ast::IndexColumn]) -> Vec<String> {
+    columns
+        .iter()
+        .filter_map(|column| match &column.column.expr {
+            Expr::Identifier(name) => Some(name.value.clone()),
+            Expr::CompoundIdentifier(parts) => parts.last().map(|part| part.value.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Declare the columns a DEFERRED primary key covers NOT NULL, the key clause that implied it
+/// having been taken out of the definition.
+fn require_not_null_of(columns: &mut [ColumnDef], deferred: &[DeferredUnique]) {
+    let keyed: Vec<&String> = deferred
+        .iter()
+        .filter(|rule| rule.primary)
+        .flat_map(|rule| rule.columns.iter())
+        .collect();
+    for column in columns.iter_mut() {
+        let covered = keyed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&column.name.value));
+        let already = column
+            .options
+            .iter()
+            .any(|option| matches!(option.option, ColumnOption::NotNull));
+        if covered && !already {
+            column.options.push(ColumnOptionDef {
+                name: None,
+                option: ColumnOption::NotNull,
+            });
+        }
+    }
+}
+
+/// What a commit asks the DATABASE to find out whether a deferred rule holds: a row of the
+/// values the rule is over that more than one row of the table carries.
+///
+/// A NULL is no value for a unique rule to be over — PostgreSQL's unique rules treat "null
+/// values as not equal", so any number of rows may carry one — which is why the rows this
+/// counts are the ones whose covered columns all hold a value.
+#[must_use]
+pub(super) fn deferred_unique_check(rule: &DeferredUnique) -> String {
+    if rule.columns.is_empty() {
+        // A rule over no column at all is a rule no row can break.
+        return "SELECT 1 WHERE 0".to_string();
+    }
+    let covered: Vec<String> = rule.columns.iter().map(|column| quoted(column)).collect();
+    format!(
+        "SELECT 1 FROM {} WHERE {} GROUP BY {} HAVING count(*) > 1",
+        quoted(&rule.table),
+        covered
+            .iter()
+            .map(|column| format!("{column} IS NOT NULL"))
+            .collect::<Vec<String>>()
+            .join(" AND "),
+        covered.join(", ")
+    )
+}
+
+/// How PostgreSQL states that a unique rule the commit checked does not hold: the same
+/// sentence and SQLSTATE a duplicate key earns after a statement, naming the constraint the
+/// declaration named.
+#[must_use]
+pub(super) fn deferred_unique_violation(constraint: &str) -> String {
+    postgresql_error(
+        &format!("duplicate key value violates unique constraint \"{constraint}\""),
+        SQLSTATE_UNIQUE_VIOLATION,
+    )
+}
 
 /// The column each result column of a statement READS, where the statement reads one
 /// directly: a column reference, bare or qualified, whether or not an alias renames it.
@@ -1844,6 +2105,12 @@ pub struct Catalog<'a> {
     /// is held under: what a drop of that schema has to take with it, and what makes a drop
     /// that would leave them behind a refusal.
     pub schema_objects: &'a dyn Fn(&str) -> Vec<(String, String)>,
+    /// The sessions this front door is SERVING right now, which is what the server's own view
+    /// of its activity reports ([`crate::state::sessions`]).
+    pub sessions: &'a [super::Session],
+    /// Which of those backends is serving THIS statement, which is what a statement asking for
+    /// itself reports (`pg_backend_pid()`); 0 where no call registered a session.
+    pub backend: i64,
 }
 
 /// Tokenize and parse one statement as the dialect it is WRITTEN IN.
@@ -2170,6 +2437,8 @@ fn definition_plan(sql: String, follow_on: Vec<String>, dropped_tables: Vec<Stri
         assigned_values: Vec::new(),
         assigned_cells: Vec::new(),
         cast_values: Vec::new(),
+        deferred_constraints: Vec::new(),
+        waits: Vec::new(),
     }
 }
 
@@ -2408,6 +2677,21 @@ fn plan_session_values(statement: &mut Statement, catalog: &Catalog<'_>) {
                 *expr = built;
             }
         }
+        // And the one session value that is a NUMBER rather than a name: which backend is
+        // serving this statement. It is substituted as the number it is, so a statement
+        // comparing it with the view's own `pid` column compares two numbers.
+        if let Expr::Function(function) = &*expr {
+            let called = function.name.to_string().to_ascii_lowercase();
+            let takes_no_argument = matches!(
+                &function.args,
+                FunctionArguments::None,
+            ) || matches!(&function.args, FunctionArguments::List(list) if list.args.is_empty());
+            if takes_no_argument && backend_identity(catalog, &called) {
+                if let Some(built) = parse_expression(&catalog.backend.to_string()) {
+                    *expr = built;
+                }
+            }
+        }
         ControlFlow::<()>::Continue(())
     });
 }
@@ -2455,6 +2739,21 @@ fn session_value(catalog: &Catalog<'_>, named: &str, called: bool) -> Option<Str
 
 /// The host pattern of the account Amazon RDS grants the master user: `%`, "any host".
 const MYSQL_ANY_HOST: &str = "%";
+
+/// Whether `named` is the function the engine this cluster runs answers WHICH BACKEND is
+/// serving the session with.
+///
+/// Sources: the PostgreSQL documentation's "System Information Functions and Operators" —
+/// `pg_backend_pid()`, "process ID of the server process attached to the current session" — and
+/// the MySQL Reference Manual's "Information Functions": `CONNECTION_ID()`, which "returns the
+/// connection ID (thread ID) for the connection". A call of the OTHER family's name is left as
+/// the statement wrote it, for the engine to refuse as the function it does not have.
+fn backend_identity(catalog: &Catalog<'_>, named: &str) -> bool {
+    match catalog.engine {
+        super::EngineFamily::PostgreSql => named == "pg_backend_pid",
+        super::EngineFamily::MySql => named == "connection_id",
+    }
+}
 
 /// Rewrite the statement into the form the engine's grammar accepts: the same
 /// statement, spelled the way the engine spells it.
@@ -2631,6 +2930,135 @@ const ARRAY_OUTPUT: &str = "rds_data_array_output";
 #[must_use]
 pub fn array_output_writer() -> &'static str {
     ARRAY_OUTPUT
+}
+
+/// The data plane's own reader of a WAIT THE SESSION HAS ALREADY SERVED, defined on the same
+/// connection as the readers above.
+///
+/// Both engines this API serves document a built-in that makes the session sleep — PostgreSQL's
+/// `pg_sleep(seconds)` and the MySQL family's `SLEEP(duration)` — and the waiting itself
+/// belongs to the SESSION rather than to one expression of one row: the engine behind this data
+/// plane computes only the expressions a statement's answer needs, so a wait written where that
+/// answer does not read it (the `(SELECT pg_sleep(…))` a client writes to hold a statement open)
+/// would not be served at all. So the session serves the wait the statement asks for
+/// (`crate::state::Database::run_bounded`, bounded by what the request may spend), and the CALL
+/// is rendered as this reader, which answers the value the family's own built-in answers with
+/// and waits no further. A call whose duration the statement does not settle — one computed
+/// from a column — is left as written, for the engine's own definition of that built-in to
+/// serve when it evaluates it.
+const WAIT_SERVED: &str = "rds_data_waited";
+
+/// The name of that reader, for the connection that defines it and the authorizer that admits
+/// it.
+#[must_use]
+pub fn waited_value_reader() -> &'static str {
+    WAIT_SERVED
+}
+
+/// The waiting built-in of the engine `engine` RUNS, by the name that engine documents it
+/// under: a call of the OTHER family's name is no function of this cluster's engine and is
+/// left to be refused as one.
+fn waiting_builtin(engine: super::EngineFamily) -> &'static str {
+    match engine {
+        super::EngineFamily::PostgreSql => "pg_sleep",
+        super::EngineFamily::MySql => "sleep",
+    }
+}
+
+/// The WAITS the statement `sql` asks the session for, read without planning the rest of it.
+///
+/// What the SESSION serves before it takes the data plane ([`crate::state::serve_the_waits_of`]):
+/// the same reading [`plan`] makes of the same statement, through the same bounded reader, so
+/// the one statement cannot be read as asking for two different waits. A statement this front
+/// end cannot read at all asks for none — it is refused for what it is once the data plane
+/// reads it — and so does one carrying more than the single statement a call runs.
+#[must_use]
+pub fn waits_in(sql: &str, engine: super::EngineFamily) -> Vec<Wait> {
+    let Ok((_, mut statements)) = read(sql) else {
+        return Vec::new();
+    };
+    let [statement] = statements.as_mut_slice() else {
+        return Vec::new();
+    };
+    plan_waits(statement, engine)
+}
+
+/// A WAIT one statement asks for: how long the SESSION sleeps before the engine runs it.
+#[derive(Debug, Clone)]
+pub enum Wait {
+    /// A duration the statement's own text names, in seconds.
+    Seconds(f64),
+    /// A duration a named parameter of the request carries, by that parameter's name.
+    Parameter(String),
+}
+
+/// Take the WAITS a statement asks for off it, and render each call as the reader of a wait
+/// the session has already served ([`WAIT_SERVED`]).
+///
+/// Only a call of the waiting built-in THIS CLUSTER'S ENGINE documents is read as a wait, and
+/// only where the statement settles its duration — a number the statement wrote, or a named
+/// parameter of the request. Every other call is left exactly as the caller wrote it.
+fn plan_waits(statement: &mut Statement, engine: super::EngineFamily) -> Vec<Wait> {
+    let waiting = waiting_builtin(engine);
+    let mut waits = Vec::new();
+    let _ = visit_expressions_mut(statement, |expr| {
+        if let Expr::Function(function) = expr {
+            let called = function
+                .name
+                .0
+                .last()
+                .map(|part| part.to_string())
+                .unwrap_or_default()
+                .trim_matches('"')
+                .to_string();
+            if called.eq_ignore_ascii_case(waiting) {
+                if let Some((wait, written)) = sole_wait_argument(&function.args) {
+                    if let Some(served) = parse_expression(&format!("{WAIT_SERVED}({written})")) {
+                        waits.push(wait);
+                        *expr = served;
+                    }
+                }
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    waits
+}
+
+/// The wait one call asks for, and the argument AS WRITTEN — which is rendered into the reader
+/// that replaces the call, so a placeholder the argument carries stays a placeholder of the
+/// statement and binds exactly as it did.
+///
+/// `None` for an argument whose duration the statement does not settle, and for any call that
+/// is not one argument long.
+fn sole_wait_argument(args: &FunctionArguments) -> Option<(Wait, String)> {
+    let FunctionArguments::List(list) = args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] = list.args.as_slice() else {
+        return None;
+    };
+    let wait = match argument {
+        Expr::Value(literal) => match &literal.value {
+            Value::Number(digits, _) => Wait::Seconds(digits.parse().ok()?),
+            Value::Placeholder(_) => Wait::Parameter(placeholder_name(argument)?),
+            _ => return None,
+        },
+        Expr::UnaryOp {
+            op: sqlparser::ast::UnaryOperator::Minus,
+            expr,
+        } => match expr.as_ref() {
+            // A duration that is not positive is no wait at all, which is what both engines
+            // answer for one: the call returns at once.
+            Expr::Value(literal) => match &literal.value {
+                Value::Number(_, _) => Wait::Seconds(0.0),
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((wait, argument.to_string()))
 }
 
 /// Rewrite every cast that writes a value of an ARRAY type out AS TEXT into the writer of

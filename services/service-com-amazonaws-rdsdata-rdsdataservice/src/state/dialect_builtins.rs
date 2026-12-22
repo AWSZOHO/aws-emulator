@@ -19,6 +19,11 @@
 //! * the SYSTEM INFORMATION functions that answer "which database am I in", whose value is
 //!   the call's own `database` member and so belongs to this front end.
 //!
+//! This is also the ONE ENTRY POINT every other family's built-in is defined from, so a
+//! connection carries exactly one family's at a time whenever the engine it serves is
+//! answered: the STRING and DIGEST ones ([`super::text_builtins`]) and the one that WAITS
+//! ([`super::sleep_builtin`]) are defined from here beside the two kinds above.
+//!
 //! A function belongs to a DIALECT: `DATABASE()` is the MySQL family's and no PostgreSQL
 //! server has it, `current_database()` is PostgreSQL's and no MySQL server has it. So a call
 //! of the OTHER family's function is refused as the engine refuses an undefined function, and
@@ -52,6 +57,10 @@ enum Answer {
 /// `current_database()` ("name of current database") and `current_schema()` ("name of current
 /// schema") — and the MySQL Reference Manual's "Information Functions": `DATABASE()` ("returns
 /// the default (current) database name") and `SCHEMA()`, "a synonym for DATABASE()".
+///
+/// The function that answers WHICH BACKEND is serving the session is not one of these: its
+/// value is the session's and not the connection's, so it is answered where the session is
+/// known ([`super::postgres`]'s session values).
 const INFORMATION_FUNCTIONS: &[(&str, SqlEngineFamily, Answer)] = &[
     (
         "current_database",
@@ -77,6 +86,8 @@ pub(super) fn is_engine_builtin(function: &str) -> bool {
         || INFORMATION_FUNCTIONS
             .iter()
             .any(|(name, ..)| name.eq_ignore_ascii_case(function))
+        || super::text_builtins::is_text_builtin(function)
+        || super::sleep_builtin::is_sleep_builtin(function)
 }
 
 /// Define every built-in of the engine `engine` on `conn`, for a connection serving the
@@ -90,8 +101,11 @@ pub(super) fn register_engine_builtins(
     conn: &Connection,
     engine: EngineFamily,
     database: &str,
+    deadline: &super::sleep_builtin::StatementDeadline,
 ) -> ::rusqlite::Result<()> {
     dialect_time::register_time_functions(conn, move || Some(engine.dialect()))?;
+    super::text_builtins::register_text_builtins(conn, engine)?;
+    super::sleep_builtin::register_sleep_builtin(conn, engine, deadline)?;
     for (name, family, answer) in INFORMATION_FUNCTIONS {
         let name = *name;
         let family = *family;
@@ -225,7 +239,8 @@ mod tests {
         ];
         for (case, engine, database, sql, expected) in rows {
             let conn = Connection::open_in_memory().expect("the engine opens");
-            register_engine_builtins(&conn, *engine, database).expect("the built-ins define");
+            register_engine_builtins(&conn, *engine, database, &Default::default())
+                .expect("the built-ins define");
             let answered: ::rusqlite::Result<Option<String>> =
                 conn.query_row(sql, [], |row| row.get(0));
             match expected {
@@ -253,7 +268,8 @@ mod tests {
         // a call naming no `database` is in; a PostgreSQL one always has a current database —
         // the cluster's own default, which is the catalog this front end reports.
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::MySql, "").expect("the built-ins define");
+        register_engine_builtins(&conn, EngineFamily::MySql, "", &Default::default())
+            .expect("the built-ins define");
         let answered: Option<String> = conn
             .query_row("SELECT DATABASE()", [], |row| row.get(0))
             .expect("the function answers");
@@ -262,7 +278,7 @@ mod tests {
             "case \"a call that named no database\": expected no database, got {answered:?}"
         );
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::PostgreSql, "")
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "", &Default::default())
             .expect("the built-ins define");
         let answered: Option<String> = conn
             .query_row("SELECT current_database()", [], |row| row.get(0))

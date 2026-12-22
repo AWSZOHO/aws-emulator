@@ -337,19 +337,51 @@ fn execute_batch(
     } else {
         parameter_sets
     };
-    let mut state = store.lock();
-    let cluster = state.cluster_mut(&input.resource_arn)?;
-    cluster.resolved(admitted);
-    cluster.expire_timed_out_transactions();
-
+    let state = store.lock();
     // Exactly one `UpdateResult` per execution, in the order the sets arrived:
     // the statement is run once per set against the same database, so N sets of an
     // INSERT leave N rows behind — and a set that FAILS refuses the whole batch,
     // leaving none of them behind. ONE budget covers the whole batch — one deadline
     // and one output cap, shared by every statement — so a long `parameterSets`
     // can buy neither more engine time nor more result memory than a single
-    // statement gets.
-    let mut budget = crate::state::RequestBudget::new();
+    // statement gets. The deadline is the CALL's own limit, which the state carries.
+    let budget = state.call_budget();
+    // And the SESSION serving this call is registered while it is being served, for the reason
+    // `ExecuteStatement` gives: the server's own view of its activity reports the backends
+    // there are, and this call is one of them until it is answered.
+    let sessions = state.sessions.clone();
+    drop(state);
+    let serving = sessions.serving(
+        input.database.as_deref().unwrap_or_default(),
+        admitted.login.as_deref().unwrap_or_default(),
+        &input.sql,
+    );
+    let mut budget = budget.served_by(serving.backend());
+    // And what this call is REFUSED for is settled before the session waits, for the reason
+    // `ExecuteStatement` gives: a fault of the request is answered whatever the statement asks
+    // the session to wait.
+    {
+        let mut state = store.lock();
+        let cluster = state.cluster_mut(&input.resource_arn)?;
+        cluster.resolved(admitted);
+        cluster.expire_timed_out_transactions();
+        if let Some(transaction_id) = crate::state::named_transaction(input.transaction_id.as_deref())
+        {
+            cluster
+                .require_the_transaction_of(transaction_id, admitted.login_identity.as_deref())?;
+        }
+    }
+    // And the WAIT the statement asks the session for is served by the session itself, before
+    // the data plane is taken, for the reason `ExecuteStatement` gives: a sleeping session
+    // holds no database. Every parameter set runs the same statement, so each execution waits
+    // the duration its own set names.
+    crate::state::serve_the_waits_of(&input.sql, admitted.engine, &runs, &mut budget);
+    let mut state = store.lock();
+    let cluster = state.cluster_mut(&input.resource_arn)?;
+    cluster.resolved(admitted);
+    // The clock may have ended a transaction while the session waited, so what it owes is
+    // materialised again before the batch runs.
+    cluster.expire_timed_out_transactions();
 
     // The transaction this batch is part of, read the way the handler read it: an empty
     // member names none.
@@ -445,7 +477,7 @@ fn statement_failed(error: crate::state::SqlError) -> BatchExecuteStatementError
                 TransactionNotFoundException { message },
             )
         }
-        crate::state::SqlError::Timeout => {
+        crate::state::SqlError::Timeout | crate::state::SqlError::CallTimedOut => {
             BatchExecuteStatementErrorModeled::StatementTimeoutException(
                 StatementTimeoutException {
                     message,

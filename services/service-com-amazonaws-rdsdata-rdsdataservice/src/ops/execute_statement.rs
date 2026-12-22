@@ -9,11 +9,6 @@
 //!
 //! ## Members this operation accepts and does not act on
 //!
-//! * `continueAfterTimeout` — "a value that indicates whether to continue running
-//!   the statement after the call times out". This data plane answers a statement
-//!   that outran its budget with the modelled `StatementTimeoutException` and
-//!   abandons it, because nothing here can go on running it after the connection
-//!   is answered, so the member changes nothing either way.
 //! * `database`, WHEN a `transactionId` is also given — the transaction already
 //!   names the database it was opened for (`BeginTransaction` stored it), and its
 //!   statements run against that one.
@@ -357,15 +352,59 @@ fn execute(
     // refuses it against the model first.
     let returns = crate::state::ReturnTypes::from_options(input.result_set_options.as_ref());
     let as_json = format_as_json(input.format_records_as.as_deref());
+    let state = store.lock();
+    // ONE budget for this request: the deadline its statement runs under — the CALL's own
+    // limit, which the state carries — and the response bytes it may produce, shared by
+    // reading the values out of the engine and by rendering them, so the request has a
+    // single output bound.
+    //
+    // `continueAfterTimeout` is carried on it: it says "whether to continue running the
+    // statement after the call times out", which is a property of the REQUEST's budget and of
+    // nothing else (`crate::state::Database::run_within` carries the work on).
+    let budget = state
+        .call_budget()
+        .continuing_after_timeout(input.continue_after_timeout);
+    // And the SESSION serving this call is registered while it is being served, so the server's
+    // own view of its activity reports the backend running this statement — and reports it to
+    // another call for as long as this one is in flight (`crate::state::sessions`). The
+    // registration is dropped when this function returns, on every path it can return on.
+    let sessions = state.sessions.clone();
+    drop(state);
+    let serving = sessions.serving(
+        input.database.as_deref().unwrap_or_default(),
+        admitted.login.as_deref().unwrap_or_default(),
+        &input.sql,
+    );
+    let mut budget = budget.served_by(serving.backend());
+    // What this call is REFUSED for is settled before the session waits: a cluster this
+    // emulator cannot serve, and a `transactionId` that is none of this call's, are faults of
+    // the request and answering them does not depend on the wait the statement asks for.
+    {
+        let mut state = store.lock();
+        let cluster = state.cluster_mut(&input.resource_arn)?;
+        cluster.resolved(admitted);
+        cluster.expire_timed_out_transactions();
+        if let Some(transaction_id) = crate::state::named_transaction(input.transaction_id.as_deref())
+        {
+            cluster
+                .require_the_transaction_of(transaction_id, admitted.login_identity.as_deref())?;
+        }
+    }
+    // The WAIT the statement asks the session for is served by the session itself, before the
+    // data plane is taken: a sleeping session holds no database, so another call's statement
+    // runs meanwhile (`crate::state::serve_the_waits_of`).
+    crate::state::serve_the_waits_of(
+        &input.sql,
+        admitted.engine,
+        std::slice::from_ref(&parameters),
+        &mut budget,
+    );
     let mut state = store.lock();
     let cluster = state.cluster_mut(&input.resource_arn)?;
     cluster.resolved(admitted);
+    // The clock may have ended a transaction while the session waited, so what it owes is
+    // materialised again before the statement runs.
     cluster.expire_timed_out_transactions();
-
-    // ONE budget for this request: the deadline its statement runs under and the
-    // response bytes it may produce, shared by reading the values out of the
-    // engine and by rendering them, so the request has a single output bound.
-    let mut budget = crate::state::RequestBudget::new();
 
     // The transaction this statement is part of, read the way the handler read it: an
     // empty member names none.
@@ -495,7 +534,7 @@ fn statement_failed(error: crate::state::SqlError) -> ExecuteStatementError {
                 TransactionNotFoundException { message },
             )
         }
-        crate::state::SqlError::Timeout => {
+        crate::state::SqlError::Timeout | crate::state::SqlError::CallTimedOut => {
             ExecuteStatementErrorModeled::StatementTimeoutException(StatementTimeoutException {
                 message,
                 db_connection_id: 0,

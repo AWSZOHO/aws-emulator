@@ -54,7 +54,9 @@
 //!
 //! * a DEFAULT-DENY authorizer ([`confine_to_data_plane`]) — only reading and
 //!   writing this database's own tables, the DDL that defines them, transactions,
-//!   and the SQL functions named in [`PERMITTED_FUNCTIONS`] are allowed. The
+//!   and the SQL functions named in [`PERMITTED_FUNCTIONS`], together with the built-ins of
+//!   the engine the addressed cluster RUNS ([`dialect_builtins`], [`text_builtins`] and
+//!   [`sleep_builtin`]), are allowed. The
 //!   functions and the virtual-table modules are ALLOW-LISTS, not lists of
 //!   refusals: a function or module a future SQLite or `rusqlite` build makes
 //!   available is denied until it is reviewed and named, so nothing that reaches
@@ -85,9 +87,11 @@
 //!   `PROGRESS_HANDLER_OPS` virtual-machine instructions once its deadline has
 //!   passed (a wall-clock timeout cannot preempt a CPU-bound query), reported as
 //!   `StatementTimeoutException`.
-//! * TIME: [`STATEMENT_TIME_BUDGET`] is ONE deadline per REQUEST, carried by the
-//!   [`RequestBudget`] every statement of a `BatchExecuteStatement` shares, so N
-//!   parameter sets cannot buy N times the budget; [`in_data_plane`] runs the
+//! * TIME: the CALL's own limit ([`STATEMENT_TIME_BUDGET`], the API's documented one) is ONE
+//!   deadline per REQUEST, carried by the [`RequestBudget`] every statement of a
+//!   `BatchExecuteStatement` shares, so N parameter sets cannot buy N times the budget — and
+//!   the WAIT a statement asks the session for ([`sleep_builtin`]) is bounded by that same
+//!   deadline, before the data plane is taken; [`in_data_plane`] runs the
 //!   whole synchronous unit on the blocking pool under the outer
 //!   [`REQUEST_TIME_BUDGET`], so no engine work ever occupies an async worker or
 //!   holds the state lock across an await.
@@ -135,6 +139,17 @@ mod condition;
 /// plane: its clock and the database a statement runs against.
 mod dialect_builtins;
 
+/// The STRING and DIGEST built-ins of that same engine, given to it beside them.
+mod text_builtins;
+
+/// And the built-in that makes the session WAIT, with the deadline that bounds a wait.
+mod sleep_builtin;
+
+/// The SESSIONS this front door is serving right now, which is what the server's own view of
+/// its activity reports.
+pub mod sessions;
+pub use sessions::{ServedSession, Session, Sessions};
+
 /// How an Aurora MySQL cluster words an error its database raised: the other wording of
 /// those same conditions.
 mod mysql;
@@ -164,30 +179,79 @@ use postgres::{PgType, Plan, TypeClass};
 /// A handle on this service's store, as a handler gets it from [`service_state`].
 pub type Store = ::engine::ServiceState<ComAmazonawsRdsdataRdsdataserviceState>;
 
-/// Wall clock ONE REQUEST's statements may run for before the engine aborts
-/// them. Chosen here (the Data API's own statement timeout is not documented as a
-/// value), which is why it is enforced as a budget and reported as the modelled
-/// `StatementTimeoutException`.
-pub const STATEMENT_TIME_BUDGET: Duration = Duration::from_secs(2);
+/// Wall clock ONE CALL's statements may run for before the Data API terminates the call.
+///
+/// The API's OWN limit, not a bound chosen here: the Data API runs a statement synchronously
+/// and terminates a call that has not finished inside its documented 45-second limit, which is
+/// the timeout `ExecuteStatement`'s own `continueAfterTimeout` member is about ("whether to
+/// continue running the statement after the call times out"). A call that reaches it is the
+/// modelled `StatementTimeoutException`, carrying [`STATEMENT_TIMEOUT_MESSAGE`].
+///
+/// It is the DEFAULT the state carries
+/// ([`ComAmazonawsRdsdataRdsdataserviceState::call_limit`]), which is what one request's budget
+/// is made from.
+pub const STATEMENT_TIME_BUDGET: Duration = Duration::from_secs(45);
+
+/// What the server tells a caller whose statement its own statement timeout CANCELLED: the
+/// cancellation sentence the engine behind a Data API cluster reports for that condition,
+/// which is the message the modelled `StatementTimeoutException` carries.
+///
+/// Entirely fixed text: the condition is about no value of the request and no value of the
+/// state, so the sentence carries neither.
+pub const STATEMENT_TIMEOUT_MESSAGE: &str = "canceling statement due to statement timeout";
+
+/// What the Data API tells a caller whose CALL reached its limit while the statement went on
+/// running past it (`continueAfterTimeout`): its own sentence for a call that timed out, which
+/// is what the modelled `StatementTimeoutException` then carries — nothing cancelled the
+/// statement, so there is no cancellation to report.
+///
+/// Entirely fixed text, like the cancellation above.
+pub const CALL_TIMED_OUT_MESSAGE: &str = "Request timed out";
 
 /// The outer wall clock on one request's whole unit of engine work, including the
 /// time it spends waiting for the state lock. Chosen here; it is the bound that
 /// holds even if the engine itself never returns.
 ///
 /// DELIBERATELY LONGER than [`STATEMENT_TIME_BUDGET`], with slack for acquiring the
-/// state lock: the inner budget is the one that normally fires, and the engine's
-/// progress handler frees the lock when it does. [`in_data_plane`] explains what the
+/// state lock and for the work a statement GOES ON with past a call that timed out
+/// ([`CONTINUATION_ALLOWANCE`]): the inner budget is the one that normally fires, and the
+/// engine's progress handler frees the lock when it does. [`in_data_plane`] explains what the
 /// ordering buys.
-pub const REQUEST_TIME_BUDGET: Duration = Duration::from_secs(5);
+pub const REQUEST_TIME_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long the work a statement GOES ON with past a call that timed out may take.
+///
+/// `continueAfterTimeout` asks for the statement to "continue running … after the call times
+/// out", so what is left of it is carried out once the call has been answered with the timeout
+/// ([`Database::run_within`]). It is engine work like any other, so it is bounded; inside
+/// [`REQUEST_TIME_BUDGET`], so the whole request still answers under the one outer clock.
+pub const CONTINUATION_ALLOWANCE: Duration = Duration::from_secs(10);
 
 // The ordering above is what bounds the lock-holding window, so it is checked at
 // compile time rather than trusted.
 const _: () = assert!(REQUEST_TIME_BUDGET.as_millis() > STATEMENT_TIME_BUDGET.as_millis());
 
+// And the room a continuation has is inside that outer clock too, so a statement that goes on
+// past a call that timed out cannot take the request past it.
+const _: () = assert!(
+    REQUEST_TIME_BUDGET.as_millis()
+        >= STATEMENT_TIME_BUDGET.as_millis() + CONTINUATION_ALLOWANCE.as_millis()
+);
+
 /// SQLite virtual-machine instructions between two progress callbacks. Small
 /// enough that the budget above is honoured promptly, large enough that the
 /// callback costs nothing measurable.
 const PROGRESS_HANDLER_OPS: i32 = 1_000;
+
+/// The longest a statement WAITS for a row another transaction of this cluster holds.
+///
+/// Far shorter than the call limit above, and deliberately: the wait is made inside the unit
+/// of work that holds this service's state lock, and every path that lets go of a row needs
+/// that same lock, so a wait longer than this could not be satisfied by anything and would
+/// only keep the service from serving its other callers. A row that cannot be had inside it is
+/// reported as the engine's own lock timeout ([`Cluster::lock_wait_ran_out`]) \u2014 the condition
+/// a client sees for a row another transaction is holding.
+const ROW_LOCK_WAIT_CEILING: Duration = Duration::from_secs(2);
 
 /// `ExecuteStatement`'s model doc: "If the binary response data from the database
 /// is more than 1 MB, the call is terminated." Checked before each value is
@@ -309,6 +373,16 @@ pub const MAX_PARAMETER_SETS: usize = 1_000;
 const BATCH_SAVEPOINT_BEGIN: &str = "SAVEPOINT rds_data_batch";
 const BATCH_SAVEPOINT_RELEASE: &str = "RELEASE rds_data_batch";
 const BATCH_SAVEPOINT_ROLLBACK: &str = "ROLLBACK TO rds_data_batch; RELEASE rds_data_batch";
+
+/// The savepoint ONE STATEMENT runs inside where the database it runs against carries a
+/// unique rule whose check a declaration deferred to the statement's own commit
+/// ([`Database::run_and_check_what_it_commits`]): opened before it runs, released once the
+/// deferred checks hold, and rolled back to when one of them does not — so the engine itself
+/// is what leaves nothing behind.
+const STATEMENT_SAVEPOINT_BEGIN: &str = "SAVEPOINT rds_data_statement";
+const STATEMENT_SAVEPOINT_RELEASE: &str = "RELEASE rds_data_statement";
+const STATEMENT_SAVEPOINT_ROLLBACK: &str =
+    "ROLLBACK TO rds_data_statement; RELEASE rds_data_statement";
 
 /// How many clusters, databases per cluster and open transactions per cluster this
 /// emulator stores at once. Each is a store a caller can grow by naming a fresh
@@ -615,6 +689,46 @@ impl TransactionEnd {
     }
 }
 
+/// Serve the WAITS the statement `sql` asks the session for, BEFORE the data plane is taken.
+///
+/// Both engines this API serves document a built-in that "makes the current session's process
+/// sleep", and a session that is sleeping holds nothing: another session's statement runs
+/// against the same database meanwhile, exactly as it does on the server. So the wait is served
+/// HERE, on the request's own thread and outside the lock the data plane is served under, and
+/// the budget carries that it has been served so the statement does not wait again
+/// ([`sleep_builtin`]).
+///
+/// `parameter_sets` is one set per EXECUTION of the statement — one for a single statement, one
+/// per set for a batch — and each execution waits the duration its own set names, exactly as
+/// each of them is one statement of the engine's.
+///
+/// The wait is bounded by that budget like every other unit of engine work: a wait that outruns
+/// it leaves the deadline passed, which is what the statement is then answered with
+/// ([`Database::wait_and_apply`]) — including the work a request asked to CONTINUE past the
+/// call's own timeout, which is why the refusal is left to that path rather than raised here.
+///
+/// A statement whose text this front end cannot read at all asks for no wait: it is refused for
+/// what it is once the data plane reads it.
+pub fn serve_the_waits_of(
+    sql: &str,
+    engine: EngineFamily,
+    parameter_sets: &[Vec<SqlParameter>],
+    budget: &mut RequestBudget,
+) {
+    let waits = postgres::waits_in(sql, engine);
+    budget.waits_served = true;
+    if waits.is_empty() {
+        return;
+    }
+    for parameters in parameter_sets {
+        if sleep_builtin::serve_the_waits(&waits, parameters, budget.deadline).is_err() {
+            // The budget ran out, which is what the statement is answered with: there is
+            // nothing left for the executions after this one to wait with either.
+            return;
+        }
+    }
+}
+
 /// The `transactionStatus` a commit reports — the one it installed a transaction's
 /// writes with, and the one a COMMIT of a transaction that a statement of its own had
 /// already failed in reports too, because what the call reports is the operation the
@@ -662,13 +776,43 @@ const COLUMN_NO_NULLS: i32 = 0;
 const COLUMN_NULLABLE: i32 = 1;
 
 /// Per-service state for com-amazonaws-rdsdata-rdsdataservice. A handler reaches it through [`service_state`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ComAmazonawsRdsdataRdsdataserviceState {
     /// Keyed by the `resourceArn` the caller addresses.
     pub clusters: HashMap<String, Cluster>,
+    /// How long ONE CALL's statements may run for before the call is terminated: the API's own
+    /// documented limit ([`STATEMENT_TIME_BUDGET`]), which every request's budget is made from
+    /// ([`Self::call_budget`]).
+    ///
+    /// Held HERE rather than read from the constant, so a suite can present a statement that
+    /// OUTRUNS the limit by shortening it instead of waiting for the documented one — the same
+    /// way a suite reaches a transaction's own windows by moving the instants they are measured
+    /// from, and never by waiting for wall-clock time to pass.
+    pub call_limit: Duration,
+    /// The sessions this front door is serving right now ([`sessions`]), which is what the
+    /// server's own view of its activity reports and what every call registers in.
+    pub sessions: Sessions,
+}
+
+impl Default for ComAmazonawsRdsdataRdsdataserviceState {
+    fn default() -> Self {
+        Self {
+            clusters: HashMap::new(),
+            call_limit: STATEMENT_TIME_BUDGET,
+            sessions: Sessions::default(),
+        }
+    }
 }
 
 impl ComAmazonawsRdsdataRdsdataserviceState {
+    /// ONE request's budget: the deadline its statements run under — the call limit this state
+    /// carries — the response bytes it may produce, and the record of sessions a statement of it
+    /// reads the server's own activity from.
+    #[must_use]
+    pub fn call_budget(&self) -> RequestBudget {
+        RequestBudget::lasting(self.call_limit).among(self.sessions.clone())
+    }
+
     /// The cluster `resource_arn` names, created empty on first use: the emulator
     /// has no RDS control plane, so any cluster ARN a caller addresses is served —
     /// up to [`MAX_CLUSTERS`] of them, past which a request for a NEW cluster is
@@ -986,10 +1130,17 @@ impl Cluster {
     /// Nothing is held for a cluster whose storage this service does not share: there is no
     /// other surface of it to hold a row against.
     ///
-    /// A row another transaction holds is WAITED for, until the request's own deadline — what
-    /// a statement that names no locking clause does on both engines — and the three ways
-    /// that can end are the conditions those engines report: the wait ran out, waiting would
-    /// close a cycle, or this emulator holds as many rows as it serves.
+    /// A row another transaction holds is WAITED for — what a statement that names no locking
+    /// clause does on both engines — and the three ways that can end are the conditions those
+    /// engines report: the wait ran out, waiting would close a cycle, or this emulator holds as
+    /// many rows as it serves.
+    ///
+    /// The wait is bounded by [`ROW_LOCK_WAIT_CEILING`] rather than by the whole call limit:
+    /// this runs inside the unit of work that holds the state lock, and every path that LETS
+    /// GO of a row — a commit, a rollback, the clock's own rollback — needs that same lock, so
+    /// a longer wait could not be satisfied and would only keep the service from serving
+    /// anybody. A wait that is not satisfied inside it is reported as the engine's own lock
+    /// timeout, which is what a client sees for a row it could not have.
     fn hold_what_it_wrote(
         &mut self,
         transaction_id: &str,
@@ -1016,7 +1167,9 @@ impl Cluster {
             &rows,
             ::service_common::sql_row_locks::LockMode::Exclusive,
             ::service_common::sql_row_locks::WaitPolicy::Wait,
-            budget.deadline(),
+            budget
+                .deadline()
+                .min(Instant::now() + ROW_LOCK_WAIT_CEILING),
         );
         match held {
             ::service_common::sql_row_locks::LockOutcome::Granted(_) => Ok(()),
@@ -1090,6 +1243,11 @@ impl Cluster {
     /// surface of the cluster addresses, so a commit has to leave the data in it rather than
     /// move this service onto a copy of its own that no other surface can see.
     pub fn install_committed(&mut self, name: &str, pending: Database) -> Result<(), SqlError> {
+        let mut pending = pending;
+        // It is the COMMITTED database of its name from here on, so what its statements commit
+        // at their own end is checked at their own end again
+        // ([`Database::commits_each_statement`]).
+        pending.commits_each_statement();
         if let Some(committed) = self.databases.get_mut(name) {
             if committed.is_backed() {
                 committed.absorb(&pending)?;
@@ -2016,6 +2174,25 @@ pub struct Database {
     /// then holds NO row at all ([`Self::rows_it_changed`]) rather than holding a row of its
     /// own as if another transaction had committed it.
     created: Arc<Mutex<HashSet<(String, i64)>>>,
+    /// When the statement running now must be over, shared with the built-in that WAITS so no
+    /// wait can outlive the budget of the request that asked for it
+    /// ([`sleep_builtin::StatementDeadline`], set and cleared by [`Self::run_within`]).
+    deadline: sleep_builtin::StatementDeadline,
+    /// The unique rules of this database whose check a declaration DEFERRED to the commit of
+    /// the transaction they are written in ([`postgres::DeferredUnique`]).
+    ///
+    /// Kept here rather than declared to the engine, because the engine behind this data plane
+    /// checks every unique rule it holds AT ONCE, while a deferred one is checked when the
+    /// work it is part of commits: a statement may leave a duplicate behind for a later
+    /// statement of the same transaction to take away. Replaced wholesale when a table is
+    /// created and dropped with the table, exactly as [`Self::sequence_columns`] is, and
+    /// carried into the copy a transaction writes into and into the database a commit installs.
+    deferred_uniques: Vec<postgres::DeferredUnique>,
+    /// Whether the deferred checks above fall due at the COMMIT that installs this database
+    /// rather than at the end of each statement: true for the private copy a transaction
+    /// writes into ([`Self::snapshot`]), false for a committed database, whose every statement
+    /// commits at its own end.
+    defers_until_commit: bool,
 }
 
 /// What a table's declaration said about a column whose values the ENGINE assigns.
@@ -2148,12 +2325,16 @@ impl Database {
         // ceiling the engine ended up with, so it is read back and a build that
         // would not take one is refused here rather than serving statements the
         // module docs claim are memory-bounded and are not.
+        //
+        // A ceiling TIGHTER than the one asked for is still a ceiling, and the pragma only ever
+        // lowers the process-wide limit it reports — so what is refused here is a build holding
+        // the engine to NO ceiling, or to one WIDER than this emulator asks for.
         let heap_limit = conn
             .pragma_update_and_check(None, "hard_heap_limit", MAX_ENGINE_HEAP_BYTES, |row| {
                 row.get::<_, i64>(0)
             })
             .map_err(SqlError::unavailable)?;
-        if heap_limit != MAX_ENGINE_HEAP_BYTES {
+        if heap_limit <= 0 || heap_limit > MAX_ENGINE_HEAP_BYTES {
             return Err(SqlError::Unavailable(format!(
                 "the engine would not take a {MAX_ENGINE_HEAP_BYTES}-byte heap ceiling; \
                  it reports {heap_limit}"
@@ -2263,12 +2444,14 @@ impl Database {
         // And the BUILT-IN FUNCTIONS of the engine THIS CLUSTER RUNS, which the engine behind
         // this data plane has none of: a client asking an Aurora MySQL cluster for its own
         // clock (`UTC_TIMESTAMP(6)`, `NOW()`, `CURDATE()`) or an Aurora PostgreSQL one for its
-        // (`now()`, `clock_timestamp()`), and either for the database it is running against,
-        // calls a built-in of that engine's own reference, so the statement is RUN
-        // ([`dialect_builtins`]). A function the OTHER family defines is refused there as the
-        // engine refuses a function it does not have — worded for the caller by
-        // [`Self::in_the_engines_words`].
-        dialect_builtins::register_engine_builtins(&conn, engine, name)
+        // (`now()`, `clock_timestamp()`), for the database it is running against, for the
+        // string and digest functions either engine's reference documents, or for the one that
+        // makes the session WAIT, calls a built-in of that engine's own reference, so the
+        // statement is RUN ([`dialect_builtins`]). A function the OTHER family defines is
+        // refused there as the engine refuses a function it does not have — worded for the
+        // caller by [`Self::in_the_engines_words`].
+        let deadline = sleep_builtin::StatementDeadline::default();
+        dialect_builtins::register_engine_builtins(&conn, engine, name, &deadline)
             .map_err(SqlError::unavailable)?;
 
         // Default deny on every SQL action, installed LAST so the settings above
@@ -2286,6 +2469,9 @@ impl Database {
             backed: backing.is_some(),
             changed: Arc::new(Mutex::new(Vec::new())),
             created: Arc::new(Mutex::new(HashSet::new())),
+            deadline,
+            deferred_uniques: Vec::new(),
+            defers_until_commit: false,
         })
     }
 
@@ -2304,7 +2490,7 @@ impl Database {
         }
         self.engine = engine;
         if let Err(error) =
-            dialect_builtins::register_engine_builtins(&self.conn, engine, &self.name)
+            dialect_builtins::register_engine_builtins(&self.conn, engine, &self.name, &self.deadline)
         {
             // Only reachable if the engine refuses to define a function at all, which leaves
             // the previous family's definitions in place; the statement's own answer is then
@@ -2443,6 +2629,8 @@ impl Database {
         // and the CONTENT has moved, so this database is at a version of its own, which is
         // what every open transaction on it compares against.
         self.sequence_columns = from.sequence_columns.clone();
+        // And the same unique rules, deferred by the same declarations.
+        self.deferred_uniques = from.deferred_uniques.clone();
         self.version = next_version();
         Ok(())
     }
@@ -2465,6 +2653,10 @@ impl Database {
         // and the same CONTENT, so it is at the same version as the database it was
         // taken from.
         copy.sequence_columns = self.sequence_columns.clone();
+        copy.deferred_uniques = self.deferred_uniques.clone();
+        // A transaction writes into this copy, so the checks those declarations deferred fall
+        // due at the commit that installs it and not at the end of each of its statements.
+        copy.defers_until_commit = true;
         copy.version = self.version;
         Ok(copy)
     }
@@ -2608,6 +2800,39 @@ impl Database {
         sql: &str,
         parameters: &[SqlParameter],
     ) -> Result<StatementOutcome, SqlError> {
+        let outcome = self.run_under(budget, sql, parameters);
+        // And a statement the call's own limit cut short GOES ON where the request asked it to
+        // ("continue running the statement after the call times out"): what is left of it is
+        // carried out under a continuation's own budget, and the CALL is still answered with
+        // the timeout it earned — so the work the statement was performing survives past that
+        // refusal, which is what `continueAfterTimeout` is for.
+        //
+        // EXACTLY ONE continuation, and no re-entry: this runs the statement again through the
+        // same call below rather than through itself, and the continuation's budget carries
+        // [`CONTINUATION_ALLOWANCE`] and no continuation of its own — so the frame depth is
+        // constant and the work past the timeout is bounded by that allowance, inside the one
+        // outer clock [`REQUEST_TIME_BUDGET`] holds the whole request to.
+        if matches!(outcome, Err(SqlError::Timeout)) && budget.continue_after_timeout {
+            let mut carried_on = budget.continuation();
+            if let Err(error) = self.run_under(&mut carried_on, sql, parameters) {
+                ::tracing::warn!(
+                    message = %error.message(),
+                    "a statement carried on past a call that timed out did not finish"
+                );
+            }
+            return Err(SqlError::CallTimedOut);
+        }
+        outcome
+    }
+
+    /// Run `sql` under `budget` and report what the engine did, without carrying anything on
+    /// past a timeout: the one unit of engine work [`Self::run_within`] is made of.
+    fn run_under(
+        &mut self,
+        budget: &mut RequestBudget,
+        sql: &str,
+        parameters: &[SqlParameter],
+    ) -> Result<StatementOutcome, SqlError> {
         let deadline = budget.deadline;
         self.conn
             .progress_handler(
@@ -2616,7 +2841,11 @@ impl Database {
             )
             .map_err(SqlError::unavailable)?;
         let watchdog = Watchdog::arm(self.conn.get_interrupt_handle(), deadline);
-        let outcome = self.run_bounded(budget, sql, parameters);
+        // And the deadline the built-in that WAITS watches, so a wait a statement asks for
+        // cannot outlive the budget of the request that asked for it.
+        self.deadline.set(deadline);
+        let outcome = self.run_and_check_what_it_commits(budget, sql, parameters);
+        self.deadline.clear();
         // Dismissed first, so the engine is never asked to unwind a statement
         // that is no longer running.
         drop(watchdog);
@@ -2629,6 +2858,84 @@ impl Database {
             self.version = next_version();
         }
         outcome
+    }
+
+    /// Run one statement and, where that statement's own end is a COMMIT, check the unique
+    /// rules whose check a declaration DEFERRED to it.
+    ///
+    /// A statement nothing wrapped in a transaction commits when it finishes, so the deferred
+    /// checks of the database it ran against fall due then. It therefore runs inside a
+    /// savepoint the ENGINE itself undoes when one of those checks does not hold, so such a
+    /// statement leaves nothing behind — exactly as it leaves nothing behind when the engine
+    /// refuses it outright. A statement of a TRANSACTION defers them further
+    /// ([`Self::defers_until_commit`]): the duplicate it leaves may stand until the commit
+    /// that installs its database checks it ([`Self::require_deferred_uniques_hold`]).
+    ///
+    /// A database no declaration deferred a check on runs the statement as it is: there is
+    /// nothing for a savepoint to undo.
+    fn run_and_check_what_it_commits(
+        &mut self,
+        budget: &mut RequestBudget,
+        sql: &str,
+        parameters: &[SqlParameter],
+    ) -> Result<StatementOutcome, SqlError> {
+        if self.defers_until_commit || self.deferred_uniques.is_empty() {
+            return self.run_bounded(budget, sql, parameters);
+        }
+        self.conn
+            .execute_batch(STATEMENT_SAVEPOINT_BEGIN)
+            .map_err(SqlError::from_engine)?;
+        let outcome = self
+            .run_bounded(budget, sql, parameters)
+            .and_then(|outcome| {
+                self.require_deferred_uniques_hold()?;
+                Ok(outcome)
+            });
+        let closed = match outcome.is_ok() {
+            true => self.conn.execute_batch(STATEMENT_SAVEPOINT_RELEASE),
+            false => self.conn.execute_batch(STATEMENT_SAVEPOINT_ROLLBACK),
+        };
+        if let Err(error) = closed {
+            tracing::error!(
+                %error,
+                "the rds-data data plane could not close a statement's own savepoint"
+            );
+        }
+        outcome
+    }
+
+    /// Refuse the work about to be committed where a unique rule whose check was DEFERRED to
+    /// this commit does not hold.
+    ///
+    /// Called where the work commits: at the end of a statement nothing wrapped in a
+    /// transaction ([`Self::run_and_check_what_it_commits`]) and at the `CommitTransaction`
+    /// that installs a transaction's database. The duplicate is looked for by asking the
+    /// DATABASE — the rows the rule covers, grouped by the values it is over
+    /// ([`postgres::deferred_unique_check`]) — so nothing here reads a statement's text to
+    /// decide whether the rule holds.
+    ///
+    /// A rule whose table the database no longer holds checks nothing: a statement dropped it,
+    /// and the rule went with it.
+    pub fn require_deferred_uniques_hold(&self) -> Result<(), SqlError> {
+        for deferred in &self.deferred_uniques {
+            let Ok(mut held) = self.conn.prepare(&postgres::deferred_unique_check(deferred)) else {
+                continue;
+            };
+            if held.exists([]).unwrap_or(false) {
+                return Err(SqlError::Engine(postgres::deferred_unique_violation(
+                    &deferred.constraint,
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Make this database the COMMITTED one of its name: the checks a transaction's
+    /// declarations deferred to its commit fall due at the end of each statement again, every
+    /// statement of a committed database committing at its own end
+    /// ([`Self::defers_until_commit`]).
+    fn commits_each_statement(&mut self) {
+        self.defers_until_commit = false;
     }
 
     /// The same failure, worded as the ENGINE THE CLUSTER RUNS words that condition:
@@ -2757,6 +3064,7 @@ impl Database {
         // conflicting key named and only the table's own declaration holds it (see
         // `postgres::plan_upsert`).
         let plan = {
+            let serving = budget.sessions();
             let catalog = postgres::Catalog {
                 database: &self.name,
                 engine: self.engine,
@@ -2765,6 +3073,11 @@ impl Database {
                 column_type: &|column: &str| declared_column_type(&self.conn, column),
                 holds_schema: &|schema: &str| holds_schema(&self.conn, schema),
                 schema_objects: &|schema: &str| schema_objects(&self.conn, schema),
+                // What the server is doing, as this front door's own record of it says
+                // ([`sessions`]): the sessions it is serving now, and which of their backends
+                // is serving THIS statement.
+                sessions: &serving,
+                backend: budget.backend(),
             };
             postgres::plan(sql, &catalog)?
         };
@@ -2772,8 +3085,34 @@ impl Database {
         // CLUSTER runs, with that engine's error code and SQLSTATE — never in the words of
         // whichever engine ran the statement here. Worded with the statement in hand,
         // because the value a duplicate-key diagnostic names is the statement's own.
-        self.apply(&plan, budget, parameters)
+        self.wait_and_apply(&plan, budget, parameters)
             .map_err(|error| self.in_the_engines_words(error, &plan, parameters))
+    }
+
+    /// Serve the WAITS the statement asks the session for, and then run it.
+    ///
+    /// The waiting a statement asks for belongs to the SESSION — both engines' own built-in
+    /// "makes the current session's process sleep" — so it is served here, on the thread the
+    /// request is on, bounded by what that request may spend on the engine: a wait that outruns
+    /// the budget IS the statement outrunning it, so the statement never runs and the request
+    /// is the timeout it is. [`postgres::waited_value_reader`] says why the wait is not left to
+    /// the engine's own evaluation of the call.
+    fn wait_and_apply(
+        &mut self,
+        plan: &Plan,
+        budget: &mut RequestBudget,
+        parameters: &[SqlParameter],
+    ) -> Result<StatementOutcome, SqlError> {
+        if !budget.waits_served {
+            sleep_builtin::serve_the_waits(&plan.waits, parameters, budget.deadline)?;
+        }
+        // A request whose wait ran the budget out has nothing left to run the statement with,
+        // whether that wait was served here or by the session before it took the data plane
+        // ([`serve_the_waits_of`]): the statement is the timeout it is, and nothing of it runs.
+        if Instant::now() >= budget.deadline {
+            return Err(SqlError::Timeout);
+        }
+        self.apply(plan, budget, parameters)
     }
 
     /// Run the planned statement and report what the engine did with it.
@@ -2864,6 +3203,20 @@ impl Database {
                 },
             );
         }
+        // And the unique rules whose check its declarations DEFERRED, remembered the same way
+        // and for the same reason: they belong to the table its definition defines, so a table
+        // defined again carries the rules its current definition declared and a table that was
+        // dropped carries none.
+        for table in plan
+            .dropped_tables
+            .iter()
+            .chain(plan.deferred_constraints.iter().map(|rule| &rule.table))
+        {
+            self.deferred_uniques
+                .retain(|held| !held.table.eq_ignore_ascii_case(table));
+        }
+        self.deferred_uniques
+            .extend(plan.deferred_constraints.iter().cloned());
         // The RESULT is shaped once the statement has been APPLIED, so a statement whose
         // result cannot be returned still did what it said: AWS runs and commits an
         // `INSERT … RETURNING` whose returned value the API cannot represent, and only
@@ -3610,14 +3963,97 @@ const DUPLICATE_COLUMN_UNDER_JSON: &str =
 pub struct RequestBudget {
     deadline: Instant,
     response_bytes_left: usize,
+    /// Whether the statement GOES ON with what is left of it once this budget has run out,
+    /// which is what `continueAfterTimeout` asks for ([`Database::run_within`]).
+    continue_after_timeout: bool,
+    /// Whether the waits this request's statement asks the session for have already been
+    /// served, so a continuation does not serve them again.
+    waits_served: bool,
+    /// The sessions this front door is serving, which a statement of this request reads the
+    /// server's own activity from ([`sessions`]). Empty for a budget made outside a call.
+    sessions: Sessions,
+    /// The backend serving THIS request, which a statement of it reports for itself
+    /// (`pg_backend_pid()`); 0 for a budget no call registered a session for.
+    backend: i64,
 }
 
 impl RequestBudget {
     /// A fresh budget: one request's worth of wall clock and of output.
     pub fn new() -> Self {
+        Self::lasting(STATEMENT_TIME_BUDGET)
+    }
+
+    /// The same, lasting `limit` — the call limit the state carries
+    /// ([`ComAmazonawsRdsdataRdsdataserviceState::call_budget`]).
+    pub fn lasting(limit: Duration) -> Self {
         Self {
-            deadline: Instant::now() + STATEMENT_TIME_BUDGET,
+            deadline: Instant::now() + limit,
             response_bytes_left: MAX_RESPONSE_BYTES,
+            continue_after_timeout: false,
+            waits_served: false,
+            sessions: Sessions::default(),
+            backend: 0,
+        }
+    }
+
+    /// The same budget, reading the server's activity from the record `sessions`.
+    #[must_use]
+    pub fn among(mut self, sessions: Sessions) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// The same budget, for a request the session `backend` is serving: what a statement of it
+    /// reports when it asks which backend is running it.
+    #[must_use]
+    pub fn served_by(mut self, backend: i64) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    /// The sessions this front door is serving, as a statement of this request reads them.
+    #[must_use]
+    pub fn sessions(&self) -> Vec<Session> {
+        self.sessions.running()
+    }
+
+    /// The backend serving this request.
+    #[must_use]
+    pub fn backend(&self) -> i64 {
+        self.backend
+    }
+
+    /// The same budget, for a request that asked for its statement to CONTINUE past a call that
+    /// timed out (`continueAfterTimeout`).
+    #[must_use]
+    pub fn continuing_after_timeout(mut self, continue_after_timeout: bool) -> Self {
+        self.continue_after_timeout = continue_after_timeout;
+        self
+    }
+
+    /// The same budget, for work that REPLAYS statements whose waits the session already
+    /// served: a commit rebases the transaction's own writes onto what is committed now
+    /// ([`Transaction::rebase_onto`]) by running them again, and a wait one of them asked for
+    /// was waited when that statement was first served — a session does not sleep twice for one
+    /// statement.
+    #[must_use]
+    pub fn replaying_served_waits(mut self) -> Self {
+        self.waits_served = true;
+        self
+    }
+
+    /// The budget the work a statement GOES ON with past this call's timeout has: a deadline of
+    /// its own ([`CONTINUATION_ALLOWANCE`]) and what is left of this request's output, with the
+    /// waits the session already served not served again — and no continuation of its own, so
+    /// the work is carried out exactly once.
+    fn continuation(&self) -> Self {
+        Self {
+            deadline: Instant::now() + CONTINUATION_ALLOWANCE,
+            response_bytes_left: self.response_bytes_left,
+            continue_after_timeout: false,
+            waits_served: true,
+            sessions: self.sessions.clone(),
+            backend: self.backend,
         }
     }
 
@@ -3720,8 +4156,13 @@ pub enum SqlError {
     /// wrong with the request, so this is reported as the modelled
     /// `ServiceUnavailableError` (HTTP 503) and not blamed on the caller.
     Capacity(String),
-    /// The statement, or the request, outran its deadline.
+    /// The statement, or the request, outran its deadline, and the statement was CANCELLED
+    /// with it — the condition the engine reports as its own cancellation.
     Timeout,
+    /// The CALL outran the Data API's own limit while the statement went ON running past it,
+    /// which is what `continueAfterTimeout` asks for: the statement was not cancelled, so what
+    /// timed out is the request and not the statement ([`Database::run_within`]).
+    CallTimedOut,
     /// The result set passed [`MAX_RESPONSE_BYTES`].
     ResultTooLarge,
     /// The data plane itself could not be served — not the caller's fault.
@@ -3782,10 +4223,11 @@ impl SqlError {
             Self::TransactionOfAnotherLogin(transaction_id) => {
                 transaction_not_found_message(transaction_id)
             }
-            Self::Timeout => format!(
-                "the statement did not finish within {} seconds",
-                STATEMENT_TIME_BUDGET.as_secs()
-            ),
+            Self::Timeout => STATEMENT_TIMEOUT_MESSAGE.to_string(),
+            // And what it tells one whose call reached that limit while the statement went on
+            // running: the API's own sentence for a call that timed out, there being no
+            // cancellation to report — the statement was never cancelled.
+            Self::CallTimedOut => CALL_TIMED_OUT_MESSAGE.to_string(),
             // What AWS tells a caller whose result passed the response cap: the fixed
             // sentence of that refusal, carrying the limit it passed — which is the
             // response cap the operation's own doc states ("If the binary response data
