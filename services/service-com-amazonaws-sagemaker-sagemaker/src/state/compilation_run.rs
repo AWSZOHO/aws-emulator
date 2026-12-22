@@ -69,9 +69,12 @@ pub async fn run_compilation_job<Eng: Send + Sync + 'static>(
     // this emulator's own IAM answers SageMaker cannot assume backs no leg at all and the job
     // reports that rather than a read it never made. Asked here rather than at the create,
     // because the recorded service ACCEPTS a compilation job around such a role and fails the
-    // job on it ([`execution_role_failure_reason`] is the one reading of what IAM answered).
-    if let Some(detail) = execution_role_failure_reason(ctx, region, &target.role_arn).await {
-        return (failed(compilation_assume_role_failed(&detail)), None);
+    // job on it ([`compilation_assume_role_failed`] is how the compilation API words it).
+    if execution_role_is_unassumable(ctx, region, &target.role_arn).await {
+        return (
+            failed(compilation_assume_role_failed(&target.role_arn)),
+            None,
+        );
     }
     let Some(source) = S3Location::parse(&target.input.s3_uri) else {
         return (
@@ -307,25 +310,47 @@ pub fn derived_data_input_config(model: &[u8]) -> Option<String> {
 const DERIVED_INPUT_NAME: &str = "input";
 
 /// How a compilation job reports an execution role SageMaker could not assume: the exception
-/// class the compilation-job API names such a failure by, then what this emulator's own IAM
-/// ANSWERED about that role.
+/// class the compilation-job API names such a failure by, carrying the exception the role
+/// resolution itself raised — the action SageMaker was not authorized to perform, the role it
+/// was not authorized to perform it on and the trust relationship that role has to carry — and
+/// then the troubleshooting guide the compilation API points a caller at.
 ///
-/// `detail` is the crate's ONE reading of that answer
-/// ([`execution_role_failure_reason`]), so a role this account holds nothing under and a held role
-/// whose trust document withholds the service principal are worded here exactly as every other
-/// run-resolved role in this crate words them, and the only variable part is the role ARN the
-/// request supplied.
+/// Recorded wire behaviour: the compilation API words this failure ONE way whichever reading of
+/// the role this emulator's own IAM answered with, because what the service observed is its own
+/// `sts:AssumeRole` being refused rather than anything it can report about the document behind
+/// that refusal. The two variable parts are the role ARN, taken from the request, and the
+/// service principal a SageMaker execution role's trust document has to admit
+/// ([`SERVICE_PRINCIPAL`], the crate's one reading of it); the doubled single quotes around
+/// that principal and the two spaces before the troubleshooting sentence are the service's own
+/// rendering, so nothing of any one run is written here.
 ///
 /// A compilation job's role is resolved when the job RUNS, so this is the JOB's own reason rather
 /// than a refusal of the call that created it.
 #[must_use]
-pub fn compilation_assume_role_failed(detail: &str) -> String {
-    format!("{ASSUME_ROLE_EXCEPTION}: {detail}")
+pub fn compilation_assume_role_failed(role_arn: &str) -> String {
+    let action = ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION;
+    format!(
+        "{ASSUME_ROLE_EXCEPTION}: <InvalidInputException(message=\"SageMaker is not authorized \
+         to perform: {action} on resource: {role_arn}. Check if you have a trust relationship \
+         for ''{SERVICE_PRINCIPAL}'' to assume the role.\")>{FAILURE_REASON_BREAK}For further \
+         troubleshooting common failures please visit: {COMPILATION_TROUBLESHOOTING_GUIDE}"
+    )
 }
+
+/// What a `FailureReason` carrying both the exception a leg raised and the troubleshooting
+/// sentence that follows it separates the two by, which is the compilation API's own rendering:
+/// a client surfacing the reason shows the exception and the guide apart.
+const FAILURE_REASON_BREAK: &str = "  ";
 
 /// The class the compilation-job API names a failure to assume the job's execution role by,
 /// which is what a client matching the reason reads it off.
 const ASSUME_ROLE_EXCEPTION: &str = "AssumeRoleException";
+
+/// The guide the compilation API points a caller at for a job that failed, which its own
+/// `FailureReason` ends with: the SageMaker Developer Guide's page on troubleshooting Neo
+/// compilation failures.
+const COMPILATION_TROUBLESHOOTING_GUIDE: &str =
+    "https://docs.aws.amazon.com/sagemaker/latest/dg/neo-troubleshooting-compilation.html";
 
 /// How SageMaker words a compilation job that could not read the model it was given: the
 /// `ClientError:` class a failure of the caller's own input carries, then the leg that failed

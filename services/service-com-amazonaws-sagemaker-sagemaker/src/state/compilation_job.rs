@@ -93,6 +93,66 @@ pub const COMPILATION_JOB_STOPS_AFTER: Duration = COMPILATION_JOB_PHASE_SPAN;
 /// jump cannot leave it sleeping (see [`publish_compiled_model_when_due`]).
 pub const LONGEST_COMPILATION_JOB_SCHEDULE: Duration = LIFECYCLE_WALK_SETTLES_AFTER;
 
+/// The data input configuration a compilation job reports when its request stated none: the
+/// empty JSON dictionary, i.e. the "JSON dictionary form" `InputConfig$DataInputConfig`
+/// documents, stating no data inputs at all
+/// (`smithy_query(query="doc",shape="InputConfig",member="DataInputConfig")`).
+pub const EMPTY_DATA_INPUT_CONFIG: &str = "{}";
+
+/// The AWS Lambda target, the one member of `TargetDevice` naming something AWS hosts the
+/// compiled model on that the SageMaker AI instance families' prefix does not cover
+/// (`smithy_query(query="shape",shape="TargetDevice")` lists it beside them).
+const LAMBDA_TARGET_DEVICE: &str = "lambda";
+
+/// What every `TargetDevice` naming a SageMaker AI instance family starts with (`ml_c5`,
+/// `ml_inf2`, `ml_trn1` and the rest), as against the edge devices the same enum carries
+/// (`jetson_tx2`, `rasp4b`, `coreml` …), which name hardware the compiled model is deployed TO
+/// rather than an instance AWS hosts it on.
+const CLOUD_INSTANCE_DEVICE_PREFIX: &str = "ml_";
+
+/// How the Amazon ECR repository of a framework's INFERENCE container is spelled, as the
+/// registry-path tables of the Deep Learning Containers spell them (`tensorflow-inference`,
+/// `pytorch-inference`, `mxnet-inference`), beside the training containers of the same
+/// frameworks.
+const INFERENCE_CONTAINER_SUFFIX: &str = "-inference";
+
+/// Whether the target a job was compiled FOR is a cloud instance, which is the one case an
+/// inference image is reported for ([`CompilationJob::inference_image`]).
+///
+/// A request names either a target device or a target platform and never both
+/// ([`COMPILATION_TARGET_IS_AMBIGUOUS`]), and a target PLATFORM names an operating system and
+/// architecture of its own rather than an instance AWS hosts the model on, so only a device of
+/// the cloud families answers this.
+#[must_use]
+fn compiles_for_a_cloud_instance(output: &OutputConfig) -> bool {
+    output.target_device.as_deref().is_some_and(|device| {
+        device == LAMBDA_TARGET_DEVICE || device.starts_with(CLOUD_INSTANCE_DEVICE_PREFIX)
+    })
+}
+
+/// The Amazon ECR path of the container a model trained in `framework` is SERVED by in
+/// `region`: the framework's own inference container, addressed
+/// `<account>.dkr.ecr.<region>.<domain>/<repository>`.
+///
+/// The registry is the one AWS publishes those containers from in the Region, and a Region AWS
+/// publishes none in is left to the only registry this emulator serves there, which is this
+/// account's own ([`aws_publishes_from`] is the one reading of which registry AWS publishes a
+/// SageMaker container from in a Region — the same reading every other image this crate reports
+/// takes). No TAG is named: nothing is pulled for a compiled model, so no version of an image is
+/// claimed; what serves the compiled model is the artifact the job's own run wrote.
+#[must_use]
+fn framework_inference_image(framework: &str, region: &str) -> String {
+    let registry = if aws_publishes_from(region, DEEP_LEARNING_REGISTRY_ACCOUNT) {
+        DEEP_LEARNING_REGISTRY_ACCOUNT
+    } else {
+        ::emulator_server::EMULATOR_ACCOUNT_ID
+    };
+    format!(
+        "{registry}.dkr.ecr.{region}.amazonaws.com/{}{INFERENCE_CONTAINER_SUFFIX}",
+        framework.to_lowercase()
+    )
+}
+
 /// What a compilation job's own RUN produced, recorded by the create that performed it and
 /// revealed by the clock ([`CompilationJob::settle_status`]).
 #[derive(Debug, Clone)]
@@ -335,6 +395,49 @@ impl CompilationJob {
         ModelArtifacts {
             s3_model_artifacts: self.compiled_artifact().unwrap_or_default(),
         }
+    }
+
+    /// "Information about the location in Amazon S3 of the input model artifacts, the name and
+    /// shape of the expected data inputs, and the framework in which the model was trained"
+    /// (`DescribeCompilationJob$InputConfig`): the configuration the job was accepted with,
+    /// carrying the data input configuration IN FORCE for it.
+    ///
+    /// `DataInputConfig` is "the name and shape of the expected data inputs for your trained
+    /// model with a JSON dictionary form" (`InputConfig$DataInputConfig`), so a job accepted
+    /// without one carries the dictionary that states no inputs
+    /// ([`EMPTY_DATA_INPUT_CONFIG`]) rather than no member at all, and a job accepted with one
+    /// carries that value exactly as the request stated it. What the service DERIVED about a
+    /// model whose request stated none is reported on its own member instead
+    /// ([`Self::derived_information`]), so the two are never confused.
+    #[must_use]
+    pub fn reported_input_config(&self) -> InputConfig {
+        InputConfig {
+            data_input_config: Some(
+                self.input_config
+                    .data_input_config
+                    .clone()
+                    .unwrap_or_else(|| EMPTY_DATA_INPUT_CONFIG.to_string()),
+            ),
+            ..self.input_config.clone()
+        }
+    }
+
+    /// "The inference image to use when compiling a model. Specify an image only if the target
+    /// device is a cloud instance" (`DescribeCompilationJob$InferenceImage`): the Amazon ECR path
+    /// of the container that SERVES the model this job compiled, reported with the compiled model
+    /// itself, and the empty image for a job that has none to report.
+    ///
+    /// A job reports an image once its compilation has produced a model for a CLOUD instance,
+    /// which is the one target such a container serves: a model compiled for an edge device or
+    /// for a target platform runs on that device, so no image of AWS's serves it, and a job whose
+    /// compilation produced no model at all — one still running, one that failed, one the caller
+    /// stopped — has nothing for an image to serve yet. The member is reported either way, as the
+    /// artifact and the digest beside it are ([`Self::model_artifacts`]), so a reader always
+    /// finds it and the empty value is the service saying there is no image.
+    #[must_use]
+    pub fn inference_image(&self, region: &str) -> Option<String> {
+        compiles_for_a_cloud_instance(&self.output_config)
+            .then(|| framework_inference_image(&self.input_config.framework, region))
     }
 
     /// "Provides a hash value that uniquely identifies the stored model artifacts"

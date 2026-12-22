@@ -112,7 +112,7 @@ const CANDIDATE_INFERENCE_REPOSITORY: &str = "autogluon-inference";
 /// The Amazon ECR registry account AWS publishes the Deep Learning Containers from — the
 /// registry [`CANDIDATE_INFERENCE_REPOSITORY`] is published in, which the Deep Learning
 /// Containers' registry table gives as one account across the Regions it publishes them in.
-const DEEP_LEARNING_REGISTRY_ACCOUNT: &str = "763104351884";
+pub const DEEP_LEARNING_REGISTRY_ACCOUNT: &str = "763104351884";
 
 /// The Amazon ECR path of the inference container a candidate of this run is served by, in the
 /// Region the job ran in.

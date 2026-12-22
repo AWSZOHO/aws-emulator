@@ -235,10 +235,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compilation_end_time: job.compilation_end_time.map(crate::state::timestamp),
             stopping_condition: job.stopping_condition.clone(),
             // "The inference image to use when compiling a model. Specify an image only if the
-            // target device is a cloud instance": nothing specifies one here — the compiled model
-            // this service serves is the artifact the job's own run built, pulled from no
-            // registry — so there is no image to report.
-            inference_image: None,
+            // target device is a cloud instance": the container that serves a model compiled for
+            // such a target, and nothing for a job compiled for an edge device or a target
+            // platform (`crate::state::CompilationJob::inference_image`).
+            inference_image: job.inference_image(&region),
             model_package_version_arn: job.model_package_version_arn.clone(),
             creation_time: crate::state::timestamp(job.creation_time),
             last_modified_time: crate::state::timestamp(job.last_modified_time),
@@ -249,7 +249,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             model_artifacts: job.model_artifacts(),
             model_digests: job.model_digests(),
             role_arn: job.role_arn.clone(),
-            input_config: job.input_config.clone(),
+            // The configuration the job was accepted with, carrying the data input configuration
+            // in force for it — the request's own, or the dictionary that states none
+            // (`crate::state::CompilationJob::reported_input_config`).
+            input_config: job.reported_input_config(),
             output_config: job.output_config.clone(),
             vpc_config: job.vpc_config.clone(),
             derived_information: job.derived_information(),

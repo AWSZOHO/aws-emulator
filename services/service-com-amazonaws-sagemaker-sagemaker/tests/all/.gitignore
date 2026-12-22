@@ -1,0 +1,5 @@
+# Ad-hoc diagnostic probes: a file whose name carries `scratch`, or one of the `zz_probe`
+# throwaways used while tracing a defect, is never part of the suite `tests/all/main.rs`
+# declares, so it stays out of the repository.
+*scratch*.rs
+zz_probe*.rs

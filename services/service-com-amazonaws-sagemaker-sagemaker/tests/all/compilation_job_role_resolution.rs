@@ -11,8 +11,9 @@
 //!   the call that created it: a `CreateCompilationJob` that satisfies the model's constraints
 //!   and names a job this account does not already hold is ACCEPTED with HTTP 200 and the
 //!   minted `CompilationJobArn`, whatever this account's IAM answers about the role, and a role
-//!   SageMaker cannot assume then surfaces on the JOB — it settles `FAILED` carrying the
-//!   `AssumeRoleException` reason that names the role the request supplied, writes nothing
+//!   SageMaker cannot assume then surfaces on the JOB — it settles `FAILED` carrying the one
+//!   `AssumeRoleException` reason the compilation API words such a failure with, naming the
+//!   `sts:AssumeRole` refused on the role the request supplied, writes nothing
 //!   under its output location, and reports no compiled artifact. The same request with a role
 //!   whose trust document admits the SageMaker service principal compiles and settles
 //!   `COMPLETED` with no failure reason, so nothing but the role accounts for the difference.
@@ -148,17 +149,20 @@ fn compilation_request(row: &Row, name: &str, role: &str, model: &str, output: &
 }
 
 /// How a compilation job reports an execution role SageMaker could not assume: the exception
-/// class, then what this account's IAM answers about the role — that it holds no such role, or
-/// that the role it holds cannot be assumed. Written out here rather than taken from the
-/// implementation, so the assertion is on the service's own wording; the one variable part is the
-/// role ARN the request supplied.
-fn assume_role_failure(unassumable: &Unassumable, role: &str) -> String {
-    match unassumable {
-        Unassumable::HeldNowhere => format!("AssumeRoleException: Role {role} does not exist."),
-        Unassumable::TrustsInstead(_) => {
-            format!("AssumeRoleException: Unable to assume role with RoleArn {role}")
-        }
-    }
+/// class, then the exception the role resolution itself raised — the action SageMaker was not
+/// authorized to perform, the role it was refused on and the trust relationship that role has to
+/// carry — and then the troubleshooting guide the compilation API points a caller at. Written
+/// out here rather than taken from the implementation, so the assertion is on the service's own
+/// wording; the one variable part is the role ARN the request supplied, and the service words
+/// the failure this ONE way whichever way the role is one it cannot assume.
+fn assume_role_failure(role: &str) -> String {
+    format!(
+        "AssumeRoleException: <InvalidInputException(message=\"SageMaker is not authorized to \
+         perform: sts:AssumeRole on resource: {role}. Check if you have a trust relationship for \
+         ''sagemaker.amazonaws.com'' to assume the role.\")>  For further troubleshooting common \
+         failures please visit: \
+         https://docs.aws.amazon.com/sagemaker/latest/dg/neo-troubleshooting-compilation.html"
+    )
 }
 
 /// How the compilation-job API words a name it holds no job under for a call that REPORTS it.
@@ -252,7 +256,7 @@ async fn the_execution_role_is_resolved_by_the_run_and_not_by_the_create() {
         };
 
         let failing_job = format!("compilerolefailing{index}");
-        let expected_reason = assume_role_failure(&row.unassumable, &unassumable_role);
+        let expected_reason = assume_role_failure(&unassumable_role);
         let failing_prefix = format!("{}{failing_job}/", row.output_prefix);
         let failing_output = format!("s3://{OUTPUT_BUCKET}/{failing_prefix}");
         let answered = emulator
