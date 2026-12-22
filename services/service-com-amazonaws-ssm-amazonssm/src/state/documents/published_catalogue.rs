@@ -10,10 +10,14 @@
 //!
 //! What this file carries per entry is the catalogue's own metadata, which is Amazon's to
 //! declare and is not in this service's model: the NAME, the `DocumentType`, the
-//! `TargetType` where the catalogue names one, and WHEN Amazon published it. Everything
+//! `TargetType` where the catalogue names one, WHEN Amazon published it, and — in the tables
+//! beside the entries — the classifications it publishes the document under
+//! ([`published_document_categories`]), the platforms it publishes the document for
+//! ([`published_document_platform_types`]) and the cloud providers it publishes the document
+//! to run against ([`published_document_cloud_providers`]). Everything
 //! else a read reports — the description, the schema version, the parameters, the platform
-//! types, the hash, the `DocumentFormat` the entry is authored in — is derived from the
-//! entry's body by the one content reader ([`parse_document_content`]) and by
+//! types a body does declare, the hash, the `DocumentFormat` the entry is authored in — is
+//! derived from the entry's body by the one content reader ([`parse_document_content`]) and by
 //! [`PublishedDocument::document_format`], exactly as it is for a document a caller
 //! created.
 //!
@@ -650,8 +654,18 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWS-ExportPatchReportToS3"),
     runbook!("AWS-ExtendEbsVolume"),
     runbook!("AWS-HelloWorld"),
+    // The HYBRID runbooks, which act on a node of ANOTHER cloud provider: one family per
+    // provider, each a root runbook beside the child runbooks it runs. Which providers each
+    // of them runs against is the catalogue's own datum
+    // ([`PUBLISHED_DOCUMENT_CLOUD_PROVIDERS`]).
     runbook!("AWS-InstallDistributorPackageOnAzure"),
+    runbook!("AWS-InstallDistributorPackageOnGcp"),
+    runbook!("AWS-InstallDistributorPackageOnGcp-VerifyInstallation"),
     runbook!("AWS-InstallSSMAgentOnAzure"),
+    runbook!("AWS-InstallSSMAgentOnGCP"),
+    runbook!("AWS-InstallSSMAgentOnGCP-ApplyOSPolicy"),
+    runbook!("AWS-InstallSSMAgentOnGCP-SetupAndActivation"),
+    runbook!("AWS-InstallSSMAgentOnGCP-VerifyVMStatus"),
     runbook!("AWS-MigrateIncidentManagerCloudWatchAlarms"),
     runbook!("AWS-MigrateIncidentManagerEventBridgeRules"),
     runbook!("AWS-MigrateSSMDocumentSharingToRAM"),
@@ -1857,6 +1871,52 @@ const PUBLISHED_DOCUMENT_PLATFORM_TYPES: &[(&str, &[&str])] = &[
     ("AWS-ConfigureDocker", &["Windows", "Linux"]),
 ];
 
+/// The `CloudProvider` of a node Microsoft Azure runs
+/// (`smithy_query(query="shape", shape="CloudProvider")`: `AWS | Azure | GCP`).
+const AZURE: &str = "Azure";
+
+/// The `CloudProvider` of a node Google Cloud runs (the same enum).
+const GCP: &str = "GCP";
+
+/// The providers a catalogue entry runs against when the catalogue declares none for it:
+/// Amazon Web Services alone ([`DEFAULT_CLOUD_PROVIDER`]).
+const AWS_ONLY: &[&str] = &[DEFAULT_CLOUD_PROVIDER];
+
+/// The cloud providers the catalogue publishes a document to run against, as `CloudProvider`
+/// values in the order a read reports them, for every entry that runs against something
+/// other than Amazon Web Services.
+///
+/// `CloudProviders` is "the cloud providers that the default version of the document can run
+/// against" (`DocumentIdentifier$CloudProviders`), which for a document Amazon publishes is
+/// the catalogue's own metadata the way the type, the target type and the publication date
+/// are: nobody here created the document, so there is no request to read the member off.
+/// What is here is the HYBRID families, each of which acts on a node ANOTHER provider runs —
+/// installing the agent on it, or a Distributor package through that agent — so the provider
+/// it runs against is the one its own catalogue entry names. An entry NOT listed here runs
+/// against Amazon Web Services alone ([`AWS_ONLY`]), which is what Systems Manager reports
+/// for a document that acts on this cloud's resources.
+const PUBLISHED_DOCUMENT_CLOUD_PROVIDERS: &[(&str, &[&str])] = &[
+    ("AWS-InstallDistributorPackageOnAzure", &[AZURE]),
+    ("AWS-InstallSSMAgentOnAzure", &[AZURE]),
+    ("AWS-InstallDistributorPackageOnGcp", &[GCP]),
+    ("AWS-InstallDistributorPackageOnGcp-VerifyInstallation", &[GCP]),
+    ("AWS-InstallSSMAgentOnGCP", &[GCP]),
+    ("AWS-InstallSSMAgentOnGCP-ApplyOSPolicy", &[GCP]),
+    ("AWS-InstallSSMAgentOnGCP-SetupAndActivation", &[GCP]),
+    ("AWS-InstallSSMAgentOnGCP-VerifyVMStatus", &[GCP]),
+];
+
+/// The cloud providers the catalogue publishes the document `name` to run against, as
+/// `CloudProvider` values — never empty, because the member is bounded at one value from
+/// below (`CloudProviderList`, `@length(min: 1, max: 10)`).
+#[must_use]
+pub fn published_document_cloud_providers(name: &str) -> &'static [&'static str] {
+    PUBLISHED_DOCUMENT_CLOUD_PROVIDERS
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map_or(AWS_ONLY, |(_, providers)| *providers)
+}
+
 /// The classifications the catalogue publishes the document `name` under, as `CategoryEnum`
 /// values, or an EMPTY slice for a document it classifies under none.
 #[must_use]
@@ -1905,6 +1965,22 @@ mod tests {
                 assert!(
                     crate::ops::types::PLATFORM_TYPE_VALUES.contains(platform),
                     "case {name:?}: {platform:?} is not a modelled PlatformType value"
+                );
+            }
+        }
+        for (name, providers) in PUBLISHED_DOCUMENT_CLOUD_PROVIDERS {
+            assert!(
+                published_document(name).is_some(),
+                "case {name:?}: the cloud provider table may name only catalogue documents"
+            );
+            assert!(
+                (1..=10).contains(&providers.len()),
+                "case {name:?}: a CloudProviderList holds 1 to 10 values, got {providers:?}"
+            );
+            for provider in *providers {
+                assert!(
+                    crate::ops::types::CLOUD_PROVIDER_VALUES.contains(provider),
+                    "case {name:?}: {provider:?} is not a modelled CloudProvider value"
                 );
             }
         }

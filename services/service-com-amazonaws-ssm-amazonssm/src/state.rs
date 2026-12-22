@@ -3673,10 +3673,15 @@ impl ComAmazonawsSsmAmazonssmState {
                     hash: hash.to_string(),
                     parsed: parsed.clone(),
                     requires: None,
-                    // A document Amazon publishes runs against Amazon Web Services
-                    // resources ([`documents::DEFAULT_CLOUD_PROVIDER`]): the catalogue
-                    // declares no other provider for one.
-                    cloud_providers: vec![DEFAULT_CLOUD_PROVIDER.to_string()],
+                    // The cloud providers the catalogue publishes this document to run
+                    // against ([`documents::published_document_cloud_providers`]): a
+                    // published document was authored by Amazon rather than created here, so
+                    // which providers it runs against is the catalogue's own datum and not
+                    // one read off a request.
+                    cloud_providers: documents::published_document_cloud_providers(published.name)
+                        .iter()
+                        .map(|provider| (*provider).to_string())
+                        .collect(),
                     attachment_names: Vec::new(),
                     created_date: ::std::time::UNIX_EPOCH
                         + ::std::time::Duration::from_millis(release.created_date_millis),

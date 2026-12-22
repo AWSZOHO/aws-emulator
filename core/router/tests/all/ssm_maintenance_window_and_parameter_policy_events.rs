@@ -57,6 +57,9 @@ const REGION: &str = "us-west-2";
 /// service crate, so a wrong constant in the implementation cannot make this suite pass.
 const EVENT_SOURCE: &str = "aws.ssm";
 
+/// The account every generated emulator presents, which an envelope's `account` names.
+const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
+
 /// The `detail-type` of the event published when a window is enabled or disabled.
 const WINDOW_STATE_CHANGE: &str = "Maintenance Window State-change Notification";
 
@@ -360,8 +363,8 @@ fn statuses_of(envelopes: &[Value], detail_type: &str) -> Vec<String> {
 }
 
 /// Hold the envelope of `detail_type` carrying `status` to the members every event of this
-/// source carries, and answer its `detail`.
-fn asserted_detail(case: &str, envelopes: &[Value], detail_type: &str, status: &str) -> Value {
+/// source carries, and answer the WHOLE envelope.
+fn asserted_event(case: &str, envelopes: &[Value], detail_type: &str, status: &str) -> Value {
     let found = envelopes
         .iter()
         .find(|envelope| {
@@ -380,15 +383,68 @@ fn asserted_detail(case: &str, envelopes: &[Value], detail_type: &str, status: &
         "case {case:?}: expected the source {EVENT_SOURCE:?}, got {found}"
     );
     assert_eq!(
+        found["account"],
+        json!(ACCOUNT),
+        "case {case:?}: expected the account {ACCOUNT:?}, got {found}"
+    );
+    assert_eq!(
         found["region"],
         json!(REGION),
         "case {case:?}: expected the region {REGION:?}, got {found}"
     );
     assert!(
+        found["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "case {case:?}: expected the envelope to carry an id, got {found}"
+    );
+    assert!(
         found["time"].as_str().is_some_and(|at| !at.is_empty()),
         "case {case:?}: expected the envelope to carry a time, got {found}"
     );
-    found["detail"].clone()
+    found.clone()
+}
+
+/// The same, answering its `detail` alone.
+fn asserted_detail(case: &str, envelopes: &[Value], detail_type: &str, status: &str) -> Value {
+    asserted_event(case, envelopes, detail_type, status)["detail"].clone()
+}
+
+/// The ARN of the maintenance window `window_id`, which is "the resource involved in the event"
+/// every event of a window's own surface names — spelled out here rather than taken from the
+/// implementation.
+fn window_arn(window_id: &str) -> String {
+    format!("arn:aws:ssm:{REGION}:{ACCOUNT}:maintenancewindow/{window_id}")
+}
+
+/// The ids `window_id`'s own reads report the run it has opened and that run's one task
+/// execution by, as `(window-execution-id, task-execution-id)`.
+async fn reported_run_ids(
+    router: &MultiServiceRouter,
+    case: &str,
+    window_id: &str,
+) -> (String, String) {
+    let listed = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowExecutions",
+        &json!({ "WindowId": window_id }),
+    )
+    .await;
+    let run_id = listed["WindowExecutions"][0]["WindowExecutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a run of the window, got {listed}"))
+        .to_string();
+    let tasks = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowExecutionTasks",
+        &json!({ "WindowExecutionId": run_id }),
+    )
+    .await;
+    let task_id = tasks["WindowExecutionTaskIdentities"][0]["TaskExecutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the run's task execution, got {tasks}"))
+        .to_string();
+    (run_id, task_id)
 }
 
 /// Seed the node a window's registered target names, the way a node's own registration would.
@@ -835,11 +891,35 @@ async fn a_window_run_performs_its_task(
         },
     )
     .await;
-    let run = asserted_detail(case, &envelopes, EXECUTION_STATE_CHANGE, SUCCESS);
+    let run_event = asserted_event(case, &envelopes, EXECUTION_STATE_CHANGE, SUCCESS);
+    // "The Amazon Resource Names (ARNs) that identify the resources that are involved in the
+    // event": the maintenance WINDOW the run belongs to.
+    assert_eq!(
+        run_event["resources"],
+        json!([window_arn(&window_id)]),
+        "case {case:?}: expected the window's own ARN in resources, got {run_event}"
+    );
+    let run = run_event["detail"].clone();
     assert_eq!(
         run["window-id"],
         json!(window_id),
         "case {case:?}: expected the run's event to name its window, got {run}"
+    );
+    assert!(
+        run["start-time"].as_str().is_some(),
+        "case {case:?}: expected the record's own start instant, got {run}"
+    );
+    // The run's OWN change is about the run and names no task execution; the levels below it
+    // name the record that moved as well.
+    assert!(
+        run["task-execution-id"].is_null(),
+        "case {case:?}: the run's own change names no task execution, got {run}"
+    );
+    let (reported_run, reported_task) = reported_run_ids(&router, case, &window_id).await;
+    assert_eq!(
+        run["window-execution-id"],
+        json!(reported_run),
+        "case {case:?}: expected the run the execution listing reports, got {run}"
     );
     let invoked = asserted_detail(case, &envelopes, INVOCATION_STATE_CHANGE, announced);
     assert_eq!(
@@ -859,6 +939,85 @@ async fn a_window_run_performs_its_task(
         task["window-execution-id"], run["window-execution-id"],
         "case {case:?}: expected the task execution's event to name the run it belongs to, got \
          {task}"
+    );
+    assert_eq!(
+        task["task-execution-id"],
+        json!(reported_task),
+        "case {case:?}: expected the task execution the task listing reports, got {task}"
+    );
+}
+
+/// RULE: the status a transition publishes is the one the record REACHED, so a task the
+/// serving service refused publishes the failure the control plane reports for it — the event
+/// an operator alerts on — naming the same run and task execution the window's own reads do.
+#[tokio::test]
+async fn a_refused_task_publishes_the_failure_its_run_reports() {
+    let case = "a command task addressed to a node this Region holds none of";
+    let (router, engine) = build_router();
+    // No node is seeded: the task below is addressed to one this Region holds none of, so the
+    // service that performs the dispatch refuses it.
+    let queue = given_rule_queue(
+        &router,
+        case,
+        "window-failures",
+        &json!({ "source": [EVENT_SOURCE], "detail-type": [TASK_EXECUTION_STATE_CHANGE] }),
+    )
+    .await;
+    let window_id = given_window(&router, case, "failed-run-window").await;
+    ssm(
+        &router,
+        case,
+        "RegisterTaskWithMaintenanceWindow",
+        &json!({
+            "WindowId": window_id,
+            "TaskArn": SHELL_DOCUMENT,
+            "TaskType": "RUN_COMMAND",
+            "Priority": 1,
+            "MaxConcurrency": "1",
+            "MaxErrors": "1",
+            "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
+            "TaskInvocationParameters": {
+                "RunCommand": { "Parameters": { "commands": ["echo never"] } },
+            },
+        }),
+    )
+    .await;
+    aged(&engine, case, &window_id);
+
+    settled_run(&router, case, &window_id, "FAILED").await;
+    let envelopes = delivered_until(
+        &router,
+        case,
+        &queue,
+        "the task execution reporting the failure its run reports",
+        |held| {
+            statuses_of(held, TASK_EXECUTION_STATE_CHANGE)
+                .iter()
+                .any(|held| held == "FAILED")
+        },
+    )
+    .await;
+    let event = asserted_event(case, &envelopes, TASK_EXECUTION_STATE_CHANGE, "FAILED");
+    assert_eq!(
+        event["resources"],
+        json!([window_arn(&window_id)]),
+        "case {case:?}: expected the window's own ARN in resources, got {event}"
+    );
+    let (reported_run, reported_task) = reported_run_ids(&router, case, &window_id).await;
+    let detail = &event["detail"];
+    assert_eq!(
+        detail["window-execution-id"],
+        json!(reported_run),
+        "case {case:?}: expected the run the execution listing reports, got {event}"
+    );
+    assert_eq!(
+        detail["task-execution-id"],
+        json!(reported_task),
+        "case {case:?}: expected the task execution the task listing reports, got {event}"
+    );
+    assert!(
+        detail["start-time"].as_str().is_some(),
+        "case {case:?}: expected the record's own start instant, got {event}"
     );
 }
 
@@ -1236,6 +1395,11 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
             announced["source"],
             json!(EVENT_SOURCE),
             "case {case:?}: expected the source {EVENT_SOURCE:?}, got {announced}"
+        );
+        assert_eq!(
+            announced["account"],
+            json!(ACCOUNT),
+            "case {case:?}: expected the acting account {ACCOUNT:?}, got {announced}"
         );
         assert_eq!(
             announced["detail-type"],
