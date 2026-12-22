@@ -90,6 +90,26 @@ pub const RECOMMENDATION_STATUS_DELETING: &str = "DELETING";
 pub const RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE: &str =
     "Client token exists but request payload differs";
 
+/// The `RecommendationType` value set this ENDPOINT publishes, which is what a refusal of a
+/// value outside that type ENUMERATES.
+///
+/// A shipped model is a SNAPSHOT of the service: this endpoint's own refusals enumerate a third
+/// member, `HARNESS_RECOMMENDATION`, beside the two the snapshot declares
+/// ([`crate::ops::types::RECOMMENDATION_TYPE_VALUES`]). A caller corrects its request from the
+/// enumeration, so the enumeration has to be the endpoint's.
+///
+/// WHAT IS AND IS NOT DECIDED HERE: only the SENTENCE. Which values the member ADMITS stays the
+/// model's, walked by the framework, so a value listed here that the shipped enum does not
+/// declare is still refused — this plane holds no configuration and no result for a
+/// harness recommendation (`RecommendationConfig` and `RecommendationResult` declare a system
+/// prompt member and a tool description member and nothing else), so a job of that type could
+/// not be configured or reported if it were started.
+pub const PUBLISHED_RECOMMENDATION_TYPES: &[&str] = &[
+    "SYSTEM_PROMPT_RECOMMENDATION",
+    "TOOL_DESCRIPTION_RECOMMENDATION",
+    "HARNESS_RECOMMENDATION",
+];
+
 /// One recommendation job: what `StartRecommendation` persisted, which is what every later
 /// read of the job reports.
 #[derive(Debug, Clone)]

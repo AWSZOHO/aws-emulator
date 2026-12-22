@@ -62,8 +62,10 @@
 //! The evaluator the URI names has to EXIST before anything is evaluated with it: a
 //! `Builtin.` id names one of the built-in evaluators this service provides
 //! ([`BUILTIN_EVALUATORS`]) and any other `Builtin.` name is refused as the bad value it
-//! is, while an id of the customer-evaluator family names a custom evaluator, which only
-//! the control plane creates, so one that was never created is reported missing.
+//! is, while an id of the managed third-party family or of the customer-evaluator family
+//! names a record the component that OWNS evaluators holds — the control plane, which is
+//! what creates them — so an id it holds nothing under is refused rather than evaluated:
+//! a third-party id as the bad value it is, and a customer id as a missing resource.
 //!
 //! ## Shape of an operation
 //!
@@ -1297,12 +1299,17 @@ fn single_trace(spans: &[&TraceSpan]) -> Option<String> {
 /// * a BUILT-IN evaluator is one of the ones this service provides
 ///   ([`BUILTIN_EVALUATORS`]); a `Builtin.` id naming any other is a bad value, so it is
 ///   refused as a `ValidationException` that says which name was not one;
-/// * a PARTNER evaluator belongs to a family no model of this service publishes a
-///   catalogue of, so an id of that family names one;
+/// * a MANAGED THIRD-PARTY evaluator is a partner evaluator the account can run, of a family
+///   no model of this service publishes a catalogue of, so the ones an evaluation can run are
+///   the records the component that OWNS evaluators holds under those ids
+///   ([`crate::state::resolve_custom_evaluator`]) — an id that component holds nothing under
+///   names no managed third-party evaluator and is refused as the bad value it is
+///   ([`crate::state::third_party_evaluator_missing`]), rather than silently evaluated with an
+///   evaluator nothing provides;
 /// * any other id is a CUSTOM evaluator, which is the record the AgentCore CONTROL PLANE
-///   holds under that id ([`crate::state::resolve_custom_evaluator`]) — the plane that
-///   creates, updates and deletes evaluators — so an id that plane holds nothing under is
-///   reported missing and every other one is evaluated with the configuration it holds.
+///   holds under that id — the plane that creates, updates and deletes evaluators — so an id
+///   that plane holds nothing under is reported missing and every other one is evaluated with
+///   the configuration it holds.
 ///
 /// A provided evaluator's ARN is the account-free form `EvaluatorArn`'s second pattern
 /// alternative states
@@ -1331,12 +1338,56 @@ fn resolve_evaluator<Eng: Send + Sync + 'static>(
             .into());
         }
         Some(_) => {}
-        None if !evaluator_id.starts_with(THIRD_PARTY_PREFIX) => {
+        None if evaluator_id.starts_with(THIRD_PARTY_PREFIX) => {
+            return third_party_evaluator(engine, evaluator_id, now);
+        }
+        None => {
             return custom_evaluator(engine, evaluator_id, now);
         }
-        None => {}
     }
-    Ok(ResolvedEvaluator {
+    Ok(provided_evaluator(evaluator_id))
+}
+
+/// The MANAGED THIRD-PARTY evaluator `evaluator_id` names, read off the component that owns
+/// evaluators, or the refusal an id naming none earns.
+///
+/// The catalogue of managed partner evaluators is not published by any model of this service,
+/// so what the owning component holds under the id is the whole of what can be run: an id it
+/// holds nothing under exists nowhere, which is refused as a bad value
+/// ([`crate::state::third_party_evaluator_missing`]) rather than evaluated.
+fn third_party_evaluator<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    evaluator_id: &str,
+    now: ::std::time::SystemTime,
+) -> Result<ResolvedEvaluator, EvaluateError> {
+    match crate::state::resolve_custom_evaluator(engine, evaluator_id, now) {
+        // A managed partner evaluator the owning component holds is an evaluator the SERVICE
+        // provides, not one of this account: `EvaluatorArn`'s account-free alternative covers
+        // the `Builtin.`/`ThirdParty.` families, so it is reported exactly as a built-in one
+        // is, and the judge behind it is the partner's rather than a function of this account.
+        crate::state::ResolvedCustomEvaluator::Held(_) => Ok(provided_evaluator(evaluator_id)),
+        crate::state::ResolvedCustomEvaluator::Missing => {
+            Err(EvaluateErrorModeled::ValidationException(ValidationException {
+                message: crate::state::third_party_evaluator_missing(evaluator_id),
+                reason: FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into())
+        }
+        // Nothing is known about the evaluator: this emulator could not reach the plane
+        // that holds it, which is its own failure and not a missing evaluator.
+        crate::state::ResolvedCustomEvaluator::StoreUnavailable => Err(
+            EvaluateErrorModeled::InternalServerException(InternalServerException {
+                message: Some(crate::state::EVALUATOR_STORE_UNAVAILABLE.to_string()),
+            })
+            .into(),
+        ),
+    }
+}
+
+/// An evaluator the SERVICE provides, as a result reports it.
+fn provided_evaluator(evaluator_id: &str) -> ResolvedEvaluator {
+    ResolvedEvaluator {
         id: evaluator_id.to_string(),
         // `EvaluatorName` admits the `Builtin.`/`ThirdParty.` spellings an id uses, so a
         // provided evaluator's name IS its id — except that the name's own maximum is
@@ -1358,7 +1409,7 @@ fn resolve_evaluator<Eng: Send + Sync + 'static>(
         // for it, and there is no function of the account's to run.
         level: None,
         lambda: None,
-    })
+    }
 }
 
 /// The CUSTOM evaluator `evaluator_id` names, as the control plane holds it.
@@ -1891,4 +1942,82 @@ fn reported(
 /// no evaluator runs here, and reporting that is the honest answer where a number would be
 /// one nothing produced.
 const NO_JUDGE_MODEL_CODE: &str = "NoJudgeModelAvailable";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: an evaluator the SERVICE provides is reported under the id the request named and
+    /// the account-free ARN `EvaluatorArn` publishes for that family, and its NAME is that id —
+    /// except for an id longer than `EvaluatorName`'s maximum, which is named by its last
+    /// segment, the evaluator's own name within its family.
+    ///
+    /// Rows span what the derivation generalises over: the family prefix the id carries, a name
+    /// carrying a dot of its own, and the length either side of the name's maximum (one id
+    /// exactly at it, one past it, and one whose last segment is itself past it).
+    #[test]
+    fn a_provided_evaluator_is_named_by_its_id_within_the_names_own_maximum() {
+        // (case, the id the request named, the name a result reports)
+        let rows: [(&str, &str, &str); 6] = [
+            (
+                "a built-in evaluator",
+                "Builtin.Correctness",
+                "Builtin.Correctness",
+            ),
+            (
+                "a built-in evaluator whose name carries a dot",
+                "Builtin.Goal.Accuracy",
+                "Builtin.Goal.Accuracy",
+            ),
+            (
+                "a managed third-party evaluator",
+                "ThirdParty.acme_labs.Faithfulness",
+                "ThirdParty.acme_labs.Faithfulness",
+            ),
+            (
+                // 48 characters: the longest id that IS its own name.
+                "an id exactly at the name's maximum",
+                "ThirdParty.acme_labs.Faithfulness_With_Suffix_01",
+                "ThirdParty.acme_labs.Faithfulness_With_Suffix_01",
+            ),
+            (
+                // 49 characters: one past it, so the last segment names it.
+                "an id one character past the name's maximum",
+                "ThirdParty.acme_labs.Faithfulness_With_Suffix_012",
+                "Faithfulness_With_Suffix_012",
+            ),
+            (
+                "an id whose last segment is itself past the maximum",
+                "ThirdParty.acme.Faithfulness_With_A_Suffix_So_Long_It_Passes_The_Maximum_Alone",
+                "Faithfulness_With_A_Suffix_So_Long_It_Passes_The",
+            ),
+        ];
+        for (case, evaluator_id, expected_name) in rows {
+            let provided = provided_evaluator(evaluator_id);
+            assert_eq!(
+                (
+                    provided.id.as_str(),
+                    provided.name.as_str(),
+                    provided.arn.as_str(),
+                ),
+                (
+                    evaluator_id,
+                    expected_name,
+                    format!("arn:aws:bedrock-agentcore:::evaluator/{evaluator_id}").as_str(),
+                ),
+                "case {case:?}: expected the provided evaluator's own identity, got {provided:?}"
+            );
+            assert!(
+                provided.name.chars().count() <= MAX_EVALUATOR_NAME,
+                "case {case:?}: expected a name within {MAX_EVALUATOR_NAME} characters, got {:?}",
+                provided.name
+            );
+            assert!(
+                provided.level.is_none() && provided.lambda.is_none(),
+                "case {case:?}: a provided evaluator registers no level and no function of this \
+                 account, got {provided:?}"
+            );
+        }
+    }
+}
 

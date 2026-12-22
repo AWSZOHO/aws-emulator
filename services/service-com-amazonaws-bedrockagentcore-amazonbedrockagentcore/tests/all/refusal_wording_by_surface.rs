@@ -257,6 +257,47 @@ async fn a_collection_past_or_below_its_length_states_no_value() {
     refuse_each(&router, cases).await;
 }
 
+/// A type this ENDPOINT publishes a value set of its own for is enumerated as the endpoint
+/// publishes it — a value the shipped model snapshot has not caught up with included — rather
+/// than as the snapshot declares it.
+///
+/// A caller corrects its request from the enumeration, so the enumeration has to be the
+/// endpoint's: `RecommendationType` is published with a third member beside the two the
+/// snapshot declares. Which values the member ADMITS is still the model's, so the request below
+/// is refused either way; what this pins is the set the refusal NAMES.
+#[tokio::test]
+async fn a_published_enum_value_set_is_listed_as_the_endpoint_publishes_it() {
+    let router = emulator();
+    let cases = vec![Case {
+        name: "StartRecommendation, a type outside the published set",
+        method: "POST",
+        path: "/recommendations".to_string(),
+        headers: Vec::new(),
+        body: Some(json!({
+            "name": "checkout_flow",
+            "type": "NOT_A_RECOMMENDATION_TYPE",
+            "recommendationConfig": {"systemPromptRecommendationConfig": {
+                "systemPrompt": {"text": "You are a careful checkout assistant."},
+                "agentTraces": {"sessionSpans": [{
+                    "name": "agent.turn.0",
+                    "traceId": "00000000000000000000000000000000",
+                    "attributes": {"gen_ai.system": "bedrock-agentcore"},
+                }]},
+            }},
+        })),
+        expected: enum_refusal(
+            "type",
+            &[
+                "TOOL_DESCRIPTION_RECOMMENDATION",
+                "SYSTEM_PROMPT_RECOMMENDATION",
+                "HARNESS_RECOMMENDATION",
+            ],
+        ),
+        withheld: Some("NOT_A_RECOMMENDATION_TYPE".to_string()),
+    }];
+    refuse_each(&router, cases).await;
+}
+
 /// The whole message a STRING below its `@length` minimum is refused with.
 fn below_the_length(member: &str, min: usize) -> String {
     format!(

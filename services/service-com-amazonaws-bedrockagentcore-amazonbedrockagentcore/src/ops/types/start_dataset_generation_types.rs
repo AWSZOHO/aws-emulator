@@ -24,13 +24,13 @@ pub struct StartDatasetGenerationInput {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#GenerationSource")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GenerationSource {
     traceGeneration(TraceGenerationSource),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#TraceGenerationSource")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TraceGenerationSource {
     pub source_config: TraceSourceConfig,
     pub selection: Option<GenerationSelection>,
@@ -41,20 +41,23 @@ pub struct TraceGenerationSource {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#GenerationSelection")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GenerationSelection {
     Filters(GenerationFilters),
     Identifiers(GenerationIdentifiers),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GenerationIdentifiers")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GenerationIdentifiers {
     pub session_ids: Option<Vec<String>>,
     pub trace_ids: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#StartDatasetGenerationResponse")]
+/// `StartDatasetGenerationResponse`. Its schema and serializer come from
+/// [`super::generation_source_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` carries `@timestampFormat("date-time")`, and the derive does not put
+/// that trait on a member schema — see `types/generation_source_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct StartDatasetGenerationOutput {
     pub generation_id: String,

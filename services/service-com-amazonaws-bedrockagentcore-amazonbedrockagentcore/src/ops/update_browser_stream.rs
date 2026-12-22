@@ -7,7 +7,8 @@
 //! ([`crate::state::BrowserSessionRecord::set_automation_stream_enabled`]) and every
 //! later [`crate::ops::get_browser_session`] reports it. A replayed `clientToken`
 //! answers with the update it already applied, and a session that is terminated has no
-//! stream left to update.
+//! stream left to update, which is the modelled 400 `ValidationException` rather than a
+//! conflict: such a session cannot be restarted, so no retry of the call can succeed.
 //!
 //! A browser is NOT this data plane's resource, so the `browserIdentifier` is resolved
 //! against the component that owns browsers ([`crate::state::resolve_browser`]) before
@@ -127,7 +128,7 @@ pub enum UpdateBrowserStreamErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -248,14 +249,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A session that is no longer running has no stream to update: a stop "releases
-        // associated resources and makes the session unavailable for further use", and
-        // `ConflictException` is the modelled answer for a request that conflicts with
-        // the current state of the resource.
+        // associated resources and makes the session unavailable for further use" and the
+        // model documents that such a session cannot be restarted, so the `sessionId` no
+        // longer addresses a stream anything can be updated on. That is a request this
+        // service cannot serve however often it is retried — not a conflict with work under
+        // way — so it is the modelled 400 `ValidationException`, carrying `message` alone:
+        // every member of the request is well formed and what does not hold is the state of
+        // the session they address, so there is nothing for `reason` to classify or for
+        // `fieldList` to name. The sentence is the one every caller that finds such a session
+        // states ([`crate::state::browser_session_not_active`]).
         if session.status_as_of(now) == crate::state::BROWSER_SESSION_TERMINATED {
-            return Err(UpdateBrowserStreamErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::session_already_terminated(&input.session_id)),
-                },
+            return Err(UpdateBrowserStreamErrorModeled::ValidationException(
+                ValidationRefusal::unclassified(crate::state::browser_session_not_active(
+                    &input.session_id,
+                )),
             )
             .into());
         }

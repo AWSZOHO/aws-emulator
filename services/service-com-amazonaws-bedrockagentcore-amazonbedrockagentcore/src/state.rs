@@ -245,6 +245,12 @@ pub use custom_evaluators::*;
 mod dataset_executions;
 pub use dataset_executions::*;
 
+/// The dataset-generation plane: [`DatasetGenerationRecord`], the generations
+/// `StartDatasetGeneration` writes and `GetDatasetGeneration` reports back, and
+/// [`generation_window`], the window each one reads sessions from.
+mod dataset_generations;
+pub use dataset_generations::*;
+
 /// The agent-runtime plane: [`resolve_runtime_endpoint`], which says which endpoint of
 /// which runtime a data-plane call addresses, and [`RuntimeSessionRecord`], the sessions
 /// running in one.
@@ -834,6 +840,14 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// a replayed token answers with that job instead of starting a second one. Bounded by
     /// [`MAX_RECOMMENDATION_IDEMPOTENCY_RECORDS`].
     pub recommendation_idempotency: BTreeMap<String, String>,
+    /// The dataset generations `StartDatasetGeneration` started, keyed by the `generationId`
+    /// this emulator minted for each one. Bounded by [`MAX_DATASET_GENERATIONS`]; see
+    /// [`dataset_generations`].
+    pub dataset_generations: BTreeMap<String, DatasetGenerationRecord>,
+    /// The `generationId` each `StartDatasetGeneration` `clientToken` already started, so a
+    /// replayed token answers with that generation instead of starting a second one. Bounded
+    /// by [`MAX_DATASET_GENERATION_IDEMPOTENCY_RECORDS`].
+    pub dataset_generation_idempotency: BTreeMap<String, String>,
     /// The payment sessions `CreatePaymentSession` opened, keyed by the
     /// `paymentSessionId` this emulator minted for each one. Bounded by
     /// [`MAX_PAYMENT_SESSIONS`]; see [`payment_sessions`].
@@ -2674,6 +2688,9 @@ pub enum NotFoundResource {
     /// that member, `recommendationId=<id>`, rather than by the identifier alone
     /// ([`NotFoundResource::message`]).
     Recommendation,
+    /// One dataset generation of a dataset, addressed by the `generationId` the start minted
+    /// for it.
+    DatasetGeneration,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,
     /// A payment intent a payment manager owns, addressed by `paymentIntentId`.
@@ -2698,6 +2715,7 @@ impl NotFoundResource {
             Self::BrowserProfile => "Browser profile",
             Self::BatchEvaluation => "Batch Evaluation",
             Self::Recommendation => "Recommendation",
+            Self::DatasetGeneration => "Dataset generation",
             Self::PaymentSession => "Payment session",
             Self::PaymentIntent => "Payment intent",
             Self::ExtractionJob => "Extraction job",

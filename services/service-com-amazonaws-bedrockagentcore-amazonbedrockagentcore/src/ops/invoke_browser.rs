@@ -375,9 +375,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run out, is `TERMINATED` and cannot be restarted, so the `sessionId` no longer
         // addresses anything an action can be performed on.
         if session.status_as_of(now) == crate::state::BROWSER_SESSION_TERMINATED {
-            return Err(session_not_active(crate::state::browser_session_not_active(
-                &input.session_id,
-            ))
+            return Err(session_not_active(
+                crate::state::browser_action_session_not_active(&input.session_id),
+            )
             .into());
         }
 

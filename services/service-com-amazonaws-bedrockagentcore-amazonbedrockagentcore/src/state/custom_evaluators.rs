@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The evaluator an on-demand evaluation runs: [`resolve_custom_evaluator`], which reads
-//! the evaluator an `evaluatorId` of the customer-evaluator family names off the component
-//! that OWNS evaluators, and [`invoke_code_evaluator`], which runs the function a
-//! code-based one is configured with.
+//! the evaluator an `evaluatorId` names off the component that OWNS evaluators, and
+//! [`invoke_code_evaluator`], which runs the function a code-based one is configured with.
 //!
 //! A custom evaluator is created, read, updated and deleted through the AgentCore CONTROL
 //! plane (`CreateEvaluator` / `GetEvaluator` / `UpdateEvaluator` / `DeleteEvaluator`), so
 //! the evaluator a data-plane evaluation runs with is the record that plane holds — an id
-//! naming none is the only one reported missing. Reading that store materialises the
-//! deletions the clock has already made due, which were owed at this instant whether or
-//! not anybody called; nothing else of either plane's state is changed.
+//! naming none is the only one reported missing. A MANAGED THIRD-PARTY evaluator is read off
+//! the same store for the same reason: no model of either plane publishes a catalogue of that
+//! family, so the managed partner evaluators an evaluation can run are the records the owning
+//! component holds under those ids and no others ([`third_party_evaluator_missing`] is how an
+//! id of that family naming none is worded). Reading that store materialises the deletions the
+//! clock has already made due, which were owed at this instant whether or not anybody called;
+//! nothing else of either plane's state is changed.
 
 use std::time::{Duration, SystemTime};
 
@@ -40,6 +43,21 @@ pub const EVALUATOR_LEVEL_TOOL_CALL: &str = "TOOL_CALL";
 pub const EVALUATOR_LEVEL_TRACE: &str = "TRACE";
 /// See [`EVALUATOR_LEVEL_TOOL_CALL`].
 pub const EVALUATOR_LEVEL_SESSION: &str = "SESSION";
+
+/// How this service words the refusal of an `evaluatorId` of the MANAGED THIRD-PARTY family
+/// that names no evaluator the service holds: fixed text with the requested id as its only
+/// variable part, naming what the caller has to send instead.
+///
+/// An id of that family is pattern-valid without naming anything: the pattern fixes its shape
+/// (`ThirdParty.<vendor>.<metric>`), and whether such an evaluator exists is a fact about the
+/// managed partner evaluators the account can run, which is why the request is refused over
+/// the VALUE it carried rather than reported as a missing resource.
+pub fn third_party_evaluator_missing(evaluator_id: &str) -> String {
+    format!(
+        "Third-party evaluator {evaluator_id} does not exist. Please provide a valid managed \
+         third-party evaluator id and retry."
+    )
+}
 
 /// What an `evaluatorId` of the customer-evaluator family resolved to.
 #[derive(Debug, Clone)]

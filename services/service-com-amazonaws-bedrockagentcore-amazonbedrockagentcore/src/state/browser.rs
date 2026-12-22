@@ -659,20 +659,26 @@ pub fn resolve_browser<Eng: Send + Sync + 'static>(
 /// browsers could not be reached.
 pub const BROWSER_STORE_UNAVAILABLE: &str = "the browser store is unavailable";
 
-/// How this service words the `ValidationException` an action gets when the browser
-/// session it names is no longer running: `Browser session <sessionId> is not active. Start
-/// a new session or provide a valid session ID`, with the session taken from the request as
-/// the sentence's only variable part.
+/// How this service words the `ValidationException` a call gets when the browser session it
+/// names is no longer running: `Browser session <sessionId> is not active`, with the session
+/// taken from the request as the sentence's only variable part.
 ///
 /// A session that has been stopped or has run out of time-to-live cannot be made usable
 /// again — the model documents that a stopped session cannot be restarted — so the
 /// condition is a request member that no longer addresses a session anything can be
-/// performed on, not a state the caller can resolve and retry, which is why the sentence
-/// names starting a new session as what the caller does next.
+/// performed on, not a state the caller can resolve and retry. ONE stem for every caller that
+/// finds such a session, so two of them cannot word the same condition differently; the ACTION
+/// surface states what the caller does next after it ([`browser_action_session_not_active`]).
 pub fn browser_session_not_active(session_id: &str) -> String {
+    format!("Browser session {session_id} is not active")
+}
+
+/// [`browser_session_not_active`] as the ACTION surface states it: the same stem, followed by
+/// what the caller does next, which is what a browser action is refused with.
+pub fn browser_action_session_not_active(session_id: &str) -> String {
     format!(
-        "Browser session {session_id} is not active. Start a new session or provide a valid \
-         session ID"
+        "{}. Start a new session or provide a valid session ID",
+        browser_session_not_active(session_id)
     )
 }
 

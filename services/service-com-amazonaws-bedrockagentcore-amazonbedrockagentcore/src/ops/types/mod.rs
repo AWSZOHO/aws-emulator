@@ -32,8 +32,11 @@
 // * `recommendation_wire` — the same compensation again, for the recommendation responses.
 // * `batch_evaluation_wire` — the same compensation again, for the batch-evaluation
 //   responses and the summary a listing of them reports.
+// * `generation_source_wire` — the same compensation again, for the dataset-generation
+//   responses and for the two trace SOURCE configs read off a generation request.
 pub mod batch_evaluation_wire;
 pub mod date_time_wire;
+pub mod generation_source_wire;
 pub mod invoke_agent_runtime_command_types;
 pub mod invoke_code_interpreter_types;
 pub mod invoke_harness_types;
@@ -288,6 +291,8 @@ pub use update_browser_stream_types::*;
 pub use batch_evaluation_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use date_time_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use generation_source_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_agent_runtime_command_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

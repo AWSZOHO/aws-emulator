@@ -18,7 +18,11 @@ pub struct GetDatasetGenerationInput {
     pub generation_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GetDatasetGenerationResponse")]
+/// `GetDatasetGenerationResponse`. Its schema and serializer come from
+/// [`super::generation_source_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt`, `updatedAt` and `completedAt` carry
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/generation_source_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GetDatasetGenerationOutput {
     pub generation_id: String,

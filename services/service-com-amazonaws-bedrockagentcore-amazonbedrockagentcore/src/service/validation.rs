@@ -484,18 +484,38 @@ fn withholds_value(violation: &Violation) -> bool {
     )
 }
 
-/// One violation as THIS SERVICE states it: an enumerated type's value set listed in the
-/// order the front door in front of it enumerates the set in — ascending bucket of each
-/// value's own string hash, the order of a hash table keyed on the values themselves
+/// One violation as THIS SERVICE states it: an enumerated type's value set listed as this
+/// ENDPOINT publishes the set ([`PUBLISHED_ENUM_VALUE_SETS`]), in the order the front door in
+/// front of it enumerates a set in — ascending bucket of each value's own string hash, the
+/// order of a hash table keyed on the values themselves
 /// (`service_common::validation_message::in_hashed_enum_order`), which is neither the
 /// model's declaration order nor a sorted one. Every other violation comes back unchanged.
 ///
-/// Computed from the declared values, so it belongs to the enumerated TYPE: one type is
-/// listed alike in every operation, in whatever binding carried the value and at any depth,
-/// and a type the model gains needs nothing added here.
+/// The ORDER is computed from the values themselves, so it belongs to the enumerated TYPE: one
+/// type is listed alike in every operation, in whatever binding carried the value and at any
+/// depth, and a type the model gains needs nothing added here. The published set is the one
+/// input that is a DATUM of this endpoint rather than a derivation, and it is keyed on the
+/// values the model declares, so every member targeting a published type is enumerated alike.
 fn as_this_service_states_it(violation: &Violation) -> Violation {
-    in_hashed_enum_order(violation)
+    in_hashed_enum_order(&validation_message::in_stated_enum_order(
+        violation,
+        PUBLISHED_ENUM_VALUE_SETS,
+    ))
 }
+
+/// The enumerated types this endpoint publishes a value set of its OWN for: the values the
+/// shipped model declares beside the values this endpoint enumerates.
+///
+/// A shipped model is a SNAPSHOT of the service, and the set the service ENUMERATES is its own —
+/// a caller corrects its request from the enumeration, so the enumeration has to be the
+/// endpoint's. Each row's values live beside the resource they belong to in [`crate::state`];
+/// this table only pairs them with the declaration they replace. Only the SENTENCE is decided
+/// here: which values a member ADMITS is still the model's, walked by the framework, so a value
+/// a row lists and the shipped enum does not declare is still refused.
+const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'static> = &[(
+    crate::ops::types::RECOMMENDATION_TYPE_VALUES,
+    crate::state::PUBLISHED_RECOMMENDATION_TYPES,
+)];
 
 /// How this service states `refusal`, or `None` to keep the framework's own wording.
 ///

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDatasetGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDatasetGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports one dataset generation of a dataset, read off this service's generation plane
+//! ([`crate::state::dataset_generations`]) — the record `StartDatasetGeneration` persisted,
+//! with the lifecycle the CLOCK has carried it through since.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDatasetGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A REPORTING operation: it writes nothing. `status`, `updatedAt` and `completedAt` follow
+//! from the instant the generation was started, so a read states the transition that was
+//! already due at this instant whether or not anybody called.
+//!
+//! A generation is a resource OF the dataset the path names, so a `generationId` this plane
+//! holds none of under that dataset is the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -192,18 +193,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDatasetGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDatasetGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDatasetGeneration"))
+        // Request metadata is not read by this operation: both members it needs are bound into
+        // `input` by the centralized request walk.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetDatasetGenerationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the shared engine does not carry this service's state".to_string()),
+            })
+        })?;
+
+        let store = state.lock();
+        // A generation is a resource OF the dataset the path names, so a `generationId` of
+        // another dataset resolves nothing here.
+        let held = store
+            .resolve_dataset_generation(&input.dataset_id, &input.generation_id)
+            .map_err(|message| {
+                GetDatasetGenerationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+            })?;
+
+        Ok(reported_generation(held, now))
+    }
+}
+
+/// A stored dataset generation as this operation reports it, as of `now`.
+///
+/// `status`, `updatedAt` and `completedAt` are read off the stored start instant and the clock,
+/// so the report states the transition that was already due without writing anything.
+///
+/// `generationResults` counts what each stage of the generation produced and `errorDetails`
+/// lists what went wrong, both read off the generation itself
+/// ([`crate::state::DatasetGenerationRecord::generation_results`]). `failureReason` is absent:
+/// the generation did not fail. `redactionSummary` is absent because nothing was scanned — a
+/// scan summary is produced by scanning scenarios, and no scenario was generated.
+fn reported_generation(
+    record: &crate::state::DatasetGenerationRecord,
+    now: ::std::time::SystemTime,
+) -> GetDatasetGenerationOutput {
+    GetDatasetGenerationOutput {
+        generation_id: record.generation_id.clone(),
+        name: record.name.clone(),
+        description: record.description.clone(),
+        dataset_id: record.dataset_id.clone(),
+        scenario_type: record.scenario_type.clone(),
+        status: record.status_as_of(now).to_string(),
+        failure_reason: None,
+        created_at: crate::state::reported_instant(record.created_at),
+        updated_at: Some(crate::state::reported_instant(
+            record.updated_at_as_of(now),
+        )),
+        completed_at: record
+            .completed_at_as_of(now)
+            .map(crate::state::reported_instant),
+        source: Some(record.reported_source()),
+        generation_results: Some(record.generation_results()),
+        redaction_summary: None,
+        error_details: Some(record.error_details()),
     }
 }

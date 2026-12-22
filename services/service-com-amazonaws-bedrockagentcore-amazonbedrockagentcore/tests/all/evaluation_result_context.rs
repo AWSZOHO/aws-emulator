@@ -689,6 +689,28 @@ async fn an_evaluator_that_names_nothing_is_refused_before_the_body_is_read() {
             "ResourceNotFoundException",
             "Custom evaluator not found: a-0123456789".to_string(),
         ),
+        // A MANAGED THIRD-PARTY id: pattern-valid, and naming no evaluator the component
+        // that owns evaluators holds, so it names nothing that could evaluate anything.
+        (
+            "a-third-party-id-no-managed-evaluator-answers-to",
+            "ThirdParty.DeepEval.Faithfulness",
+            evaluable.clone(),
+            400,
+            "ValidationException",
+            "Third-party evaluator ThirdParty.DeepEval.Faithfulness does not exist. Please \
+             provide a valid managed third-party evaluator id and retry."
+                .to_string(),
+        ),
+        (
+            "a-third-party-id-whose-vendor-and-metric-are-single-characters",
+            "ThirdParty.a.b",
+            unevaluable.clone(),
+            400,
+            "ValidationException",
+            "Third-party evaluator ThirdParty.a.b does not exist. Please provide a valid \
+             managed third-party evaluator id and retry."
+                .to_string(),
+        ),
     ];
 
     for (case, evaluator_id, body, status, code, message) in cases {
@@ -724,10 +746,9 @@ async fn an_evaluator_that_names_nothing_is_refused_before_the_body_is_read() {
     );
 
     // And an evaluator the service DOES provide evaluates the same body, so the refusals
-    // above are about the id and not about the operation: a built-in one this emulator
-    // provides, and a partner id, whose family no model of this service publishes a
-    // catalogue of.
-    for provided in [EVALUATOR, "Builtin.Helpfulness", "ThirdParty.DeepEval.Faithfulness"] {
+    // above are about the id and not about the operation: the built-in ones this emulator
+    // provides, whose catalogue the service itself publishes.
+    for provided in [EVALUATOR, "Builtin.Helpfulness"] {
         let (status, answered) = evaluate(&router, provided, evaluable.clone()).await;
         assert_eq!(
             status, 200,

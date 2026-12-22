@@ -3,14 +3,11 @@
 //! The FORM the identities CREDENTIAL surface names an error shape in, on the one refusal it
 //! words ahead of the request walk.
 //!
-//! THE RULE under test: that refusal — a call of a credential route that provides no credential
-//! provider to speak for, answered in the envelope this surface words itself — marks its
-//! `x-amzn-errortype` with the QUALIFIED form of its error shape: the shape name, a ':' and the
-//! locator of the namespace that declares it, which is what a client reading the whole header
-//! value sees. The shape a client resolves is still the text before the separator, and the
-//! body keeps naming the BARE shape in its `__type` discriminator. A refusal the request WALK
-//! renders instead keeps the bare name the framework's renderers write, so the form belongs to
-//! the refusal path rather than to the surface's every answer.
+//! THE RULE under test: every answer of this service names its error shape on
+//! `x-amzn-errortype` by the BARE shape name — the value an SDK resolves the modelled error
+//! class from — and nothing else, whichever path worded the refusal: the envelope this surface
+//! words itself ahead of the request walk, and the envelope the WALK renders behind it. The
+//! body names the same bare shape in its `__type` discriminator.
 //!
 //! The rows span what the rule generalises over: which of the three credential operations was
 //! called, and which form of "no name provided" the request carried (an absent member, a null
@@ -38,11 +35,9 @@ const UNAUTHORIZED_EXCEPTION: &str = "UnauthorizedException";
 /// 400 on the same three operations (same source).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The namespace this service's WIRE declares its error shapes under, which the locator a
-/// qualified header value carries is built from — not the namespace its Smithy model carries.
-/// Spelled out here rather than read from the production constant, so a change to it fails a
-/// test instead of silently changing what this suite accepts.
-const WIRE_SHAPE_NAMESPACE: &str = "com.amazon.bedrock.agentcore.common";
+/// The namespace this service's Smithy model declares its shapes under. Spelled out here so a
+/// row can assert that NO locator built from a namespace reaches the header.
+const MODEL_SHAPE_NAMESPACE: &str = "com.amazonaws.bedrockagentcore";
 
 /// The header a `restJson1` client resolves a failure's error shape from.
 const ERROR_TYPE_HEADER: &str = service_common::error_type_locator::ERROR_TYPE_HEADER;
@@ -103,15 +98,11 @@ async fn call(router: &MultiServiceRouter, path: &str, body: Value) -> Call {
     }
 }
 
-/// The unauthorized refusal of a credential call names its error shape in the qualified form on
-/// the header, and in the bare form in the body.
+/// The unauthorized refusal of a credential call names its error shape by the bare shape name
+/// on the header, and the same bare shape in the body.
 #[tokio::test]
-async fn the_unauthorized_credential_refusal_qualifies_its_error_type() {
+async fn the_unauthorized_credential_refusal_names_the_bare_error_type() {
     let router = emulator();
-    // The locator this service's wire qualifies an error shape with, so the expectation states
-    // the FORM and composes the namespace rather than restating one whole chosen string.
-    let locator = service_common::error_type_locator::namespace_locator(WIRE_SHAPE_NAMESPACE);
-    let expected = format!("{UNAUTHORIZED_EXCEPTION}{locator}");
     // (case, the body the call carried) — the forms a request provides no name in.
     let without_a_name: [(&str, Value); 4] = [
         (
@@ -139,8 +130,19 @@ async fn the_unauthorized_credential_refusal_qualifies_its_error_type() {
             );
             assert_eq!(
                 refused.error_type.as_deref(),
-                Some(expected.as_str()),
-                "case {case:?}: expected {ERROR_TYPE_HEADER} {expected:?}, got {:?}",
+                Some(UNAUTHORIZED_EXCEPTION),
+                "case {case:?}: expected {ERROR_TYPE_HEADER} {UNAUTHORIZED_EXCEPTION:?}, got {:?}",
+                refused.error_type
+            );
+            // Nothing follows the shape name: no namespace locator of any form reaches the
+            // value a client dispatches its exception class on.
+            assert!(
+                !refused
+                    .error_type
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(MODEL_SHAPE_NAMESPACE),
+                "case {case:?}: the header must name the shape alone, got {:?}",
                 refused.error_type
             );
             // The shape every SDK resolves out of that value is still the error class itself.
@@ -154,7 +156,7 @@ async fn the_unauthorized_credential_refusal_qualifies_its_error_type() {
                  {:?}",
                 refused.error_type
             );
-            // The body is untouched by the form: it names the bare shape.
+            // The body names the same bare shape.
             assert_eq!(
                 refused.body.get("__type").and_then(Value::as_str),
                 Some(UNAUTHORIZED_EXCEPTION),
@@ -165,9 +167,8 @@ async fn the_unauthorized_credential_refusal_qualifies_its_error_type() {
     }
 }
 
-/// The other half of the rule: a refusal the request WALK renders for the same operations keeps
-/// the bare shape name the framework's renderers write, so the qualified form is the marking of
-/// one refusal path and not of every answer of this surface.
+/// The other half of the rule: a refusal the request WALK renders for the same operations names
+/// the bare shape too, so one form covers every answer of this surface.
 #[tokio::test]
 async fn a_walk_refusal_of_the_same_surface_keeps_the_bare_error_type() {
     let router = emulator();

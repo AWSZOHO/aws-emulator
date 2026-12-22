@@ -644,8 +644,10 @@ async fn an_update_moves_the_automation_stream_status_a_read_reports() {
         );
     }
 
-    // A session that has been stopped has no stream left to update, and a session nothing
-    // started resolves nothing.
+    // A session that has been stopped has no stream left to update — which is the modelled 400
+    // and not a conflict; the whole rule is pinned by
+    // [`a_stream_update_on_a_session_that_is_not_active_is_refused_as_a_bad_request`] — and a
+    // session nothing started resolves nothing.
     let (_, started) = start_session(&router, SYSTEM_BROWSER, json!({})).await;
     let session_id = text(&started, "sessionId").to_string();
     let (status, _) = stop_session(&router, SYSTEM_BROWSER, &session_id, json!({})).await;
@@ -655,8 +657,8 @@ async fn an_update_moves_the_automation_stream_status_a_read_reports() {
         update_stream(&router, SYSTEM_BROWSER, &session_id, disable.clone()).await;
     assert_eq!(
         (status, error_code(&refused)),
-        (409, "ConflictException"),
-        "expected an update of a terminated session to conflict, got {status} with {refused:?}"
+        (400, "ValidationException"),
+        "expected an update of a terminated session to be refused, got {status} with {refused:?}"
     );
     let (status, missing) = update_stream(&router, SYSTEM_BROWSER, MISSING_SESSION, disable).await;
     assert_eq!(
@@ -703,6 +705,86 @@ async fn a_replayed_stream_update_token_answers_with_the_update_it_applied() {
         DISABLED,
         "expected the replay to have applied nothing, got {read:?}"
     );
+}
+
+/// A stream update addressed to a session that is no longer active is the modelled 400
+/// `ValidationException` naming the session, not a retryable conflict: a terminated session
+/// cannot be restarted, so no retry of the call can succeed.
+///
+/// Rows span what the rule generalises over: which browser the session runs on, how the
+/// session stopped running (a stop and a time-to-live that ran out), and whether the refused
+/// update asks for a status at all.
+#[tokio::test]
+async fn a_stream_update_on_a_session_that_is_not_active_is_refused_as_a_bad_request() {
+    let (router, engine) = emulator_with_engine();
+    let custom = create_browser(&router, CUSTOM_BROWSER_NAME).await;
+
+    // (case, the browser, whether a stop terminates it, the update body)
+    let rows: Vec<(&str, String, bool, Value)> = vec![
+        (
+            "a stopped session of the system browser",
+            SYSTEM_BROWSER.to_string(),
+            true,
+            json!({"streamUpdate": {"automationStreamUpdate": {"streamStatus": DISABLED}}}),
+        ),
+        (
+            "a stopped session of a custom browser",
+            custom.clone(),
+            true,
+            json!({"streamUpdate": {"automationStreamUpdate": {"streamStatus": ENABLED}}}),
+        ),
+        (
+            "a session whose time-to-live ran out",
+            SYSTEM_BROWSER.to_string(),
+            false,
+            json!({"streamUpdate": {"automationStreamUpdate": {"streamStatus": DISABLED}}}),
+        ),
+        (
+            "an update that asks for no status at all",
+            custom.clone(),
+            true,
+            json!({"streamUpdate": {"automationStreamUpdate": {}}}),
+        ),
+    ];
+
+    for (case, browser, by_stop, update) in rows {
+        let (status, started) = start_session(
+            &router,
+            &browser,
+            json!({"sessionTimeoutSeconds": 60}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the fixture session must start, got {status} with {started:?}"
+        );
+        let session_id = text(&started, "sessionId").to_string();
+        if by_stop {
+            let (status, stopped) = stop_session(&router, &browser, &session_id, json!({})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the fixture stop must succeed, got {status} with {stopped:?}"
+            );
+        } else {
+            // The clock, not a sleep: the session's own time-to-live is moved into the past.
+            age_browser_session(&engine, &browser, &session_id, Duration::from_secs(61));
+        }
+
+        let (status, refused) = update_stream(&router, &browser, &session_id, update).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 for a session that is not active, got \
+             {status} with {refused:?}"
+        );
+        let expected = format!("Browser session {session_id} is not active");
+        assert_eq!(
+            message(&refused),
+            expected,
+            "case {case:?}: expected message {expected:?}, got {:?}",
+            message(&refused)
+        );
+    }
 }
 
 /// One row of [`every_response_that_models_streams_reports_them_in_every_status`]: a

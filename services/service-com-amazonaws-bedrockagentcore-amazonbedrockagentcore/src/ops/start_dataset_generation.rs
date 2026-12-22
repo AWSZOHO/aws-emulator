@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDatasetGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDatasetGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Starts a dataset generation over this service's generation plane
+//! ([`crate::state::dataset_generations`]): the generation is persisted under an id this
+//! emulator mints, and `GetDatasetGeneration` reports it back.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDatasetGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The WINDOW the generation reads sessions from is settled HERE rather than at the read: both
+//! trace sources that state a window leave its two sides optional and the model documents what
+//! the service fills in for an absent one, so the window is defaulted first and judged after
+//! ([`crate::state::generation_window`]) — a window that does not run forwards selects no
+//! sessions, whichever side of it the request spelled.
+//!
+//! A dataset is NOT this data plane's resource, so the `datasetId` is resolved against the
+//! component that owns datasets ([`crate::state::resolve_generation_dataset`]) — which is also
+//! what says whether it is ready to take generated examples — before anything is started. A
+//! replayed `clientToken` answers with the generation it already started, and a dataset that
+//! already has a generation running takes no second one.
 //!
 //! ## Shape of an operation
 //!
@@ -144,7 +150,7 @@ pub enum StartDatasetGenerationErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     UnauthorizedException(UnauthorizedException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -159,6 +165,37 @@ pub type StartDatasetGenerationError = crate::scaffolded::Scaffolded<StartDatase
 impl From<StartDatasetGenerationErrorModeled> for StartDatasetGenerationError {
     fn from(modeled: StartDatasetGenerationErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
+    }
+}
+
+/// This operation's modelled 400 `ValidationException` for a requirement that holds BETWEEN
+/// two members of the request rather than on one of them: the window the generation would read
+/// sessions from.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): the request's
+/// members are each well formed — what does not hold is the order of the window they describe
+/// once the service has defaulted its open side — so there is no member for `reason` to
+/// classify or for `fieldList` to name.
+fn validation_refused(message: String) -> StartDatasetGenerationError {
+    StartDatasetGenerationErrorModeled::ValidationException(ValidationRefusal::unclassified(
+        message,
+    ))
+    .into()
+}
+
+/// A stored dataset generation as this operation reports it, as of `now`: the identity this
+/// call minted, the dataset and name the request carried, and the status the clock implies for
+/// a generation started at that instant.
+fn started_output(
+    record: &crate::state::DatasetGenerationRecord,
+    now: ::std::time::SystemTime,
+) -> StartDatasetGenerationOutput {
+    StartDatasetGenerationOutput {
+        generation_id: record.generation_id.clone(),
+        name: record.name.clone(),
+        dataset_id: record.dataset_id.clone(),
+        status: record.status_as_of(now).to_string(),
+        created_at: crate::state::reported_instant(record.created_at),
     }
 }
 
@@ -198,18 +235,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDatasetGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDatasetGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDatasetGeneration"))
+        // Request metadata is not read by this operation: every member it needs is bound into
+        // `input` by the centralized request walk, and nothing it answers carries an ARN.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        // The WINDOW the sessions are read from is settled first: the open side of it is
+        // defaulted as the model documents and the defaulted window is then judged, so the
+        // refusal states the rule over the window the generation would have run with rather
+        // than over the members the request happened to carry. Every member of the request is
+        // well formed by the time a handler runs — what does not hold is a requirement BETWEEN
+        // two of them — so the refusal carries `message` alone.
+        let window = crate::state::generation_window(&input.source, now)
+            .map_err(|said| validation_refused(said.to_string()))?;
+
+        // The dataset is not this plane's resource: it is resolved against the component that
+        // owns datasets, which is also what says whether it is ready to take the examples.
+        if let Err(unavailable) =
+            crate::state::resolve_generation_dataset(&*self.engine, &input.dataset_id, now)
+        {
+            return Err(match unavailable {
+                crate::state::GenerationDatasetUnavailable::NotFound(message) => {
+                    StartDatasetGenerationErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                }
+                crate::state::GenerationDatasetUnavailable::NotActive(message) => {
+                    StartDatasetGenerationErrorModeled::ConflictException(ConflictException {
+                        message: Some(message),
+                    })
+                }
+                crate::state::GenerationDatasetUnavailable::StoreUnavailable(message) => {
+                    StartDatasetGenerationErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(message),
+                        },
+                    )
+                }
+            }
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartDatasetGenerationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the shared engine does not carry this service's state".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // `clientToken` is an `@idempotencyToken`, which identifies ONE request: a token that
+        // comes back beside the SAME payload is a replay, answered with the generation that
+        // token already started so no second generation is started; the same token beside any
+        // other payload is a second request, which cannot be answered with that generation.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(started) = store.dataset_generation_for_token(token) {
+                if !started.was_started_with(
+                    &input.dataset_id,
+                    &input.name,
+                    input.description.as_deref(),
+                    input.scenario_type.as_deref(),
+                    &input.source,
+                ) {
+                    return Err(StartDatasetGenerationErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::DATASET_GENERATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+                return Ok(started_output(started, now));
+            }
+        }
+
+        // "A dataset can have only one generation in progress at a time": a start addressed to
+        // a dataset that already has one conflicts with the generation under way rather than
+        // starting a second one.
+        if store
+            .dataset_generation_in_progress(&input.dataset_id, now)
+            .is_some()
+        {
+            return Err(StartDatasetGenerationErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::dataset_generation_in_progress(
+                        &input.dataset_id,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let seq = store.next_seq();
+        let record = crate::state::DatasetGenerationRecord::started(seq, &input, window, now);
+        // Built from what is about to be stored, so the response and the store cannot disagree.
+        let output = started_output(&record, now);
+        store.insert_dataset_generation(record, input.client_token);
+
+        Ok(output)
     }
 }

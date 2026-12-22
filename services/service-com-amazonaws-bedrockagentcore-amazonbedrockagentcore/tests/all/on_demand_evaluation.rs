@@ -791,29 +791,21 @@ async fn a_request_that_cannot_be_evaluated_is_refused() {
     }
 }
 
-/// A built-in and a partner evaluator are evaluators the service itself provides: a
-/// result reports the id the request named, the evaluator's name within its family, and
-/// the account-free ARN form `EvaluatorArn` publishes for them.
+/// A built-in evaluator is one the service itself provides: a result reports the id the
+/// request named, the evaluator's name within its family, and the account-free ARN form
+/// `EvaluatorArn` publishes for it.
 #[tokio::test]
 async fn a_provided_evaluator_is_reported_by_its_own_id() {
     let (router, _engine) = emulator();
 
-    // Rows differ along the evaluator's family, the punctuation its id carries (source:
-    // smithy_query query="shape" shape="EvaluatorId" — `Builtin.<name>`,
-    // `ThirdParty.<vendor>.<name>`) and whether the id fits `EvaluatorName`'s shorter
-    // maximum of 48 characters, which the last row's 81-character id does not.
+    // Rows differ along the punctuation the id carries (source: smithy_query query="shape"
+    // shape="EvaluatorId" — `Builtin.<name>`, including one whose name carries a dot of its
+    // own). How a provided id longer than `EvaluatorName`'s 48-character maximum is named is
+    // pinned beside the derivation itself, in `ops::evaluate`'s own tests.
     for (evaluator_id, expected_name) in [
         ("Builtin.Correctness", "Builtin.Correctness"),
         ("Builtin.Helpfulness", "Builtin.Helpfulness"),
         ("Builtin.Goal.Accuracy", "Builtin.Goal.Accuracy"),
-        (
-            "ThirdParty.acme_labs.Faithfulness",
-            "ThirdParty.acme_labs.Faithfulness",
-        ),
-        (
-            "ThirdParty.a_very_long_vendor_name_for_evaluation.Faithfulness_With_A_Long_Suffix",
-            "Faithfulness_With_A_Long_Suffix",
-        ),
     ] {
         let body = request(
             fixture_spans(),

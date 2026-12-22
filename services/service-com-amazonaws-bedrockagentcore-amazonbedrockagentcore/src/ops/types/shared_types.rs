@@ -419,15 +419,18 @@ pub struct EvaluatorStatistics {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#TraceSourceConfig")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TraceSourceConfig {
     cloudWatchLogs(CloudWatchLogsSourceConfig),
     onlineEvaluation(OnlineEvaluationSourceConfig),
     batchEvaluation(BatchEvaluationSourceConfig),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CloudWatchLogsSourceConfig")]
-#[derive(Debug, Clone, Default)]
+/// `CloudWatchLogsSourceConfig`. Its schema, serializer and deserializer come from
+/// [`super::generation_source_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `startTime` and `endTime` carry `@timestampFormat("date-time")`, and the derive
+/// does not put that trait on a member schema — see `types/generation_source_wire.rs`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CloudWatchLogsSourceConfig {
     pub log_group_names: Option<Vec<String>>,
     pub log_group_name_prefixes: Option<Vec<String>>,
@@ -436,8 +439,9 @@ pub struct CloudWatchLogsSourceConfig {
     pub end_time: Option<::aws_smithy_types::DateTime>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#OnlineEvaluationSourceConfig")]
-#[derive(Debug, Clone, Default)]
+/// `OnlineEvaluationSourceConfig`. Declared in [`super::generation_source_wire`] for the same
+/// reason [`CloudWatchLogsSourceConfig`] is.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OnlineEvaluationSourceConfig {
     pub online_evaluation_config_arn: String,
     pub start_time: Option<::aws_smithy_types::DateTime>,
@@ -445,13 +449,13 @@ pub struct OnlineEvaluationSourceConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#BatchEvaluationSourceConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BatchEvaluationSourceConfig {
     pub batch_evaluation_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GenerationFilters")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GenerationFilters {
     pub attribute_filters: Option<Vec<GenerationAttributeFilter>>,
     pub turn_count: Option<TurnCountRange>,
@@ -459,7 +463,7 @@ pub struct GenerationFilters {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GenerationAttributeFilter")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GenerationAttributeFilter {
     pub key: String,
     pub operator: String,
@@ -468,7 +472,7 @@ pub struct GenerationAttributeFilter {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#GenerationFilterValue")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GenerationFilterValue {
     stringValue(String),
     doubleValue(f64),
@@ -476,14 +480,14 @@ pub enum GenerationFilterValue {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#TurnCountRange")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnCountRange {
     pub min: Option<i32>,
     pub max: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#EvaluatorFilter")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvaluatorFilter {
     pub evaluator_id: String,
     pub evaluation_dimension_name: Option<String>,
@@ -493,27 +497,27 @@ pub struct EvaluatorFilter {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GenerationSamplingConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GenerationSamplingConfig {
     pub max_scenarios: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GroundTruthConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GroundTruthConfig {
     pub fields: Vec<String>,
     pub quality_filters: Option<Vec<EvaluatorFilter>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#RedactionConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RedactionConfiguration {
     pub identifiers: Option<Vec<String>>,
     pub custom_data_identifiers: Option<Vec<CustomDataIdentifier>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CustomDataIdentifier")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CustomDataIdentifier {
     pub name: String,
     pub regex: String,
