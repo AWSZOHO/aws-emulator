@@ -110,8 +110,8 @@ use service_common::front_door::binds_to_body;
 use service_common::no_content_responses::without_content;
 use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
 use service_common::validation_message::{
-    map_entry_count, numeric_above_maximum, numeric_below_minimum, pattern_mismatch,
-    string_too_long, too_many_properties,
+    array_too_long, numeric_above_maximum, numeric_below_minimum, pattern_mismatch,
+    string_too_long, submitted_collection, too_many_properties, SubmittedCollection,
 };
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
@@ -569,7 +569,10 @@ fn pipe_name_field(violation: &Violation) -> Option<crate::ops::types::Validatio
 /// whole tree. WHERE in the body the member sits is not part of that wording: a member
 /// nested inside a structure (`targetParameters.inputTemplate`) breaks its own modelled
 /// constraint and is reported by the same clause as a top-level one, because the schema
-/// validator states the clause for the VALUE and the class, not for the path. The one
+/// validator states the clause for the VALUE and the class, not for the path — but WHICH
+/// SHAPE it is does decide the clause: a `@length` maximum states a string's own text and
+/// length, a list's element counts and a map's property counts, each its own sentence. The
+/// one
 /// exception is a TAG's content, which the resource-tagging layer in front of this service
 /// owns and words itself ([`tag_content_clause`]). A class that layer has no recorded
 /// sentence for (a `@length` MINIMUM on a body string, an enum, an absent `@required`
@@ -592,19 +595,28 @@ fn clause(
         (SubmittedEcho::Rendered(value), ViolationKind::Pattern(pattern)) => {
             Some(pattern_mismatch(pattern, value))
         }
-        (SubmittedEcho::Rendered(value), ViolationKind::MaxLength(max)) => {
-            // `@length` counts CHARACTERS, which is what the constraint walk counted.
-            Some(string_too_long(value, value.chars().count(), *max))
-        }
-        // A value with no text rendering whose `@length` is the ENTRY COUNT of a map: the
-        // body schema states that bound as the object's property count, which
-        // `service_common::validation_message` already states once for the whole tree
-        // (together with the `<n> entries` rendering the count is read from). Every map a
-        // request of this service carries at the top level of its body is a `TagMap`.
-        (SubmittedEcho::Unrendered, ViolationKind::MaxLength(max)) => {
-            let found = map_entry_count(violation.value.as_deref()?)?;
-            Some(too_many_properties(found, *max))
-        }
+        // `@length` bounds a string's CHARACTERS, a list's ELEMENTS and a map's ENTRIES, and
+        // the schema validator states a different finding for each — so which shape the
+        // member is decides the clause, not whether the walk could render the value it held.
+        // A LIST carrying structures renders (each element in the form the validation layer
+        // prints a modelled structure in), and a finding about it still states the two
+        // element counts rather than quoting that rendering as a string's own text. Which
+        // collection a length violation is about is read off the summary the walk stores for
+        // one, through `service_common::validation_message`'s single reading of it, so no two
+        // services disagree about how many elements one list held.
+        (_, ViolationKind::MaxLength(max)) => match submitted_collection(violation) {
+            Some(SubmittedCollection::List(found)) => Some(array_too_long(found, *max)),
+            // Every map a request of this service carries at the top level of its body is a
+            // `TagMap`, whose bound the body schema states as the object's property count.
+            Some(SubmittedCollection::Map(found)) => Some(too_many_properties(found, *max)),
+            // A string: the value the caller submitted, its length and the maximum.
+            None => match echo {
+                SubmittedEcho::Rendered(value) => {
+                    Some(string_too_long(value, value.chars().count(), *max))
+                }
+                _ => None,
+            },
+        },
         // A NUMBER outside the `@range` its member's shape declares: the schema validator
         // reports the bound the value broke and the number the request carried, each stated
         // as its own text — the bound as the model writes it and the value as it was sent.

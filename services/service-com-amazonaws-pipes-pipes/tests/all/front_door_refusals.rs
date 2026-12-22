@@ -532,11 +532,16 @@ struct Ranged {
 /// source parameter carrying `value`.
 ///
 /// A STREAM source cannot be configured without the position it reads from, so the row's
-/// parameters carry it; the value under test is the only thing outside its bound.
+/// parameters carry it; a stream source batching past its default needs the batching window
+/// the service requires beside it, so a row sending a `BatchSize` carries one too. The value
+/// under test is the only thing outside its bound.
 fn ranged_body(source: &str, container: &str, member: &str, value: i64) -> Value {
     let mut parameters = json!({ member: value });
     if container.ends_with("StreamParameters") && member != "StartingPosition" {
         parameters["StartingPosition"] = json!("LATEST");
+        if member == "BatchSize" {
+            parameters["MaximumBatchingWindowInSeconds"] = json!(1);
+        }
     }
     let mut body = minimal_body(source, TARGET_LAMBDA);
     body["SourceParameters"] = json!({ container: parameters });
@@ -722,6 +727,196 @@ async fn a_body_number_outside_its_range_states_the_bound_and_the_value() {
         "a refused UpdatePipe must leave the stored configuration where it was, got \
          {described:?}"
     );
+}
+
+/// One row of the list-length table: the member that carries a list, how many elements the
+/// request sends, the maximum its `@length` declares, and the body it travels in.
+struct Listed {
+    case: &'static str,
+    /// The maximum the member's own list shape declares.
+    max: usize,
+    /// How many elements the request carries.
+    sent: usize,
+    /// The `Target` the body names, so the list's own container is the pipe's own target.
+    target: &'static str,
+    /// The create members the list travels in, built from `sent`.
+    body: fn(usize) -> Value,
+}
+
+/// `n` Batch job dependencies, the element `BatchDependsOn` holds.
+fn batch_dependencies(n: usize) -> Value {
+    let elements: Vec<Value> = (0..n).map(|_| json!({"Type": "SEQUENTIAL"})).collect();
+    json!({
+        "TargetParameters": {
+            "BatchJobParameters": {
+                "JobDefinition": "orders:1",
+                "JobName": "orders",
+                "DependsOn": elements,
+            },
+        },
+    })
+}
+
+/// `n` Amazon ECS placement strategies, the element `PlacementStrategies` holds.
+fn placement_strategies(n: usize) -> Value {
+    let elements: Vec<Value> = (0..n)
+        .map(|_| json!({"Type": "spread", "Field": "attribute:ecs.availability-zone"}))
+        .collect();
+    json!({
+        "TargetParameters": {
+            "EcsTaskParameters": {
+                "TaskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/orders:1",
+                "PlacementStrategy": elements,
+            },
+        },
+    })
+}
+
+/// `n` Amazon ECS placement constraints, the element `PlacementConstraints` holds.
+fn placement_constraints(n: usize) -> Value {
+    let elements: Vec<Value> = (0..n)
+        .map(|_| json!({"Type": "memberOf", "Expression": "attribute:ecs.os-type == linux"}))
+        .collect();
+    json!({
+        "TargetParameters": {
+            "EcsTaskParameters": {
+                "TaskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/orders:1",
+                "PlacementConstraints": elements,
+            },
+        },
+    })
+}
+
+/// `n` capacity provider strategy items, the element `CapacityProviderStrategy` holds.
+fn capacity_providers(n: usize) -> Value {
+    let elements: Vec<Value> = (0..n)
+        .map(|_| json!({"capacityProvider": "orders-provider", "weight": 1}))
+        .collect();
+    json!({
+        "TargetParameters": {
+            "EcsTaskParameters": {
+                "TaskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/orders:1",
+                "CapacityProviderStrategy": elements,
+            },
+        },
+    })
+}
+
+/// `n` source filters, the element `FilterList` holds — the one list of this table that
+/// travels in the SOURCE's parameters rather than the target's.
+fn filters(n: usize) -> Value {
+    let elements: Vec<Value> = (0..n)
+        .map(|index| json!({"Pattern": format!("{{\"body\":{{\"kind\":[\"k{index}\"]}}}}")}))
+        .collect();
+    json!({"SourceParameters": {"FilterCriteria": {"Filters": elements}}})
+}
+
+/// RULE: a BODY member that is a LIST carrying more elements than its modelled `@length`
+/// maximum is refused with the bracketed clause stating the two ELEMENT COUNTS — the
+/// maximum the schema admits and the number the instance carried — and never as a string's
+/// own length, however the walk renders the elements it held; a list AT its maximum is
+/// inside the bound and is not refused.
+///
+/// The rows differ along what the rule generalises over: which member and so which maximum
+/// (5, 6, 10, 20), whether the list sits in the source's parameters or the target's, the
+/// kind of element it holds (a structure of one member, of two, of a required member), and
+/// how far past the maximum the request goes (one element, several).
+///
+/// SOURCE of the maxima: `smithy_query(query="shape",shape="BatchDependsOn,PlacementStrategies,FilterList,PipeTargetEcsTaskParameters")`
+/// over `smithy-model/com-amazonaws-pipes-pipes.json` — `BatchDependsOn` `@length(0, 20)`,
+/// `PlacementStrategies` and `FilterList` `@length(0, 5)`, `PlacementConstraints`
+/// `@length(0, 10)`, `CapacityProviderStrategy` `@length(0, 6)`.
+#[tokio::test]
+async fn a_body_list_past_its_element_maximum_states_the_element_counts() {
+    const TARGET_BATCH: &str = "arn:aws:batch:us-west-2:000000000000:job-queue/orders";
+    const TARGET_ECS: &str = "arn:aws:ecs:us-west-2:000000000000:cluster/orders";
+
+    let rows = [
+        Listed {
+            case: "dependson",
+            max: 20,
+            sent: 21,
+            target: TARGET_BATCH,
+            body: batch_dependencies,
+        },
+        Listed {
+            case: "dependsonfarpast",
+            max: 20,
+            sent: 25,
+            target: TARGET_BATCH,
+            body: batch_dependencies,
+        },
+        Listed {
+            case: "placementstrategy",
+            max: 5,
+            sent: 6,
+            target: TARGET_ECS,
+            body: placement_strategies,
+        },
+        Listed {
+            case: "placementconstraints",
+            max: 10,
+            sent: 11,
+            target: TARGET_ECS,
+            body: placement_constraints,
+        },
+        Listed {
+            case: "capacityproviders",
+            max: 6,
+            sent: 8,
+            target: TARGET_ECS,
+            body: capacity_providers,
+        },
+        Listed {
+            case: "filters",
+            max: 5,
+            sent: 6,
+            target: TARGET_LAMBDA,
+            body: filters,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let refused = create(
+            &router,
+            row.case,
+            create_body(SOURCE_SQS, row.target, (row.body)(row.sent)),
+        )
+        .await;
+        assert_refused(
+            row.case,
+            &refused,
+            &format!(
+                "[array is too long: must have at most {} elements but instance has {} \
+                 elements]",
+                row.max, row.sent
+            ),
+        );
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+
+        // AT the maximum the list is inside the bound, so the same request is accepted: the
+        // rule is about a list past its maximum and not about the member carrying one.
+        let name = format!("{}atmax", row.case);
+        let accepted = create(
+            &router,
+            &name,
+            create_body(SOURCE_SQS, row.target, (row.body)(row.max)),
+        )
+        .await;
+        assert_eq!(
+            accepted.status,
+            200,
+            "case {name:?}: {} elements is inside the maximum, so the create must be \
+             accepted, got {accepted:?}",
+            row.max
+        );
+    }
 }
 
 /// RULE: a request that satisfies every modelled constraint is NOT refused — the front door

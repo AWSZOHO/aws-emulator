@@ -43,19 +43,27 @@ const OPTIONAL_CREATE_MEMBERS: &[&str] = &[
     "KmsKeyIdentifier",
 ];
 
-/// The `SourceParameters` members whose source type this service POLLS a source of, so a
-/// read of a pipe configured under one of them reports the batch size in force. Source: the
-/// source types `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for.
-const POLLED_SOURCE_PARAMETERS: &[&str] = &[
-    "SqsQueueParameters",
-    "KinesisStreamParameters",
-    "DynamoDBStreamParameters",
+/// The `SourceParameters` members whose source type this service POLLS a source of, each
+/// with the batch size a read reports where that source's parameters name none — read from
+/// the crate rather than restated here. Source: the source types
+/// `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for, each under its own
+/// default: a queue source's (`state::DEFAULT_BATCH_SIZE`) and, for a source read per shard,
+/// the stream default (`state::DEFAULT_STREAM_BATCH_SIZE`).
+const POLLED_SOURCE_PARAMETERS: &[(&str, i64)] = &[
+    ("SqsQueueParameters", DEFAULT_BATCH_SIZE),
+    ("KinesisStreamParameters", DEFAULT_STREAM_BATCH_SIZE),
+    ("DynamoDBStreamParameters", DEFAULT_STREAM_BATCH_SIZE),
 ];
 
-/// The batch size a read reports where a polled source's parameters name none, read from the
-/// crate rather than restated here.
-const DEFAULT_BATCH_SIZE: i64 =
-    service_com_amazonaws_pipes_pipes::state::DEFAULT_BATCH_SIZE as i64;
+/// The batch size a read reports where a polled source's parameters name none, written out
+/// here rather than imported from the crate, so a row fails if the service's number changes:
+/// the QUEUE default is RECORDED (a read of an Amazon SQS-sourced pipe created with no
+/// `SourceParameters` at all reports `BatchSize` 1), and the STREAM default is the number
+/// this service's own refusal names as the default a batch may not pass without a batching
+/// window. The whole projection has its own table in
+/// `tests/all/pipe_reported_configuration.rs`.
+pub(crate) const DEFAULT_BATCH_SIZE: i64 = 1;
+pub(crate) const DEFAULT_STREAM_BATCH_SIZE: i64 = 100;
 
 /// One emulator holding only this service, reached exactly as the router reaches it.
 pub(crate) fn router() -> MultiServiceRouter {
@@ -224,7 +232,8 @@ pub(crate) async fn describe(router: &MultiServiceRouter, name: &str) -> Reply {
 }
 
 /// `configured` as a read of the pipe REPORTS it: the parameters of a source this service
-/// POLLS carry the batch size in force (`state::DEFAULT_BATCH_SIZE`) where the request named
+/// POLLS carry the batch size in force for THAT KIND of source
+/// (`POLLED_SOURCE_PARAMETERS`) where the request named
 /// none, because a read reports the configuration the pipe is polled under and not a record
 /// of which members its create request mentioned.
 ///
@@ -237,13 +246,14 @@ pub(crate) fn with_batch_size_in_force(configured: &Value) -> Value {
         return reported;
     };
     for (member, parameters) in containers.iter_mut() {
-        if !POLLED_SOURCE_PARAMETERS.contains(&member.as_str()) {
+        let Some((_, default)) = POLLED_SOURCE_PARAMETERS
+            .iter()
+            .find(|(polled, _)| *polled == member.as_str())
+        else {
             continue;
-        }
+        };
         if let Some(members) = parameters.as_object_mut() {
-            members
-                .entry("BatchSize")
-                .or_insert(json!(DEFAULT_BATCH_SIZE));
+            members.entry("BatchSize").or_insert(json!(default));
         }
     }
     reported

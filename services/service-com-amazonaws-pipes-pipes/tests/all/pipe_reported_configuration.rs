@@ -45,10 +45,17 @@ const TARGET_LAMBDA: &str = "arn:aws:lambda:us-west-2:000000000000:function:hand
 const BATCH_SIZE_MIN: i64 = 1;
 const BATCH_SIZE_MAX: i64 = 10_000;
 
-/// The `BatchSize` a source polls with when its parameters name none, as this service's
-/// records report it (`state::DEFAULT_BATCH_SIZE`) — ONE value whatever the source is.
-const DEFAULT_BATCH_SIZE: i64 =
-    service_com_amazonaws_pipes_pipes::state::DEFAULT_BATCH_SIZE as i64;
+/// The `BatchSize` a source polls with when its parameters name none, written out here
+/// rather than imported from the crate, so a row fails if the service's number changes:
+/// one default per kind of source.
+///
+/// The QUEUE one is RECORDED — a read of an Amazon SQS-sourced pipe created with no
+/// `SourceParameters` at all reports `BatchSize` 1 — and the STREAM one is the number this
+/// service's own refusal names as the default a batch may not pass without a batching window
+/// (`"… greater than the default 100 value."`), so the value a read reports as in force and
+/// the value that sentence names are one number.
+const DEFAULT_BATCH_SIZE: i64 = 1;
+const DEFAULT_STREAM_BATCH_SIZE: i64 = 100;
 
 /// One row of the reported-configuration table.
 struct Row {
@@ -165,7 +172,7 @@ fn rows() -> Vec<Row> {
             source_parameters: json!({
                 "DynamoDBStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": DEFAULT_BATCH_SIZE,
+                    "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
                 },
             }),
             enrichment_parameters: json!({}),
@@ -201,7 +208,7 @@ fn rows() -> Vec<Row> {
             source_parameters: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": DEFAULT_BATCH_SIZE,
+                    "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
                 },
             }),
             enrichment_parameters: json!({}),
@@ -384,6 +391,195 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
             described.member("SourceParameters"),
             &expected,
             "case {case:?}: DescribePipe must report SourceParameters as {expected}, got {:?}",
+            described.member("SourceParameters")
+        );
+    }
+}
+
+/// One row of the batch-size-in-force table: the source a pipe is created over, the
+/// `SourceParameters` member its kind of source is configured by, the parameters the create
+/// carries under it and what a read must report for it.
+struct InForce {
+    case: &'static str,
+    source: &'static str,
+    member: &'static str,
+    /// The create's `SourceParameters`, or `Value::Null` for a create that carries none.
+    configured: Value,
+    /// What `DescribePipe` must report under `member`.
+    reported: Value,
+}
+
+/// RULE: the `BatchSize` a read reports is the one the create SUPPLIED, exactly as supplied,
+/// and the default of that SOURCE'S OWN KIND only where the create supplied none — a queue
+/// source and a source read per shard having defaults of their own; every other batching
+/// member the create supplied reads back beside it.
+///
+/// The rows differ along what the rule generalises over: the kind of source (a queue, both
+/// kinds of stream), whether the create named a batch size at all (none, one at each
+/// published bound of `LimitMax10000`, one between, one past the stream default), whether it
+/// named the batching window beside it, and whether it carried a `SourceParameters` object
+/// at all.
+#[tokio::test]
+async fn the_reported_batch_size_is_the_supplied_one_or_that_kind_of_sources_default() {
+    let rows = [
+        InForce {
+            // No source parameters at all: the queue's own default is what the pipe polls
+            // with, and the read reports the configuration rather than the request.
+            case: "queue-without-any-source-parameters",
+            source: SOURCE_SQS,
+            member: "SqsQueueParameters",
+            configured: Value::Null,
+            reported: json!({"BatchSize": DEFAULT_BATCH_SIZE}),
+        },
+        InForce {
+            // The cited class: a supplied size is never replaced by the default, however
+            // close to it the supplied one sits.
+            case: "queue-at-the-published-minimum",
+            source: SOURCE_SQS,
+            member: "SqsQueueParameters",
+            configured: json!({
+                "SourceParameters": {"SqsQueueParameters": {"BatchSize": BATCH_SIZE_MIN}},
+            }),
+            reported: json!({"BatchSize": BATCH_SIZE_MIN}),
+        },
+        InForce {
+            case: "queue-at-the-published-maximum-with-a-window",
+            source: SOURCE_SQS,
+            member: "SqsQueueParameters",
+            configured: json!({
+                "SourceParameters": {
+                    "SqsQueueParameters": {
+                        "BatchSize": BATCH_SIZE_MAX,
+                        "MaximumBatchingWindowInSeconds": 30,
+                    },
+                },
+            }),
+            reported: json!({
+                "BatchSize": BATCH_SIZE_MAX,
+                "MaximumBatchingWindowInSeconds": 30,
+            }),
+        },
+        InForce {
+            case: "queue-window-without-a-batch-size",
+            source: SOURCE_SQS,
+            member: "SqsQueueParameters",
+            configured: json!({
+                "SourceParameters": {
+                    "SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 7},
+                },
+            }),
+            reported: json!({
+                "BatchSize": DEFAULT_BATCH_SIZE,
+                "MaximumBatchingWindowInSeconds": 7,
+            }),
+        },
+        InForce {
+            // A source read per shard: its parameters are required, and the default in
+            // force under them is the stream one.
+            case: "dynamodb-stream-without-a-batch-size",
+            source: SOURCE_DDB,
+            member: "DynamoDBStreamParameters",
+            configured: json!({
+                "SourceParameters": {"DynamoDBStreamParameters": {"StartingPosition": "LATEST"}},
+            }),
+            reported: json!({
+                "StartingPosition": "LATEST",
+                "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+            }),
+        },
+        InForce {
+            case: "dynamodb-stream-under-the-stream-default",
+            source: SOURCE_DDB,
+            member: "DynamoDBStreamParameters",
+            configured: json!({
+                "SourceParameters": {
+                    "DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 2},
+                },
+            }),
+            reported: json!({"StartingPosition": "LATEST", "BatchSize": 2}),
+        },
+        InForce {
+            // Past the stream default, so the configuration names the window the service
+            // may fill the batch within — and both members read back as supplied.
+            case: "dynamodb-stream-past-the-stream-default-with-a-window",
+            source: SOURCE_DDB,
+            member: "DynamoDBStreamParameters",
+            configured: json!({
+                "SourceParameters": {
+                    "DynamoDBStreamParameters": {
+                        "StartingPosition": "TRIM_HORIZON",
+                        "BatchSize": DEFAULT_STREAM_BATCH_SIZE + 50,
+                        "MaximumBatchingWindowInSeconds": 1,
+                    },
+                },
+            }),
+            reported: json!({
+                "StartingPosition": "TRIM_HORIZON",
+                "BatchSize": DEFAULT_STREAM_BATCH_SIZE + 50,
+                "MaximumBatchingWindowInSeconds": 1,
+            }),
+        },
+        InForce {
+            // The other kind of stream: one default for both, because both are read per
+            // shard.
+            case: "kinesis-stream-without-a-batch-size",
+            source: SOURCE_KINESIS,
+            member: "KinesisStreamParameters",
+            configured: json!({
+                "SourceParameters": {"KinesisStreamParameters": {"StartingPosition": "LATEST"}},
+            }),
+            reported: json!({
+                "StartingPosition": "LATEST",
+                "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+            }),
+        },
+        InForce {
+            case: "kinesis-stream-at-the-published-maximum-with-a-window",
+            source: SOURCE_KINESIS,
+            member: "KinesisStreamParameters",
+            configured: json!({
+                "SourceParameters": {
+                    "KinesisStreamParameters": {
+                        "StartingPosition": "LATEST",
+                        "BatchSize": BATCH_SIZE_MAX,
+                        "MaximumBatchingWindowInSeconds": 300,
+                    },
+                },
+            }),
+            reported: json!({
+                "StartingPosition": "LATEST",
+                "BatchSize": BATCH_SIZE_MAX,
+                "MaximumBatchingWindowInSeconds": 300,
+            }),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let router = router();
+        let name = format!("inforce{index}");
+        let mut body = minimal_body(row.source, TARGET_LAMBDA);
+        body["RoleArn"] = json!(ROLE);
+        body["DesiredState"] = json!("STOPPED");
+        if let Some(configured) = row.configured.as_object() {
+            for (member, value) in configured {
+                body[member.clone()] = value.clone();
+            }
+        }
+        let created = create(&router, &name, body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {:?}: CreatePipe must succeed, got {created:?}",
+            row.case
+        );
+
+        let described = describe(&router, &name).await;
+        assert_eq!(
+            &described.member("SourceParameters")[row.member],
+            &row.reported,
+            "case {:?}: DescribePipe must report {} as {}, got {:?}",
+            row.case,
+            row.member,
+            row.reported,
             described.member("SourceParameters")
         );
     }

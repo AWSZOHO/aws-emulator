@@ -704,15 +704,29 @@ pub fn target_batch_size_cap(target: &str) -> Option<(&str, i32)> {
         .map(|(_, cap)| (vendor, *cap))
 }
 
-/// The `BatchSize` a pipe polls its source with when that source's parameters name none,
-/// as a read of the pipe reports it and as the poller in [`data_plane`] reads the source
-/// with.
+/// The `BatchSize` a QUEUE or broker source polls with when that source's parameters name
+/// none, as a read of the pipe reports it and as the poller in [`data_plane`] reads the
+/// source with.
 ///
 /// Not one of the `BatchSize` members declares a `@default` (each declares only its
-/// `@range`), so the value in force where a configuration names none is the service's own,
-/// and it is ONE value whatever the source is: a queue source and a stream source both poll
-/// ten records per batch. A pipe that wants another number says so.
-pub const DEFAULT_BATCH_SIZE: i32 = 10;
+/// `@range`), so the value in force where a configuration names none is the SERVICE's own,
+/// and nothing in the model states it: it is RECORDED, from a read of a pipe over an Amazon
+/// SQS source whose stored parameters carry no `BatchSize` at all — such a read reports this
+/// number. It is NOT a value any request carried: a `BatchSize` a request DID carry is stored
+/// and reported verbatim ([`stored_source_parameters`], and the `get_or_insert` of
+/// [`SOURCE_TYPE_MEMBERS`], which fills an absent member and never replaces a supplied one),
+/// so this constant is read back only where no write ever named one. A pipe that wants
+/// another number says so.
+pub const DEFAULT_BATCH_SIZE: i32 = 1;
+
+/// The `BatchSize` a source read PER SHARD — a DynamoDB or a Kinesis stream — polls with
+/// when that source's parameters name none.
+///
+/// A stream source's default is the service's own too, and this service STATES it: the
+/// refusal a configuration that batches past it without a batching window is answered with
+/// names it as the default ([`batching_window_reason`]), so the number a read reports as the
+/// value in force and the number that refusal names are one constant.
+pub const DEFAULT_STREAM_BATCH_SIZE: i32 = 100;
 
 /// The batch size a pipe's source parameters configure, whichever source type they are
 /// for: every `PipeSource*Parameters` shape that can batch carries the same `BatchSize`
@@ -817,6 +831,63 @@ const NOT_AN_OBJECT_REASON: &str = "Filter is not an object";
 /// The field a batch size the target cannot take is reported at: the member that carried
 /// the value the target cannot take.
 const BATCH_SIZE_FIELD: &str = "BatchSize";
+
+/// The field a batch larger than its source type's default with no batching window beside
+/// it is reported at: the member that has to carry the window, as the model names it on
+/// every source-parameters shape that carries one.
+const MAXIMUM_BATCHING_WINDOW_FIELD: &str = "MaximumBatchingWindowInSeconds";
+
+/// The smallest batching window such a configuration may name — one second, the smallest
+/// `MaximumBatchingWindowInSeconds` admits above the zero that is no window at all
+/// (`@range(min: 0, max: 300)`).
+const MINIMUM_BATCHING_WINDOW: i32 = 1;
+
+/// What this service reports for a batch larger than the default with no batching window:
+/// ONE fixed sentence for the class, naming the window a configuration that batches past
+/// the default has to name and the default it went past — the service's own two numbers,
+/// with nothing taken from the request.
+fn batching_window_reason() -> String {
+    format!(
+        "Value should be set to at least {MINIMUM_BATCHING_WINDOW} when BatchSize is \
+         greater than the default {DEFAULT_STREAM_BATCH_SIZE} value."
+    )
+}
+
+/// The field a configuration whose source batches MORE records than that source's default
+/// without naming a batching window is refused at, or `None` when it names one — and `None`
+/// for every source whose batch is the default or smaller.
+///
+/// A batch past the default is a batch the service has to WAIT to fill, so a configuration
+/// that asks for one has to say how long the service may wait: the window and the batch size
+/// are one setting in two members, which no per-member constraint can express (each passes
+/// its own `@range` independently). The rule is stated for the sources read PER SHARD — the
+/// two stream parameter shapes, whose default is [`DEFAULT_STREAM_BATCH_SIZE`] — because
+/// those are the sources whose default this service knows and whose poll a window bounds;
+/// which member carried the batch is enough to decide it, since a configuration carrying
+/// another source's member is already refused ([`mismatched_source_parameters_field`]).
+fn batching_window_field(
+    source_parameters: Option<&PipeSourceParameters>,
+) -> Option<ValidationExceptionField> {
+    let parameters = source_parameters?;
+    let per_shard = [
+        parameters
+            .dynamo_db_stream_parameters
+            .as_ref()
+            .map(|p| (p.batch_size, p.maximum_batching_window_in_seconds)),
+        parameters
+            .kinesis_stream_parameters
+            .as_ref()
+            .map(|p| (p.batch_size, p.maximum_batching_window_in_seconds)),
+    ];
+    per_shard
+        .into_iter()
+        .flatten()
+        .find(|(batch_size, window)| {
+            batch_size.unwrap_or(DEFAULT_STREAM_BATCH_SIZE) > DEFAULT_STREAM_BATCH_SIZE
+                && window.unwrap_or_default() < MINIMUM_BATCHING_WINDOW
+        })
+        .map(|_| validation_field(MAXIMUM_BATCHING_WINDOW_FIELD, batching_window_reason()))
+}
 
 /// The request members that carry a pipe's source and target configuration, which a member
 /// nested inside one is reported under (`SourceParameters.<Member>`,
@@ -957,7 +1028,7 @@ pub const SOURCE_TYPE_MEMBERS: &[SourceTypeMember] = &[
         carried: |parameters| parameters.kinesis_stream_parameters.is_some(),
         report_effective_batch_size: |parameters| {
             if let Some(stream) = parameters.kinesis_stream_parameters.as_mut() {
-                stream.batch_size.get_or_insert(DEFAULT_BATCH_SIZE);
+                stream.batch_size.get_or_insert(DEFAULT_STREAM_BATCH_SIZE);
             }
         },
     },
@@ -969,7 +1040,7 @@ pub const SOURCE_TYPE_MEMBERS: &[SourceTypeMember] = &[
         carried: |parameters| parameters.dynamo_db_stream_parameters.is_some(),
         report_effective_batch_size: |parameters| {
             if let Some(stream) = parameters.dynamo_db_stream_parameters.as_mut() {
-                stream.batch_size.get_or_insert(DEFAULT_BATCH_SIZE);
+                stream.batch_size.get_or_insert(DEFAULT_STREAM_BATCH_SIZE);
             }
         },
     },
@@ -1392,7 +1463,9 @@ fn invalid_json_path_reason(path: &str) -> String {
 /// ([`mismatched_source_parameters_field`], [`mismatched_target_parameters_field`]), a target
 /// parameter written as a path into the event
 /// has to be a path this service resolves ([`invalid_target_path_field`]), the batch size the
-/// source reads is bounded by what the TARGET accepts per delivery ([`target_batch_size_cap`]),
+/// source reads is bounded by what the TARGET accepts per delivery ([`target_batch_size_cap`])
+/// and, past that source's own default, needs the batching window the service may fill it
+/// within ([`batching_window_field`]),
 /// a FIFO queue target needs the message group id its sends are ordered by, and a filter
 /// pattern has to be an event pattern ([`filter_criteria_field`]). Checked by both writes that
 /// can configure a pipe, against the configuration the pipe would END UP with, so neither a
@@ -1519,6 +1592,14 @@ fn cross_resource_field(
                 ),
             ));
         }
+    }
+
+    // Then the other half of the batch setting: a batch past the source's own default is one
+    // the service has to WAIT to fill, so such a configuration has to name the window it may
+    // wait for ([`batching_window_field`]). After the cap above, because a batch no target
+    // takes is refused for the size itself whatever window stands beside it.
+    if let Some(field) = batching_window_field(source_parameters) {
+        return Some(field);
     }
 
     // Whether the `TargetParameters` members the configuration carries belong to the kind of

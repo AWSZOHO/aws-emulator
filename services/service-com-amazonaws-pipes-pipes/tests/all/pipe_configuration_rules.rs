@@ -270,7 +270,14 @@ async fn a_batch_size_past_what_the_target_takes_is_refused() {
             case: "stream-source-within-the-delivery-stream-targets-cap",
             source: SOURCE_DYNAMODB,
             source_parameters: json!({
-                "DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 500},
+                "DynamoDBStreamParameters": {
+                    "StartingPosition": "LATEST",
+                    "BatchSize": 500,
+                    // A stream batch past that source's default is one the service has to
+                    // wait to fill, so the configuration names the window it may wait for
+                    // (`state::batching_window_field`); the row is about the TARGET's cap.
+                    "MaximumBatchingWindowInSeconds": 1,
+                },
             }),
             target: TARGET_FIREHOSE,
             batch_size: 500,
@@ -1209,6 +1216,345 @@ async fn an_update_moving_a_pipe_to_a_target_that_is_no_pipe_target_changes_noth
             created_target,
             "case {case:?}: a refused update must leave the stored Target as it was, \
              got {described:?}"
+        );
+    }
+}
+
+/// The batch size a source read PER SHARD polls with when its parameters name none, written
+/// out here rather than imported from the crate, so a row fails if the service's number
+/// changes — it is the number the refusal below names as the default a batch may not pass
+/// unaccompanied, which is where this service states it.
+const DEFAULT_STREAM_BATCH_SIZE: i64 = 100;
+
+/// The member such a configuration is refused at, and the sentence it is refused with: the
+/// window a batch past the default needs, and the service's own two numbers.
+const BATCHING_WINDOW_FIELD: &str = "MaximumBatchingWindowInSeconds";
+
+/// One row of the batching-window table: the source a configuration is for, the batch size
+/// and the window its parameters name, and whether the write must be refused.
+struct Batching {
+    case: &'static str,
+    source: &'static str,
+    /// The `SourceParameters` member the batching settings travel in.
+    member: &'static str,
+    /// `BatchSize`, or `None` for a configuration that names none.
+    batch_size: Option<i64>,
+    /// `MaximumBatchingWindowInSeconds`, or `None` for a configuration that names none.
+    window: Option<i64>,
+    /// Whether the write must be refused for the missing window.
+    refused: bool,
+}
+
+/// The `SourceParameters` one batching row sends: the member its source type is configured
+/// by, carrying the position a stream source cannot be configured without and whichever of
+/// the two batching settings the row names.
+fn batching_parameters(row: &Batching) -> Value {
+    let mut parameters = json!({});
+    if row.member.ends_with("StreamParameters") {
+        parameters["StartingPosition"] = json!("LATEST");
+    }
+    if let Some(batch_size) = row.batch_size {
+        parameters["BatchSize"] = json!(batch_size);
+    }
+    if let Some(window) = row.window {
+        parameters["MaximumBatchingWindowInSeconds"] = json!(window);
+    }
+    json!({ row.member: parameters })
+}
+
+/// RULE: a batch LARGER than its source type's default is one the service has to wait to
+/// fill, so a configuration naming one for a source read per shard has to name the batching
+/// window it may wait for — at least one second; without it the write is refused with
+/// `ValidationException` (400) reporting `MaximumBatchingWindowInSeconds` and the service's
+/// own sentence, and stores nothing, so the name stays free for a corrected retry.
+///
+/// The rows differ along what the rule generalises over: the kind of source and so which
+/// parameters member carries the settings (both streams, and a queue source whose default
+/// the rule is not about), where the batch size sits relative to that default (under it, AT
+/// it, one past it, far past it, absent), and what the window names beside it (nothing, the
+/// zero that is no window at all, the one second the service requires, the maximum the
+/// member admits).
+#[tokio::test]
+async fn a_stream_batch_past_the_default_without_a_batching_window_is_refused() {
+    let rows = [
+        Batching {
+            // The cited class: a DynamoDB stream batching past the default and no window.
+            case: "dynamodb-one-past-the-default-no-window",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: Some(DEFAULT_STREAM_BATCH_SIZE + 1),
+            window: None,
+            refused: true,
+        },
+        Batching {
+            // A window of zero is no window at all, so it is the same refusal.
+            case: "dynamodb-far-past-the-default-window-zero",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: Some(10_000),
+            window: Some(0),
+            refused: true,
+        },
+        Batching {
+            case: "dynamodb-far-past-the-default-with-the-smallest-window",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: Some(10_000),
+            window: Some(1),
+            refused: false,
+        },
+        Batching {
+            // AT the default the batch fills without waiting, so no window is needed.
+            case: "dynamodb-at-the-default-no-window",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: Some(DEFAULT_STREAM_BATCH_SIZE),
+            window: None,
+            refused: false,
+        },
+        Batching {
+            case: "dynamodb-under-the-default-no-window",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: Some(1),
+            window: None,
+            refused: false,
+        },
+        Batching {
+            // A configuration naming no batch size polls the default, which is not past it.
+            case: "dynamodb-no-batch-size-no-window",
+            source: SOURCE_DYNAMODB,
+            member: "DynamoDBStreamParameters",
+            batch_size: None,
+            window: None,
+            refused: false,
+        },
+        Batching {
+            // The other source read per shard: the rule is the source type's, not one
+            // stream service's.
+            case: "kinesis-one-past-the-default-no-window",
+            source: SOURCE_KINESIS,
+            member: "KinesisStreamParameters",
+            batch_size: Some(DEFAULT_STREAM_BATCH_SIZE + 1),
+            window: None,
+            refused: true,
+        },
+        Batching {
+            case: "kinesis-past-the-default-with-the-largest-window",
+            source: SOURCE_KINESIS,
+            member: "KinesisStreamParameters",
+            batch_size: Some(500),
+            // 300 is `MaximumBatchingWindowInSeconds`' own maximum.
+            window: Some(300),
+            refused: false,
+        },
+        Batching {
+            // A QUEUE source is not read per shard and has a default of its own, so a batch
+            // past the stream default is nothing this rule is about.
+            case: "queue-far-past-the-stream-default-no-window",
+            source: SOURCE_SQS,
+            member: "SqsQueueParameters",
+            batch_size: Some(10_000),
+            window: None,
+            refused: false,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let parameters = batching_parameters(&row);
+        let created = create(
+            &router,
+            row.case,
+            // A function target takes one call per batch, so nothing here is capped by the
+            // target and the row turns on the batching rule alone.
+            create_body(
+                row.source,
+                TARGET_LAMBDA,
+                json!({"SourceParameters": parameters.clone()}),
+            ),
+        )
+        .await;
+
+        if !row.refused {
+            assert_eq!(
+                created.status, 200,
+                "case {:?}: the configuration names no batch past the default it must wait \
+                 for, so the create must be accepted, got {created:?}",
+                row.case
+            );
+            continue;
+        }
+
+        assert_refused(
+            row.case,
+            &created,
+            BATCHING_WINDOW_FIELD,
+            &format!(
+                "Value should be set to at least 1 when BatchSize is greater than the \
+                 default {DEFAULT_STREAM_BATCH_SIZE} value."
+            ),
+        );
+        // A refused create commits nothing: the pipe is not there to be read, it is not
+        // listed, and its name is free for the corrected request.
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            (described.status, described.error_code.as_str()),
+            (404, "NotFoundException"),
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+        assert_eq!(
+            described.message(),
+            format!("Pipe {} does not exist.", row.case),
+            "case {:?}: the absent pipe must be reported by name, got {described:?}",
+            row.case
+        );
+        let listed = list(&router, "").await;
+        assert_eq!(
+            listed_names(&listed),
+            Vec::<String>::new(),
+            "case {:?}: a refused CreatePipe must leave the pipe out of ListPipes, \
+             got {listed:?}",
+            row.case
+        );
+
+        // The corrected retry under the SAME name: the refused create reserved nothing, so
+        // it is accepted, and the window it supplies reads back beside the batch size.
+        let mut corrected = parameters.clone();
+        corrected[row.member]["MaximumBatchingWindowInSeconds"] = json!(1);
+        let retried = create(
+            &router,
+            row.case,
+            create_body(
+                row.source,
+                TARGET_LAMBDA,
+                json!({"SourceParameters": corrected.clone()}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            retried.status, 200,
+            "case {:?}: the name a refused create never took must be free, got {retried:?}",
+            row.case
+        );
+        assert_eq!(
+            retried.string("CurrentState"),
+            "CREATING",
+            "case {:?}: the accepted create must report the state it begins in, \
+             got {retried:?}",
+            row.case
+        );
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.member("SourceParameters"),
+            &corrected,
+            "case {:?}: the stored batching parameters must read back as supplied, \
+             got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: the same batching rule is checked against what an UPDATE would leave the pipe
+/// with, so an update that moves a stream-sourced pipe past its default without a window is
+/// refused and changes nothing — whether the update states the batch size or supplies the
+/// window the stored one needed.
+#[tokio::test]
+async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothing() {
+    // (the case and pipe name, the source, the parameters the pipe is created with, the
+    // update body, whether the update must be refused)
+    let rows: Vec<(&str, &str, Value, Value, bool)> = vec![
+        (
+            "windowlessbatchupdate",
+            SOURCE_DYNAMODB,
+            json!({"DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 10}}),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {"DynamoDBStreamParameters": {"BatchSize": 500}},
+            }),
+            true,
+        ),
+        (
+            // The same move with the window beside it: accepted, because the configuration
+            // the update leaves says how long the service may wait.
+            "windowedbatchupdate",
+            SOURCE_DYNAMODB,
+            json!({"DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 10}}),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {
+                    "DynamoDBStreamParameters": {
+                        "BatchSize": 500,
+                        "MaximumBatchingWindowInSeconds": 2,
+                    },
+                },
+            }),
+            false,
+        ),
+        (
+            // A Kinesis stream reached from the other direction: the stored configuration
+            // already batches past the default, and the update that drops its window is
+            // what would leave the pipe waiting on nothing.
+            "windowdroppedupdate",
+            SOURCE_KINESIS,
+            json!({
+                "KinesisStreamParameters": {
+                    "StartingPosition": "LATEST",
+                    "BatchSize": 500,
+                    "MaximumBatchingWindowInSeconds": 5,
+                },
+            }),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {"KinesisStreamParameters": {"ParallelizationFactor": 2}},
+            }),
+            true,
+        ),
+    ];
+
+    for (case, source, created_parameters, update_body, refused) in rows {
+        let router = router();
+        let created = create(
+            &router,
+            case,
+            create_body(
+                source,
+                TARGET_LAMBDA,
+                json!({"SourceParameters": created_parameters.clone()}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture pipe must be created, got {created:?}"
+        );
+        tokio::time::sleep(PAST_SETTLE).await;
+
+        let answered = update(&router, case, update_body).await;
+        if !refused {
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: the update names the window its batch needs, so it must be \
+                 accepted, got {answered:?}"
+            );
+            continue;
+        }
+        assert_refused(
+            case,
+            &answered,
+            BATCHING_WINDOW_FIELD,
+            &format!(
+                "Value should be set to at least 1 when BatchSize is greater than the \
+                 default {DEFAULT_STREAM_BATCH_SIZE} value."
+            ),
+        );
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.member("SourceParameters"),
+            &created_parameters,
+            "case {case:?}: a refused update must leave the stored SourceParameters as they \
+             were, got {described:?}"
         );
     }
 }
