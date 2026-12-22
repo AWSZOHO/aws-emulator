@@ -53,10 +53,15 @@
 /// and whichever layer rendered it.
 pub mod error_type_locator;
 
+/// Every modelled operation served so that a constraint clause quotes the value the REQUEST
+/// carried, rather than the framework's own shortened rendering of it.
+pub mod submitted_values;
+
 use error_type_locator::{ErrorTypeLocatorDefinition, QualifyingErrorType};
 use service_common::shared_path::SharedPathArn;
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -133,6 +138,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// answers names its error shape that same way. Zero operations of its own: it
     /// delegates to the entry's own routing table.
     qualifying: QualifyingErrorType,
+    /// The same modelled operations the generated table holds, each served so that a
+    /// constraint refusal's clause quotes the value the request carried
+    /// ([`submitted_values`]) and still names its error shape the way this service's wire
+    /// names it. Keyed by the routing key the protocol resolves — the key the generated
+    /// table uses — and built from the SAME shared engine, so a wrapped operation reads and
+    /// writes the one store.
+    submitted_values: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -140,12 +152,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // Built from the SAME shared engine as the generated entry, and before it, so the
+        // wrapped operations and the ones that entry holds reach one store.
+        let submitted_values = submitted_values::operations(&engine);
         Self {
             entry: ErrorTypeLocatorDefinition::with_locator(
                 crate::ServiceDefinition::new(engine),
                 error_type_locator::locator(),
             ),
             qualifying: QualifyingErrorType::new(error_type_locator::locator()),
+            submitted_values,
         }
     }
 }
@@ -187,14 +203,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Serve every modelled operation through the one [`QualifyingErrorType`] wrapper,
-        // so whatever that operation answers names its error shape the way this service's
-        // wire names it ([`error_type_locator`]). The wrapper makes no routing decision of
-        // its own: it delegates to the operation the entry's generated routing table names
-        // for the request, which is the only thing that serves it — and it is claimed only
-        // for a request that table can serve, so a request naming no modelled operation
-        // stays the framework's own routing failure.
-        self.entry.routes(req).then_some(&self.qualifying as _)
+        // Serve every modelled operation through the wrapper that states a constraint
+        // refusal's clause with the value the REQUEST carried ([`submitted_values`]), with
+        // whatever it answers naming its error shape the way this service's wire names it
+        // ([`error_type_locator`]). Neither layer makes a routing decision of its own: the
+        // key is the one the entry's generated routing table reads, and the operation keyed
+        // by it is the one that table holds, built from the same engine — so this resolves
+        // what the framework would have resolved and never re-routes a request. An operation
+        // that table holds but the wrapper table does not keeps the plain
+        // [`QualifyingErrorType`] wrapper, so no response of this service can lose that
+        // form. This is claimed only for a request the table can serve, so a request naming
+        // no modelled operation stays the framework's own routing failure.
+        if !self.entry.routes(req) {
+            return None;
+        }
+        let quoting = self
+            .entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.submitted_values.get(key));
+        quoting.or(Some(&self.qualifying as _))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -50,13 +50,6 @@ const VERSION_PATTERN: &str = r"[^\s]+";
 /// The member path a refusal of this member names.
 const MEMBER_PATH: &str = "baseImageVersion";
 
-/// How much of a refused value a constraint clause quotes before it elides the rest: the
-/// framework echoes a prefix of this many characters and then states the whole value's
-/// byte length, so a caller sees what it sent without a multi-megabyte message. The
-/// rendering itself is `service_common`'s, so this suite and the refusal path cannot word
-/// an elision two ways.
-const MAX_ECHOED_VALUE: usize = 256;
-
 /// A member's text, or the empty string when the member is absent.
 fn text(value: &Value, member: &str) -> String {
     value[member].as_str().unwrap_or_default().to_string()
@@ -272,10 +265,12 @@ async fn a_base_image_version_outside_the_members_constraint_creates_nothing() {
             Some("ValidationException"),
             "case {case:?}: expected ValidationException, got {body}"
         );
+        // The clause quotes the value the request carried, whole: an AWS constraint clause
+        // states the rejected value as it was sent, however long it was
+        // (`refused_identifier_echo` states that rule over every position of this service).
         let expected = format!(
-            "1 validation error detected: Value '{}' at '{MEMBER_PATH}' failed to \
-             satisfy constraint: {requirement}",
-            service_common::validation::quoted_echo_up_to(value, MAX_ECHOED_VALUE)
+            "1 validation error detected: Value '{value}' at '{MEMBER_PATH}' failed to \
+             satisfy constraint: {requirement}"
         );
         assert_eq!(
             body["message"].as_str(),
