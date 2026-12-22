@@ -3688,17 +3688,17 @@ pub fn data_quality_ruleset_already_exists(name: &str) -> String {
 /// (`GetDataQualityEvaluationConfig`, and the update and delete that address a configuration
 /// the same way).
 ///
-/// NOT recorded: what is pinned is the behaviour — `EntityNotFoundException`, the class of "a
-/// specified entity does not exist" — and the sentence is the one this service's DATA QUALITY
-/// family gives a record a name resolved to nothing for ([`data_quality_ruleset_not_found`]),
-/// naming the account whose namespace was searched and then the configuration the request
-/// addressed, because "the name must be unique within your account"
+/// Recorded template: `EntityNotFoundException`, the class of "a specified entity does not
+/// exist", with the account whose namespace was searched and then the configuration the
+/// request addressed, because "the name must be unique within your account"
 /// (`CreateDataQualityEvaluationConfigRequest$Name`) makes the account part of the address.
-/// The name is read off the request, exactly as sent; the account is the one this emulator
-/// serves.
+/// The sentence words the resource in PROSE — the configuration is "a data quality evaluation
+/// configuration" in the operation's own documentation — rather than by the title-cased API
+/// noun, which is not a spelling this service emits. The name is read off the request, exactly
+/// as sent; the account is the one this emulator serves.
 pub fn data_quality_evaluation_config_not_found(name: &str) -> String {
     format!(
-        "Cannot find Data Quality Evaluation Config in account {} with name {name}",
+        "Cannot find data quality evaluation configuration in account {} with name {name}",
         ::engine::emulator_account_id()
     )
 }
@@ -3717,13 +3717,18 @@ pub const DATA_QUALITY_EVALUATION_CONFIG_ALREADY_EXISTS: &str =
 /// `CreateDataQualityEvaluationConfig` for a `ClientToken` a stored configuration was created
 /// with, while this request describes a different configuration.
 ///
-/// NOT recorded: what is pinned is the behaviour — `IdempotentParameterMismatchException`,
-/// "the same unique identifier was associated with two different records" — and the sentence
-/// is the one this service words that very condition in
-/// ([`already_submitted_with_different_configuration`], which `CreateJob` and `CreateTrigger`
-/// answer their own identifier mismatch with), over this resource kind.
-pub fn data_quality_evaluation_config_token_reused() -> String {
-    already_submitted_with_different_configuration(DATA_QUALITY_EVALUATION_CONFIG_KIND)
+/// Recorded template: `IdempotentParameterMismatchException`, "the same unique identifier was
+/// associated with two different records", worded as a statement about the record that
+/// identifier already names — so unlike the fixed sentence the job and trigger creates answer
+/// their own mismatch with ([`already_submitted_with_different_configuration`]), it carries
+/// TWO variable parts: the `Name` of the stored configuration the token created, read off that
+/// record, and the token the request replayed, read off the request exactly as sent. Naming
+/// both is what lets a caller tell which of its replays collided.
+pub fn data_quality_evaluation_config_token_reused(name: &str, client_token: &str) -> String {
+    format!(
+        "{DATA_QUALITY_EVALUATION_CONFIG_KIND} {name} was created with client token \
+         {client_token} and different parameters"
+    )
 }
 
 /// The resource kind every sentence about a data quality evaluation configuration names it

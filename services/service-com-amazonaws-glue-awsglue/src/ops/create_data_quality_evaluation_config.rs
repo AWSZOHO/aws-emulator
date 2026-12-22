@@ -237,10 +237,20 @@ fn invalid_input(message: String) -> CreateDataQualityEvaluationConfigError {
 
 /// This operation's `IdempotentParameterMismatchException` for a create whose `ClientToken`
 /// already identifies a stored configuration other than the one it describes.
-fn token_reused() -> CreateDataQualityEvaluationConfigError {
+///
+/// `stored_name` is the `Name` of the configuration the token DID create, read off that
+/// record, and `client_token` is the token the request replayed: the refusal states which
+/// stored configuration the identifier already names, so the caller can tell which of its
+/// replays collided.
+fn token_reused(stored_name: &str, client_token: &str) -> CreateDataQualityEvaluationConfigError {
     CreateDataQualityEvaluationConfigErrorModeled::IdempotentParameterMismatchException(
         IdempotentParameterMismatchException {
-            message: Some(crate::state::messages::data_quality_evaluation_config_token_reused()),
+            message: Some(
+                crate::state::messages::data_quality_evaluation_config_token_reused(
+                    stored_name,
+                    client_token,
+                ),
+            ),
         },
     )
     .into()
@@ -396,9 +406,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // token, and one carrying another — leaves what is stored exactly as it is and is
         // refused on the name.
         if let Some(stored) = store.data_quality_evaluation_configs.get(&input.name) {
-            if input.client_token.is_some() && stored.client_token == input.client_token {
+            if let Some(token) = input
+                .client_token
+                .as_deref()
+                .filter(|token| stored.client_token.as_deref() == Some(*token))
+            {
                 if !stored.matches_create_input(&input) {
-                    return Err(token_reused());
+                    return Err(token_reused(&stored.name, token));
                 }
                 ::tracing::info!(
                     operation = "CreateDataQualityEvaluationConfig",
@@ -422,15 +436,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The same identifier naming a configuration stored under ANOTHER name is that same
         // mismatch: the create asks for a second record under an identifier that already names
-        // one, so nothing is written. The refusal names the configuration the REQUEST asked
-        // for, which is the record that was not created.
+        // one, so nothing is written. The refusal names the configuration the token DID
+        // create, which is the record the identifier is already associated with.
         if let Some(token) = input.client_token.as_deref() {
-            if store
+            if let Some(stored) = store
                 .data_quality_evaluation_configs
                 .values()
-                .any(|stored| stored.client_token.as_deref() == Some(token))
+                .find(|stored| stored.client_token.as_deref() == Some(token))
             {
-                return Err(token_reused());
+                return Err(token_reused(&stored.name, token));
             }
         }
 
