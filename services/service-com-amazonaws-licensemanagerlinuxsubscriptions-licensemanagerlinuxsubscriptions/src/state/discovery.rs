@@ -633,7 +633,11 @@ fn held_instance(
     let zone = instance
         .placement()
         .and_then(::aws_sdk_ec2::types::Placement::availability_zone)?;
-    if !zone_is_in_region(zone, region) {
+    // The Region an instance runs in is the one its `Placement$AvailabilityZone` carries, so
+    // an instance whose zone belongs to another Region — or to none, a Local Zone's name say
+    // — is not one of this Region's pass. The Region part of a zone name is read through the
+    // workspace's one reading of it.
+    if ::service_common::aws_availability_zones::region_of_zone(zone) != Some(region) {
         return None;
     }
     Some(InventoryInstance {
@@ -651,19 +655,6 @@ fn held_instance(
             .map(|instance_type| instance_type.as_str().to_string())?,
         status,
         region: region.to_string(),
-    })
-}
-
-/// Whether the Availability Zone `zone` is in Region `region`.
-///
-/// An Availability Zone is named by "the Region code, followed by a letter identifier"
-/// (Amazon EC2 User Guide, "Regions and Zones"), which is also how the owner of zones names
-/// them, so the Region an instance runs in is the one its `Placement$AvailabilityZone`
-/// carries. A zone name of any other form — a Local Zone's, say — names no Region here and
-/// so belongs to none of the source Regions.
-fn zone_is_in_region(zone: &str, region: &str) -> bool {
-    zone.strip_prefix(region).is_some_and(|identifier| {
-        identifier.len() == 1 && identifier.bytes().all(|byte| byte.is_ascii_lowercase())
     })
 }
 
