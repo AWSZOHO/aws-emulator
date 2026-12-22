@@ -4566,17 +4566,30 @@ pub fn encode_page_token(after: &str) -> String {
 /// service never minted and a well-formed one whose position is gone are refused
 /// in exactly these words. Written once, so the paginated listings that answer
 /// this sentence cannot word it differently.
+///
+/// The sentence a listing answers such a token with is that LISTING's own: this
+/// API is recorded stating the rejected parameter alone on most of its listings,
+/// and stating a REASON clause beside it on two of them, each in its own words
+/// ([`CONNECTION_INVALID_NEXT_TOKEN`], [`ARCHIVE_INVALID_NEXT_TOKEN`]). The forms
+/// are therefore kept apart here, one constant per wording, rather than one
+/// sentence being used for every listing.
 pub const INVALID_NEXT_TOKEN: &str = "Parameter NextToken is not valid.";
 
 /// What `ListConnections` refuses a `NextToken` it cannot resume from with.
 ///
 /// The connection listing states a reason clause beside the rejected parameter —
 /// the request is malformed, which is all a token it cannot resume from says.
-/// It is the ONE listing of this service observed to carry the clause; every
-/// other listing answers [`INVALID_NEXT_TOKEN`] alone, which is why the two
-/// forms are kept apart here instead of one sentence being used for all of them.
 pub const CONNECTION_INVALID_NEXT_TOKEN: &str =
     "Parameter NextToken is not valid. Reason: The request is malformed.";
+
+/// What `ListArchives` refuses a `NextToken` it cannot resume from with.
+///
+/// The archive listing states a reason clause beside the rejected parameter too,
+/// and states it in its own words: the request is a malformed one. Both sentences
+/// are fixed text — no part of the token, the listing or the position the token
+/// named is in either of them.
+pub const ARCHIVE_INVALID_NEXT_TOKEN: &str =
+    "Parameter NextToken is not valid. Reason: Malformed request.";
 
 /// Decode a list page token. `None` when it is not one this service minted,
 /// which the caller turns into a refusal rather than an empty page.

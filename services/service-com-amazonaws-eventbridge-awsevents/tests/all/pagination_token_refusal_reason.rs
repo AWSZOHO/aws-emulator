@@ -7,10 +7,10 @@
 //! The RULE asserted here: a `NextToken` a listing cannot resume from is refused
 //! with `ValidationException` (HTTP 400) whose message names the parameter that was
 //! rejected — `Parameter NextToken is not valid.` — and carries nothing of the
-//! token, the listing or the position the token named; the connection listing is the
-//! one listing that states a reason clause beside that parameter. One sentence per
-//! listing, for every way a token is unusable, because it is one answer: this
-//! listing cannot resume from it.
+//! token, the listing or the position the token named; the connection and archive
+//! listings each state a reason clause beside that parameter, in their own words.
+//! One sentence per listing, for every way a token is unusable, because it is one
+//! answer: this listing cannot resume from it.
 //!
 //! `NextToken` is modelled `@length 1..2048` and carries no pattern, so a token
 //! inside those bounds reaches the handler and the handler is what decides it
@@ -44,6 +44,12 @@ const INVALID_NEXT_TOKEN: &str = "Parameter NextToken is not valid.";
 /// rejected parameter, stated with the reason clause that listing carries.
 const CONNECTION_INVALID_NEXT_TOKEN: &str =
     "Parameter NextToken is not valid. Reason: The request is malformed.";
+
+/// The whole message the ARCHIVE listing answers such a token with: the same
+/// rejected parameter, stated with the reason clause that listing carries, which
+/// is worded as its own sentence rather than as the connection listing's.
+const ARCHIVE_INVALID_NEXT_TOKEN: &str =
+    "Parameter NextToken is not valid. Reason: Malformed request.";
 
 /// The error code every refused parameter of this service answers under.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -190,7 +196,7 @@ async fn an_unresumable_next_token_is_refused_with_one_sentence_per_listing() {
             json!({ "Rule": "paged" }),
             INVALID_NEXT_TOKEN,
         ),
-        ("ListArchives", json!({}), INVALID_NEXT_TOKEN),
+        ("ListArchives", json!({}), ARCHIVE_INVALID_NEXT_TOKEN),
         ("ListReplays", json!({}), INVALID_NEXT_TOKEN),
         ("ListApiDestinations", json!({}), INVALID_NEXT_TOKEN),
         ("ListEndpoints", json!({}), INVALID_NEXT_TOKEN),

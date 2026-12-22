@@ -5,13 +5,16 @@
 //! through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: when one request member breaks several of the constraints its
-//! shape declares, the refusal states that member's clauses in the order the front door
-//! CHECKS the value — the `@length` CEILING on its size first, then the `@pattern`
-//! expression it must match, then every other requirement, the `@length` FLOOR included —
-//! and the members themselves stay in the order the validating walk reported them. So a
-//! value LONGER than its member admits is refused for its size first and its grammar
-//! second, and one SHORTER than its member admits for its grammar first and its size
-//! second — whichever operation, member and bound value are involved.
+//! shape declares, the refusal states that member's clauses in the order the OPERATION's own
+//! front door CHECKS the value, and the members themselves stay in the order the validating
+//! walk reported them. Most of this API's operations check the `@length` CEILING on a value's
+//! size before the `@pattern` expression it must match; the target listing checks the
+//! expression first (`src/service/clause_order.rs` holds which operations do, as reference
+//! data about this API). Every other requirement — the `@length` FLOOR included — is stated
+//! after both, whichever order the operation takes. So a value SHORTER than its member admits
+//! is refused for its grammar first and its size second on every operation, while one LONGER
+//! than its member admits is refused for its size first on most operations and for its grammar
+//! first on the target listing — whichever member and bound value are involved.
 //!
 //! Nothing but the order is this suite's subject: the envelope (`1 validation error
 //! detected: ` for one clause, `<n> validation errors detected: ` over clauses joined with
@@ -19,12 +22,12 @@
 //! they already stand, so a change of order cannot quietly reword a clause.
 //!
 //! The rows span the class rather than one case: they differ along the OPERATION (ten of
-//! them), along the MEMBER (a required name, an optional bus name, a name prefix, a home
-//! region, a partner account id), along the bound DIRECTION (a `@length` floor and a
-//! `@length` ceiling), along the bound VALUE (1, 9, 12, 20, 64) and along the NUMBER of
-//! members one request breaks. The controls at the end pin what the order must leave alone:
-//! a single-clause refusal, a bound-only refusal, a `@range` refusal and an absent required
-//! member.
+//! them, in both clause orders), along the MEMBER (a required name, a required rule, an
+//! optional bus name, a name prefix, a home region, a partner account id), along the bound
+//! DIRECTION (a `@length` floor and a `@length` ceiling), along the bound VALUE (1, 9, 12, 20,
+//! 64) and along the NUMBER of members one request breaks. The controls at the end pin what
+//! the order must leave alone: a single-clause refusal, a bound-only refusal, a `@range`
+//! refusal and an absent required member.
 
 use std::sync::Arc;
 
@@ -196,16 +199,19 @@ async fn refused(
 }
 
 /// A value that breaks BOTH its member's expression and one of its member's `@length`
-/// bounds is refused with the CEILING clause before the expression clause and the expression
-/// clause before the FLOOR clause — over every operation, member, bound direction and bound
-/// value below.
+/// bounds is refused with the clauses in the order the operation checks the value in — over
+/// every operation, member, bound direction and bound value below.
 #[tokio::test]
 async fn one_members_clauses_are_stated_in_the_order_the_value_is_checked_in() {
     let router = emulator();
     let over_long_rule_name = "!".repeat(65);
     let over_long_home_region = "A".repeat(21);
     let over_long_account = "not-an-account";
-    let rows: [(&str, &str, Value, String); 12] = [
+    // A rule ARN where a rule NAME belongs: past the ceiling of 64 and outside the
+    // expression, which is the shape a caller that passed the wrong identifier sends.
+    let rule_arn =
+        format!("arn:aws:events:{REGION}:000000000000:rule/a-rule-of-this-account-and-region");
+    let rows: [(&str, &str, Value, String); 15] = [
         (
             "DescribeRule's required name, submitted empty",
             "DescribeRule",
@@ -349,6 +355,41 @@ async fn one_members_clauses_are_stated_in_the_order_the_value_is_checked_in() {
             envelope(&[
                 clause("nope", "account", &pattern_requirement(ACCOUNT_ID_PATTERN)),
                 clause("nope", "account", &min_length_requirement(12)),
+            ]),
+        ),
+        // The target listing checks the expression FIRST, so a value past its ceiling and
+        // outside its expression is refused for its grammar before its size — the other way
+        // round from the two rows above, on the very same member shape.
+        (
+            "a rule ARN where the target listing's rule name belongs",
+            "ListTargetsByRule",
+            json!({ "Rule": rule_arn.clone() }),
+            envelope(&[
+                clause(&rule_arn, "rule", &pattern_requirement(RULE_NAME_PATTERN)),
+                clause(&rule_arn, "rule", &max_length_requirement(64)),
+            ]),
+        ),
+        (
+            "a rule name past the target listing's ceiling of 64 and outside its expression",
+            "ListTargetsByRule",
+            json!({ "Rule": over_long_rule_name.clone() }),
+            envelope(&[
+                clause(
+                    &over_long_rule_name,
+                    "rule",
+                    &pattern_requirement(RULE_NAME_PATTERN),
+                ),
+                clause(&over_long_rule_name, "rule", &max_length_requirement(64)),
+            ]),
+        ),
+        (
+            "the same rule ARN where a rule READ's name belongs, which checks the ceiling \
+             first",
+            "DescribeRule",
+            json!({ "Name": rule_arn.clone() }),
+            envelope(&[
+                clause(&rule_arn, "name", &max_length_requirement(64)),
+                clause(&rule_arn, "name", &pattern_requirement(RULE_NAME_PATTERN)),
             ]),
         ),
     ];

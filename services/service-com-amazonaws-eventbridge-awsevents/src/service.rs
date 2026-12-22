@@ -32,8 +32,9 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words one here: the constraint clauses
 //!   the framework states, with a `@pattern` requirement reported as the service
-//!   publishes the expression and stated in this service's own clause order
-//!   (`clause_order`). See the inline note on that method.
+//!   publishes the expression and stated in the clause order the refused
+//!   OPERATION's own front door takes (`clause_order`). See the inline note on
+//!   that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -65,8 +66,9 @@ use crate::state::cloudtrail_data_events::EventBusDataEvents;
 pub mod enum_value_sets;
 
 /// The order this service states the clauses of ONE refusal in: the members as the
-/// validating walk found them, and within one member the ceiling on the value's size, then
-/// the expression it must match, then the rest. The one statement of that order.
+/// validating walk found them, and within one member the two classes the refused
+/// operation's own front door orders — the ceiling on the value's size and the
+/// expression it must match — then the rest. The one statement of that order.
 mod clause_order;
 
 /// Which member positions of this model hold an ARN, and which of them this service words
@@ -173,10 +175,10 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 ///
 /// The clauses are stated in the order this service states them
 /// ([`clause_order::as_this_service_states_them`]): the members as the validating
-/// walk found them, and within ONE member the CEILING on the value's size, then the
-/// EXPRESSION it had to match, then the rest. So a value longer than its member
-/// admits is refused for its size first and its grammar second, and one shorter than
-/// its member admits for its grammar first and its size second.
+/// walk found them, and within ONE member the two classes the OPERATION's own front
+/// door orders — the CEILING on the value's size and the EXPRESSION it had to match —
+/// in that front door's order, then the rest. `operation` is the modelled name of the
+/// operation the request was refused for, and is empty where that name is not known.
 ///
 /// A constraint one ELEMENT of a collection broke is stated at the member the
 /// collection sat at, over the element shape's whole set and quoting the
@@ -185,6 +187,7 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 ///
 /// `None` declines the whole refusal — see [`constraint_clause`].
 fn constraint_envelope(
+    operation: &str,
     violations: &[Violation],
     quoted_collection: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
@@ -201,7 +204,7 @@ fn constraint_envelope(
     // validation error about one member. Recognised through a set rather than by rescanning
     // the clauses already collected, so the cost stays linear in the violation count.
     let mut stated: HashSet<String> = HashSet::new();
-    for violation in clause_order::as_this_service_states_them(violations) {
+    for violation in clause_order::as_this_service_states_them(operation, violations) {
         let violation = enum_value_sets::as_this_service_states_it(violation);
         let clause =
             match collection_element_refusals::element_set_clause(&violation, quoted_collection) {
@@ -319,71 +322,40 @@ where
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
-            // The protocol is read, used and dropped inside this one statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across
-            // the await below would make this future non-`Send`.
-            //
-            // The walk hands back TWO things: each violation with how a clause can
-            // state the value it is about, and how every member POSITION of the
-            // request renders — which is what a clause stated at a COLLECTION
-            // member quotes, a value no violation carries
-            // ([`collection_element_refusals`]). A `@sensitive` value renders as
-            // the marker that stands for a withheld one, so a quoted collection
-            // discloses none of the credential members this model declares, and a
-            // MAP renders as the entries it holds, which is what a clause about a
-            // map's own `@length` quotes and what one stated at a map member for a
-            // constraint its VALUES broke quotes.
-            let (collected, collections) =
-                ::service_common::validation::refusing_violations_with_printed_mapped_echoes_redacting_over::<Op>(
-                    svc.definition().protocol(),
-                    req,
-                    MAX_ECHO_POSITIONS,
-                    crate::ops::put_events::PRINTED_ENTRY_MEMBERS,
-                );
-            let refused: Vec<Violation> = collected
-                .into_iter()
-                .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
-                .collect();
-            // The one requirement this service DECLARES and does not APPLY is dropped
-            // before anything is worded, so no refusal states it
-            // ([`unenforced_dead_letter_minimum`]) — on the one operation it is unapplied
-            // on, which is why the served operation's own name decides it.
-            let applied = unenforced_dead_letter_minimum::applied(Op::NAME, &refused);
-            if let Some(message) =
-                constraint_envelope(&applied, &|path| collections.get(path).cloned())
-            {
-                return svc.definition().refusal_response(
-                    aws_smithy_schema_server::ProtocolError::Invalid(applied),
-                    Some(Refused {
-                        code: VALIDATION_EXCEPTION.to_string(),
-                        message,
-                    }),
-                    req,
-                );
-            }
-            // A request the walk would have refused for that one requirement alone is served
-            // with the member taken OUT of its body, which states the same configuration —
-            // one naming no queue — and leaves every other requirement, the handler and the
-            // modelled status to the framework's own sequence
-            // ([`unenforced_dead_letter_minimum`]).
-            let served = (applied.len() < refused.len())
-                .then(|| unenforced_dead_letter_minimum::without_the_empty_dead_letter_arn(req))
-                .flatten();
-            // The answer is the operation's own, with the one member this
-            // service's wire renames moved ([`WIRE_RENAMED_ERROR_SHAPES`]): every
-            // other response, success or failure, is returned byte for byte.
-            let answered = match served.as_ref() {
-                Some(served) => self.operation.run(svc, served, ctx).await,
-                None => self.operation.run(svc, req, ctx).await,
-            };
-            ::service_common::error_detail_member::with_renamed_detail_member(
-                answered,
-                &WIRE_RENAMED_ERROR_SHAPES,
-                MODELLED_DETAIL_MEMBER,
-                WIRE_DETAIL_MEMBER,
-            )
-        })
+        // The ONE thing here that needs this operation's own type: the walk reads the
+        // request through the operation's input schema. It is SYNCHRONOUS, so it runs
+        // before the future is built — which also keeps the protocol it borrows out of
+        // that future (`&dyn ErasedServiceDefinition` is not `Sync`, so holding it across
+        // an await would make the future non-`Send`) — and everything that follows it is
+        // ONE copy for the whole service ([`quoting_the_values_the_request_carried`])
+        // rather than one per operation served through this wrapper.
+        //
+        // The walk hands back TWO things: each violation with how a clause can
+        // state the value it is about, and how every member POSITION of the
+        // request renders — which is what a clause stated at a COLLECTION
+        // member quotes, a value no violation carries
+        // ([`collection_element_refusals`]). A `@sensitive` value renders as
+        // the marker that stands for a withheld one, so a quoted collection
+        // discloses none of the credential members this model declares, and a
+        // MAP renders as the entries it holds, which is what a clause about a
+        // map's own `@length` quotes and what one stated at a map member for a
+        // constraint its VALUES broke quotes.
+        let (collected, collections) =
+            ::service_common::validation::refusing_violations_with_printed_mapped_echoes_redacting_over::<Op>(
+                svc.definition().protocol(),
+                req,
+                MAX_ECHO_POSITIONS,
+                crate::ops::put_events::PRINTED_ENTRY_MEMBERS,
+            );
+        Box::pin(quoting_the_values_the_request_carried(
+            svc,
+            req,
+            ctx,
+            &self.operation,
+            Op::NAME,
+            collected,
+            collections,
+        ))
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must
@@ -391,6 +363,67 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// Serve one request whose values have already been walked: word the refusal this service
+/// states for them, or hand the request to the operation behind this wrapper.
+///
+/// It names NO operation type — the operation arrives as the framework's own trait object and
+/// its modelled name beside it — so ONE copy of this body serves every operation this service
+/// wraps instead of one copy per operation. Nothing else about it is different from the body
+/// it was lifted out of: the violations and the echoes are the walk's, the sentence the one
+/// envelope builder's, and the status and envelope the framework's refusal channel's.
+#[allow(clippy::too_many_arguments)]
+async fn quoting_the_values_the_request_carried(
+    svc: &dyn Service,
+    req: &aws_smithy_runtime_api::http::Request,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    operation: &dyn ErasedOperation,
+    name: &'static str,
+    collected: Vec<(Violation, SubmittedEcho)>,
+    collections: std::collections::HashMap<String, String>,
+) -> aws_smithy_runtime_api::http::Response {
+    let refused: Vec<Violation> = collected
+        .into_iter()
+        .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
+        .collect();
+    // The one requirement this service DECLARES and does not APPLY is dropped
+    // before anything is worded, so no refusal states it
+    // ([`unenforced_dead_letter_minimum`]) — on the one operation it is unapplied
+    // on, which is why the served operation's own name decides it.
+    let applied = unenforced_dead_letter_minimum::applied(name, &refused);
+    if let Some(message) = constraint_envelope(name, &applied, &|path| collections.get(path).cloned())
+    {
+        return svc.definition().refusal_response(
+            aws_smithy_schema_server::ProtocolError::Invalid(applied),
+            Some(Refused {
+                code: VALIDATION_EXCEPTION.to_string(),
+                message,
+            }),
+            req,
+        );
+    }
+    // A request the walk would have refused for that one requirement alone is served
+    // with the member taken OUT of its body, which states the same configuration —
+    // one naming no queue — and leaves every other requirement, the handler and the
+    // modelled status to the framework's own sequence
+    // ([`unenforced_dead_letter_minimum`]).
+    let served = (applied.len() < refused.len())
+        .then(|| unenforced_dead_letter_minimum::without_the_empty_dead_letter_arn(req))
+        .flatten();
+    // The answer is the operation's own, with the one member this
+    // service's wire renames moved ([`WIRE_RENAMED_ERROR_SHAPES`]): every
+    // other response, success or failure, is returned byte for byte.
+    let answered = match served.as_ref() {
+        Some(served) => operation.run(svc, served, ctx).await,
+        None => operation.run(svc, req, ctx).await,
+    };
+    ::service_common::error_detail_member::with_renamed_detail_member(
+        answered,
+        &WIRE_RENAMED_ERROR_SHAPES,
+        MODELLED_DETAIL_MEMBER,
+        WIRE_DETAIL_MEMBER,
+    )
 }
 
 /// The error shapes whose detail text this service's WIRE reports under a
@@ -430,18 +463,53 @@ const WIRE_DETAIL_MEMBER: &str = "Message";
 /// AmbiguousService` — a code that exists in no AWS model — instead of serving it.
 const OWN_PATH_SEGMENTS: &[&str] = &[emulator_server::ROOT_PATH_SEGMENT];
 
-/// Whether the request these `parts` came from matches this service's SigV4 signing
-/// name AND the one URI path its wire protocol publishes ([`OWN_PATH_SEGMENTS`]).
+/// The OPERATION PREFIX this model's wire protocol publishes, normalised the way the
+/// framework normalises a routing key: the part of `X-Amz-Target` before the first `.`,
+/// lower-cased.
+///
+/// It is the LAST routing signal a request to this service can carry. A request whose
+/// SigV4 scope the framework cannot read — one signed for a GLOBAL ENDPOINT, which is
+/// signed with the SigV4A algorithm whose `Authorization` header the framework's scope
+/// reader does not parse, and whose host is the endpoint's own
+/// (`<endpoint id>.endpoint.events.amazonaws.com`) rather than this service's — resolves
+/// to this prefix instead of to the signing name (`emulator_server::resolve_route_key`
+/// reads the SigV4 scope, then a presigned scope, then this prefix, then the host), so
+/// claiming the signing name alone leaves such a request claimed by NO service and
+/// answered as a service that is not registered. A publication through a global endpoint
+/// is a call of this service, and the member that addresses it (`PutEvents$EndpointId`)
+/// is this model's own, so this service claims it and answers it from its own request
+/// validation.
+///
+/// Claiming it contends with nothing: the only other models publishing an `AWSEvents.`
+/// target are the LEGACY CloudWatch Events alias of this very service, which claims its
+/// own sdkId-derived key and never this one, and the V2 endpoint, whose targets read
+/// `AWSEventsV2.` and resolve to a different prefix.
+const OWN_TARGET_PREFIX_KEY: &str = "awsevents";
+
+/// Whether the request these `parts` came from matches a routing key this service answers
+/// under — its SigV4 signing name or the operation prefix its wire protocol publishes
+/// ([`OWN_TARGET_PREFIX_KEY`]) — AND the one URI path that protocol publishes
+/// ([`OWN_PATH_SEGMENTS`]).
 ///
 /// `emulator_server::can_handle_based_on_route_key_and_path` is the agent-immutable
 /// owner of that rule, and it is CALLED here rather than re-implemented: the request's
-/// route key must match this service's signing name AND its first URI path segment must
-/// be one of the segments passed, by exact segment equality.
+/// route key must match the key passed AND its first URI path segment must
+/// be one of the segments passed, by exact segment equality. The keys are tried in turn
+/// through that one predicate, so each is matched by the framework's own resolution
+/// rather than by a second reading of the request here.
 ///
 /// The helper takes a whole `http::Request` while [`Service::can_handle`] is handed only
 /// the request's parts, so the two things it reads — the URI and the headers — are
 /// re-presented to it as a bodiless request. It reads neither the body nor the method, so
 /// nothing it decides on is missing.
+///
+/// Each key is matched by its own call, which resolves the request's routing key once per
+/// key rather than once per request. That is the deliberate trade: resolving the key here
+/// instead (`emulator_server::resolve_route_key`) and comparing it against both keys would
+/// resolve it once, but would leave this file re-implementing the path-segment half of the
+/// framework's rule, which is the half that keeps this service out of the V2 endpoint's path
+/// space. Two resolutions of one request's headers cost a few header reads and no allocation
+/// past the key itself.
 fn claims_route_key_and_root_path(parts: &http::request::Parts) -> bool {
     let Ok(mut request) = http::Request::builder()
         .uri(parts.uri.clone())
@@ -450,11 +518,9 @@ fn claims_route_key_and_root_path(parts: &http::request::Parts) -> bool {
         return false;
     };
     *request.headers_mut() = parts.headers.clone();
-    emulator_server::can_handle_based_on_route_key_and_path(
-        &request,
-        crate::ROUTE_KEY,
-        OWN_PATH_SEGMENTS,
-    )
+    [crate::ROUTE_KEY, OWN_TARGET_PREFIX_KEY].iter().any(|key| {
+        emulator_server::can_handle_based_on_route_key_and_path(&request, key, OWN_PATH_SEGMENTS)
+    })
 }
 
 /// The `com-amazonaws-eventbridge-awsevents` emulated service: the generated [`ServiceDefinition`] plus
@@ -543,6 +609,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // CloudWatch Events crate — same shape, version, protocol, endpoint prefix and
         // signing name, a strict SUBSET of this model's operations — claims nothing, so
         // this service owns the `events` key deterministically.
+        //
+        // The key is this service's signing name OR the operation prefix its wire
+        // protocol publishes, which is what a request signed for a GLOBAL ENDPOINT
+        // resolves to — see [`OWN_TARGET_PREFIX_KEY`].
         claims_route_key_and_root_path(parts)
     }
 
@@ -591,7 +661,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // operation is worded in the wrapper above, which holds the
                 // request; what reaches here is a refusal found after it
                 // (a body the collecting walk could not read at all).
-                message: constraint_envelope(violations, &|_| None)?,
+                // The served operation is not known here, so the clauses about one
+                // member take this API's usual order ([`clause_order`]).
+                message: constraint_envelope("", violations, &|_| None)?,
             }),
             _ => None,
         }

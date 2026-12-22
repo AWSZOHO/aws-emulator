@@ -50,17 +50,27 @@ const HEADER_KEY_PATTERN: &str = r"^[!#$%&'*+-.^_`|~0-9a-zA-Z]+$";
 /// declared ([`PUBLISHED_AS_DECLARED`]).
 const RUN_COMMAND_TARGET_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$";
 
+/// `EndpointId`'s own expression, as the model declares it
+/// (`smithy_query(query="operation", operation="PutEvents")`: `EndpointId` is `@length 1..50`
+/// with this `@pattern`): the shape the `EndpointId` of a publication targets, the id of the
+/// global endpoint a publication is addressed through. Named here because this service
+/// publishes it exactly as declared ([`PUBLISHED_AS_DECLARED`]) — the expression states a
+/// value made of exactly two label parts with one dot between them, which is a whole-value
+/// shape rather than a run to be found somewhere inside the id.
+const ENDPOINT_ID_PATTERN: &str = r"^[A-Za-z0-9\-]+[\.][A-Za-z0-9\-]+$";
+
 /// The expressions this service publishes as the model writes them, the whole-value
 /// anchoring pair included, keyed by the EXPRESSION.
 ///
 /// Reference data about those shapes rather than something readable off their text: this
 /// API's refusals are recorded quoting some of its expressions as declared and the rest
 /// without that pair (an event source's name, say, is quoted without it).
-const PUBLISHED_AS_DECLARED: [&str; 4] = [
+const PUBLISHED_AS_DECLARED: [&str; 5] = [
     KMS_KEY_IDENTIFIER_PATTERN,
     HTTPS_ENDPOINT_PATTERN,
     HEADER_KEY_PATTERN,
     RUN_COMMAND_TARGET_KEY_PATTERN,
+    ENDPOINT_ID_PATTERN,
 ];
 
 /// The expressions this service publishes with their OPENING anchor kept and only the `$`

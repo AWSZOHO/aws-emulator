@@ -11,8 +11,8 @@
 //! rule: it is reached once every constraint the request's own members are held to AHEAD of
 //! the block each belongs to has been met — a member outside a modelled bound, a map KEY
 //! outside its key shape's grammar and a query string's values alike are what such a request
-//! is answered for, block or no block, while the VALUE of a header parameter is judged after
-//! the block that carries it ([`crate::state::target_maps`] holds that order) — and BEFORE
+//! is answered for, block or no block, while the VALUE of a header parameter is held to
+//! nothing at all (`crate::ops::types::HttpParameters`) — and BEFORE
 //! anything this service resolves for the request: the rule it names, the account its targets
 //! belong to, the parameters a target's own class requires.
 //!
@@ -111,9 +111,8 @@ impl<Inner: ErasedOperation> ErasedOperation
 /// The order is the one the recordings place these refusals in, and the one the handler asks
 /// them in:
 ///
-/// 1. every constraint the framework's validating walk reports, LESS the one class this API
-///    judges after the block it belongs to ([`crate::state::target_maps`] holds which) —
-///    `None` here, so the chain behind renders that clause;
+/// 1. every constraint the framework's validating walk reports — `None` here, so the chain
+///    behind renders that clause;
 /// 2. the two expressions the walk DECLARES and cannot apply: the grammar a map's KEYS
 ///    declare, which it treats as path segments, and the one a path parameter's own shape
 ///    declares, which no engine it compiles a `@pattern` with reads
@@ -122,11 +121,7 @@ impl<Inner: ErasedOperation> ErasedOperation
 /// 3. the parameter BLOCK a target can have no use for
 ///    ([`crate::state::target_parameter_blocks`]).
 fn stated_refusal(input: PutTargetsInput) -> Option<String> {
-    let reported_by_the_walk = validate(&input, PUT_TARGETS_INPUT_SCHEMA)
-        .iter()
-        .any(|violation| {
-            !crate::state::target_maps::judged_after_the_parameter_block(&violation.path)
-        });
+    let reported_by_the_walk = !validate(&input, PUT_TARGETS_INPUT_SCHEMA).is_empty();
     if reported_by_the_walk {
         return None;
     }

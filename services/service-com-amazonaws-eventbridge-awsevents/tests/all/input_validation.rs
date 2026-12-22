@@ -1006,7 +1006,8 @@ async fn put_events_fails_an_entry_whose_detail_type_is_over_the_documented_maxi
 
 /// The expression a `@pattern` refusal reports is the one the service PUBLISHES for the
 /// member's shape — the modelled expression without the `^`/`$` pair the model wraps a
-/// whole-value match in. The rows span six operations and
+/// whole-value match in, save for the shapes this service publishes as declared, which keep
+/// that pair. The rows span six operations and
 /// six pattern-constrained members — a top-level member, a nested list element and a
 /// list-of-strings element — plus one control row per OTHER constraint class this
 /// service can be made to violate (a string's length maximum, a list's length minimum
@@ -1038,6 +1039,17 @@ async fn a_pattern_refusal_reports_the_expression_the_service_publishes() {
                 panic!("the modelled pattern {model_pattern:?} must wrap the whole value")
             });
         format!("Member must satisfy regular expression pattern: {published}")
+    }
+
+    /// The same message for a shape this service publishes AS DECLARED — the model's own
+    /// text, the whole-value pair included. `EndpointId` is one of them
+    /// (`src/state/published_pattern.rs` holds which shapes are published in which form, and
+    /// `tests/all/published_pattern_expression.rs` is that rule's own suite).
+    fn declared_pattern_message(value: &str, path: &str, model_pattern: &str) -> String {
+        format!(
+            "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: {model_pattern}"
+        )
     }
 
     /// The same message for a constraint an ELEMENT of a list broke: it is reported at the
@@ -1152,7 +1164,7 @@ async fn a_pattern_refusal_reports_the_expression_the_service_publishes() {
                 "EndpointId": "nodot",
                 "Entries": [{ "Source": "com.demo", "DetailType": "Thing", "Detail": "{}" }],
             }),
-            pattern_message("nodot", "endpointId", ENDPOINT_ID_PATTERN),
+            declared_pattern_message("nodot", "endpointId", ENDPOINT_ID_PATTERN),
         ),
         // Controls: a constraint class that is NOT a pattern keeps its wording, so the
         // rows above cannot have been produced by rewording the whole envelope. One row
@@ -1244,6 +1256,13 @@ async fn a_pattern_refusal_reports_the_expression_the_service_publishes() {
         let Some((_, reported)) = expected.split_once(CLAUSE) else {
             continue;
         };
+        // `EndpointId` is the one shape among these rows this service publishes AS DECLARED,
+        // the whole-value pair included, which is the expression a caller is handed for it
+        // (`src/state/published_pattern.rs` holds which shapes take which form, and
+        // `tests/all/published_pattern_expression.rs` is that rule's own suite).
+        if reported == ENDPOINT_ID_PATTERN {
+            continue;
+        }
         assert!(
             !reported.starts_with('^') && !reported.ends_with('$'),
             "case {case:?}: the reported expression must be the published one, without the \

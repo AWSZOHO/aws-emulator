@@ -181,8 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => match crate::state::decode_page_token(token) {
                 Some(after) => Some(after),
                 None => {
+                    // The archive listing's own sentence for a token it cannot
+                    // resume from: the rejected parameter and the reason clause
+                    // this listing states beside it
+                    // ([`crate::state::ARCHIVE_INVALID_NEXT_TOKEN`]).
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        crate::state::INVALID_NEXT_TOKEN,
+                        crate::state::ARCHIVE_INVALID_NEXT_TOKEN,
                     ))
                 }
             },

@@ -313,14 +313,17 @@ async fn a_delete_precondition_states_one_sentence_whatever_the_resource_or_the_
 
 /// A `NextToken` this service cannot resume from is refused with one sentence
 /// naming the parameter it rejected, whatever the token looked like: nothing of
-/// the token or the listing is in it. The connection listing states that parameter
-/// with the reason clause it carries, which is the one row below that differs.
+/// the token or the listing is in it. The connection and archive listings state
+/// that parameter with the reason clause each of them carries, which are the two
+/// rows below that differ.
 #[tokio::test]
 async fn a_next_token_this_service_cannot_resume_from_is_refused_with_one_sentence() {
     let router = emulator();
     const INVALID_NEXT_TOKEN: &str = "Parameter NextToken is not valid.";
     const CONNECTION_INVALID_NEXT_TOKEN: &str =
         "Parameter NextToken is not valid. Reason: The request is malformed.";
+    const ARCHIVE_INVALID_NEXT_TOKEN: &str =
+        "Parameter NextToken is not valid. Reason: Malformed request.";
     given_rule(&router, "the rule the target listing pages", None, "paged", 2).await;
 
     // The token forms differ along WHY this service cannot resume from them: text
@@ -347,7 +350,7 @@ async fn a_next_token_this_service_cannot_resume_from_is_refused_with_one_senten
             json!({}),
             CONNECTION_INVALID_NEXT_TOKEN,
         ),
-        ("archives", "ListArchives", json!({}), INVALID_NEXT_TOKEN),
+        ("archives", "ListArchives", json!({}), ARCHIVE_INVALID_NEXT_TOKEN),
         (
             "api destinations",
             "ListApiDestinations",

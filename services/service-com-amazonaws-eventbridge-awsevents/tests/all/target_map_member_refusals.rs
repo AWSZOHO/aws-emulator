@@ -15,7 +15,9 @@
 //! 2. A constraint a map's VALUE shape declares is reported at the same MAP MEMBER, quoting
 //!    the same map and listing the value shape's whole declared set inside
 //!    `Map value must satisfy constraint: [ … ]` — while a constraint the MAP ITSELF broke
-//!    keeps its own single clause and quotes the map too.
+//!    keeps its own single clause and quotes the map too. The headers a target sends are the
+//!    one map this API holds no VALUE of to anything, so the rows that carry one assert it is
+//!    TAKEN and read back verbatim.
 //!
 //! The rows differ along what each rule generalises over: which of the three maps a target
 //! can carry is offended (`InputTransformer$InputPathsMap`,
@@ -61,11 +63,12 @@ const PATH_VALUE_MIN: usize = 0;
 /// `smithy_query(query="shape", shape="HeaderParametersMap,HeaderKey,HeaderValue")`. The KEY
 /// shape's expression is the one this service publishes as the model declares it, the
 /// whole-value pair included (`src/state/published_pattern.rs` holds that reference data);
-/// every other expression below is quoted without the pair.
+/// every other expression below is quoted without the pair. The VALUE shape's own
+/// constraints reach no request — this API takes a header value as it was sent — so no row
+/// below expects a clause about one.
 const HEADER_MAX: usize = 512;
 const HEADER_MIN: usize = 0;
 const HEADER_KEY_PATTERN_BODY: &str = r"^[!#$%&'*+-.^_`|~0-9a-zA-Z]+$";
-const HEADER_VALUE_PATTERN_BODY: &str = r"[ \t]*[\x20-\x7E]+([ \t]+[\x20-\x7E]+)*[ \t]*";
 
 /// `QueryStringParametersMap`: keys target `QueryStringKey` (`@length 0..512`,
 /// `@pattern ^[^\x00-\x1F\x7F]+$`) and values target `QueryStringValue` (`@length 0..512`,
@@ -591,11 +594,6 @@ async fn a_map_key_constraint_is_reported_at_the_map_member_over_the_whole_key_s
 async fn a_map_value_constraint_is_reported_at_the_map_member_over_the_whole_value_set() {
     let router = emulator();
     let path_value_set = value_set(&[at_most(PATH_VALUE_MAX), at_least(PATH_VALUE_MIN)]);
-    let header_value_set = value_set(&[
-        at_most(HEADER_MAX),
-        at_least(HEADER_MIN),
-        matching(HEADER_VALUE_PATTERN_BODY),
-    ]);
     let query_value_set = value_set(&[
         at_most(HEADER_MAX),
         at_least(HEADER_MIN),
@@ -606,6 +604,7 @@ async fn a_map_value_constraint_is_reported_at_the_map_member_over_the_whole_val
     let longest_path = path_of_length(PATH_VALUE_MAX);
     let over_long_header_value = "v".repeat(HEADER_MAX + 1);
     let longest_header_value = "v".repeat(HEADER_MAX);
+    let control_character_header_value = "v\u{1}".to_string();
 
     let rows = [
         Row {
@@ -654,16 +653,23 @@ async fn a_map_value_constraint_is_reported_at_the_map_member_over_the_whole_val
                 &path_value_set,
             )),
         },
+        // The headers a target sends are the one map whose VALUES this API holds to nothing:
+        // a value past `HeaderValue`'s maximum and one carrying a character its expression
+        // does not admit are both TAKEN, and come back from the rule's targets verbatim.
         Row {
-            case: "a header parameter value one character past HeaderValue's maximum",
+            case: "a header parameter value one character past HeaderValue's maximum, which \
+                   is taken",
             below_target: "httpParameters.headerParameters",
             entries: vec![entry("h", &over_long_header_value)],
             preceding: 0,
-            refusal: Some(one_error(
-                &quoted_map(&[("h", over_long_header_value.as_str())]),
-                &map_member(0, "httpParameters.headerParameters"),
-                &header_value_set,
-            )),
+            refusal: None,
+        },
+        Row {
+            case: "a header parameter value outside HeaderValue's expression, which is taken",
+            below_target: "httpParameters.headerParameters",
+            entries: vec![entry("h", &control_character_header_value)],
+            preceding: 0,
+            refusal: None,
         },
         Row {
             case: "a header parameter value of exactly that maximum, which is admitted",

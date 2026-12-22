@@ -16,15 +16,18 @@
 //!
 //! The expressions below are the model's own
 //! (`smithy_query(query="shape",
-//! shape="KmsKeyIdentifier,EventSourceName,RuleName,ConnectionName,TargetId")`), written out
+//! shape="KmsKeyIdentifier,EventSourceName,RuleName,ConnectionName,TargetId")` and
+//! `smithy_query(query="operation", operation="PutEvents")` for `EndpointId`), written out
 //! here rather than imported, so a wrong constant in the implementation cannot make a row
 //! pass; so is the drop of the pair, which the rows spell out themselves.
 //!
-//! The rows span the class rather than one case: they differ along the shape (five of them,
-//! both published forms), the operation (nine, over creates, updates and reads), the member
-//! (a key identifier, a name, an event-source name, a member of a list element), the depth
+//! The rows span the class rather than one case: they differ along the shape (six of them,
+//! both published forms), the operation (ten, over creates, updates, reads and a
+//! publication), the member
+//! (a key identifier, a name, an event-source name, an endpoint id, a member of a list
+//! element), the depth
 //! the member sits at, and what makes the submitted value violate its expression (a
-//! character the expression admits nowhere, a space, a missing segment).
+//! character the expression admits nowhere, a space, a missing segment, a segment too many).
 //!
 //! One position is NOT among them: a constraint an ELEMENT of a list broke is reported at the
 //! member the list sat at, over the element shape's whole set, so the expression this rule is
@@ -50,6 +53,11 @@ const EVENT_SOURCE_NAME_PATTERN: &str = r"^aws\.partner(/[\.\-_A-Za-z0-9]+){2,}$
 const CONNECTION_NAME_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
 const RULE_NAME_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
 const TARGET_ID_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
+
+/// `EndpointId`'s modelled pattern, as the model spells it
+/// (`smithy_query(query="operation", operation="PutEvents")`): the id of the global endpoint
+/// a publication is addressed through — two label parts with exactly one dot between them.
+const ENDPOINT_ID_PATTERN: &str = r"^[A-Za-z0-9\-]+[\.][A-Za-z0-9\-]+$";
 
 /// An ARN of this service's own event-bus form, so an archive row violates the one member
 /// it is about and nothing else.
@@ -256,6 +264,30 @@ async fn a_pattern_refusal_quotes_the_expression_the_shape_is_published_with() {
             "alias.three",
             "kmsKeyIdentifier",
             KMS_KEY_IDENTIFIER_PATTERN,
+            Quoting::AsDeclared,
+        ),
+        (
+            "PutEvents' EndpointId, carrying no dot between its label parts",
+            "PutEvents",
+            json!({
+                "EndpointId": "nodotatall",
+                "Entries": [{ "Source": "com.demo", "DetailType": "T", "Detail": "{}" }],
+            }),
+            "nodotatall",
+            "endpointId",
+            ENDPOINT_ID_PATTERN,
+            Quoting::AsDeclared,
+        ),
+        (
+            "PutEvents' EndpointId, carrying two dots",
+            "PutEvents",
+            json!({
+                "EndpointId": "one.two.three",
+                "Entries": [{ "Source": "com.demo", "DetailType": "T", "Detail": "{}" }],
+            }),
+            "one.two.three",
+            "endpointId",
+            ENDPOINT_ID_PATTERN,
             Quoting::AsDeclared,
         ),
         // Every other shape of this model is published as the expression inside the pair —

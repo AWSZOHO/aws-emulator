@@ -315,7 +315,26 @@ pub struct SqsParameters {
     pub message_group_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.eventbridge#HttpParameters")]
+/// The custom parameters a delivery to an API Gateway API or an EventBridge
+/// ApiDestination carries.
+///
+/// `skip_validation = ["HeaderParameters"]`: the VALUES of the headers a target sends are
+/// not held to the constraints `HeaderValue` declares. This API is recorded SERVING a
+/// `PutTargets` whose header value is past that shape's maximum and one whose header value
+/// carries a control character its expression does not admit — 200, `FailedEntryCount` 0 and
+/// no failed entry either time — and reporting both values back from the rule's targets
+/// verbatim, so the header a caller configures travels as it was sent. What a target carrying
+/// this parameter block at all is held to is unchanged: the block belongs to an API Gateway or
+/// ApiDestination target and a target of any other class is refused for it
+/// (`crate::state::target_parameter_blocks`), the KEYS of this map are held to `HeaderKey`'s
+/// own bounds and grammar where the map is written (`crate::state::target_maps`), and the
+/// query string's keys and values keep every constraint their shapes declare — the member
+/// named here is the only one the walk is kept off, and `skip_validation` drops only that
+/// member's constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.eventbridge#HttpParameters",
+    skip_validation = ["HeaderParameters"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct HttpParameters {
     pub path_parameter_values: Option<Vec<String>>,
