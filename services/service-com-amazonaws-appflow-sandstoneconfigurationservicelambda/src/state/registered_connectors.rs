@@ -123,6 +123,17 @@ pub fn idempotency_record_does_not_match_request() -> String {
     )
 }
 
+/// The message of the `ResourceNotFoundException` a `DescribeConnector` naming a
+/// `connectorLabel` this account holds no registration under is refused with.
+///
+/// A label is resolvable only while a registration AppFlow accepted is held under it, so a
+/// lookup that misses — a label nothing was ever registered under, one whose registration was
+/// refused, and one an `UnregisterConnector` took away — is this one absence. Fixed text plus
+/// the label, taken verbatim from the request, and the sentence closes with a period.
+pub fn no_connector_with_label(connector_label: &str) -> String {
+    format!("Connector with label {connector_label} not found.")
+}
+
 /// The message of the `ValidationException` a `RegisterConnector` that names no Lambda is
 /// refused with.
 ///

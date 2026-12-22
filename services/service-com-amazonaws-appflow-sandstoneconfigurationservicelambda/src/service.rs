@@ -55,8 +55,9 @@
 //!
 //! One part of the clause is AppFlow's: a `@pattern` requirement is quoted as the
 //! expression the SERVICE validates a value against ([`stated_pattern`]) rather than as
-//! the model spells it — without the `^`/`$` anchors Smithy writes to turn a find into a
-//! whole-string match, and, for a member whose service-side expression admits a narrower
+//! the model spells it — as the expression the WHOLE value has to match, so an end Smithy
+//! anchored loses its anchor and an end the model leaves open is spelled with the run of
+//! characters it admits, and, for a member whose service-side expression admits a narrower
 //! character class than the published model's, as the service's own expression
 //! ([`NAMED_BY_THE_SERVICE`]). Both are properties of a SHAPE, so they hold for every
 //! member that reaches it and every operation that takes one, and neither depends on the
@@ -102,17 +103,20 @@ const NAMED_BY_THE_SERVICE: [(&str, &str); 1] = [(
 /// validates against.
 ///
 /// That is [`NAMED_BY_THE_SERVICE`]'s for a shape whose service-side expression differs
-/// from the published one, and otherwise the model's own expression without the anchors a
-/// whole-value pattern wraps it in — the shared rendering
-/// ([`::service_common::validation::unanchored`]), so this service cannot drop an anchor
-/// differently from any other.
+/// from the published one, and otherwise the expression the WHOLE value must match — the
+/// shared rendering of that dialect
+/// ([`::service_common::validation::whole_value_expression`]), so this service cannot decide
+/// an end differently from any other service recorded stating it. A Smithy `@pattern` is a
+/// FIND, so the two ends are decided independently: an end the model anchors carries its
+/// anchor away with it, and an end it leaves open admits any run of characters, which the
+/// quoted expression spells.
 fn stated_pattern(declared: &str) -> String {
     for (model_names, service_names) in NAMED_BY_THE_SERVICE {
         if declared == model_names {
             return service_names.to_string();
         }
     }
-    ::service_common::validation::unanchored(declared)
+    ::service_common::validation::whole_value_expression(declared)
 }
 
 /// The `com-amazonaws-appflow-sandstoneconfigurationservicelambda` emulated service: the generated [`ServiceDefinition`] plus

@@ -229,6 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 UpdateConnectorProfileErrorModeled::ConnectorServerException(
                     ConnectorServerException {
                         message: Some(message),
+                        ..ConnectorServerException::default()
                     },
                 )
                 .into(),

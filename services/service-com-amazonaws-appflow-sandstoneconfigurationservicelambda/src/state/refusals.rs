@@ -51,6 +51,23 @@ pub fn connector_communication_failure(detail: &str) -> String {
     format!("{CONNECTOR_COMMUNICATION_OPENING}{detail}")
 }
 
+/// How AppFlow words a request it could not serve because of something the REQUEST named: the
+/// operation that was asked, and then — bracketed — why it could not be served.
+///
+/// The envelope of that class, shared by every operation that states one, so two of them cannot
+/// bracket the same kind of reason differently. `operation` is the operation's own name as the
+/// model spells it (an operation passes its `NAME`, never a literal), and `reason` is the
+/// sentence the reason itself is stated in (the unusable object-store path an entity named,
+/// [`super::invalid_object_store_path`]).
+///
+/// NOT [`super::request_failed`], the envelope a definition-time refusal of a flow is stated
+/// in: AppFlow words that one with a colon before the bracket and names the request in the
+/// service's own spelling rather than the model's, so the two are stated separately rather than
+/// one formatter serving both.
+pub fn request_failed_due_to(operation: &str, reason: &str) -> String {
+    format!("{operation} request failed due to [{reason}]")
+}
+
 /// The message of the `ResourceNotFoundException` every operation that ADDRESSES a flow by
 /// name answers when the account holds no such flow.
 ///

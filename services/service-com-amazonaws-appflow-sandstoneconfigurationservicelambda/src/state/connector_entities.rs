@@ -21,10 +21,19 @@
 //!
 //! AppFlow reads a caller's bucket as its OWN service principal
 //! ([`super::APPFLOW_SERVICE_PRINCIPAL`]), never as the caller, so what that bucket's policy
-//! grants that principal decides whether the read happens: a location the policy does not admit,
-//! and one the object store holds nothing at, are answered with what the OBJECT STORE answered —
-//! its status and its error code — wrapped in the sentence AppFlow words for a connector it
-//! could not retrieve data from ([`connector_retrieval_failed`]).
+//! grants that principal decides whether the read happens: a location the policy does not admit is
+//! answered with what the OBJECT STORE answered — its status and its error code — wrapped in the
+//! sentence AppFlow words for a connector it could not retrieve data from
+//! ([`connector_retrieval_failed`]).
+//!
+//! A name that addresses no location of the store AT ALL is a different class: the bucket it names
+//! is not one this account holds, or nothing is stored under the path within it, so there is
+//! nothing for the connector to be asked about and the REQUEST is what names an unusable path.
+//! AppFlow reports that as the request failure it is ([`invalid_object_store_path`], carried in
+//! the operation's own request-failure envelope, [`super::request_failed_due_to`]) rather than as a
+//! connector-endpoint fault: the two have opposite remediation — a connector fault says the
+//! endpoint is unhealthy and the call may be retried, an unusable path says the request itself
+//! must change.
 
 use crate::ops::types::{
     ConnectorEntityField, DestinationFieldProperties, FieldTypeDetails, SourceFieldProperties,
@@ -49,28 +58,30 @@ pub enum EntityNotRetrieved {
     /// The connector answered the ask with a refusal of its own, which AppFlow reports as the
     /// connector-endpoint failure it is.
     Refused(ConnectorRefusal),
+    /// The name addresses no location of the object store at all, so there was nothing to ask
+    /// the connector about: the REQUEST names an unusable path.
+    NoSuchLocation,
     /// This process holds no object store at all, so the ask was never made: nothing is known
     /// about the entity, and nothing about it is reported.
     StoreUnreachable,
 }
 
-/// What the object store answers a read of a bucket it does not hold: `NoSuchBucket`, HTTP 404
-/// (`com.amazonaws.s3#NoSuchBucket` declares `httpError 404`).
-const NO_SUCH_BUCKET: ConnectorRefusal = ConnectorRefusal {
-    status: 404,
-    code: ::service_com_amazonaws_s3_amazons3::state::NO_SUCH_BUCKET_CODE,
-};
-
-/// What it answers a read its policy does not admit, and a read of a key it holds no object at,
-/// each as that service states the code and the status for itself.
+/// What the object store answers a read its policy does not admit, as that service states the
+/// code and the status for itself.
 const ACCESS_DENIED: ConnectorRefusal = ConnectorRefusal {
     status: ::service_com_amazonaws_s3_amazons3::state::ACCESS_DENIED_STATUS,
     code: ::service_com_amazonaws_s3_amazons3::state::ACCESS_DENIED_CODE,
 };
-const NO_SUCH_KEY: ConnectorRefusal = ConnectorRefusal {
-    status: ::service_com_amazonaws_s3_amazons3::state::NO_SUCH_KEY_STATUS,
-    code: ::service_com_amazonaws_s3_amazons3::state::NO_SUCH_KEY_CODE,
-};
+
+/// The reason an entity name that addresses no location of the object store is refused with,
+/// as the operation's request-failure envelope carries it ([`super::request_failed_due_to`]).
+///
+/// Fixed text plus the one variable part: the path the request named, verbatim, which is what a
+/// caller has to correct.
+#[must_use]
+pub fn invalid_object_store_path(entity_name: &str) -> String {
+    format!("Invalid S3 bucket path {entity_name}")
+}
 
 /// The sentence AppFlow words when the connector refused the ask for an entity's data model.
 ///
@@ -139,7 +150,7 @@ pub fn s3_entity_fields<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
     let (policy, objects) = {
         let store = object_store.lock();
         let Some(held) = store.bucket(bucket) else {
-            return Err(EntityNotRetrieved::Refused(NO_SUCH_BUCKET));
+            return Err(EntityNotRetrieved::NoSuchLocation);
         };
         let mut keyed: Vec<(&str, &::service_com_amazonaws_s3_amazons3::state::StoredBytes)> =
             match held.object(path) {
@@ -175,7 +186,7 @@ pub fn s3_entity_fields<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
         return Err(EntityNotRetrieved::Refused(ACCESS_DENIED));
     }
     if objects.is_empty() {
-        return Err(EntityNotRetrieved::Refused(NO_SUCH_KEY));
+        return Err(EntityNotRetrieved::NoSuchLocation);
     }
     Ok(super::fields_of_objects(&objects)
         .into_iter()

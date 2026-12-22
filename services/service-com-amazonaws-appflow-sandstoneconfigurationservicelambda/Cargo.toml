@@ -31,6 +31,9 @@ tracing = { workspace = true }
 # connector profile's credentials are held in a secret that service owns, and the ARN a read of
 # the profile reports is the one that service allocated (see `state::managed_credentials_secret`).
 aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Resolves the Lambda a custom connector is registered as against the emulator's own Lambda,
+# through the in-process callback (src/state/custom_connector_lambda.rs).
+aws-sdk-lambda = { version = "1", default-features = false }
 # The one object store in this emulator is the Amazon S3 service's: a flow whose source
 # and destination are Amazon S3 locations reads and writes its records there.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
@@ -71,5 +74,8 @@ service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # access key — the record `crate::state::caller_arn` resolves such a key's identity
 # through.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# Lambda, so a test can mount the service that HOLDS the function a custom connector is
+# registered as beside this one and create that function through its own API.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 [lints]
 workspace = true

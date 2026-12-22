@@ -200,6 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(crate::state::connector_communication_failure(
                             crate::state::CONNECTOR_ENDPOINT_NOT_REACHED,
                         )),
+                        ..ConnectorServerException::default()
                     },
                 )
                 .into(),
@@ -210,6 +211,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(connector_entity_fields) => Ok(DescribeConnectorEntityOutput {
                 connector_entity_fields,
             }),
+            // The entity NAMES no location the object store holds: whatever the request asked
+            // for is not there to be described, so the request itself is at fault and the
+            // path it carried is reported as the unusable one it is.
+            Err(crate::state::EntityNotRetrieved::NoSuchLocation) => Err(
+                DescribeConnectorEntityErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::request_failed_due_to(
+                        Self::NAME,
+                        &crate::state::invalid_object_store_path(&input.connector_entity_name),
+                    )),
+                })
+                .into(),
+            ),
             // What the connector answered, reported as the connector-endpoint failure it is.
             Err(crate::state::EntityNotRetrieved::Refused(refusal)) => Err(
                 DescribeConnectorEntityErrorModeled::ConnectorServerException(
@@ -218,6 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &connector_type,
                             refusal,
                         )),
+                        ..ConnectorServerException::default()
                     },
                 )
                 .into(),

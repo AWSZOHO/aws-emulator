@@ -897,11 +897,9 @@ pub struct GlueDataCatalogConfig {
     pub table_prefix: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appflow#ConnectorServerException")]
-#[derive(Debug, Clone, Default)]
-pub struct ConnectorServerException {
-    pub message: Option<String>,
-}
+// `ConnectorServerException` is NOT declared here either: AppFlow reports an `errorCode`
+// beside its message that the on-disk model does not declare, which the derive cannot
+// express, so its schema and codec are written out in `super::connector_server_exception_wire`.
 
 // `ConnectorConfiguration` is NOT declared here: AppFlow reports a member the on-disk model
 // does not declare, which the derive cannot express, so its schema and codec are written out

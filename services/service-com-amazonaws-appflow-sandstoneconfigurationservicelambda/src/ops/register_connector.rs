@@ -187,18 +187,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifies the registration in the account, so a request carrying neither names
         // nothing to register and nothing to register it under. Judged first, before
         // anything is read or written.
-        if input
+        let lambda_arn = input
             .connector_provisioning_config
             .as_ref()
             .and_then(|config| config.lambda.as_ref())
-            .is_none()
-        {
-            return Err(refused(crate::state::REGISTRATION_NAMES_NO_LAMBDA).into());
-        }
+            .map(|lambda| lambda.lambda_arn.clone())
+            .ok_or_else(|| refused(crate::state::REGISTRATION_NAMES_NO_LAMBDA))?;
         let connector_label = input
             .connector_label
             .clone()
             .ok_or_else(|| refused(crate::state::REGISTRATION_NAMES_NO_LABEL))?;
+
+        // The modelled `@pattern` on `ARN` admits any vendor and any resource, so a value that
+        // satisfies it can still name no Lambda function: the semantic check beyond the pattern
+        // is what says whether there is a function to deploy the connector as at all.
+        if !crate::state::names_a_lambda_function(&lambda_arn) {
+            return Err(refused(crate::state::LAMBDA_ARN_FORMAT_INVALID).into());
+        }
+
+        // AppFlow calls the connector's own function while registering it, so a function this
+        // account does not hold is a registration that cannot be made: what the caller is told
+        // is the answer Lambda gave, reported as the connector failure it is. Resolved before
+        // the store's guard is taken, because the question is put to the service that holds the
+        // account's functions.
+        if crate::state::lambda_function_is_absent(ctx, &lambda_arn).await {
+            return Err(
+                RegisterConnectorErrorModeled::ConnectorServerException(ConnectorServerException {
+                    message: Some(crate::state::connector_lambda_not_found(
+                        &connector_label,
+                        &lambda_arn,
+                        &crate::state::new_execution_id(),
+                    )),
+                    error_code: Some(crate::state::CONNECTOR_ERROR_CODE.to_string()),
+                })
+                .into(),
+            );
+        }
 
         // WHO registered the connector: the principal the request's credential speaks for,
         // resolved the one way this service resolves it. Asked before the store's guard is

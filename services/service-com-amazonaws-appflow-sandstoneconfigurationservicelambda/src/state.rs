@@ -34,6 +34,9 @@ mod connector_profiles;
 /// The custom connectors this account REGISTERED: what a flow reaches through a connector
 /// the account deployed itself rather than one AppFlow vends.
 mod registered_connectors;
+/// The Lambda a custom connector is deployed as: whether a registration names a function at
+/// all, and whether that function is there to be called.
+mod custom_connector_lambda;
 /// Which URL properties of a connector profile's configuration AppFlow accepts, asked before
 /// either operation that stores one writes anything.
 mod connector_profile_urls;
@@ -65,6 +68,7 @@ mod connector_entities;
 pub use caller_identity::*;
 pub use connector_profiles::*;
 pub use registered_connectors::*;
+pub use custom_connector_lambda::*;
 pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;

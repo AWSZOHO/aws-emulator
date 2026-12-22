@@ -9,10 +9,12 @@
 //! is a location in it, named by the bucket and the object key or prefix under it, and its fields
 //! are the fields the records at that location carry: the header row of a tabular file names
 //! them, a document file names them on its records, and each field reports the kind of value it
-//! holds. A location the bucket policy does not admit that service principal, one whose bucket
-//! the store does not hold and one it holds no object at are NOT described: AppFlow reports the
-//! object store's own answer — its status and its error code — as the connector-endpoint failure
-//! (`ConnectorServerException`, HTTP 400) it is. An entity of a connector whose endpoint is
+//! holds. A location the bucket policy does not admit that service principal is NOT described:
+//! AppFlow reports the object store's own answer — its status and its error code — as the
+//! connector-endpoint failure (`ConnectorServerException`, HTTP 400) it is. A name that addresses
+//! no location of the store AT ALL — a bucket it does not hold, a path under one that nothing is
+//! stored at — is a different class: the request itself names an unusable path, so it is refused
+//! (`ValidationException`, HTTP 400) naming that path. An entity of a connector whose endpoint is
 //! outside this process is not described either, and nothing about it is invented.
 //!
 //! The rows differ along what the rule generalises over: WHAT the bucket policy grants and to
@@ -58,15 +60,11 @@ const RESOURCE_NOT_FOUND_STATUS: u16 = 404;
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 const VALIDATION_STATUS: u16 = 400;
 
-/// The sentence AppFlow words for each answer the object store gave an ask it could not serve:
-/// the connector it asked and the status and error code of that answer. The codes and statuses
+/// The sentence AppFlow words for the answer the object store gave an ask it could not serve:
+/// the connector it asked and the status and error code of that answer. The code and status
 /// are Amazon S3's own, from its published list of error responses.
 const DENIED: &str = "Error while communicating to connector: Failed to retrieve data from s3. \
                       Status Code: 403, Error Code: AccessDenied";
-const NO_SUCH_BUCKET: &str = "Error while communicating to connector: Failed to retrieve data \
-                              from s3. Status Code: 404, Error Code: NoSuchBucket";
-const NO_SUCH_KEY: &str = "Error while communicating to connector: Failed to retrieve data from \
-                           s3. Status Code: 404, Error Code: NoSuchKey";
 
 /// The bucket these cases read, and the object they put in it by default.
 const BUCKET: &str = "entity-source";
@@ -587,31 +585,33 @@ struct AbsenceRow {
     /// The bucket the entity names — the one stood up, or a name nothing holds.
     bucket: &'static str,
     path: &'static str,
-    sentence: &'static str,
 }
 
-/// A location the store holds nothing at is the connector's own absence, reported with the
-/// status and the code the object store answers for it.
+/// A name that addresses no location of the object store is a path the REQUEST got wrong: it is
+/// refused as the request failure it is, naming the path it carried, rather than reported as
+/// something the connector endpoint answered.
 #[tokio::test]
-async fn a_location_the_store_holds_nothing_at_is_the_connectors_absence() {
+async fn a_location_the_store_holds_nothing_at_is_an_unusable_path() {
     let rows = [
         AbsenceRow {
             case: "a bucket the store does not hold",
             bucket: "no-such-entity-bucket",
             path: CSV_KEY,
-            sentence: NO_SUCH_BUCKET,
         },
         AbsenceRow {
             case: "a key the bucket holds no object at",
             bucket: BUCKET,
             path: "inbound/missing.csv",
-            sentence: NO_SUCH_KEY,
         },
         AbsenceRow {
             case: "a prefix no object of the bucket is under",
             bucket: BUCKET,
             path: "elsewhere/",
-            sentence: NO_SUCH_KEY,
+        },
+        AbsenceRow {
+            case: "a bucket the store does not hold, named with no path at all",
+            bucket: "no-such-entity-bucket",
+            path: "",
         },
     ];
     for row in rows {
@@ -625,9 +625,30 @@ async fn a_location_the_store_holds_nothing_at_is_the_connectors_absence() {
         )
         .await;
         put_object(row.case, &router, BUCKET, CSV_KEY, CSV_BODY).await;
-        let answer = describe(&router, &format!("{}/{}", row.bucket, row.path), S3).await;
-        assert_answer(row.case, &answer, &Expected::Failure(row.sentence));
+        let entity = format!("{}/{}", row.bucket, row.path);
+        let answer = describe(&router, &entity, S3).await;
+        assert_eq!(
+            (answer.status, answer.error.as_str()),
+            (VALIDATION_STATUS, VALIDATION_EXCEPTION),
+            "case {:?}: expected the unusable path to be refused, got {:?}",
+            row.case,
+            answer.body
+        );
+        assert_eq!(
+            answer.string("message"),
+            unusable_path_sentence(&entity),
+            "case {:?}: expected the sentence AppFlow words for an unusable path, got {:?}",
+            row.case,
+            answer.body
+        );
     }
+}
+
+/// The sentence AppFlow words for an entity name that addresses no location of the object store:
+/// the operation that was asked and, bracketed, the path the request named — the only variable
+/// part, quoted back exactly as it was sent.
+fn unusable_path_sentence(entity_name: &str) -> String {
+    format!("DescribeConnectorEntity request failed due to [Invalid S3 bucket path {entity_name}]")
 }
 
 /// An entity of a connector whose endpoint is outside this process is not described: nothing is

@@ -167,9 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 DescribeConnectorErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "No connector registered under the label {connector_label} exists in this account"
-                        )),
+                        message: Some(crate::state::no_connector_with_label(&connector_label)),
                     },
                 )
             })?;
