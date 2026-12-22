@@ -38,7 +38,9 @@
 //! * INSIDE one clause, an enumerated type's value set is listed from the front door's own
 //!   table of the admissible values rather than from the type's declaration
 //!   ([`service_value_set`]), so the order is computed from the values and belongs to the
-//!   type;
+//!   type — including the set NESTED inside the aggregate wrapper a collection member's
+//!   clause states ([`service_element_set`]), which is read off the model and so would
+//!   otherwise be listed in the element type's declaration order;
 //! * ACROSS the clauses of one member, the expression that value had to match is stated
 //!   before the bounds on it, the members themselves staying where the validating walk
 //!   found them ([`in_pattern_first_order`]).
@@ -54,8 +56,9 @@ use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
-    aws_validation_refusal_over_elements_quoting, in_hashed_enum_order, in_pattern_first_order,
-    quoting_the_submitted_collection,
+    aws_validation_refusal_over_elements_stating_quoting_withholding_violations,
+    element_constraint_set, element_set_requirement, hashed_enum_order, in_hashed_enum_order,
+    in_pattern_first_order, quoting_the_submitted_collection, requirement,
 };
 use smithy_server_runtime::{Refusal, Refused};
 use std::collections::HashMap;
@@ -461,6 +464,44 @@ fn service_value_set(violation: &Violation) -> Violation {
     in_hashed_enum_order(violation)
 }
 
+/// The requirement a clause states at the collection member `collection` of the operation
+/// whose input shape is `input_schema`, for a constraint one of that collection's ELEMENTS
+/// broke — or `None` when that member's element shape declares no constraint set, which keeps
+/// the clause the framework renders.
+///
+/// The set itself and the wrapper around it are the shared ones
+/// ([`element_constraint_set`] reads the element shape's WHOLE declared set off the model,
+/// because a refusal carries only the constraints that failed, and
+/// [`element_set_requirement`] nests it), and each requirement is worded by the framework
+/// ([`requirement`]). Only the two renderings that are this service's own are applied inside
+/// it, the SAME two [`in_this_services_order`] applies to a clause stated at a reported
+/// member — an enumerated type's value set listed in the order the front door walks its table
+/// of the admissible values, and a `@pattern` quoting the expression this service publishes
+/// ([`quoted_pattern`]) — so one enumerated type is listed alike whether the member that
+/// carried it is a scalar or an element of a collection. The listing order is the fleet's one
+/// derivation of it over the values themselves ([`hashed_enum_order`], which is what
+/// [`in_hashed_enum_order`] states a reported set with), so the two cannot drift apart.
+fn service_element_set(input_schema: &'static Schema, collection: &str) -> Option<String> {
+    let stated: Vec<String> = element_constraint_set(&[input_schema], collection)?
+        .into_iter()
+        .map(|declared| match declared {
+            // The CHECK ran the model's expression as written; only how it is quoted back is
+            // this service's.
+            ViolationKind::Pattern(pattern) => {
+                requirement(ViolationKind::Pattern(quoted_pattern(&pattern)))
+            }
+            ViolationKind::EnumValue(values) => requirement(ViolationKind::EnumValue(
+                hashed_enum_order(&values)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )),
+            other => requirement(other),
+        })
+        .collect();
+    Some(element_set_requirement(&stated))
+}
+
 /// The sentence that names a member and the values it supports, built from the member's
 /// modelled name and the value set the member was checked against — so neither the list nor
 /// the name is written out here.
@@ -536,7 +577,9 @@ fn same_values(expected: &[&str], checked: &[String]) -> bool {
 /// * a constraint broken by one of a list's ELEMENTS is stated ONCE at the list member —
 ///   no element position and no `member` step — with the whole set the element shape
 ///   declares nested inside the aggregate wrapper, so two broken constraints of one
-///   element, and two offending elements, are one validation error about one member;
+///   element, and two offending elements, are one validation error about one member. That
+///   nested set is listed as this service lists one ([`service_element_set`]), which is the
+///   only part of it that is not read straight off the model;
 /// * the value such a clause states, and the value a clause about the list's OWN `@length`
 ///   states, is the list the caller submitted, rendered the way a list renders — the
 ///   boundary walk has no rendering for a collection and summarises it as its element
@@ -593,7 +636,7 @@ pub fn request_refusal(
             quoting_the_submitted_collection(service_value_set(&violation), echo)
         })
         .collect();
-    aws_validation_refusal_over_elements_quoting(
+    aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
         // The clauses in the order this service states them, which is the same order
         // [`service_refusal`] states them in.
         &Refusal::Invalid(in_pattern_first_order(&stated).into_iter().cloned().collect()),
@@ -604,6 +647,13 @@ pub fn request_refusal(
         // constraint set is quoted alike.
         quoted_pattern,
         |collection| lists.get(collection).cloned(),
+        // Nothing is withheld: no member of this model is `@sensitive`, so every clause
+        // states the value the request carried.
+        |_| false,
+        // The set nested inside a collection member's clause, stated so an enumerated
+        // element type is listed the way this service lists that type
+        // ([`service_element_set`]) rather than in the order the model declares it.
+        |collection| service_element_set(input_schema, collection),
     )
 }
 

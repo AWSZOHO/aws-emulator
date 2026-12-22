@@ -1,0 +1,154 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.costexplorer#Metric": {
+      "type": "enum",
+      "members": {
+        "BLENDED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BLENDED_COST" }
+        },
+        "UNBLENDED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNBLENDED_COST" }
+        },
+        "AMORTIZED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AMORTIZED_COST" }
+        },
+        "NET_UNBLENDED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NET_UNBLENDED_COST" }
+        },
+        "NET_AMORTIZED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NET_AMORTIZED_COST" }
+        },
+        "USAGE_QUANTITY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "USAGE_QUANTITY" }
+        },
+        "NORMALIZED_USAGE_AMOUNT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NORMALIZED_USAGE_AMOUNT" }
+        },
+        "LIST_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LIST_COST" }
+        },
+        "CONTRACTED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CONTRACTED_COST" }
+        },
+        "BILLED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BILLED_COST" }
+        },
+        "PUBLIC_EQUIVALENT_BILLED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PUBLIC_EQUIVALENT_BILLED_COST" }
+        },
+        "PUBLIC_ON_DEMAND_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PUBLIC_ON_DEMAND_COST" }
+        },
+        "ESTIMATED_CONTRACTED_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ESTIMATED_CONTRACTED_COST" }
+        },
+        "ESTIMATED_SAVINGS_AMOUNT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ESTIMATED_SAVINGS_AMOUNT" }
+        },
+        "PUBLIC_EQUIVALENT_EFFECTIVE_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PUBLIC_EQUIVALENT_EFFECTIVE_COST" }
+        },
+        "EFFECTIVE_COST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "EFFECTIVE_COST" }
+        },
+        "RECOMMENDED_COMMITMENT_AMOUNT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RECOMMENDED_COMMITMENT_AMOUNT" }
+        }
+      }
+    },
+    "com.amazonaws.costexplorer#GetCostForecastRequest": {
+      "type": "structure",
+      "members": {
+        "TimePeriod": {
+          "target": "com.amazonaws.costexplorer#DateInterval",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Metric": {
+          "target": "com.amazonaws.costexplorer#Metric",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Granularity": {
+          "target": "com.amazonaws.costexplorer#Granularity",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Filter": { "target": "com.amazonaws.costexplorer#Expression" },
+        "BillingViewArn": { "target": "com.amazonaws.costexplorer#BillingViewArn" },
+        "PredictionIntervalLevel": {
+          "target": "com.amazonaws.costexplorer#PredictionIntervalLevel"
+        }
+      }
+    },
+    "com.amazonaws.costexplorer#GetUsageForecastRequest": {
+      "type": "structure",
+      "members": {
+        "TimePeriod": {
+          "target": "com.amazonaws.costexplorer#DateInterval",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Metric": {
+          "target": "com.amazonaws.costexplorer#Metric",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Granularity": {
+          "target": "com.amazonaws.costexplorer#Granularity",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Filter": { "target": "com.amazonaws.costexplorer#Expression" },
+        "BillingViewArn": { "target": "com.amazonaws.costexplorer#BillingViewArn" },
+        "PredictionIntervalLevel": {
+          "target": "com.amazonaws.costexplorer#PredictionIntervalLevel"
+        }
+      }
+    },
+    "com.amazonaws.costexplorer#Granularity": {
+      "type": "enum",
+      "members": {
+        "DAILY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DAILY" }
+        },
+        "MONTHLY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MONTHLY" }
+        },
+        "HOURLY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "HOURLY" }
+        }
+      }
+    },
+    "com.amazonaws.costexplorer#BillingViewArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[-a-zA-Z0-9/:_+=.-@]{1,43}$"
+      }
+    },
+    "com.amazonaws.costexplorer#PredictionIntervalLevel": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 51, "max": 99 }
+      }
+    },
+    "com.amazonaws.costexplorer#DateInterval": { "type": "structure", "members": {} },
+    "com.amazonaws.costexplorer#Expression": { "type": "structure", "members": {} }
+  }
+}

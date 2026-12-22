@@ -464,7 +464,14 @@ pub const MATCH_OPTION_VALUES: &[&str] = &["ABSENT", "CASE_INSENSITIVE", "CASE_S
 
 
 /// The values `Metric` accepts on the wire.
-pub const METRIC_VALUES: &[&str] = &["AMORTIZED_COST", "BILLED_COST", "BLENDED_COST", "CONTRACTED_COST", "ESTIMATED_CONTRACTED_COST", "LIST_COST", "NET_AMORTIZED_COST", "NET_UNBLENDED_COST", "NORMALIZED_USAGE_AMOUNT", "PUBLIC_EQUIVALENT_BILLED_COST", "PUBLIC_ON_DEMAND_COST", "UNBLENDED_COST", "USAGE_QUANTITY"];
+///
+/// Four of them — `EFFECTIVE_COST`, `ESTIMATED_SAVINGS_AMOUNT`,
+/// `PUBLIC_EQUIVALENT_EFFECTIVE_COST` and `RECOMMENDED_COMMITMENT_AMOUNT` — are values the
+/// published snapshot does not declare and the service accepts, so they are declared beside
+/// it in this crate's overlay model and carried here as well (see
+/// `smithy-model/LOCAL-ADDITIONS.md`): this catalog is the set the wire admits, not the set
+/// one revision of the snapshot lists.
+pub const METRIC_VALUES: &[&str] = &["AMORTIZED_COST", "BILLED_COST", "BLENDED_COST", "CONTRACTED_COST", "EFFECTIVE_COST", "ESTIMATED_CONTRACTED_COST", "ESTIMATED_SAVINGS_AMOUNT", "LIST_COST", "NET_AMORTIZED_COST", "NET_UNBLENDED_COST", "NORMALIZED_USAGE_AMOUNT", "PUBLIC_EQUIVALENT_BILLED_COST", "PUBLIC_EQUIVALENT_EFFECTIVE_COST", "PUBLIC_ON_DEMAND_COST", "RECOMMENDED_COMMITMENT_AMOUNT", "UNBLENDED_COST", "USAGE_QUANTITY"];
 
 
 /// The values `MonitorDimension` accepts on the wire.

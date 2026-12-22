@@ -15,9 +15,12 @@
 //! Two of the tests are about the generic report's ORDER rather than its words: the order an
 //! enumerated type's value set is listed in, and the order the clauses of one member are
 //! stated in. Two more are about WHAT one clause quotes and WHICH operations word a request's
-//! period themselves. The last three are the forecast `Metric` member's own value set, on both
-//! sides: every value the model declares reaching the operation, every value outside it refused
-//! against the whole set, and the catalog this crate renders from the model being that set.
+//! period themselves. The last six are the two positions a member carries an enumerated type
+//! in — the member itself (the forecast `Metric`, on both sides: every value it admits
+//! reaching the operation, every value outside it refused against the whole set, in the one
+//! order the service lists that set, and the catalog this crate renders being that set) and an
+//! element of a list the member holds (the Savings Plans `DataType`, whose set is stated
+//! nested inside the aggregate wrapper and in that same order).
 //!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`].
@@ -2082,8 +2085,10 @@ fn pascal(segment: &str) -> String {
 /// enum, so no enum value set is checked for them.
 const OPERATIONS_WITH_METRIC: &[&str] = &["GetCostForecast", "GetUsageForecast"];
 
-/// The modelled `Metric` value set, in the model's own order
-/// (`smithy_query(query="shape", shape="Metric")`).
+/// The `Metric` value set the wire admits, in the order the MODEL plus this crate's overlay
+/// declare it (`smithy_query(query="shape", shape="Metric")` for the first thirteen, and
+/// `smithy-model/LOCAL-ADDITIONS.md` for the last four, which the live service accepts and
+/// the published snapshot does not declare).
 const METRIC_ENUM: &[&str] = &[
     "BLENDED_COST",
     "UNBLENDED_COST",
@@ -2098,6 +2103,32 @@ const METRIC_ENUM: &[&str] = &[
     "PUBLIC_EQUIVALENT_BILLED_COST",
     "PUBLIC_ON_DEMAND_COST",
     "ESTIMATED_CONTRACTED_COST",
+    "ESTIMATED_SAVINGS_AMOUNT",
+    "PUBLIC_EQUIVALENT_EFFECTIVE_COST",
+    "EFFECTIVE_COST",
+    "RECOMMENDED_COMMITMENT_AMOUNT",
+];
+
+/// The same set in the order the SERVICE lists it, from the recorded refusals of a metric
+/// outside it — neither the declaration order above nor lexicographic.
+const METRIC_LISTED: &[&str] = &[
+    "ESTIMATED_SAVINGS_AMOUNT",
+    "PUBLIC_EQUIVALENT_EFFECTIVE_COST",
+    "EFFECTIVE_COST",
+    "BILLED_COST",
+    "PUBLIC_EQUIVALENT_BILLED_COST",
+    "USAGE_QUANTITY",
+    "LIST_COST",
+    "UNBLENDED_COST",
+    "PUBLIC_ON_DEMAND_COST",
+    "NET_UNBLENDED_COST",
+    "AMORTIZED_COST",
+    "ESTIMATED_CONTRACTED_COST",
+    "NET_AMORTIZED_COST",
+    "CONTRACTED_COST",
+    "BLENDED_COST",
+    "RECOMMENDED_COMMITMENT_AMOUNT",
+    "NORMALIZED_USAGE_AMOUNT",
 ];
 
 /// How the boundary constraint report names the member under test. A refusal OF this member
@@ -2118,11 +2149,12 @@ fn metric_request(operation: &str, metric: &str) -> Value {
     })
 }
 
-/// RULE (one half): every value the modelled `Metric` enum carries is admitted at the boundary
-/// and reaches the operation, for every operation that takes the member. The answer the
-/// handler then gives is that operation's own business — what is asserted here is that the
-/// value was not refused AS A METRIC, so a value the model carries can never be reported as
-/// outside the member's value set.
+/// RULE (one half): every value the `Metric` enum admits ([`METRIC_ENUM`], the snapshot's
+/// thirteen and the four this crate's overlay adds) is admitted at the boundary and reaches
+/// the operation, for every operation that takes the member. The answer the handler then
+/// gives is that operation's own business — what is asserted here is that the value was not
+/// refused AS A METRIC, so a value the member admits can never be reported as outside its
+/// value set.
 #[tokio::test]
 async fn every_modelled_metric_reaches_the_operation() {
     let emulator = Emulator::start();
@@ -2151,9 +2183,9 @@ async fn every_modelled_metric_reaches_the_operation() {
     }
 }
 
-/// RULE (the other half): a value outside the modelled set is refused 400
+/// RULE (the other half): a value outside the admitted set is refused 400
 /// `ValidationException`, and the report names the member it refused, echoes the value it
-/// refused and states the whole modelled value set — so a client is told every metric the
+/// refused and states the whole admitted value set — so a client is told every metric the
 /// member really admits.
 #[tokio::test]
 async fn a_metric_outside_the_modelled_set_is_refused_against_that_set() {
@@ -2194,23 +2226,24 @@ async fn a_metric_outside_the_modelled_set_is_refused_against_that_set() {
                 assert!(
                     message.contains(admissible),
                     "case {label:?} ({operation} Metric={metric:?}): the report must state the \
-                     whole modelled value set, and it does not name {admissible:?}: {message:?}"
+                     whole admitted value set, and it does not name {admissible:?}: {message:?}"
                 );
             }
         }
     }
 }
 
-/// The catalog the service crate renders from the model carries exactly the modelled value
-/// set — the same set the wire admits above, so the two readings of the model cannot drift
-/// apart.
+/// The catalog the service crate renders of the `Metric` set carries exactly the admitted
+/// value set — the same set the wire admits above, so the two readings of that set cannot
+/// drift apart.
 ///
 /// Nothing in the service crate reads `METRIC_VALUES` yet (the operations taking the member
 /// are still scaffolded), so this is its only consumer: without it, a later model update could
 /// rewrite that catalog with no test noticing. [`METRIC_ENUM`] is therefore to be re-derived
-/// from `smithy_query(query="shape", shape="Metric")` whenever the model changes, and never
-/// copied out of `shared_types.rs` — copying the generated catalog into the expectation is what
-/// would make this pin unable to fail.
+/// from `smithy_query(query="shape", shape="Metric")` plus the overlay's own entries
+/// (`smithy-model/LOCAL-ADDITIONS.md`) whenever either changes, and never copied out of
+/// `shared_types.rs` — copying the generated catalog into the expectation is what would make
+/// this pin unable to fail.
 #[test]
 fn the_rendered_metric_catalog_is_the_modelled_value_set() {
     let mut rendered =
@@ -2221,8 +2254,195 @@ fn the_rendered_metric_catalog_is_the_modelled_value_set() {
     modelled.sort_unstable();
     assert_eq!(
         rendered, modelled,
-        "case \"the rendered Metric catalog\": expected the modelled value set {modelled:?}, \
+        "case \"the rendered Metric catalog\": expected the admitted value set {modelled:?}, \
          got {rendered:?}"
+    );
+}
+
+//
+// How a value set is LISTED, on both the positions a member can carry an enumerated type in:
+// the member itself, and an element of a collection the member holds. The order belongs to
+// the type and is computed from its values, so one type reads alike in either position.
+// ---------------------------------------------------------------------------------------
+
+/// RULE: the value set a refusal lists for an enumerated type is stated in the order the
+/// service lists that type, whole and in that one order, whichever metric is refused and
+/// whichever operation carried it.
+///
+/// The table spans the rejected value (a near miss, a wrong case, the empty string, a padded
+/// admissible value, a value of another enum, a non-word) and the operation (both inputs that
+/// carry the member). [`METRIC_LISTED`] is the recorded order, and the set it lists is checked
+/// to be exactly [`METRIC_ENUM`] so a row of this table can never pin an order OF ANOTHER SET.
+#[tokio::test]
+async fn the_metric_value_set_is_listed_whole_in_the_order_the_service_lists_it() {
+    let mut listed = METRIC_LISTED.to_vec();
+    listed.sort_unstable();
+    let mut admitted = METRIC_ENUM.to_vec();
+    admitted.sort_unstable();
+    assert_eq!(
+        listed, admitted,
+        "case \"the listed Metric set\": the listed order must hold exactly the admitted \
+         values {admitted:?}, got {listed:?}"
+    );
+
+    let rejected = [
+        ("a near miss on an admissible value", "EFFECTIVE_COSTS"),
+        ("an admissible value in the wrong case", "effective_cost"),
+        ("the empty string", ""),
+        (
+            "an admissible value with surrounding whitespace",
+            " ESTIMATED_SAVINGS_AMOUNT ",
+        ),
+        ("a value belonging to a different enum", "ATTRIBUTES"),
+        ("a non-word", "?"),
+    ];
+
+    let emulator = Emulator::start();
+    for operation in OPERATIONS_WITH_METRIC {
+        for (label, metric) in &rejected {
+            let (status, answered) = emulator
+                .call(operation, &metric_request(operation, metric))
+                .await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {label:?} ({operation} Metric={metric:?}): expected a 400 \
+                 ValidationException, got {status}: {answered}"
+            );
+            assert_eq!(
+                message,
+                one_violation_report(metric, "metric", &enum_requirement(METRIC_LISTED)),
+                "case {label:?} ({operation} Metric={metric:?}): expected the value set listed \
+                 as the service lists it, got {message:?}"
+            );
+        }
+    }
+}
+
+/// The operation whose input carries a top-level LIST of an enumerated type, from the model
+/// (`smithy_query(query="shape", shape="GetSavingsPlansUtilizationDetailsRequest")`: its
+/// `DataType` member targets `SavingsPlansDataTypes`, a list of `SavingsPlansDataType`).
+const OPERATION_WITH_AN_ENUM_LIST: &str = "GetSavingsPlansUtilizationDetails";
+
+/// The modelled `SavingsPlansDataType` value set, in the model's own order
+/// (`smithy_query(query="shape", shape="SavingsPlansDataType")`).
+const SAVINGS_PLANS_DATA_TYPE_ENUM: &[&str] =
+    &["ATTRIBUTES", "UTILIZATION", "AMORTIZED_COMMITMENT", "SAVINGS"];
+
+/// The same set in the order the SERVICE lists it, from the recorded refusal of a data type
+/// outside it.
+const SAVINGS_PLANS_DATA_TYPE_LISTED: &[&str] =
+    &["UTILIZATION", "ATTRIBUTES", "SAVINGS", "AMORTIZED_COMMITMENT"];
+
+/// A request for [`OPERATION_WITH_AN_ENUM_LIST`] carrying `data_type` as its list, every
+/// other member valid: `TimePeriod` is the only one the input requires.
+fn data_type_request(data_type: &[&str]) -> Value {
+    json!({
+        "TimePeriod": {"Start": "2026-01-01", "End": "2026-02-01"},
+        "DataType": data_type,
+    })
+}
+
+/// The requirement a clause states at a COLLECTION member for a constraint its ELEMENTS
+/// broke: the element shape's whole declared set, nested inside the aggregate wrapper.
+fn element_enum_requirement(value_set: &[&str]) -> String {
+    format!(
+        "Member must satisfy constraint: [{}]",
+        enum_requirement(value_set)
+    )
+}
+
+/// RULE: a constraint broken by an ELEMENT of a list is stated once at the list member,
+/// quoting the whole list the caller submitted, with the element type's whole value set nested
+/// inside the aggregate wrapper AND listed in the same order the service lists that type
+/// anywhere else — the element set is read off the model, whose declaration order it is not.
+///
+/// The table spans the submitted list: one unknown member, an admissible value in the wrong
+/// case, two unknown members, an unknown member after an admissible one, an unknown member
+/// before one, the empty string and a padded admissible value — every one of them ONE
+/// validation error about the one member.
+#[tokio::test]
+async fn an_element_enum_value_set_is_listed_in_the_order_the_service_lists_it() {
+    let rejected: [(&str, &[&str]); 7] = [
+        ("one member outside the type", &["NOT_A_DATA_TYPE"]),
+        ("an admissible value in the wrong case", &["utilization"]),
+        (
+            "two members outside the type",
+            &["NOT_A_DATA_TYPE", "NOR_IS_THIS_ONE"],
+        ),
+        (
+            "a member outside the type after an admissible one",
+            &["ATTRIBUTES", "NOT_A_DATA_TYPE"],
+        ),
+        (
+            "a member outside the type before an admissible one",
+            &["NOT_A_DATA_TYPE", "SAVINGS"],
+        ),
+        ("the empty string", &[""]),
+        (
+            "an admissible value with surrounding whitespace",
+            &[" SAVINGS "],
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, data_type) in rejected {
+        let (status, answered) = emulator
+            .call(OPERATION_WITH_AN_ENUM_LIST, &data_type_request(data_type))
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
+            "case {label:?} (DataType={data_type:?}): expected a 400 ValidationException, got \
+             {status}: {answered}"
+        );
+        assert_eq!(
+            message,
+            one_violation_report(
+                &format!("[{}]", data_type.join(", ")),
+                "dataType",
+                &element_enum_requirement(SAVINGS_PLANS_DATA_TYPE_LISTED)
+            ),
+            "case {label:?} (DataType={data_type:?}): expected the element set listed as the \
+             service lists that type, got {message:?}"
+        );
+    }
+}
+
+/// RULE (the other half): every value the element type declares is admitted in that list, one
+/// at a time and all at once, so the clause above belongs to a value outside the type rather
+/// than to the member.
+#[tokio::test]
+async fn every_modelled_data_type_passes_the_boundary() {
+    let emulator = Emulator::start();
+    for data_type in SAVINGS_PLANS_DATA_TYPE_ENUM {
+        let (status, answered) = emulator
+            .call(
+                OPERATION_WITH_AN_ENUM_LIST,
+                &data_type_request(std::slice::from_ref(data_type)),
+            )
+            .await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("enum value set") && !message.contains("at 'dataType'"),
+            "case {data_type:?}: a modelled data type must not be refused, got {status}: \
+             {answered}"
+        );
+    }
+
+    let (status, answered) = emulator
+        .call(
+            OPERATION_WITH_AN_ENUM_LIST,
+            &data_type_request(SAVINGS_PLANS_DATA_TYPE_ENUM),
+        )
+        .await;
+    let message = error_message(&answered);
+    assert!(
+        !message.contains("enum value set") && !message.contains("at 'dataType'"),
+        "case \"every modelled data type at once\": the whole set must be admitted, got \
+         {status}: {answered}"
     );
 }
 
