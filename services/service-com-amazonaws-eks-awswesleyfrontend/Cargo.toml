@@ -206,6 +206,10 @@ rustls-pemfile = "2"
 # envelope that names its kind, both encoded with `prost`.
 k8s-pb = "0.9"
 prost = "0.14"
+# `proptest`: the generator behind the drawn node-group capacities of
+# `tests/all/nodegroup_capacity_is_the_clusters_node_registry.rs`, which asserts the
+# cluster's node registry over a space of shapes rather than a list of written rows.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

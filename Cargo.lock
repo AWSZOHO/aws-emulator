@@ -16453,6 +16453,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "k8s-pb",
+ "proptest",
  "prost",
  "rcgen",
  "rustls",
