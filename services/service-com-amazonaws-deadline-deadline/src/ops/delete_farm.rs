@@ -10,6 +10,10 @@
 //! can express — and leaving the queues and jobs behind would leave resources no path can
 //! name, since the model reaches them only through their farm.
 //!
+//! A farm created on a customer managed KMS key held a grant on that key for the span of its
+//! life, so the delete retires it (`crate::state::farm_key_grant`): the permission goes back
+//! when the farm that needed it goes.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -140,7 +144,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The Region the request was signed for is the endpoint the farm's key — and the grant
+        // the farm holds on it — lives at (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteFarmErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -148,7 +154,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut store = state.lock();
-
         // The queues, jobs, fleets, budgets, storage profiles and limits held under the
         // farm go with it: the model reaches them only through the farm's path, so leaving
         // them would leave resources nothing can name.
@@ -194,6 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.forget_resources(&removed);
         store.release_template_bytes(released_template_bytes);
         store.release_task_bytes(released_task_bytes);
+
+        // The permission the farm held on its KMS key goes back with the farm: an authorization
+        // outlives nothing it was taken for, so `kms:ListGrants` on the key stops reporting the
+        // farm's grant from here on (`crate::state::retire_farm_key_grant`).
+        crate::state::retire_farm_key_grant(
+            &*self.engine,
+            &region,
+            &removed_farm.farm_id,
+            removed_farm.kms_key_arn.as_deref(),
+        );
 
         Ok(DeleteFarmOutput {})
     }

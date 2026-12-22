@@ -38,6 +38,11 @@ service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
 # (`service_common::eventbridge_client`). Only the generated client is needed — the emulator
 # supplies the transport.
 aws-sdk-eventbridge = { version = "1", default-features = false }
+# The KMS store holds the keys a farm is created on and the grants on them: a farm created
+# with a `kmsKeyArn` is resolved against that service's OWN key records and holds a grant in
+# its OWN grant store, taken and retired through that service's own authorization decision
+# (`state::farm_key_grant`), rather than keeping a second account of what a key admits.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

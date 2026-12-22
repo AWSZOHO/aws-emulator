@@ -125,6 +125,20 @@ impl Emulator {
         emulator
     }
 
+    /// [`Emulator::new`] with the key service mounted BESIDE this service on the same engine.
+    ///
+    /// The key a farm is created on, and the grant that farm holds on it, are the key
+    /// service's own resources, so a suite about them is only meaningful with that service
+    /// reachable through the same engine — which is how the router mounts every service in
+    /// production.
+    pub(crate) fn with_key_service() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_kms_trentservice::EmulatedService::new(emulator.engine.clone()),
+        );
+        emulator
+    }
+
     /// [`Emulator::new`] with Amazon EventBridge and Amazon SQS mounted BESIDE this service
     /// on the same engine.
     ///
@@ -312,6 +326,53 @@ impl Emulator {
         self.call("GET", path, None, None).await
     }
 
+    /// Call one operation of the KEY SERVICE mounted beside this one
+    /// ([`Emulator::with_key_service`]): `awsJson1_1`, `POST /` with
+    /// `X-Amz-Target: TrentService.<Operation>`, signed for this harness's own Region.
+    ///
+    /// The key a farm is created on is that service's resource, so a suite asserts about it
+    /// through the service that owns it — over the same router and the same shared engine as
+    /// every other call of this target.
+    pub(crate) async fn kms(&self, operation: &str, body: Value) -> (u16, Value) {
+        let host = format!("kms.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/"))
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("TrentService.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={DEFAULT_ACCESS_KEY_ID}/20231012/{REGION}/kms/aws4_request, \
+                     SignedHeaders=host;x-amz-target, Signature=0000"
+                ),
+            )
+            .body(Bytes::from(
+                serde_json::to_vec(&body).expect("serializable KMS request"),
+            ))
+            .expect("valid KMS request");
+        self.send(request).await
+    }
+
+    /// A symmetric encryption KMS key created through the key service's own `CreateKey`, as the
+    /// key ARN a farm names it by.
+    ///
+    /// `request` is the `CreateKey` body, so a suite that needs another kind of key — a MAC key,
+    /// a key pair — asks for it here rather than building a second request.
+    pub(crate) async fn created_key(&self, case: &str, request: Value) -> String {
+        let (status, created) = self.kms("CreateKey", request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateKey must answer 200, got {created}"
+        );
+        created["KeyMetadata"]["Arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: CreateKey reports no Arn: {created}"))
+            .to_string()
+    }
+
     /// [`Emulator::get`], signed for `region` rather than for this harness's own.
     ///
     /// The ONE thing that differs from [`Emulator::call_as`] is the credential scope's Region
@@ -400,6 +461,10 @@ impl Emulator {
 /// The access key id [`Emulator::call`] signs with. No store of the account holds it, which
 /// is the position of the long-term key this emulator publishes at start.
 pub(crate) const DEFAULT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
+
+/// The Region every request of this harness is signed for, and therefore the Region the
+/// resources it creates — and the keys another service holds for them — live in.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The principal every call of this harness is made by: a long-term access key no store of
 /// the account holds speaks for the account's own published identity, the one
@@ -490,7 +555,12 @@ pub(crate) fn absent_id(prefix: &str, suffix: &str) -> String {
 
 #[tokio::test]
 async fn create_farm_then_get_farm_returns_what_was_created() {
-    let emulator = Emulator::new();
+    // With the key service mounted beside this one: a farm created with a `kmsKeyArn` is
+    // created on a key that service holds, so the keyed row below names a key it created.
+    let emulator = Emulator::with_key_service();
+    let key_arn = emulator
+        .created_key("discounted, keyed and tagged", json!({}))
+        .await;
 
     // The rule: GetFarm reports the values CreateFarm persisted. The rows differ along
     // every member CreateFarm accepts — the display name, an empty vs. a filled
@@ -516,7 +586,7 @@ async fn create_farm_then_get_farm_returns_what_was_created() {
                 "displayName": "farm-e",
                 "description": "",
                 "costScaleFactor": 0.5,
-                "kmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+                "kmsKeyArn": key_arn,
                 "tags": {"team": "lighting"},
             }),
         ),

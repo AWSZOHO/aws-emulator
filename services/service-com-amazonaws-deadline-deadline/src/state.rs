@@ -120,6 +120,11 @@ pub use search::*;
 mod queue_storage_profiles;
 pub use queue_storage_profiles::*;
 
+/// The KMS key a farm is created on: resolving it, taking the farm's grant on it, and
+/// retiring that grant when the farm goes.
+mod farm_key_grant;
+pub use farm_key_grant::*;
+
 /// `QueueStatus` a queue nothing schedules onto reads.
 ///
 /// From `smithy_query(query="shape", shape="QueueStatus")`: `IDLE`, `SCHEDULING`,

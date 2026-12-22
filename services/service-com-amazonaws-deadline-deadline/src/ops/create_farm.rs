@@ -3,6 +3,11 @@
 //! @op CreateFarm
 //! Creates a farm and persists it in this service's store under the `farmId` it mints.
 //!
+//! A farm created on a customer managed KMS key is created on a permission KMS itself holds:
+//! the key the request names is resolved and the farm's own grant is taken on it before any
+//! farm is written (`crate::state::farm_key_grant`), so a key the farm cannot be served on and
+//! a key whose policy withholds that grant are refused rather than stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -207,6 +212,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let farm_id = store.mint_id("farm");
+
+        // A farm created on a key of the ACCOUNT'S is created on a permission KMS itself holds:
+        // the key is resolved and the farm's grant is taken on it BEFORE any farm is written
+        // (`crate::state::take_farm_key_grant`), so a key no farm can be created on — absent, in
+        // a key state that admits no use, of a kind no data key comes from — and a key whose
+        // policy withholds that grant each refuse the create and leave neither a farm nor a
+        // grant behind.
+        if let Err(refusal) = crate::state::take_farm_key_grant(
+            &*self.engine,
+            ctx,
+            &region,
+            &farm_id,
+            input.kms_key_arn.as_deref(),
+        ) {
+            return Err(match refusal {
+                crate::state::FarmKeyRefusal::NotFound(missing) => {
+                    CreateFarmErrorModeled::ResourceNotFoundException(missing).into()
+                }
+                crate::state::FarmKeyRefusal::AccessDenied(denied) => {
+                    CreateFarmErrorModeled::AccessDeniedException(denied).into()
+                }
+                crate::state::FarmKeyRefusal::KeyGrantLimit(full) => {
+                    CreateFarmErrorModeled::ServiceQuotaExceededException(*full).into()
+                }
+                crate::state::FarmKeyRefusal::GrantNotMinted(fault) => {
+                    CreateFarmErrorModeled::InternalServerErrorException(fault).into()
+                }
+            });
+        }
+
         let farm = crate::state::Farm {
             farm_id: farm_id.clone(),
             display_name: input.display_name,
