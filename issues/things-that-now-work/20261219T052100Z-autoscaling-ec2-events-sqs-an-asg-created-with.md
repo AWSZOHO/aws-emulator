@@ -50,3 +50,47 @@ Actual (emulator): no launch event is delivered to either queue. The check block
 4. Receive from both queues.
 Observed: no message ever arrives on either queue; DescribeAutoScalingGroups never lists a launched instance; the check is killed at its 60 s cap.
 Expected: one "EC2 Instance Launch Successful" event per group on the control queue and exactly <group-a>'s event on the filtered queue, with the detail and resources fields described above.
+
+## Resolution
+
+The reported cause does not hold in this tree, for the third filing of this same check
+(`20261118T173313Z-autoscaling-ec2-events-sqs-no-ec2-instance-launch.md`,
+`20261205T022742Z-autoscaling-ec2-events-sqs-the-asg-launch-event.md`): a group whose own
+create asks for capacity launches the instance, reports it, and publishes ONE
+`EC2 Instance Launch Successful` envelope for it onto the account's default bus, which
+EventBridge hands to the targets of every rule whose pattern agrees with it and to no other.
+Driven over the whole recorded sequence — a VPC and subnet created over Amazon EC2's own wire,
+a launch template on the image the published `/aws/service/ami-amazon-linux-latest/` parameter
+resolves to, a group-name-filtered rule and a prefix-filtered control rule each proved live by
+a barrier publication before any group exists, and the queues then drained with no further Auto
+Scaling call — the prefix rule receives both groups' launches, the group-name rule only its own
+group's, group a's launch reaches both rules under ONE event `id`, and each envelope carries the
+group's ARN beside `arn:aws:ec2:<region>:<account-id>:instance/<instance-id>` in `resources`
+and the instance the group reports in `detail.EC2InstanceId`. All of it inside a second of the
+two creates, and all of it on the STARTED binary as well, over TLS with request authentication
+on, where the publication is made by a task that outlives the request.
+
+What this filing adds, and what was checked for it: the recorded client starts draining the
+moment its groups are created, so the publication has to reach a receive that is ALREADY IN
+FLIGHT rather than one made after it, and its queues carry their own
+`ReceiveMessageWaitTimeSeconds`. That path is now pinned too — a consumer already inside a
+waiting receive is handed the envelope the instant EventBridge delivers it, whether the wait is
+bounded by the queue's configured duration or by the parameter on the call, and for a launch
+asked for by the group's own create as much as by a later capacity change.
+
+What ends the run is the check's own wall clock. The negative half of its differential — a
+group-name-scoped rule must NOT receive a sibling group's launch — is made of reads of a queue
+that must stay empty, and each of those waits out the duration the client configured on that
+queue: "the duration (in seconds) for which the call waits for a message to arrive in the queue
+before returning" (`ReceiveMessageRequest$WaitTimeSeconds`), which only an arriving message may
+cut short. Those waits cost the same against AWS; no change to this emulator brings the check
+inside the harness's 60 s cap, and the one change that would — an empty long poll answering
+early — would break a documented duration.
+
+Pinned by
+`services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/tests/all/group_name_filtered_launch_events.rs`
+(the differential, the one-event-two-rules identity, the envelope's own members),
+`.../tests/all/a_waiting_consumer_is_handed_the_launch.rs` (the waiting consumer's own read,
+over both wait forms and both capacity doors) and
+`core/router/tests/all/asg_lifecycle_events_on_a_started_emulator.rs` (the same publication on
+the built binary).
