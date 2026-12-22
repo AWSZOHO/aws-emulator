@@ -697,20 +697,31 @@ async fn retrieved_value(
     let Some(held) = answer.secret_string() else {
         return Err(no_string_value_message(&reference.secret_arn));
     };
-    let Some(json_key) = &reference.json_key else {
+    exposed_value(held, reference.json_key.as_deref(), &reference.secret_arn)
+}
+
+/// What a reference EXPOSES out of the string value `secret_arn` holds: the whole value where
+/// the reference selects no JSON key, and the value that one key states where it selects one.
+///
+/// "You can also specify a specific JSON key within the secret": a selected key is read out of
+/// the key/value document a secret of that shape holds, and the key's own value is what the
+/// container is given — a value that is no such document states no key, and a document that
+/// states no such key states no value for it. A value that is not a document of keys at all —
+/// text that is no JSON, or JSON that is not an object — is the FORMER: there is no key in it
+/// for any selector to name, whichever key the reference writes. A reference selecting NO key
+/// exposes the value as it is held, whatever its form, because nothing is read out of it.
+///
+/// `Err` carries the agent's account of why there was no value to expose, which is what the
+/// `stoppedReason` of the task it was retrieved for reports.
+fn exposed_value(held: &str, json_key: Option<&str>, secret_arn: &str) -> Result<String, String> {
+    let Some(json_key) = json_key else {
         return Ok(held.to_string());
     };
-    // "You can also specify a specific JSON key within the secret": the value is read as the
-    // key/value document a secret of that shape holds, and the key's own value is what the
-    // container is given — a value that is no such document states no key, and a document
-    // that states no such key states no value for it. A value that is not a document of keys
-    // at all — text that is no JSON, or JSON that is not an object — is the FORMER: there is
-    // no key in it for any selector to name, whichever key the reference writes.
-    let document: ::serde_json::Map<String, ::serde_json::Value> = ::serde_json::from_str(held)
-        .map_err(|_| invalid_json_message(&reference.secret_arn))?;
+    let document: ::serde_json::Map<String, ::serde_json::Value> =
+        ::serde_json::from_str(held).map_err(|_| invalid_json_message(secret_arn))?;
     let selected = document
         .get(json_key)
-        .ok_or_else(|| json_key_not_found_message(json_key, &reference.secret_arn))?;
+        .ok_or_else(|| json_key_not_found_message(json_key, secret_arn))?;
     Ok(match selected {
         // A string field is exposed as its characters; every other JSON value as the text
         // the document writes it with.
@@ -888,6 +899,242 @@ mod tests {
             assert_eq!(
                 actual.as_deref(),
                 *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The secret every row below reads a value out of: the selectors a `valueFrom` writes
+    /// after this ARN are what decide what is exposed, never the secret itself.
+    const SECRET: &str = "arn:aws:secretsmanager:us-west-2:000000000000:secret:injected-AbCdEf";
+
+    /// RULE: a reference selecting a JSON key exposes exactly the value that ONE key states in
+    /// the document the secret holds, and a reference selecting none exposes the value as it is
+    /// held, whatever form it takes — so two references to the same secret, one with the
+    /// selector and one without, expose different values at once.
+    #[test]
+    fn a_selected_json_key_exposes_only_that_keys_value() {
+        let document = ::serde_json::json!({
+            "USERNAME": "admin",
+            "PASSWORD": "s3cret",
+            "ENDPOINT": "db.internal:5432",
+            "EMPTY": "",
+            "PORT": 5432,
+            "RATIO": 1.5,
+            "ENABLED": true,
+            "ABSENT": ::serde_json::Value::Null,
+            "NESTED": { "inner": "deep" },
+            "LIST": ["a", "b"],
+            "db.password": "dotted",
+            "ключ": "значение",
+            "QUOTED": "a \"quoted\" line\nnext \\ back",
+        })
+        .to_string();
+        // (case, the value the secret holds, the key the reference selects, what is exposed)
+        let rows: &[(&str, String, Option<&str>, String)] = &[
+            (
+                "no key selected over a document of keys",
+                document.clone(),
+                None,
+                document.clone(),
+            ),
+            (
+                "no key selected over a value that is no document",
+                "a plain pass phrase".to_string(),
+                None,
+                "a plain pass phrase".to_string(),
+            ),
+            (
+                "the first key the document states",
+                document.clone(),
+                Some("USERNAME"),
+                "admin".to_string(),
+            ),
+            (
+                "the last key the document states",
+                document.clone(),
+                Some("QUOTED"),
+                "a \"quoted\" line\nnext \\ back".to_string(),
+            ),
+            (
+                "the only key of a one-key document",
+                ::serde_json::json!({ "ONLY": "alone" }).to_string(),
+                Some("ONLY"),
+                "alone".to_string(),
+            ),
+            (
+                "a key whose value states the empty string",
+                document.clone(),
+                Some("EMPTY"),
+                String::new(),
+            ),
+            (
+                "a key whose value is a whole number",
+                document.clone(),
+                Some("PORT"),
+                "5432".to_string(),
+            ),
+            (
+                "a key whose value is a fractional number",
+                document.clone(),
+                Some("RATIO"),
+                "1.5".to_string(),
+            ),
+            (
+                "a key whose value is a boolean",
+                document.clone(),
+                Some("ENABLED"),
+                "true".to_string(),
+            ),
+            (
+                "a key whose value is JSON null",
+                document.clone(),
+                Some("ABSENT"),
+                "null".to_string(),
+            ),
+            (
+                "a key whose value is a nested object",
+                document.clone(),
+                Some("NESTED"),
+                "{\"inner\":\"deep\"}".to_string(),
+            ),
+            (
+                "a key whose value is an array",
+                document.clone(),
+                Some("LIST"),
+                "[\"a\",\"b\"]".to_string(),
+            ),
+            (
+                "a key whose value itself carries a colon",
+                document.clone(),
+                Some("ENDPOINT"),
+                "db.internal:5432".to_string(),
+            ),
+            (
+                "a key whose name is written with a dot",
+                document.clone(),
+                Some("db.password"),
+                "dotted".to_string(),
+            ),
+            (
+                "a key written in another script",
+                document.clone(),
+                Some("ключ"),
+                "значение".to_string(),
+            ),
+            (
+                "a document written with whitespace around it",
+                format!("  {}  ", ::serde_json::json!({ "K": "v" })),
+                Some("K"),
+                "v".to_string(),
+            ),
+        ];
+        for (case, held, json_key, expected) in rows {
+            let exposed = exposed_value(held, *json_key, SECRET);
+            let actual: Result<&str, &str> = exposed.as_deref().map_err(String::as_str);
+            assert_eq!(
+                actual,
+                Ok(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // The differential itself: the selector exposes strictly less than the whole document,
+        // which is what a container comparing the two lengths observes.
+        let whole = exposed_value(&document, None, SECRET).expect("the whole value");
+        let selected = exposed_value(&document, Some("PASSWORD"), SECRET).expect("one key");
+        assert!(
+            selected.len() < whole.len() && whole.contains(&selected),
+            "case \"the selected key against the whole document\": expected a value shorter \
+             than, and stated by, the document, got {selected:?} against {whole:?}"
+        );
+    }
+
+    /// RULE: a selector that names no value of the retrieved document produces none — a key the
+    /// document does not state, and a value no key could be read out of at all — and the account
+    /// it answers with names which of the two it was, the key and the secret it was selected out
+    /// of.
+    #[test]
+    fn a_selector_naming_no_value_produces_none() {
+        let stated = ::serde_json::json!({
+            "PASSWORD": "s3cret",
+            "NESTED": { "PASSWORD": "inner" },
+        })
+        .to_string();
+        // (case, the value the secret holds, the key the reference selects, the account it earns)
+        let rows: &[(&str, String, &str, String)] = &[
+            (
+                "a key the document does not state",
+                stated.clone(),
+                "NO_SUCH_KEY_IN_THIS_SECRET",
+                format!("json key NO_SUCH_KEY_IN_THIS_SECRET not found in secret: {SECRET}"),
+            ),
+            (
+                "a key differing from a stated one only in letter case",
+                stated.clone(),
+                "password",
+                format!("json key password not found in secret: {SECRET}"),
+            ),
+            (
+                "a key stated only inside another key's object",
+                stated.clone(),
+                "inner",
+                format!("json key inner not found in secret: {SECRET}"),
+            ),
+            (
+                "a document stating no keys at all",
+                "{}".to_string(),
+                "PASSWORD",
+                format!("json key PASSWORD not found in secret: {SECRET}"),
+            ),
+            (
+                "text that is no JSON at all",
+                "a plain pass phrase".to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "a JSON array",
+                ::serde_json::json!(["PASSWORD", "s3cret"]).to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "a bare JSON string",
+                ::serde_json::json!("s3cret").to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "a JSON number",
+                "5432".to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "a JSON boolean",
+                "true".to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "JSON null",
+                "null".to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+            (
+                "a document that was truncated",
+                "{\"PASSWORD\": \"s3cret\"".to_string(),
+                "PASSWORD",
+                format!("Invalid JSON format for secret {SECRET}"),
+            ),
+        ];
+        for (case, held, json_key, expected) in rows {
+            let exposed = exposed_value(held, Some(json_key), SECRET);
+            let actual: Result<&str, &str> = exposed.as_deref().map_err(String::as_str);
+            assert_eq!(
+                actual,
+                Err(expected.as_str()),
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
