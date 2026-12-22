@@ -2987,21 +2987,6 @@ pub fn check_statement_value_as(
             )
         })
         .map_err(without_envelope)
-        .map_err(without_empty_echo)
-}
-
-/// A clause whose echoed value was empty, with the separator that would have introduced
-/// it dropped: the statement surface states the sentence alone rather than one ending in
-/// a dangling `: `.
-fn without_empty_echo(error: RequestError) -> RequestError {
-    match error {
-        RequestError::Validation(message) => RequestError::Validation(
-            message
-                .strip_suffix(": ")
-                .map_or(message.clone(), str::to_string),
-        ),
-        other => other,
-    }
 }
 
 /// One clause stated INSIDE the `<N> validation error(s) detected: ` envelope

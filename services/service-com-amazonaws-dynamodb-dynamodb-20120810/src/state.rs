@@ -4107,6 +4107,19 @@ pub fn item_size(item: &Item) -> i64 {
 /// own for that class, with no member path and no constraint.
 const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted to a numeric value";
 
+/// The whole sentence a text that denotes no number earns: [`NOT_NUMERIC_MESSAGE`], then the
+/// text it could not convert behind the separator that introduces it — and the sentence ALONE
+/// for a request that carried no characters at all, there being no text for that separator to
+/// introduce.
+///
+/// One writer for the two halves, so every surface that states this class states it alike.
+fn not_numeric_message(text: &str) -> String {
+    if text.is_empty() {
+        return NOT_NUMERIC_MESSAGE.to_string();
+    }
+    format!("{NOT_NUMERIC_MESSAGE}: {text}")
+}
+
 /// The `ValidationException` a bad `N` value earns, naming the rule its text breaks.
 ///
 /// Every clause is DynamoDB's own for the documented rule it states — the unparsable
@@ -4118,13 +4131,13 @@ pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
             // The sentence names the text it could not convert, behind the separator that
-            // introduces it: the sentence AND its separator are the fixed half of the
-            // template, and the text the request carried is the variable one — so a text of
-            // NO characters is named as the nothing it is, behind that same separator, and a
-            // client matching the fixed half matches whatever the request sent. A surface
-            // that states its clauses with no envelope takes that envelope back off its own
-            // clause (`expressions::check_statement_value`).
-            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
+            // INTRODUCES it: the sentence is the fixed half of the template and the text the
+            // request carried is the variable one, so the separator is there only where there
+            // is a text to introduce — a request that carried NO characters earns the sentence
+            // alone, with nothing after it, as AWS states that one. A surface that states its
+            // clauses with no envelope takes that envelope back off its own clause
+            // (`expressions::check_statement_value`).
+            refused(not_numeric_message(&clipped(text)))
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"

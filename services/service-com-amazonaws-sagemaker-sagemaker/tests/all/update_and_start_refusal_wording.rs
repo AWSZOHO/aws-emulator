@@ -11,12 +11,13 @@
 //!
 //! The rules under test:
 //!
-//! * a call that addresses ONE VERSION of an image by its number names that version in its
-//!   not-found refusal — `ImageVersion with ARN <image-version arn> does not exist`, the ARN
-//!   built from the request's `ImageName` and `Version` — whether the missing part is the
-//!   version or the image it would belong to, because the parent's absence is still the
-//!   addressed version's absence; a selection that determines no version ARN (an alias, or
-//!   the latest version) falls back to naming the image;
+//! * a call that addresses ONE VERSION of an image by its number names the outermost MISSING
+//!   resource in its not-found refusal: `ImageVersion with ARN <image-version arn> does not
+//!   exist` — the ARN built from the request's `ImageName` and `Version` — where the image
+//!   IS stored and holds no such version, and `Image with ARN <image arn> does not exist`
+//!   where nothing is stored under the name at all, there being no version of a nonexistent
+//!   image to be missing; a selection that determines no version ARN (an alias, or the latest
+//!   version) names the image too;
 //! * a `NotebookInstanceName` this account holds no record for is answered by the calls that
 //!   only RESOLVE that record — the describe, the start and the update — with the bare
 //!   sentinel token `RecordNotFound`, carrying nothing of the request, while the calls that
@@ -37,10 +38,10 @@ use crate::studio_user_profiles::seed_studio_domain;
 /// A role ARN inside `RoleArn`'s modelled pattern, for the image creates below.
 const IMAGE_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/service-role/SageMakerExecution";
 
-/// The whole message a call that addressed ONE version of an image answers when nothing is
-/// stored for it. A literal on purpose: this suite is what pins the wording, so it does not
-/// ask the implementation what it is. The fixed text is `ImageVersion with ARN ` and ` does
-/// not exist`; the only variable part is the version's own ARN.
+/// The whole message a call that addressed ONE version of a STORED image answers when that
+/// image holds no such version. A literal on purpose: this suite is what pins the wording, so
+/// it does not ask the implementation what it is. The fixed text is `ImageVersion with ARN `
+/// and ` does not exist`; the only variable part is the version's own ARN.
 fn image_version_absent(version_arn: &str) -> String {
     format!("ImageVersion with ARN {version_arn} does not exist")
 }
@@ -120,11 +121,12 @@ struct VersionRow {
     version: i64,
 }
 
-/// RULE: a call that addresses one version of an image by its NUMBER names that version's
-/// own ARN in its not-found refusal, whether the image holds no such version or no image is
-/// stored under the name at all.
+/// RULE: a call that addresses one version of an image by its NUMBER names the outermost
+/// MISSING resource in its not-found refusal — that version's own ARN where the image is
+/// stored and holds no such version, and the IMAGE's ARN where nothing is stored under the
+/// name at all.
 #[tokio::test]
-async fn an_image_version_addressed_by_number_is_refused_by_its_own_arn() {
+async fn an_image_version_addressed_by_number_is_refused_by_the_missing_resources_arn() {
     // The rows differ along what the rule generalises over: whether the image exists and how
     // many versions it holds, the version number addressed (including `ImageVersionNumber`'s
     // published lower bound 0, one past the highest version held, and a number far beyond
@@ -184,7 +186,12 @@ async fn an_image_version_addressed_by_number_is_refused_by_its_own_arn() {
             }
         }
 
-        let expected = image_version_absent(&image_version_arn(region, image_name, *version));
+        // The outermost missing resource: the image where nothing is stored under the name,
+        // and the version where the image is there and holds no such version.
+        let expected = match versions_held {
+            None => image_absent(&image_arn(region, image_name)),
+            Some(_) => image_version_absent(&image_version_arn(region, image_name, *version)),
+        };
         let addressed = json!({ "ImageName": image_name, "Version": version });
         // Every operation that addresses a version by its number words the one fact the same
         // way: the reader, the update and the delete.

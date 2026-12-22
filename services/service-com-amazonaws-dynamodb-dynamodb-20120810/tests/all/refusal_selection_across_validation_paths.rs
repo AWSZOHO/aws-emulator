@@ -799,9 +799,14 @@ async fn the_numeric_conversion_sentence_names_the_text_behind_its_separator() {
     .await;
 
     // The forms a text that denotes no number takes — the text of NO characters among them,
-    // which is the one that shows the separator belongs to the SENTENCE.
+    // which is the one that shows the separator INTRODUCES the text rather than closing the
+    // sentence.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000"] {
-        let expected = format!("{NOT_NUMERIC}: {text}");
+        let expected = if text.is_empty() {
+            NOT_NUMERIC.to_string()
+        } else {
+            format!("{NOT_NUMERIC}: {text}")
+        };
         // Each surface reads the same numeric domain, and each states the clause on its own.
         let surfaces: Vec<(&str, &str, Value)> = vec![
             (

@@ -16,8 +16,8 @@
 //!    either way;
 //! 2. a text an `N` carries that denotes no number is refused with that class's fixed text
 //!    ("The parameter cannot be converted to a numeric value"), with the text the request sent
-//!    named behind it as `: <text>` — the separator belongs to the SENTENCE, so a request that
-//!    sent no characters at all is named behind it as the nothing it is.
+//!    named behind it as `: <text>` — the separator INTRODUCES that text, so a request that
+//!    sent no characters at all earns the sentence alone.
 //!
 //! The rows span what each rule generalises over: for rule 1, HOW the token fails to be that
 //! key (an attribute the schema declares no key for, a declared key attribute left out, a
@@ -440,8 +440,8 @@ fn positions(text: &str, clause: &str) -> Vec<(&'static str, &'static str, Value
     ]
 }
 
-/// Rule 2: the text the request sent follows the separator wherever it arrives — and the text
-/// of no characters at all, which names nothing, leaves the sentence alone.
+/// Rule 2: the text the request sent follows the separator wherever it arrives — and a request
+/// that sent no characters at all, which has no text to introduce, earns the sentence alone.
 #[tokio::test]
 async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     let router = emulator();
@@ -455,7 +455,11 @@ async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     // The forms a text that denotes no number takes, the empty text among them: it is the one
     // that shows the separator belongs to the SENTENCE rather than to the text it introduces.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000", "NaN"] {
-        let clause = format!("{NOT_NUMERIC}: {text}");
+        let clause = if text.is_empty() {
+            NOT_NUMERIC.to_string()
+        } else {
+            format!("{NOT_NUMERIC}: {text}")
+        };
         for (position, operation, request, expected) in positions(text, &clause) {
             let case = format!("the text {text:?} as {position}");
             let stated = refusal(&router, &case, operation, request).await;

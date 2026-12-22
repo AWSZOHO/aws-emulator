@@ -199,6 +199,8 @@ mod tests {
                 "case {case:?}: expected the refusal to open with {opening:?}, got {stated:?}"
             );
         }
+        // One rendering, two requirements: the sentence states WHICH requirement the value
+        // missed, so two classes of one member are still two messages.
         assert_ne!(
             absent_profile, inadmissible_value,
             "the two classes of the same member must report their own requirements, got \

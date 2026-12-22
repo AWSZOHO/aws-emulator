@@ -425,18 +425,18 @@ async fn a_selection_that_resolves_to_nothing_is_refused_as_resource_not_found()
         );
         let refusal = message(&parsed);
         let image_arn = format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:image/{name}");
-        // The refusal names the resource the REQUEST ADDRESSED, so what it names follows
-        // from the selection rather than from the row's values: a request carrying a
-        // `Version` addresses that version, so its OWN ARN is named whether the missing part
-        // is the version or the image it would belong to, while an alias determines no
-        // version ARN and so falls back to the image — the image's ARN when nothing is
-        // stored under the name, and the unresolved alias beside it when the image is there.
+        // The refusal names the outermost MISSING resource: an image nothing is stored under
+        // is named by the image's own ARN whichever way the request selected a version of it,
+        // since there is no version of a nonexistent image to be missing. Only where the image
+        // IS stored does the selection decide: a `Version` is named by its own ARN, while an
+        // alias determines no version ARN and is named as what of the stored image could not
+        // be resolved.
         let expected = match selector {
+            _ if !image_exists => format!("Image with ARN {image_arn} does not exist"),
             By::Version(version) => format!(
                 "ImageVersion with ARN {} does not exist",
                 version_arn("us-east-1", name, version)
             ),
-            By::Alias(_) if !image_exists => format!("Image with ARN {image_arn} does not exist"),
             By::Alias(alias) => {
                 format!("Could not find alias \"{alias}\" of image \"{image_arn}\".")
             }

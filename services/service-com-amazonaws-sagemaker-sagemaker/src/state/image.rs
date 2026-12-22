@@ -69,9 +69,10 @@ pub fn image_does_not_exist(image_arn: &str) -> String {
 }
 
 /// The message a `ResourceNotFound` carries for an image version the request identifies
-/// by its number but no store holds: that version's own ARN inside the sentence this
-/// service refuses a missing resource with, the way [`image_does_not_exist`] carries the
-/// image's.
+/// by its number but the stored image holds no such version of: that version's own ARN inside
+/// the sentence this service refuses a missing resource with, the way [`image_does_not_exist`]
+/// carries the image's. A request that selects a version of an image NO store holds is refused
+/// about the image instead ([`ImageVersionSelector::not_found_message`]).
 ///
 /// Stated once so every refusal that reports a MISSING IMAGE VERSION words it the same
 /// way: the `DescribeImageVersion` reader, the `UpdateImageVersion` and the
@@ -142,24 +143,26 @@ impl<'request> ImageVersionSelector<'request> {
     /// image version, for `image_name` in `region`, given whether the image ITSELF is
     /// stored.
     ///
-    /// A refusal names the resource the REQUEST ADDRESSED: a request carrying a `Version`
-    /// addresses that version, so it is named by its own ARN whether the missing part is
-    /// the version or the image it would belong to — the parent's absence is still the
-    /// version's absence, and a client parsing the message to decide between creating the
-    /// image and creating the version reads the entity it asked for. A selection that
-    /// determines no version ARN at all — an alias, or the latest version — falls back to
-    /// the image: an image no store holds is named by the image's own ARN, and an image
-    /// that IS stored by what of it could not be resolved.
+    /// A refusal names the resource that is MISSING, and the outermost missing resource is
+    /// what a caller has to create first: an image no store holds is named by the image's own
+    /// ARN whichever way the request selected a version of it, because there is no version of
+    /// a nonexistent image to be missing and a client reading the message is told the image is
+    /// what it has to create. Only where the image IS stored does the selection decide the
+    /// rest: a `Version` is named by that version's own ARN, and a selection that determines
+    /// no version ARN at all — an alias, or the latest version — is named as what of the
+    /// stored image could not be resolved.
     #[must_use]
     pub fn not_found_message(&self, region: &str, image_name: &str, image_exists: bool) -> String {
         let image_arn = resource_arn(region, IMAGE_ARN_KIND, image_name);
+        if !image_exists {
+            return image_does_not_exist(&image_arn);
+        }
         match self {
             Self::Version(version) => image_version_does_not_exist(&image_version_arn(
                 region,
                 image_name,
                 *version,
             )),
-            Self::Alias(_) | Self::Latest if !image_exists => image_does_not_exist(&image_arn),
             Self::Alias(alias) => {
                 image_version_not_resolved(&image_arn, &format!("alias \"{alias}\""))
             }

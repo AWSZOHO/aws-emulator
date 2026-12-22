@@ -20,8 +20,8 @@
 //!    its `Item` member: the map the get's projection came to, and the map with nothing in it
 //!    where the get came to no name-value pair at all;
 //! 3. a value that denotes no number at all is refused with "The parameter cannot be
-//!    converted to a numeric value: " and the text the request sent behind it — the separator
-//!    belongs to the fixed half, so a text of NO characters is named as the nothing it is;
+//!    converted to a numeric value" and the text the request sent behind it, introduced by
+//!    `: ` — so a text of NO characters earns the sentence alone;
 //! 4. a read's document path that reaches INSIDE a key attribute of the key schema that read
 //!    ADDRESSES is refused naming that attribute, while one reaching inside an attribute that
 //!    is only ANOTHER index's key is served and simply matches nothing;
@@ -492,7 +492,11 @@ async fn the_unreadable_number_sentence_names_the_text_it_was_given() {
     ];
 
     for (case, text) in &texts {
-        let expected = format!("{NOT_NUMERIC}: {text}");
+        let expected = if text.is_empty() {
+            NOT_NUMERIC.to_string()
+        } else {
+            format!("{NOT_NUMERIC}: {text}")
+        };
         // The same text through three readers of a key value: the single-item read, the
         // transactional read, and the batched read.
         for (surface, operation, body) in [
