@@ -220,6 +220,13 @@ pub const IKE_VERSIONS: [&str; 2] = ["ikev1", "ikev2"];
 /// which is [`IKE_VERSIONS`]'s second value.
 pub const IKE_VERSION_2: &str = "ikev2";
 
+/// The other IKE version that member publishes, [`IKE_VERSIONS`]'s first value.
+///
+/// Named because the sample configuration file a customer gateway device is handed is
+/// published for this version only under the sample type whose own documentation says it
+/// includes it (`GetVpnConnectionDeviceSampleConfigurationRequest$SampleType`).
+pub const IKE_VERSION_1: &str = "ikev1";
+
 /// A round the tunnel must complete: `AdditionalKeyExchangeRequirement`'s `required` member,
 /// against which "you can't specify a `required` round if `IKEVersions` contains only
 /// `ikev1`" (same member). The whole catalog is the generated
@@ -229,6 +236,18 @@ pub const ADDITIONAL_KEY_EXCHANGE_REQUIRED: &str = "required";
 /// A round the tunnel may skip: that enum's other member, and the one a request that names
 /// none takes — a round nothing declared mandatory is not mandatory.
 pub const ADDITIONAL_KEY_EXCHANGE_OPTIONAL: &str = "optional";
+
+/// How many additional key exchange rounds one IKE phase of a tunnel can carry: "Valid range:
+/// Minimum value of 1. Maximum value of 7"
+/// (`VpnAdditionalKeyExchangeRequest$AdditionalKeyExchangeRound`) together with "each round must
+/// have a unique round number", so seven round numbers are all there are and no phase holds more
+/// rounds than that.
+///
+/// The ceiling is read BEFORE a request's rounds are walked ([`permitted_additional_key_exchanges`]),
+/// the way the number of tunnels a connection carries is read before its tunnel options
+/// ([`TUNNELS_PER_VPN_CONNECTION`]): it is what bounds the rounds one request can make this
+/// process hold and walk, rather than the length of the list the request sent.
+pub const ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE: usize = 7;
 
 /// The additional key exchange rounds a tunnel permits for one IKE phase: the request's own,
 /// each held to what the member publishes, and `None` for a phase the request named none for
@@ -253,11 +272,26 @@ pub(super) fn permitted_additional_key_exchanges<E>(
     let ikev2_permitted = ike_versions
         .iter()
         .any(|version| version == IKE_VERSION_2);
-    let mut rounds: Vec<VpnAdditionalKeyExchange> = Vec::with_capacity(requested.len());
+    // A phase carries at most [`ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE`] rounds, so a longer
+    // list is refused before anything is built out of it: what this holds and walks is bounded
+    // by the member's own ceiling rather than by the length of the list the request sent.
+    if requested.len() > ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE {
+        return Err(invalid_vpn_option_value(
+            parameter,
+            &requested.len(),
+            &format!(
+                "at most {ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE} rounds, each carrying a \
+                 round number no other round of the same phase carries"
+            ),
+        ));
+    }
+    // The round numbers already taken, as a set: "each round must have a unique round number" is
+    // decided by a lookup rather than by re-reading every round accepted so far.
+    let mut taken_rounds: ::std::collections::BTreeSet<i32> = ::std::collections::BTreeSet::new();
+    let mut rounds: Vec<VpnAdditionalKeyExchange> =
+        Vec::with_capacity(ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE);
     for round in requested {
-        if rounds.iter().any(|held| {
-            held.additional_key_exchange_round == Some(round.additional_key_exchange_round)
-        }) {
+        if !taken_rounds.insert(round.additional_key_exchange_round) {
             return Err(invalid_vpn_option_value(
                 parameter,
                 &round.additional_key_exchange_round,
@@ -477,7 +511,11 @@ pub struct VpnConnectionSpec {
 /// The caller-chosen bytes one stored VPN connection holds: its tags, the network blocks the
 /// request named, and per tunnel its inside blocks, its pre-shared key and the log group ARNs
 /// it logs to. Everything else on the record is derived here or bounded by the model, so it is
-/// fixed-size.
+/// fixed-size: a tunnel's algorithm, integrity, group and version lists are each held to the
+/// published set they are read against, and its additional key exchange rounds to
+/// [`ADDITIONAL_KEY_EXCHANGE_ROUNDS_PER_PHASE`] rounds of at most
+/// [`PHASE2_DH_GROUP_NUMBERS`]`.len()` methods, so no request can make one tunnel hold more of
+/// them than another.
 ///
 /// The ONE definition of that charge: `CreateVpnConnection` asks it before the write and
 /// [`ComAmazonawsEc2Amazonec2State::insert_created_vpn_connection`] charges exactly it.
@@ -966,7 +1004,11 @@ pub(super) fn bounded_value<E>(
 
 /// Refuse a value outside the set its member publishes: the one wording for every such set of
 /// this slice, read by the create and the modify paths alike.
-pub(super) fn one_of_value<E>(parameter: &str, value: &str, permitted: &[&str]) -> Scaffolded<E> {
+///
+/// `pub` rather than `pub(super)` because a HANDLER of this slice refuses a value outside a
+/// published set too (`GetVpnConnectionDeviceSampleConfiguration`'s `SampleType` and
+/// `InternetKeyExchangeVersion`), and one wording for that class is the point of this function.
+pub fn one_of_value<E>(parameter: &str, value: &str, permitted: &[&str]) -> Scaffolded<E> {
     invalid_vpn_option_value(
         parameter,
         &value,
@@ -1620,7 +1662,12 @@ fn ipsec_tunnel_element(
 /// address after the block's own, and the customer gateway's, the one after that.
 ///
 /// A block this store cannot read yields no addresses rather than a guess.
-fn inside_addresses(block: &str) -> (String, String) {
+///
+/// `pub` because the configuration document is not the only file a caller is handed that names
+/// the two ends of a tunnel: the device sample configuration
+/// (`GetVpnConnectionDeviceSampleConfiguration`) names them too, and the two must name the same
+/// address for one tunnel.
+pub fn inside_addresses(block: &str) -> (String, String) {
     let Some((address, _)) = block.split_once('/') else {
         return (String::new(), String::new());
     };

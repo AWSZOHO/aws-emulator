@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetVpnConnectionDeviceSampleConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetVpnConnectionDeviceSampleConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetVpnConnectionDeviceSampleConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Hands the caller the sample configuration file for ONE customer gateway device, written
+//! for ONE Site-to-Site VPN connection of the account.
+//!
+//! Both halves are resolved before anything is written out: the device is one of the devices
+//! [`crate::ops::get_vpn_connection_device_types`] publishes a sample configuration file for
+//! (the catalog lives beside that operation, so this one keeps no second copy of it), and the
+//! connection is one this account holds. Every value in the file is then read off that stored
+//! connection — its own id, the two gateways it runs between, whether it routes with BGP or
+//! with static routes, and, per tunnel, the outside and inside addresses of both ends, the
+//! pre-shared key they authenticate with, and the IKE and IPSec parameters the tunnel has
+//! negotiated ([`crate::state::negotiated_tunnel_parameters`], the same reading
+//! `GetActiveVpnTunnelStatus` and the connection's own configuration document report) — so the
+//! file describes the tunnels the store really holds rather than a template, and a device with
+//! no connection behind it is a refusal rather than a document.
+//!
+//! The operation WRITES nothing: it only materialises the clock-owed state moves a read of a
+//! VPN connection is allowed to settle, exactly as every other read of one does.
+//!
+//! Which file is written is the request's own choice: `InternetKeyExchangeVersion` is the IKE
+//! version the file is written for, and `SampleType` the type it is written as — where the
+//! `recommended` type publishes no IKEv1 file at all, so asking for both together is refused and
+//! a recommended file that names no version is written for IKEv2.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +90,13 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+// The devices a sample configuration file is published for are the catalog the operation
+// that REPORTS them owns, so this operation resolves an id against that one catalog rather
+// than keeping a second copy of it.
+use super::get_vpn_connection_device_types::{
+    vpn_connection_device_types, VpnConnectionDeviceTypeRecord,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -144,18 +165,577 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetVpnConnectionDeviceSampleConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetVpnConnectionDeviceSampleConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetVpnConnectionDeviceSampleConfiguration"))
+        // `ctx` carries request metadata only, and this operation reads nothing from it: the
+        // file describes the connection and the device the request NAMES, both of which are
+        // resolved through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // Both ids are modelled `@required` AND `@clientOptional`, so an EMPTY value reaches
+        // this handler rather than being refused at the boundary. A parameter with no value is
+        // a parameter the request did not give, which is EC2's `MissingParameter` — a
+        // different claim from "no such connection" or "no such device".
+        for (parameter, value) in [
+            ("vpnConnectionId", input.vpn_connection_id.as_str()),
+            (
+                "vpnConnectionDeviceTypeId",
+                input.vpn_connection_device_type_id.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): a question about the CALLER, answered once the
+        // request's own form has been read and before anything is resolved — the order every
+        // other `DryRun` read of this slice answers in.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // "The type of sample configuration to generate. Valid values are 'compatibility'
+        // (includes IKEv1) or 'recommended'" (`SampleType`): a value outside that set is
+        // refused rather than read as one of them. A request naming none asks for the type
+        // whose published description covers both IKE versions, which is the only type that
+        // can be answered for every connection.
+        let sample_type = match input.sample_type.as_deref() {
+            None => SAMPLE_TYPE_COMPATIBILITY,
+            Some(value) => *SAMPLE_TYPES
+                .iter()
+                .find(|published| **published == value)
+                .ok_or_else(|| state::one_of_value("sampleType", value, &SAMPLE_TYPES))?,
+        };
+
+        // "The IKE version to be used in the sample configuration file for your customer
+        // gateway device. You can specify one of the following versions: ikev1 or ikev2"
+        // (`InternetKeyExchangeVersion`) — the same two versions a tunnel is brought up with
+        // ([`crate::state::IKE_VERSIONS`]), so the set is read from there rather than copied.
+        // A request naming none is written for the version each tunnel has negotiated.
+        let requested_ike_version = match input.internet_key_exchange_version.as_deref() {
+            None => None,
+            Some(value) => Some(
+                *state::IKE_VERSIONS
+                    .iter()
+                    .find(|published| **published == value)
+                    .ok_or_else(|| {
+                        state::one_of_value(
+                            "internetKeyExchangeVersion",
+                            value,
+                            &state::IKE_VERSIONS,
+                        )
+                    })?,
+            ),
+        };
+
+        // "'recommended' (throws UnsupportedOperationException for IKEv1)" (`SampleType`): no
+        // recommended file is published for the older version, so asking for both together is
+        // refused rather than answered with a file for one of them.
+        if sample_type == SAMPLE_TYPE_RECOMMENDED
+            && requested_ike_version == Some(state::IKE_VERSION_1)
+        {
+            return Err(state::unsupported_operation(format!(
+                "The {SAMPLE_TYPE_RECOMMENDED} sample configuration is not available for \
+                 {ike_version}",
+                ike_version = state::IKE_VERSION_1,
+            )));
+        }
+
+        // The version the file is written for. A request that named one gets that one; one that
+        // named none gets, for the `recommended` type, the only version a recommended file is
+        // published for — the refusal above is what says no recommended IKEv1 file exists — and
+        // for the compatibility type, which "includes IKEv1", the version each tunnel has
+        // negotiated.
+        let file_ike_version = match requested_ike_version {
+            Some(requested) => Some(requested),
+            None if sample_type == SAMPLE_TYPE_RECOMMENDED => Some(state::IKE_VERSION_2),
+            None => None,
+        };
+
+        // "Device identifier provided by the GetVpnConnectionDeviceTypes API"
+        // (`VpnConnectionDeviceTypeId`): an id that names none of the devices that operation
+        // reports names no device a file is published for.
+        let device = sample_configuration_device(&input.vpn_connection_device_type_id)
+            .ok_or_else(|| {
+                state::invalid_vpn_option_value(
+                    "vpnConnectionDeviceTypeId",
+                    &input.vpn_connection_device_type_id,
+                    "a device identifier reported by GetVpnConnectionDeviceTypes",
+                )
+            })?;
+
+        // A pure READ of one connection and the two gateways it runs between, taken in one
+        // pass so the file cannot describe a connection in one state and a gateway in another.
+        let facts = {
+            let state_handle = state::require_service_state(&*self.engine)?;
+            let mut store = state_handle.lock();
+            // The clock-owed moves a read of a VPN connection is allowed to settle: a
+            // connection `CreateVpnConnection` answered as `pending` is `available` once its
+            // due instant has passed, whether or not anybody called, so applying it here
+            // changes nothing a later caller would not have seen anyway.
+            store.materialize_due_transitions();
+
+            // "The VpnConnectionId specifies the Site-to-Site VPN connection used for the
+            // sample configuration" (`VpnConnectionId`): an id this account holds no
+            // connection for names no connection a file can be written for. The code is
+            // `InvalidVpnConnectionId` rather than the `.NotFound` spelling the operations
+            // that act on the connection itself answer — the recorded wire corpus for THIS
+            // operation pins that code — so the refusal is worded by the one place this crate
+            // words that code with the account the lookup was made in
+            // ([`crate::state::invalid_vpn_connection_id`]).
+            let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
+                return Err(state::invalid_vpn_connection_id(&input.vpn_connection_id));
+            };
+            let view = record.view.clone();
+
+            // The customer gateway device's own outside address and BGP ASN, and the
+            // Amazon-side ASN of the gateway the connection terminates on, whichever kind that
+            // is — the same three values the connection's configuration document is built from
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::customer_gateway_configuration`]).
+            let customer_gateway = view
+                .customer_gateway_id
+                .as_deref()
+                .and_then(|customer_gateway_id| store.customer_gateway(customer_gateway_id));
+            let customer_gateway_address = customer_gateway
+                .and_then(|record| record.view.ip_address.clone())
+                .unwrap_or_default();
+            let customer_gateway_asn = customer_gateway
+                .and_then(|record| {
+                    record
+                        .view
+                        .bgp_asn
+                        .clone()
+                        .or_else(|| record.view.bgp_asn_extended.clone())
+                })
+                .unwrap_or_default();
+            let amazon_side_asn = view
+                .vpn_gateway_id
+                .as_deref()
+                .and_then(|vpn_gateway_id| store.vpn_gateways.get(vpn_gateway_id))
+                .and_then(|record| record.view.amazon_side_asn)
+                .or_else(|| {
+                    view.transit_gateway_id
+                        .as_deref()
+                        .and_then(|transit_gateway_id| {
+                            store.transit_gateways.get(transit_gateway_id)
+                        })
+                        .and_then(|gateway| gateway.options.as_ref())
+                        .and_then(|options| options.amazon_side_asn)
+                })
+                .map(|asn| asn.to_string())
+                .unwrap_or_default();
+
+            SampleConfigurationFacts {
+                view,
+                customer_gateway_address,
+                customer_gateway_asn,
+                amazon_side_asn,
+            }
+        };
+
+        Ok(GetVpnConnectionDeviceSampleConfigurationOutput {
+            vpn_connection_device_sample_configuration: Some(sample_configuration(
+                &device,
+                &facts,
+                file_ike_version,
+                sample_type,
+            )),
+        })
     }
+}
+
+// ---------------------------------------------------------------------------
+// The sample configuration file
+// ---------------------------------------------------------------------------
+//
+// One file per (device, connection) pair, written out of the connection the store holds: the
+// ids it runs between, how it routes, and one section per tunnel carrying that tunnel's own
+// addresses, its pre-shared key and the IKE and IPSec parameters it has negotiated. Nothing in
+// it is fixed text about a particular connection — the only constants are the facts that hold
+// for every Site-to-Site VPN tunnel (the authentication method, the IPSec protocol and mode,
+// and the IKEv1 negotiation mode), each named by its own constant below.
+
+/// "'compatibility' (includes IKEv1)" — the first sample type
+/// `GetVpnConnectionDeviceSampleConfigurationRequest$SampleType` publishes.
+pub(crate) const SAMPLE_TYPE_COMPATIBILITY: &str = "compatibility";
+
+/// "'recommended' (throws UnsupportedOperationException for IKEv1)" — the other one.
+pub(crate) const SAMPLE_TYPE_RECOMMENDED: &str = "recommended";
+
+/// Both sample types that member publishes, in the order it publishes them. The set a value
+/// outside it is refused against.
+pub(crate) const SAMPLE_TYPES: [&str; 2] = [SAMPLE_TYPE_COMPATIBILITY, SAMPLE_TYPE_RECOMMENDED];
+
+/// How the two ends of a Site-to-Site VPN tunnel prove themselves to each other: with the
+/// pre-shared key the tunnel was brought up with (`TunnelOption$PreSharedKey`), which is the
+/// one authentication method this service's tunnels carry — a certificate-based tunnel is the
+/// `ModifyVpnTunnelCertificate` surface, and this member is what every tunnel of this store
+/// holds.
+const AUTHENTICATION_METHOD: &str = "Pre-Shared Key";
+
+/// The IPSec protocol a Site-to-Site VPN tunnel carries its traffic in: Encapsulating Security
+/// Payload, the protocol an IPSec tunnel-mode security association uses.
+const IPSEC_PROTOCOL: &str = "esp";
+
+/// The IPSec mode such a tunnel runs in: whole packets are encapsulated, which is what makes it
+/// a tunnel rather than a transport association.
+const IPSEC_MODE: &str = "tunnel";
+
+/// The phase 1 negotiation mode an IKEv1 tunnel uses. Reported only for a file written for
+/// IKEv1: IKEv2 has no phase 1 negotiation mode at all, so the line is absent from a file
+/// written for it rather than carrying a value that version does not have.
+const PHASE1_NEGOTIATION_MODE: &str = "main";
+
+/// How a connection that does NOT route with BGP routes: "static routes must be used for
+/// devices that don't support BGP" (`VpnConnectionOptions$StaticRoutesOnly`).
+const ROUTING_STATIC: &str = "Static";
+
+/// How every other connection routes — the routing the connection's own configuration document
+/// calls a `BGPVPNConnection`.
+const ROUTING_BGP: &str = "BGP";
+
+/// The Amazon-side gateway label a connection terminating on a virtual private gateway carries.
+const VIRTUAL_PRIVATE_GATEWAY: &str = "Virtual Private Gateway";
+
+/// The label a connection terminating on a transit gateway carries instead, so the file names
+/// the gateway kind the store really holds for it.
+const TRANSIT_GATEWAY: &str = "Transit Gateway";
+
+/// The column the file lays its values out at, so every `label : value` line of one section
+/// lines up.
+const LABEL_WIDTH: usize = 32;
+
+/// The rule a section of the file is headed by.
+const SECTION_RULE: &str =
+    "================================================================================";
+
+/// Everything the file describes about the connection it is written for, read out of the store
+/// in ONE pass so the file cannot describe a connection in one state and a gateway it runs to
+/// in another.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SampleConfigurationFacts {
+    /// The connection itself, as every operation that reports one answers it.
+    pub(crate) view: VpnConnection,
+    /// "The IP address for the customer gateway device's outside interface"
+    /// (`CustomerGateway$IpAddress`), or empty when the account holds none for it.
+    pub(crate) customer_gateway_address: String,
+    /// "The customer gateway device's Border Gateway Protocol (BGP) Autonomous System Number
+    /// (ASN)" (`CustomerGateway$BgpAsn`), or the extended member when that is where the account
+    /// holds it.
+    pub(crate) customer_gateway_asn: String,
+    /// The Amazon-side ASN of the gateway the connection terminates on
+    /// (`VpnGateway$AmazonSideAsn` or `TransitGatewayOptions$AmazonSideAsn`).
+    pub(crate) amazon_side_asn: String,
+}
+
+/// The device `device_type_id` names, out of the devices a sample configuration file is
+/// published for ([`vpn_connection_device_types`]) — `None` for an id that names none of them.
+///
+/// The id is the one `GetVpnConnectionDeviceTypes` reports for that device
+/// ([`VpnConnectionDeviceTypeRecord::device_type_id`]), so an id read from that operation
+/// resolves here and nothing else does.
+pub(crate) fn sample_configuration_device(
+    device_type_id: &str,
+) -> Option<VpnConnectionDeviceTypeRecord> {
+    vpn_connection_device_types()
+        .into_iter()
+        .find(|device| device.device_type_id() == device_type_id)
+}
+
+/// The Amazon-side gateway of a connection: the label for the kind of gateway it terminates on,
+/// and that gateway's id.
+fn amazon_gateway(view: &VpnConnection) -> (&'static str, &str) {
+    match (
+        view.vpn_gateway_id.as_deref(),
+        view.transit_gateway_id.as_deref(),
+    ) {
+        (Some(vpn_gateway_id), _) => (VIRTUAL_PRIVATE_GATEWAY, vpn_gateway_id),
+        (None, Some(transit_gateway_id)) => (TRANSIT_GATEWAY, transit_gateway_id),
+        (None, None) => (VIRTUAL_PRIVATE_GATEWAY, ""),
+    }
+}
+
+/// One `label : value` line of the file, or NOTHING at all when the store holds no value for
+/// that member: the file describes what the connection holds rather than filling a member in
+/// with a guess, which is the same rule the connection's negotiated parameters are reported
+/// under ([`crate::state::negotiated_tunnel_parameters`]).
+fn labelled(prefix: &str, label: &str, value: &str) -> Option<String> {
+    (!value.is_empty())
+        .then(|| format!("{prefix}{label:<width$}: {value}", width = LABEL_WIDTH))
+}
+
+/// The sample configuration file for `device`, written for the connection `facts` describes.
+///
+/// `requested_ike_version` is the version the request asked the file to be written for, or
+/// `None` to write each tunnel for the version it has negotiated; `sample_type` is the type the
+/// request asked for, which the file names so a caller can tell two downloads of one connection
+/// apart.
+pub(crate) fn sample_configuration(
+    device: &VpnConnectionDeviceTypeRecord,
+    facts: &SampleConfigurationFacts,
+    requested_ike_version: Option<&str>,
+    sample_type: &str,
+) -> String {
+    let view = &facts.view;
+    // "Indicates whether the VPN connection uses static routes only"
+    // (`VpnConnectionOptions$StaticRoutesOnly`): which routing the device is configured with,
+    // and therefore whether each tunnel carries a BGP session at all.
+    let static_routes_only = view
+        .options
+        .as_ref()
+        .and_then(|options| options.static_routes_only)
+        .unwrap_or(false);
+    let (amazon_gateway_label, amazon_gateway_id) = amazon_gateway(view);
+
+    let mut lines: Vec<String> = vec![
+        "Amazon Web Services".to_string(),
+        "Virtual Private Cloud".to_string(),
+        String::new(),
+        "Site-to-Site VPN Connection Configuration".to_string(),
+        SECTION_RULE.to_string(),
+        "A Site-to-Site VPN connection is identified by its own id and by the ids of the two"
+            .to_string(),
+        "gateways it runs between. Configure the customer gateway device named below with"
+            .to_string(),
+        "every IPSec tunnel listed in this file.".to_string(),
+        String::new(),
+    ];
+    // "Your <kind> ID": the gateway kind the connection terminates on names its own line.
+    let amazon_gateway_id_label = format!("Your {amazon_gateway_label} ID");
+    for (label, value) in [
+        (
+            "Your VPN Connection ID",
+            view.vpn_connection_id.as_deref().unwrap_or_default(),
+        ),
+        (amazon_gateway_id_label.as_str(), amazon_gateway_id),
+        (
+            "Your Customer Gateway ID",
+            view.customer_gateway_id.as_deref().unwrap_or_default(),
+        ),
+        (
+            "VPN Connection Type",
+            view.r#type.as_deref().unwrap_or_default(),
+        ),
+        (
+            "Routing",
+            if static_routes_only {
+                ROUTING_STATIC
+            } else {
+                ROUTING_BGP
+            },
+        ),
+        ("Customer Gateway Device Vendor", device.vendor),
+        ("Customer Gateway Device Platform", device.platform),
+        ("Customer Gateway Device Software", device.software),
+        (
+            "Internet Key Exchange Version",
+            requested_ike_version.unwrap_or_default(),
+        ),
+        ("Sample Configuration Type", sample_type),
+    ] {
+        lines.extend(labelled("", label, value));
+    }
+
+    // "A VPN connection consists of a pair of IPSec tunnel security associations": one section
+    // per tunnel the connection really holds, numbered the way the connection holds them.
+    for (index, tunnel) in view
+        .options
+        .iter()
+        .flat_map(|options| options.tunnel_options.iter())
+        .flatten()
+        .enumerate()
+    {
+        lines.push(String::new());
+        lines.push(format!("IPSec Tunnel #{number}", number = index + 1));
+        lines.push(SECTION_RULE.to_string());
+        lines.extend(tunnel_sections(
+            tunnel,
+            facts,
+            requested_ike_version,
+            static_routes_only,
+        ));
+    }
+
+    // A connection that routes statically carries no BGP session on its tunnels; what its
+    // device has to be configured with instead are the routes the connection holds
+    // (`VpnConnection$Routes`).
+    if static_routes_only {
+        lines.push(String::new());
+        lines.push("Static Routing Configuration".to_string());
+        lines.push(SECTION_RULE.to_string());
+        for route in view.routes.iter().flatten() {
+            lines.extend(labelled(
+                "  - ",
+                "Static Route",
+                route.destination_cidr_block.as_deref().unwrap_or_default(),
+            ));
+        }
+    }
+
+    let mut configuration = lines.join("\n");
+    configuration.push('\n');
+    configuration
+}
+
+/// The sections of the file that describe ONE tunnel: what its ends negotiate the IKE security
+/// association with, what they negotiate the IPSec association with, the addresses of both ends
+/// of the tunnel, and — unless the connection routes statically — the BGP session that runs
+/// inside it.
+///
+/// Every value is the tunnel's own: the lists it was brought up with, read through the one
+/// place this crate decides which of them is the negotiated value
+/// ([`crate::state::negotiated_tunnel_parameters`]), and the two usable addresses of its inside
+/// block, read through the one place this crate derives those
+/// ([`crate::state::inside_addresses`]) — so this file and the connection's own configuration
+/// document cannot describe one tunnel differently.
+fn tunnel_sections(
+    tunnel: &TunnelOption,
+    facts: &SampleConfigurationFacts,
+    requested_ike_version: Option<&str>,
+    static_routes_only: bool,
+) -> Vec<String> {
+    let negotiated = crate::state::negotiated_tunnel_parameters(tunnel);
+    let inside_block = tunnel
+        .tunnel_inside_cidr
+        .as_deref()
+        .or(tunnel.tunnel_inside_ipv6_cidr.as_deref())
+        .unwrap_or_default();
+    let (amazon_inside_address, customer_inside_address) =
+        crate::state::inside_addresses(inside_block);
+    let prefix_length = inside_block
+        .split_once('/')
+        .map(|(_, prefix_length)| prefix_length)
+        .unwrap_or_default();
+    // An inside address is configured on an interface, so it is named with the length of the
+    // block it sits in; a block this store cannot read yields no address, and then no line.
+    let inside = |address: &str| {
+        if address.is_empty() || prefix_length.is_empty() {
+            String::new()
+        } else {
+            format!("{address}/{prefix_length}")
+        }
+    };
+    // The version the file is written for: the request's own, or the version this tunnel has
+    // negotiated when the request named none.
+    let ike_version = requested_ike_version
+        .map(str::to_string)
+        .or_else(|| negotiated.ike_version.clone())
+        .unwrap_or_default();
+    let seconds = |value: Option<i32>| {
+        value.map_or_else(String::new, |value| format!("{value} seconds"))
+    };
+    let number = |value: Option<i32>| value.map_or_else(String::new, |value| value.to_string());
+    let text = |value: Option<String>| value.unwrap_or_default();
+    let (amazon_gateway_label, _) = amazon_gateway(&facts.view);
+
+    let mut lines: Vec<String> = vec![
+        String::new(),
+        "#1: Internet Key Exchange (IKE) Configuration".to_string(),
+    ];
+    for (label, value) in [
+        ("Internet Key Exchange Version", ike_version.clone()),
+        ("Authentication Method", AUTHENTICATION_METHOD.to_string()),
+        (
+            "Pre-Shared Key",
+            tunnel.pre_shared_key.clone().unwrap_or_default(),
+        ),
+        (
+            "Authentication Algorithm",
+            text(negotiated.phase1_integrity_algorithm),
+        ),
+        (
+            "Encryption Algorithm",
+            text(negotiated.phase1_encryption_algorithm),
+        ),
+        ("Lifetime", seconds(tunnel.phase1_lifetime_seconds)),
+        (
+            "Phase 1 Negotiation Mode",
+            if ike_version == crate::state::IKE_VERSION_1 {
+                PHASE1_NEGOTIATION_MODE.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "Diffie-Hellman Group",
+            number(negotiated.phase1_dh_group),
+        ),
+    ] {
+        lines.extend(labelled("  - ", label, &value));
+    }
+
+    lines.push(String::new());
+    lines.push("#2: IPSec Configuration".to_string());
+    for (label, value) in [
+        ("Protocol", IPSEC_PROTOCOL.to_string()),
+        (
+            "Authentication Algorithm",
+            text(negotiated.phase2_integrity_algorithm),
+        ),
+        (
+            "Encryption Algorithm",
+            text(negotiated.phase2_encryption_algorithm),
+        ),
+        ("Lifetime", seconds(tunnel.phase2_lifetime_seconds)),
+        ("Mode", IPSEC_MODE.to_string()),
+        (
+            "Perfect Forward Secrecy Group",
+            number(negotiated.phase2_dh_group),
+        ),
+        (
+            "Dead Peer Detection Interval",
+            seconds(tunnel.dpd_timeout_seconds),
+        ),
+        (
+            "Dead Peer Detection Action",
+            tunnel.dpd_timeout_action.clone().unwrap_or_default(),
+        ),
+    ] {
+        lines.extend(labelled("  - ", label, &value));
+    }
+
+    lines.push(String::new());
+    lines.push("#3: Tunnel Interface Configuration".to_string());
+    lines.push("  - Outside IP Addresses:".to_string());
+    lines.extend(labelled(
+        "    - ",
+        "Customer Gateway",
+        &facts.customer_gateway_address,
+    ));
+    lines.extend(labelled(
+        "    - ",
+        amazon_gateway_label,
+        tunnel.outside_ip_address.as_deref().unwrap_or_default(),
+    ));
+    lines.push("  - Inside IP Addresses:".to_string());
+    lines.extend(labelled(
+        "    - ",
+        "Customer Gateway",
+        &inside(&customer_inside_address),
+    ));
+    lines.extend(labelled(
+        "    - ",
+        amazon_gateway_label,
+        &inside(&amazon_inside_address),
+    ));
+
+    if !static_routes_only {
+        lines.push(String::new());
+        lines.push("#4: Border Gateway Protocol (BGP) Configuration".to_string());
+        let amazon_asn_label = format!("{amazon_gateway_label} ASN");
+        for (label, value) in [
+            ("Customer Gateway ASN", facts.customer_gateway_asn.clone()),
+            (amazon_asn_label.as_str(), facts.amazon_side_asn.clone()),
+            // The BGP neighbour a static-route-free tunnel peers with is the Amazon side of its
+            // own inside block.
+            ("Neighbor IP Address", amazon_inside_address.clone()),
+        ] {
+            lines.extend(labelled("  - ", label, &value));
+        }
+    }
+
+    lines
 }
