@@ -35,7 +35,13 @@ pub mod owning_api;
 mod primary_identifiers;
 mod registry_schema;
 mod reported_instants;
+/// The CloudFormation Hooks a resource operation request of this API invokes
+/// ([`request_hooks`]).
+pub mod request_hooks;
 mod request_listing;
+/// The resources ANOTHER API of this emulator created, read back out of the service that owns
+/// them ([`stack_provisioned`]).
+pub mod stack_provisioned;
 
 pub use list_handler_input::{
     list_handler_input_failure, list_handler_required_properties,
@@ -406,6 +412,14 @@ pub struct RequestRecord {
     /// "When to next request the status of this resource operation request" — the
     /// instant the work below falls due, while there is work left.
     pub retry_after: Option<SystemTime>,
+    /// `ProgressEvent$HooksRequestToken`: "the unique token representing the Hooks operation
+    /// for the request" — the token the CloudFormation Hooks of the account and Region were
+    /// consulted for this request under, and the `TargetId` their invocation results are
+    /// recorded against ([`request_hooks`]).
+    pub hooks_request_token: Option<String>,
+    /// One entry per Hook this request's Hooks operation really invoked, which is what
+    /// `GetResourceRequestStatus` reports as `HooksProgressEvent`.
+    pub hook_invocations: Vec<request_hooks::HookProgress>,
     /// The work still owed, or `None` once it has been applied.
     pending: Option<PendingWork>,
 }
@@ -438,11 +452,48 @@ impl RequestRecord {
             status_message: None,
             error_code: None,
             retry_after: Some(due),
+            // Filled by the Hooks operation of the call that accepted the request
+            // ([`Self::with_hooks`]); a request whose registry held no Hook for it carries
+            // the token of the Hooks operation that found none, and no invocation.
+            hooks_request_token: None,
+            hook_invocations: Vec::new(),
             pending: Some(PendingWork {
                 due,
                 effect: Some(effect),
             }),
         }
+    }
+
+    /// This request, reporting the Hooks operation the call that accepted it ran.
+    ///
+    /// "The unique token representing the Hooks operation for the request": every accepted
+    /// request has one, so the token is recorded whether or not a Hook of the account and
+    /// Region targeted this request — what it resolves to is the invocations that were really
+    /// made.
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: request_hooks::CloudControlHooks) -> Self {
+        self.hooks_request_token = Some(hooks.request_token);
+        self.hook_invocations = hooks.invocations;
+        self
+    }
+
+    /// This request, FAILED before anything was provisioned because a `FAIL`-mode Hook refused
+    /// the resource.
+    ///
+    /// "FAIL: this will fail the Hook invocation and the request associated with it"
+    /// (`HookProgressEvent$FailureMode`): the request owes no work — a resource a Hook vetoed
+    /// is never created anywhere — so it is recorded in its terminal status, carrying the
+    /// handler error code for a resource model the handler may not act on and the reason the
+    /// Hook reported.
+    #[must_use]
+    pub fn vetoed(mut self, reason: String) -> Self {
+        self.operation_status = STATUS_FAILED.to_string();
+        self.error_code = Some(native::HANDLER_ERROR_INVALID_REQUEST.to_string());
+        self.status_message = Some(reason);
+        // Nothing is owed and nothing is coming: there is no later status to poll for.
+        self.retry_after = None;
+        self.pending = None;
+        self
     }
 
     /// This request, reporting `resource_model` from the event that accepted it onward.
@@ -2943,9 +2994,9 @@ pub fn progress_event(record: &RequestRecord) -> crate::ops::types::ProgressEven
         type_name: Some(record.type_name.clone()),
         identifier: record.identifier.clone(),
         request_token: Some(record.request_token.clone()),
-        // Hooks are configured on the CloudFormation registry, and this emulator holds
-        // none, so no request drives a Hook invocation to report a token for.
-        hooks_request_token: None,
+        // "The unique token representing the Hooks operation for the request": the Hooks
+        // operation the call that accepted this request ran ([`request_hooks`]).
+        hooks_request_token: record.hooks_request_token.clone(),
         operation: Some(record.operation.clone()),
         operation_status: Some(record.operation_status.clone()),
         // Reported at the resolution this API states an instant to, never at the host

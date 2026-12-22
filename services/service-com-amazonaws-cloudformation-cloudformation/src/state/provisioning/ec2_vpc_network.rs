@@ -48,6 +48,12 @@
 //! * `AWS::EC2::VPCEndpoint`'s are `CreateVpcEndpoint`'s own members under the same names,
 //!   with the tag set again applied by the tagging call, and `PolicyDocument` written as the
 //!   JSON text that call takes (a template states it as an object).
+//! * `AWS::EC2::VPCEndpointService`'s are `CreateVpcEndpointServiceConfiguration`'s own
+//!   members under the same names — whether a consumer's endpoint has to be accepted, the load
+//!   balancers the service is reached through, the address types and the Regions it supports —
+//!   with the tag set applied by the tagging call. "Ref returns the ID of the VPC endpoint
+//!   service configuration", which is the `vpce-svc-…` id Amazon EC2 mints for it and the id
+//!   `DescribeVpcEndpointServiceConfigurations` reports it under.
 //! * `AWS::EC2::InternetGateway`'s only property is its tag set: `CreateInternetGateway`
 //!   takes nothing else, and "Ref returns the ID of the internet gateway" — the `igw-…` id
 //!   EC2 assigns.
@@ -108,6 +114,7 @@ pub(super) const EC2_ROUTE_TABLE: &str = "AWS::EC2::RouteTable";
 pub(super) const EC2_SUBNET_ROUTE_TABLE_ASSOCIATION: &str =
     "AWS::EC2::SubnetRouteTableAssociation";
 pub(super) const EC2_VPC_ENDPOINT: &str = "AWS::EC2::VPCEndpoint";
+pub(super) const EC2_VPC_ENDPOINT_SERVICE: &str = "AWS::EC2::VPCEndpointService";
 pub(super) const EC2_INTERNET_GATEWAY: &str = "AWS::EC2::InternetGateway";
 pub(super) const EC2_VPN_GATEWAY: &str = "AWS::EC2::VPNGateway";
 pub(super) const EC2_VPC_GATEWAY_ATTACHMENT: &str = "AWS::EC2::VPCGatewayAttachment";
@@ -152,6 +159,8 @@ pub(in crate::state) enum Kind {
     SubnetRouteTableAssociation,
     /// `AWS::EC2::VPCEndpoint`.
     VpcEndpoint,
+    /// `AWS::EC2::VPCEndpointService`.
+    VpcEndpointService,
     /// `AWS::EC2::InternetGateway`.
     InternetGateway,
     /// `AWS::EC2::VPNGateway`.
@@ -178,6 +187,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         EC2_ROUTE_TABLE => Some(Kind::RouteTable),
         EC2_SUBNET_ROUTE_TABLE_ASSOCIATION => Some(Kind::SubnetRouteTableAssociation),
         EC2_VPC_ENDPOINT => Some(Kind::VpcEndpoint),
+        EC2_VPC_ENDPOINT_SERVICE => Some(Kind::VpcEndpointService),
         EC2_INTERNET_GATEWAY => Some(Kind::InternetGateway),
         EC2_VPN_GATEWAY => Some(Kind::VpnGateway),
         EC2_VPC_GATEWAY_ATTACHMENT => Some(Kind::VpcGatewayAttachment),
@@ -287,6 +297,61 @@ const VPC_ENDPOINT_LIST_MEMBERS: &[(&str, &str)] = &[
     ("SecurityGroupIds", "SecurityGroupId"),
     ("SubnetIds", "SubnetId"),
 ];
+
+/// Every property `AWS::EC2::VPCEndpointService` publishes that this module applies, from AWS's
+/// CloudFormation resource reference for the type read against
+/// `CreateVpcEndpointServiceConfiguration`'s member list
+/// (`smithy_query(query="operation",operation="CreateVpcEndpointServiceConfiguration")`).
+///
+/// `PayerResponsibility` and `ContributorInsightsEnabled` are NOT among them: neither is a
+/// member of that create, the call that would set the first on a service that exists
+/// (`ModifyVpcEndpointServicePayerResponsibility`) is not served by this emulator, and nothing
+/// sets the second at all — so a declaration carrying either is refused rather than created
+/// without it ([`refuse_unmapped_properties`]), the position this module takes for every
+/// property it cannot apply.
+const VPC_ENDPOINT_SERVICE_PROPERTIES: &[&str] = &[
+    "AcceptanceRequired",
+    "GatewayLoadBalancerArns",
+    "NetworkLoadBalancerArns",
+    "SupportedIpAddressTypes",
+    "SupportedRegions",
+    "Tags",
+];
+
+/// The `AWS::EC2::VPCEndpointService` properties that are LIST members of that call, each
+/// against the parameter name `ec2Query` flattens it under — the member's own `xmlName`,
+/// numbered from one — paired with the `Add…`/`Remove…` stem
+/// `ModifyVpcEndpointServiceConfiguration` takes the same list as.
+const VPC_ENDPOINT_SERVICE_LIST_MEMBERS: &[(&str, &str)] = &[
+    ("GatewayLoadBalancerArns", "GatewayLoadBalancerArn"),
+    ("NetworkLoadBalancerArns", "NetworkLoadBalancerArn"),
+    ("SupportedIpAddressTypes", "SupportedIpAddressType"),
+    ("SupportedRegions", "SupportedRegion"),
+];
+
+/// The `AWS::EC2::VPCEndpointService` properties `ModifyVpcEndpointServiceConfiguration`
+/// carries, beside the tag set: "modifies the attributes of the specified VPC endpoint service
+/// configuration" takes whether an endpoint has to be accepted and each of the four lists as the
+/// entries to ADD and the entries to REMOVE ([`modify_vpc_endpoint_service`]).
+const VPC_ENDPOINT_SERVICE_UPDATABLE_PROPERTIES: &[&str] = &[
+    "AcceptanceRequired",
+    "GatewayLoadBalancerArns",
+    "NetworkLoadBalancerArns",
+    "SupportedIpAddressTypes",
+    "SupportedRegions",
+    "Tags",
+];
+
+/// The one `Fn::GetAtt` attribute `AWS::EC2::VPCEndpointService` publishes: "the ID of the
+/// endpoint service", which is the `vpce-svc-…` id Amazon EC2 minted and also what the type's
+/// `Ref` returns.
+const VPC_ENDPOINT_SERVICE_ID_ATTRIBUTE: &str = "ServiceId";
+
+/// The elements the create's answer reports one endpoint service configuration under
+/// (`CreateVpcEndpointServiceConfigurationResult$ServiceConfiguration`, `ServiceConfiguration$ServiceId`),
+/// as `ec2Query` spells them.
+const SERVICE_CONFIGURATION_ELEMENT: &str = "serviceConfiguration";
+const SERVICE_ID_ELEMENT: &str = "serviceId";
 
 /// The `Fn::GetAtt` attributes `AWS::EC2::VPCEndpoint` publishes, from that type's own "Return
 /// values" section: the id Amazon EC2 assigned the endpoint (which is also what its `Ref`
@@ -425,6 +490,9 @@ pub(super) async fn create(
         Kind::RouteTable => create_route_table(ctx, region, resource, propagated).await,
         Kind::SubnetRouteTableAssociation => create_association(ctx, region, resource).await,
         Kind::VpcEndpoint => create_vpc_endpoint(ctx, region, resource, propagated).await,
+        Kind::VpcEndpointService => {
+            create_vpc_endpoint_service(ctx, region, resource, propagated).await
+        }
         Kind::InternetGateway => {
             create_internet_gateway(ctx, region, resource, propagated).await
         }
@@ -482,6 +550,7 @@ fn updatable_properties(kind: Kind) -> &'static [&'static str] {
         Kind::VpcGatewayAttachment => &["InternetGatewayId", "VpnGatewayId"],
         Kind::Route => ROUTE_TARGETS,
         Kind::VpcEndpoint => VPC_ENDPOINT_UPDATABLE_PROPERTIES,
+        Kind::VpcEndpointService => VPC_ENDPOINT_SERVICE_UPDATABLE_PROPERTIES,
         Kind::SecurityGroupIngress | Kind::SecurityGroupEgress => &["Description"],
     }
 }
@@ -556,6 +625,9 @@ pub(super) async fn update(
         }
         Kind::Route => replace_route(ctx, region, resource, declared).await,
         Kind::VpcEndpoint => modify_vpc_endpoint(ctx, region, resource, declared).await,
+        Kind::VpcEndpointService => {
+            modify_vpc_endpoint_service(ctx, region, resource, declared).await
+        }
         Kind::SecurityGroupIngress | Kind::SecurityGroupEgress => {
             update_rule_description(ctx, region, kind, resource, declared).await
         }
@@ -608,7 +680,8 @@ fn tagged_id(kind: Kind, resource: &StoredResource) -> Option<String> {
         | Kind::VpnGateway
         | Kind::NatGateway
         | Kind::NetworkInterface
-        | Kind::VpcEndpoint => Some(resource.physical_resource_id.clone()),
+        | Kind::VpcEndpoint
+        | Kind::VpcEndpointService => Some(resource.physical_resource_id.clone()),
         Kind::ElasticIp => resource.attributes.get("AllocationId").cloned(),
         Kind::SubnetRouteTableAssociation
         | Kind::VpcGatewayAttachment
@@ -854,6 +927,36 @@ pub(super) async fn delete(
                     return Err(Refusal {
                         message: xml_element(&document, "message").unwrap_or_else(|| {
                             format!("Amazon EC2 did not delete the VPC endpoint: {code}")
+                        }),
+                        code,
+                    });
+                }
+            }
+            Ok(())
+        }
+        Kind::VpcEndpointService => {
+            // `DeleteVpcEndpointServiceConfigurations` takes a LIST and answers 200 with the
+            // configurations it could not delete, exactly as the endpoint delete above does, so
+            // what says this one went is that answer rather than the status.
+            let answered = forgiving(
+                call_query(
+                    ctx,
+                    EC2_SIGNING_NAME,
+                    region,
+                    EC2_API_VERSION,
+                    "DeleteVpcEndpointServiceConfigurations",
+                    &[("ServiceId.1".to_string(), id)],
+                )
+                .await,
+            )?;
+            let Some(document) = answered else {
+                return Ok(());
+            };
+            for code in xml_elements(&document, "code") {
+                if !code.ends_with(NOT_FOUND_SUFFIX) {
+                    return Err(Refusal {
+                        message: xml_element(&document, "message").unwrap_or_else(|| {
+                            format!("Amazon EC2 did not delete the endpoint service: {code}")
                         }),
                         code,
                     });
@@ -1299,6 +1402,111 @@ async fn create_vpc_endpoint(
         physical_resource_id: Some(endpoint_id),
         attributes,
     })
+}
+
+/// Create the endpoint service an `AWS::EC2::VPCEndpointService` declares, in Amazon EC2 itself
+/// — so a client that deployed the stack and then calls
+/// `ec2 describe-vpc-endpoint-service-configurations` with the id the stack published reads the
+/// service back, and a consumer can create an endpoint to it.
+///
+/// "Ref returns the ID of the VPC endpoint service configuration": the physical id is the
+/// `vpce-svc-…` id Amazon EC2 MINTED for the service, which is why it replaces the name the
+/// stack's own naming rules would otherwise have computed — a stack-shaped name addresses no
+/// endpoint service in that service's own API or in Cloud Control API.
+///
+/// `Err` is EC2's own refusal of the create — a load balancer it does not hold, a Region it does
+/// not serve, an address type it does not publish — which is what the resource fails with.
+async fn create_vpc_endpoint_service(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    refuse_unmapped_properties(resource, VPC_ENDPOINT_SERVICE_PROPERTIES)?;
+    let mut parameters: Vec<(String, String)> = Vec::new();
+    if let Some(value) = scalar(resource, "AcceptanceRequired") {
+        parameters.push(("AcceptanceRequired".to_string(), value));
+    }
+    for (property, member) in VPC_ENDPOINT_SERVICE_LIST_MEMBERS {
+        for (index, entry) in list(resource, property).iter().enumerate() {
+            parameters.push((format!("{member}.{}", index + 1), entry.clone()));
+        }
+    }
+    let answered = call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        "CreateVpcEndpointServiceConfiguration",
+        &parameters,
+    )
+    .await?;
+    let service_id = reported(
+        &answered,
+        SERVICE_CONFIGURATION_ELEMENT,
+        SERVICE_ID_ELEMENT,
+    )?;
+    tag_resource(
+        ctx,
+        region,
+        &service_id,
+        &tags_of(&resource.properties, propagated),
+    )
+    .await?;
+    let mut attributes = BTreeMap::new();
+    attributes.insert(
+        VPC_ENDPOINT_SERVICE_ID_ATTRIBUTE.to_string(),
+        service_id.clone(),
+    );
+    Ok(Created {
+        physical_resource_id: Some(service_id),
+        attributes,
+    })
+}
+
+/// Apply a changed `AWS::EC2::VPCEndpointService` declaration to the endpoint service the stack
+/// created, through `ModifyVpcEndpointServiceConfiguration` — the one call that changes a
+/// configuration that exists.
+///
+/// That call takes each of the type's lists as the entries to ADD and the entries to REMOVE, so
+/// each declared list is compared against the one in force and only the difference travels,
+/// exactly as [`modify_vpc_endpoint`] does for the endpoint's own lists; whether a consumer's
+/// endpoint has to be accepted is its own scalar member. The service keeps the `vpce-svc-…` id
+/// Amazon EC2 assigned it.
+async fn modify_vpc_endpoint_service(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    let mut parameters = vec![(
+        "ServiceId".to_string(),
+        resource.physical_resource_id.clone(),
+    )];
+    if let Some(value) = declared_scalar(declared, "AcceptanceRequired") {
+        parameters.push(("AcceptanceRequired".to_string(), value));
+    }
+    for (property, element) in VPC_ENDPOINT_SERVICE_LIST_MEMBERS {
+        let held = list(resource, property);
+        let wanted = list_of(declared, property);
+        let added: Vec<&String> = wanted.iter().filter(|id| !held.contains(id)).collect();
+        let removed: Vec<&String> = held.iter().filter(|id| !wanted.contains(id)).collect();
+        for (change, ids) in [("Add", added), ("Remove", removed)] {
+            for (index, id) in ids.into_iter().enumerate() {
+                parameters.push((format!("{change}{element}.{}", index + 1), id.clone()));
+            }
+        }
+    }
+    call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        "ModifyVpcEndpointServiceConfiguration",
+        &parameters,
+    )
+    .await?;
+    Ok(applied_in_place())
 }
 
 /// The `Fn::GetAtt` attributes an `AWS::EC2::VPCEndpoint` publishes BESIDE its `Id`, as Amazon
@@ -2433,6 +2641,7 @@ mod tests {
                 Some(Kind::SubnetRouteTableAssociation),
             ),
             (EC2_VPC_ENDPOINT, Some(Kind::VpcEndpoint)),
+            (EC2_VPC_ENDPOINT_SERVICE, Some(Kind::VpcEndpointService)),
             (EC2_INTERNET_GATEWAY, Some(Kind::InternetGateway)),
             (EC2_VPN_GATEWAY, Some(Kind::VpnGateway)),
             (

@@ -240,6 +240,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The same question the create asks of every resource definition it is handed: a type
+        // the extension registry holds no record for has no resource provider to read the
+        // resource with, so an update naming one is refused rather than leaving the record
+        // covering a resource nothing could import. Refused BEFORE anything is written.
+        if let Some(unregistered) = generated::unregistered_resource_type(
+            &store,
+            &region,
+            input
+                .add_resources
+                .iter()
+                .flatten()
+                .map(|definition| definition.resource_type.as_str()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                generated::unsupported_resource_type(&unregistered),
+            ));
+        }
+
         // "A list of logical ids for resources to remove from the generated template", then
         // "an optional list of resources to be added": the removal is applied first, so a
         // request that names one logical id in both ends up covering the resource as the

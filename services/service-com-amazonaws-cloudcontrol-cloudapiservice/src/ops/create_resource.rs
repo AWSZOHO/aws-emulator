@@ -392,8 +392,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request that owes it follows that service's lifecycle
         // ([`crate::state::owning_api::settle`]).
         crate::state::owning_api::settle(&*self.engine, ctx, now).await;
-        let mut store = state.lock();
-        store.materialise_due(now, &native);
 
         // @idempotencyToken: a retry carrying a client token that already started a
         // resource request replays THAT request rather than starting a second one, and a
@@ -406,6 +404,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.role_arn.as_deref(),
             Some(&input.desired_state),
         ]);
+        // The CloudFormation Hooks of the account and Region, invoked at `PRE_PROVISION` —
+        // before anything is asked of the service that owns the type, so a resource a
+        // `FAIL`-mode Hook refuses is never created anywhere
+        // ([`crate::state::request_hooks`]). Run with NO store of this service locked, and not
+        // at all for a retry that replays a request whose Hooks operation has already run.
+        let replaying = matches!(
+            state
+                .lock()
+                .judge_client_token(input.client_token.as_deref(), &fingerprint),
+            crate::state::ClientTokenVerdict::Replay(_)
+        );
+        let hooks = match replaying {
+            true => None,
+            false => {
+                crate::state::request_hooks::ran_before(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &input.type_name,
+                    identifier.as_deref(),
+                    crate::state::OPERATION_CREATE,
+                    properties.clone(),
+                    // A create acts on no resource that already exists, so the Hook sees no
+                    // previous model: "no previous properties on create".
+                    None,
+                )
+                .await
+            }
+        };
+
+        let mut store = state.lock();
+        store.materialise_due(now, &native);
+
         match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
             crate::state::ClientTokenVerdict::Replay(request_token) => {
                 if let Some(record) = store.request(&request_token) {
@@ -488,7 +519,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request is answered while the create is still running: the resource is
         // provisioned when the work this record owes falls due, and whichever call
         // arrives then applies it.
-        let record = crate::state::RequestRecord::accepted(
+        let mut record = crate::state::RequestRecord::accepted(
             request_token.clone(),
             input.type_name.clone(),
             identifier.clone(),
@@ -506,6 +537,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // owes is judged against when it falls due.
             input.role_arn.clone(),
         );
+        if let Some(hooks) = hooks {
+            // "FAIL: this will fail the Hook invocation and the request associated with it":
+            // the resource is never created, so the request is recorded in its terminal
+            // status owing nothing.
+            let refused = hooks.refused.clone();
+            record = record.with_hooks(hooks);
+            if let Some(reason) = refused {
+                record = record.vetoed(reason);
+            }
+        }
         let progress_event = crate::state::progress_event(&record);
         if store.record_request(record).is_err() {
             return Err(CreateResourceErrorModeled::ThrottlingException(

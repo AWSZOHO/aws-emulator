@@ -560,6 +560,19 @@ async fn the_public_registry_publishes_the_configuration_schema_of_each_configur
             Some("false"),
             "case {case:?}: expected an extension nothing activated, got {body}"
         );
+        // An extension whose publisher declares NO account-level configuration has no document
+        // to publish, which is the other side of the same rule: a read of one reports no
+        // `ConfigurationSchema` rather than an empty document, exactly as a read of a resource
+        // type Amazon Web Services published does below.
+        if published.configuration_properties.is_empty() {
+            assert_eq!(
+                xml_text(&body, "ConfigurationSchema"),
+                None,
+                "case {case:?}: expected no configuration document for an extension that takes \
+                 none, got {body}"
+            );
+            continue;
+        }
         let Some(schema) = xml_text(&body, "ConfigurationSchema") else {
             panic!("case {case:?}: expected a ConfigurationSchema, got {body}");
         };
@@ -619,6 +632,14 @@ async fn a_discovered_extension_is_activated_and_configured_against_its_publishe
 
         // What a client discovering the registry has in hand: the published document, and the
         // payload it builds from it.
+        //
+        // An extension whose publisher declares no account-level configuration has nothing to
+        // configure, so the path this case drives — discover, activate, configure, read back —
+        // ends at the activation for one; what a read of such an extension reports is held to
+        // the other side of the rule by the case above.
+        if published.configuration_properties.is_empty() {
+            continue;
+        }
         let body = described(case, &router, &[member("Arn", &published_arn)]).await;
         let schema = xml_text(&body, "ConfigurationSchema")
             .unwrap_or_else(|| panic!("case {case:?}: expected a ConfigurationSchema, got {body}"));

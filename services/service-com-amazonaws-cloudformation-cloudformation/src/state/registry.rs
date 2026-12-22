@@ -1698,8 +1698,9 @@ pub struct PublishedExtension {
 ///
 /// Source for the resource types: the extensions THIRD-PARTY publishers publish to the
 /// CloudFormation public registry, each named by its publisher's own CloudFormation resource
-/// documentation — `Datadog::Monitors::Monitor` (Datadog's monitor resource) and
-/// `MongoDB::Atlas::Cluster` (MongoDB Atlas's cluster resource). "The public extension
+/// documentation — `Datadog::Monitors::Monitor` (Datadog's monitor resource),
+/// `MongoDB::Atlas::Cluster` (MongoDB Atlas's cluster resource) and the `AWSQS::` namespace of
+/// the AWS Quick Start publisher ([`AWSQS_EKS_CLUSTER`]). "The public extension
 /// registry is populated independently of the caller's account": these are in every account
 /// and Region's `PUBLIC` listing without anybody registering or activating them, which is what
 /// makes `ListTypes(Visibility=PUBLIC, Type=RESOURCE, Filters={Category: THIRD_PARTY})` ->
@@ -1772,7 +1773,43 @@ pub const PUBLIC_EXTENSION_CATALOG: &[PublishedExtension] = &[
             "MongoDBAtlasAccessKeys.PrivateKey",
         ],
     },
+    PublishedExtension {
+        type_kind: registry_type::RESOURCE,
+        type_name: AWSQS_EKS_CLUSTER,
+        publisher_name: AWS_QUICK_START_PUBLISHER_NAME,
+        description: "Amazon EKS cluster resource, which provisions a cluster and its node \
+                      groups.",
+        provisioning_type: Some(provisioning_type::FULLY_MUTABLE),
+        configuration_properties: &[],
+    },
+    PublishedExtension {
+        type_kind: registry_type::RESOURCE,
+        type_name: AWSQS_KUBERNETES_HELM,
+        publisher_name: AWS_QUICK_START_PUBLISHER_NAME,
+        description: "Helm release resource, which installs a chart into a Kubernetes \
+                      cluster.",
+        provisioning_type: Some(provisioning_type::FULLY_MUTABLE),
+        configuration_properties: &[],
+    },
 ];
+
+/// Two of the resource extensions the AWS Quick Start publisher publishes to the public
+/// CloudFormation registry ([`PUBLIC_EXTENSION_CATALOG`]), named here so the catalogue and a
+/// test asserting the public registry holds an unactivated third party's type spell one name.
+///
+/// Source: that publisher's own CloudFormation registry documentation for the `AWSQS::`
+/// namespace — the Amazon EKS cluster resource and the Helm release resource. They are what
+/// makes the `ListTypes(Visibility=PUBLIC, Category=THIRD_PARTY)` -> `ActivateType` path
+/// reachable for a namespace NO account of this emulator registers: an extension of this
+/// namespace is in every account's `PUBLIC` listing and activated in none of them, so a client
+/// discovering the registry finds a type it may activate and an API acting on one before that
+/// activation refuses it as a type this account's registry does not hold.
+pub const AWSQS_EKS_CLUSTER: &str = "AWSQS::EKS::Cluster";
+/// See [`AWSQS_EKS_CLUSTER`].
+pub const AWSQS_KUBERNETES_HELM: &str = "AWSQS::Kubernetes::Helm";
+
+/// The public name of the publisher those two extensions are published by.
+pub const AWS_QUICK_START_PUBLISHER_NAME: &str = "AWS Quick Start";
 
 /// The two Hook extensions Amazon Web Services PUBLISHES ([`PUBLIC_EXTENSION_CATALOG`]), named
 /// here so the catalogue and everything that activates one of them spell the same name: a Hook

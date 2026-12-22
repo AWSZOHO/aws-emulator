@@ -172,6 +172,16 @@ pub(super) fn data_document(target: &HookTarget<'_>) -> Value {
             resource,
             properties,
         } => resources_document(&[((*resource).clone(), (*properties).clone())]),
+        // A Cloud Control API request acts on ONE resource, so the rules see that resource
+        // framed the same way a resource of a stack operation is: its type and the properties
+        // the owning service would be asked for. The model that was in force before a patch is
+        // not part of the document — a Guard rule set is evaluated over the state being asked
+        // for, which is what it either admits or refuses.
+        HookTarget::CloudControl {
+            resource,
+            properties,
+            ..
+        } => resources_document(&[((*resource).clone(), (*properties).clone())]),
         HookTarget::Stack { template, declared } => template
             .and_then(|body| {
                 crate::state::template::document_within(body, crate::state::TEMPLATE_MAX_BYTES)

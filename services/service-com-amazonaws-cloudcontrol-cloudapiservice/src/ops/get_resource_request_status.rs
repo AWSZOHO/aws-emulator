@@ -187,9 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(GetResourceRequestStatusOutput {
             progress_event: Some(crate::state::progress_event(record)),
-            // Hooks are configured on the CloudFormation registry, and this emulator
-            // holds none, so this request drove no Hook invocation to report.
-            hooks_progress_event: None,
+            // "A list of Hook invocation information for the resource specified in the
+            // request": the invocations this request's own Hooks operation made
+            // ([`crate::state::request_hooks`]).
+            hooks_progress_event: crate::state::request_hooks::progress_events(
+                &record.hook_invocations,
+            ),
         })
     }
 }

@@ -349,40 +349,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identifier,
         )
         .await;
-        let mut store = state.lock();
-        // What the clock already owes the store: a create whose work has fallen due has
-        // provisioned its resource and a delete whose work has fallen due has removed
-        // one, whether or not anybody called in between.
-        store.materialise_due(now, &native);
-        // "You can use this action to return information about an existing resource in
-        // your account and Amazon Web Services Region, whether those resources were
-        // provisioned using Cloud Control API": the resource is resolved wherever it
-        // LIVES — the owning service's own state for a type that service holds the
-        // resources of — so a resource this service never created still reads, and one
-        // the owning service has since removed no longer does.
-        let Some(resolved) = store.resolve_as(
-            &resolution,
-            &native,
-            &region,
-            &input.type_name,
-            &input.identifier,
-        ) else {
-            // A not-found is the OWNING handler's verdict, so the refusal carries that
-            // handler's whole answer: its diagnostic — the owning service's own, where the
-            // call that read resolved something else first
-            // ([`crate::state::absent_resource_refusal`]) — the handler error code it failed
-            // with and the token of the invocation that failed.
-            return Err(GetResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::absent_resource_refusal(
-                        &native,
-                        &region,
-                        &input.type_name,
-                        &input.identifier,
-                    )),
-                },
+        let resolved = {
+            let mut store = state.lock();
+            // What the clock already owes the store: a create whose work has fallen due has
+            // provisioned its resource and a delete whose work has fallen due has removed
+            // one, whether or not anybody called in between.
+            store.materialise_due(now, &native);
+            // "You can use this action to return information about an existing resource in
+            // your account and Amazon Web Services Region, whether those resources were
+            // provisioned using Cloud Control API": the resource is resolved wherever it
+            // LIVES — the owning service's own state for a type that service holds the
+            // resources of — so a resource this service never created still reads, and one
+            // the owning service has since removed no longer does.
+            //
+            // Scoped, so the guard is released before the fallback below: nothing else of
+            // this read needs the store, and that fallback is a call on another service.
+            store.resolve_as(
+                &resolution,
+                &native,
+                &region,
+                &input.type_name,
+                &input.identifier,
             )
-            .into());
+        };
+        let resolved = match resolved {
+            Some(resolved) => resolved,
+            // ...and for every OTHER type the emulator provisions, what the service that owns
+            // it answers about this identifier — the resource a CloudFormation stack created
+            // is the same resource this API reads ([`crate::state::stack_provisioned`]).
+            None => {
+                match crate::state::stack_provisioned::read(
+                    ctx,
+                    &region,
+                    &input.type_name,
+                    &input.identifier,
+                )
+                .await
+                {
+                    Some(reported) => reported,
+                    // A not-found is the OWNING handler's verdict, so the refusal carries that
+                    // handler's whole answer: its diagnostic — the owning service's own, where
+                    // the call that read resolved something else first
+                    // ([`crate::state::absent_resource_refusal`]) — the handler error code it
+                    // failed with and the token of the invocation that failed.
+                    None => {
+                        return Err(GetResourceErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::absent_resource_refusal(
+                                    &native,
+                                    &region,
+                                    &input.type_name,
+                                    &input.identifier,
+                                )),
+                            },
+                        )
+                        .into());
+                    }
+                }
+            }
         };
         Ok(GetResourceOutput {
             type_name: Some(resolved.type_name.clone()),

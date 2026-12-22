@@ -98,11 +98,12 @@ const URI: &str = "Uri";
 const VERSION_ID: &str = "VersionId";
 
 /// The `TargetOperations` entry that selects a Hook invoked against a stack operation's
-/// RESOURCES, and the one that selects a Hook invoked against the stack OPERATION itself —
-/// the two this module runs. The remaining values target the change set and Cloud Control
-/// operations.
+/// RESOURCES, the one that selects a Hook invoked against the stack OPERATION itself, and the
+/// one that selects a Hook invoked against a CLOUD CONTROL API request — the three this module
+/// runs. The remaining value targets the change set.
 const RESOURCE_OPERATION: &str = "RESOURCE";
 const STACK_OPERATION: &str = "STACK";
+const CLOUD_CONTROL_OPERATION: &str = "CLOUD_CONTROL";
 
 /// The members of `TargetFilters`: the actions, the invocation points and the target type
 /// names a Hook is invoked for, or the explicit `Targets` triples that state all three per
@@ -323,10 +324,39 @@ impl ActivatedHook {
     /// which is what makes a Hook stating only `TargetNames` run for every action and point of
     /// those types.
     pub fn targets_resource(&self, action: &str, point: &str, target_name: &str) -> bool {
+        self.targets_operation(RESOURCE_OPERATION, action, point, target_name)
+    }
+
+    /// Whether this Hook is invoked against the resource `target_name` a CLOUD CONTROL API
+    /// request acts on, for `action` at `point`: its `TargetOperations` and `TargetFilters`,
+    /// read exactly as they are for a resource of a stack operation.
+    ///
+    /// "CLOUD_CONTROL: the Hook is invoked against a Cloud Control API operation" is a value of
+    /// `TargetOperations` of its own, so a Hook that targets only a stack operation's resources
+    /// is NOT invoked for a Cloud Control request and one that targets only Cloud Control
+    /// requests is not invoked inside a stack: which invocation points and target types it runs
+    /// for is the same filter either way, and WHICH surface it runs on is this member.
+    pub fn targets_cloud_control(&self, action: &str, point: &str, target_name: &str) -> bool {
+        self.targets_operation(CLOUD_CONTROL_OPERATION, action, point, target_name)
+    }
+
+    /// The reading both of those share: the Hook's `TargetOperations` has to name `operation`,
+    /// and then its `TargetFilters` has to admit the triple.
+    ///
+    /// A declaration stating explicit `Targets` is invoked exactly for the triples it states.
+    /// One stating the three lists is invoked where each list the declaration states contains
+    /// the value — an empty list states no filter on that dimension, so every value passes it.
+    fn targets_operation(
+        &self,
+        operation: &str,
+        action: &str,
+        point: &str,
+        target_name: &str,
+    ) -> bool {
         if !self
             .target_operations
             .iter()
-            .any(|operation| operation == RESOURCE_OPERATION)
+            .any(|targeted| targeted == operation)
         {
             return false;
         }
@@ -570,7 +600,7 @@ pub(super) async fn ran_before_create(
             ctx,
             region,
             hook,
-            stack,
+            Some(stack),
             &HookTarget::Resource {
                 resource,
                 properties,
@@ -660,7 +690,7 @@ pub(super) async fn ran_before_stack(
             ctx,
             region,
             hook,
-            stack,
+            Some(stack),
             &HookTarget::Stack {
                 template: operation.template.as_deref(),
                 declared,
@@ -783,6 +813,15 @@ pub(super) enum HookTarget<'a> {
         resource: &'a StoredResource,
         properties: &'a Value,
     },
+    /// One resource of a CLOUD CONTROL API request: the resource that request acts on, the
+    /// properties the owning service would be asked for — the desired state of a create or a
+    /// patch, and the model in force for a delete, which is what the request hands the Hook —
+    /// and the model that was in force BEFORE a patch, which a create has none of.
+    CloudControl {
+        resource: &'a StoredResource,
+        properties: &'a Value,
+        previous_properties: Option<&'a Value>,
+    },
     /// The stack operation itself: the processed template it deploys, and the declarations the
     /// deployment computed for an operation whose template could not be processed.
     Stack {
@@ -802,7 +841,7 @@ pub(super) enum HookTarget<'a> {
 /// STACK target, which is the document that operation provisions from.
 fn request_document(
     hook: &ActivatedHook,
-    stack: &StackProvenance,
+    stack: Option<&StackProvenance>,
     target: &HookTarget<'_>,
     action: &str,
     point: &str,
@@ -834,6 +873,43 @@ fn request_document(
                 Value::String(resource.logical_id.clone()),
             );
         }
+        HookTarget::CloudControl {
+            resource,
+            properties,
+            previous_properties,
+        } => {
+            // A Cloud Control API request acts on ONE resource, so the Hook is handed that
+            // resource's model exactly as a resource target of a stack operation is — and, for
+            // a request that changes a resource that already exists, the model that was in
+            // force before it, which is what a Hook comparing the two reads. A CREATE has no
+            // previous model, and the member is reported as null rather than left out.
+            target_model.insert(
+                "resourceProperties".to_string(),
+                match properties {
+                    Value::Null => Value::Object(Map::new()),
+                    stated => (*stated).clone(),
+                },
+            );
+            target_model.insert(
+                "previousResourceProperties".to_string(),
+                previous_properties
+                    .filter(|previous| !previous.is_null())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            request_data.insert(
+                "targetName".to_string(),
+                Value::String(resource.resource_type.clone()),
+            );
+            request_data.insert(
+                "targetType".to_string(),
+                Value::String(crate::state::change_set_hooks::target_type::RESOURCE.to_string()),
+            );
+            request_data.insert(
+                "targetLogicalId".to_string(),
+                Value::String(resource.logical_id.clone()),
+            );
+        }
         HookTarget::Stack { .. } => {
             target_model.insert("template".to_string(), guard::data_document(target));
             request_data.insert(
@@ -847,7 +923,7 @@ fn request_document(
             // The stack a stack-target invocation judges is named by the stack itself.
             request_data.insert(
                 "targetLogicalId".to_string(),
-                Value::String(stack.stack_name.clone()),
+                Value::String(stack.map(|stack| stack.stack_name.clone()).unwrap_or_default()),
             );
         }
     }
@@ -857,7 +933,10 @@ fn request_document(
         "awsAccountId".to_string(),
         Value::String(::emulator_server::emulator_account_id().to_string()),
     );
-    document.insert("stackId".to_string(), Value::String(stack.stack_id.clone()));
+    document.insert(
+        "stackId".to_string(),
+        stack.map_or(Value::Null, |stack| Value::String(stack.stack_id.clone())),
+    );
     // "changeSetId": the change set the operation is executing, for an operation that is one.
     // A Hook invoked against the resources of a stack operation that executes no change set
     // has none, which is the member reported as null rather than left out.
@@ -901,7 +980,7 @@ async fn invoke(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     hook: &ActivatedHook,
-    stack: &StackProvenance,
+    stack: Option<&StackProvenance>,
     target: &HookTarget<'_>,
     action: &str,
     point: &str,
@@ -1046,6 +1125,10 @@ impl crate::state::ComAmazonawsCloudformationCloudformationState {
 
 mod guard;
 mod type_registry;
+
+/// The Hooks a CLOUD CONTROL API request invokes, which is this same mechanism asked about one
+/// resource of such a request rather than one of a stack operation.
+pub mod cloud_control;
 
 pub use type_registry::activated_hook_extension;
 

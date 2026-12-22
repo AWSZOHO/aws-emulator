@@ -453,6 +453,53 @@ impl Emulator {
         body
     }
 
+    /// One emulator with CloudFormation and the services that own the resource types a stack
+    /// provisions in them mounted beside this one: AWS Identity and Access Management, and
+    /// Amazon EC2.
+    ///
+    /// A resource a stack created lives in the service that OWNS it, which is what a
+    /// `GetResource` of one has to reach — so a case about that path needs the provisioner and
+    /// the owning services on the SAME engine, exactly as the assembled router mounts them.
+    pub(crate) fn with_stack_provisioned_estate() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+            router.register_service(
+                service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+            router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+                engine,
+            ));
+        })
+    }
+
+    /// One emulator with everything a CLOUD CONTROL HOOK needs mounted beside this one: the
+    /// CloudFormation service, whose extension registry holds the Hooks of the account and
+    /// Region and whose stacks activate them; Amazon S3, where a Guard Hook's rule set is
+    /// staged; and the service that OWNS the resource type the request acts on
+    /// (`AWS::SSM::Parameter`), so a resource a Hook vetoed is one a client can see was created
+    /// nowhere.
+    pub(crate) fn with_hook_estate() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+            router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+                Arc::clone(&engine),
+            ));
+            router.register_service(service_com_amazonaws_ssm_amazonssm::EmulatedService::new(
+                engine,
+            ));
+        })
+    }
+
     /// One emulator with the service that OWNS `AWS::Lambda::Function` mounted beside this
     /// one.
     ///

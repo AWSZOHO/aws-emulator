@@ -310,9 +310,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identifier,
         )
         .await;
-        let mut store = state.lock();
-        store.materialise_due(now, &native);
-
         // @idempotencyToken: the same rule the other two mutating operations apply — a
         // token that already carried THIS request replays it, and a token reused for a
         // different one is refused.
@@ -323,6 +320,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.role_arn.as_deref(),
             Some(&input.identifier),
         ]);
+        // The CloudFormation Hooks of the account and Region, invoked at `PRE_PROVISION` —
+        // before anything is asked of the service that owns the type, so a resource a
+        // `FAIL`-mode Hook refuses to let go is never removed anywhere
+        // ([`crate::state::request_hooks`]). A delete asks for no state, so what the Hook is
+        // handed as the resource's properties is the model IN FORCE — read here, under a lock
+        // of its own that is released before the first handler runs, because a Hook's handler
+        // is another service's whole call.
+        let (replaying, current_model) = {
+            let mut store = state.lock();
+            store.materialise_due(now, &native);
+            let replaying = matches!(
+                store.judge_client_token(input.client_token.as_deref(), &fingerprint),
+                crate::state::ClientTokenVerdict::Replay(_)
+            );
+            let current = store
+                .resolve_as(
+                    &resolution,
+                    &native,
+                    &region,
+                    &input.type_name,
+                    &input.identifier,
+                )
+                .map(|resolved| resolved.properties);
+            (replaying, current)
+        };
+        let hooks = match replaying {
+            true => None,
+            false => {
+                crate::state::request_hooks::ran_before(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &input.type_name,
+                    Some(&input.identifier),
+                    crate::state::OPERATION_DELETE,
+                    current_model.unwrap_or(::serde_json::Value::Null),
+                    // A delete leaves no model behind and asks for none, so there is no
+                    // previous state beside the one above.
+                    None,
+                )
+                .await
+            }
+        };
+        let mut store = state.lock();
+        store.materialise_due(now, &native);
+
         match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
             crate::state::ClientTokenVerdict::Replay(request_token) => {
                 if let Some(record) = store.request(&request_token) {
@@ -427,6 +470,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // owes is judged against when it falls due.
             input.role_arn.clone(),
         );
+        let record = match hooks {
+            // "FAIL: this will fail the Hook invocation and the request associated with it":
+            // the resource is never removed, so the request is recorded in its terminal status
+            // owing nothing.
+            Some(hooks) => {
+                let refused = hooks.refused.clone();
+                let recorded = record.with_hooks(hooks);
+                match refused {
+                    Some(reason) => recorded.vetoed(reason),
+                    None => recorded,
+                }
+            }
+            None => record,
+        };
         let progress_event = crate::state::progress_event(&record);
         if store.record_request(record).is_err() {
             return Err(DeleteResourceErrorModeled::ThrottlingException(

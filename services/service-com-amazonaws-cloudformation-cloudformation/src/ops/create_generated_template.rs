@@ -216,6 +216,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // "The type of the resource, such as AWS::DynamoDB::Table. For the list of supported
+        // resources, see Resource type support for imports and drift detection"
+        // (`ResourceDefinition$ResourceType`): every resource of a generated template is read
+        // through its type's own resource provider, so a type the extension registry holds no
+        // record for has no provider to read it with and the call is refused rather than
+        // answered with a template id nothing could import. Refused BEFORE anything is
+        // written, so a refused call leaves no generated template behind.
+        if let Some(unregistered) = generated::unregistered_resource_type(
+            &store,
+            &region,
+            input
+                .resources
+                .iter()
+                .flatten()
+                .map(|definition| definition.resource_type.as_str()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                generated::unsupported_resource_type(&unregistered),
+            ));
+        }
+
         // The in-flight cap, which is what this operation is metered by: "No more than 5
         // generated templates can be in an InProgress or Pending status at one time" —
         // metered in the Region the request was signed for, the way every CloudFormation

@@ -604,6 +604,54 @@ pub fn resource_limit_exceeded() -> String {
     )
 }
 
+/// The message a call of the IaC generator is refused with when one of the resources it lists
+/// names a resource type the extension registry of this account and Region holds no record
+/// for.
+///
+/// A generated template is a template, and every resource of one is acted on through its
+/// type's resource provider: a type the registry does not hold has no provider to read the
+/// resource with, so the request is refused at the call that named it rather than accepted and
+/// found unusable later. Recorded behaviour: the fixed text is CloudFormation's own, with the
+/// type the caller named as its only variable part.
+pub fn unsupported_resource_type(resource_type: &str) -> String {
+    format!("Resource type {resource_type} is not supported yet")
+}
+
+/// Whether the extension registry of `region` holds a RESOURCE record for `resource_type` —
+/// the one question the IaC generator asks of each resource definition it is handed
+/// ([`unsupported_resource_type`]).
+///
+/// Asked of the SAME registry a read of one type answers from
+/// ([`crate::state::registry::aws_published`] for the public catalogue, and the records this
+/// account's registry writers persist for a private registration or an activation), so the API
+/// that reports a type and the one that refuses a request naming it cannot disagree about
+/// which types exist.
+pub fn registry_holds_resource_type(
+    store: &crate::state::ComAmazonawsCloudformationCloudformationState,
+    region: &str,
+    resource_type: &str,
+) -> bool {
+    use crate::state::registry::{self, registry_type};
+
+    registry::aws_published(region, registry_type::RESOURCE, resource_type).is_some()
+        || store
+            .extension_by_name(region, registry_type::RESOURCE, resource_type)
+            .is_some()
+}
+
+/// The first resource type among `definitions` the registry of `region` holds no record for,
+/// in the order the request listed them; `None` when it holds one for every listed type.
+pub fn unregistered_resource_type<'a>(
+    store: &crate::state::ComAmazonawsCloudformationCloudformationState,
+    region: &str,
+    definitions: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    definitions
+        .into_iter()
+        .find(|resource_type| !registry_holds_resource_type(store, region, resource_type))
+        .map(ToString::to_string)
+}
+
 /// Fold one resource onto the set a generated template covers.
 ///
 /// A resource that names a logical id the set already carries for the same type is the SAME

@@ -696,6 +696,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let submitted =
             crate::state::submitted_model(&input.type_name, &identifier_property, &patched);
 
+        // The CloudFormation Hooks of the account and Region, invoked at `PRE_PROVISION` —
+        // before anything is asked of the service that owns the type
+        // ([`crate::state::request_hooks`]). A patch acts on a resource that already exists, so
+        // the Hook is handed the model the patch asks for and the model that was in force
+        // before it. Run with NO store of this service locked, and not at all for a retry that
+        // replays a request whose Hooks operation has already run.
+        let replaying = matches!(
+            state
+                .lock()
+                .judge_client_token(input.client_token.as_deref(), &fingerprint),
+            crate::state::ClientTokenVerdict::Replay(_)
+        );
+        let hooks = match replaying {
+            true => None,
+            false => {
+                crate::state::request_hooks::ran_before(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &input.type_name,
+                    Some(&identifier),
+                    crate::state::OPERATION_UPDATE,
+                    patched.clone(),
+                    Some(base.clone()),
+                )
+                .await
+            }
+        };
+
         // The request is recorded under a fresh lock and judged against the store once
         // more under THAT lock, so what lands is judged against the store as it is THEN.
         let now = ::std::time::SystemTime::now();
@@ -755,6 +784,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // known right here: the event this call answers with reports it, so a client reads
         // the values the update leaves behind off the answer rather than off a second read.
         .submitting(submitted);
+        let record = match hooks {
+            // "FAIL: this will fail the Hook invocation and the request associated with it":
+            // the patch is never applied, so the request is recorded in its terminal status
+            // owing nothing.
+            Some(hooks) => {
+                let refused = hooks.refused.clone();
+                let recorded = record.with_hooks(hooks);
+                match refused {
+                    Some(reason) => recorded.vetoed(reason),
+                    None => recorded,
+                }
+            }
+            None => record,
+        };
         let progress_event = crate::state::progress_event(&record);
         if store.record_request(record).is_err() {
             return Err(UpdateResourceErrorModeled::ThrottlingException(
