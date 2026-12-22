@@ -45,8 +45,9 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::Value;
 
 use super::{
-    dataset_group_schema_columns, generate_event_id, parse_properties, validate_properties, Dataset,
-    DatasetType, EventTracker, StoredActionInteraction, StoredEvent,
+    columns_filled_outside_properties, dataset_group_schema_columns, generate_event_id,
+    parse_properties, validate_properties, Dataset, DatasetType, EventTracker,
+    StoredActionInteraction, StoredEvent, RESERVED_PROPERTY_KEYS,
 };
 
 /// How many records of one stream are held under each `eventId` it has ingested.
@@ -181,6 +182,10 @@ pub trait EventStreamRecord: Sized {
     /// remaining members of the record's own shape — where a member carries a member of
     /// its own rather than a column value, the NESTED member is the column the record
     /// states, since that is the value the service fills a column from.
+    ///
+    /// Each stream states only that second part and composes the list with
+    /// [`super::columns_filled_outside_properties`], so which names are reserved is stated
+    /// in one place for both halves of the reserved rule.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str];
 
     /// Whether this stream already holds a record under `event_id`, which is what makes
@@ -190,6 +195,31 @@ pub trait EventStreamRecord: Sized {
     /// Append this record to the stream it belongs to, under that stream's retention.
     fn push(self, tracker: &mut EventTracker);
 }
+
+/// The members of `Event` beside the reserved keywords that the item-interaction stream
+/// fills a column of its dataset from ([`StoredEvent::COLUMNS_FILLED_OUTSIDE_PROPERTIES`]
+/// documents each of them).
+const EVENT_OWN_MEMBERS: [&str; 4] = [
+    "eventId",
+    "itemId",
+    "eventValue",
+    "eventAttributionSource",
+];
+
+/// The same for `ActionInteraction`
+/// ([`StoredActionInteraction::COLUMNS_FILLED_OUTSIDE_PROPERTIES`]).
+const ACTION_INTERACTION_OWN_MEMBERS: [&str; 2] = ["eventId", "actionId"];
+
+/// The columns the item-interaction stream's records state outside their `properties`: the
+/// reserved keywords and those members, composed rather than written out, so the length is
+/// the one the two lists add up to and neither list is restated here.
+const EVENT_COLUMNS_FILLED_OUTSIDE_PROPERTIES: [&str; RESERVED_PROPERTY_KEYS.len()
+    + EVENT_OWN_MEMBERS.len()] = columns_filled_outside_properties(EVENT_OWN_MEMBERS);
+
+/// The same for the action-interaction stream.
+const ACTION_INTERACTION_COLUMNS_FILLED_OUTSIDE_PROPERTIES: [&str; RESERVED_PROPERTY_KEYS.len()
+    + ACTION_INTERACTION_OWN_MEMBERS.len()] =
+    columns_filled_outside_properties(ACTION_INTERACTION_OWN_MEMBERS);
 
 impl EventStreamRecord for StoredEvent {
     const PROPERTIES_MEMBER: &'static str = "Event.properties";
@@ -220,18 +250,8 @@ impl EventStreamRecord for StoredEvent {
     /// Amazon Personalize generates a unique ID for the event" — and the stream keeps
     /// ([`StoredEvent::event_id`]), so a column named after it is filled from the record
     /// like any other member column, and no properties map is asked for it.
-    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
-        "eventId",
-        "userId",
-        "sessionId",
-        "eventType",
-        "timestamp",
-        "itemId",
-        "eventValue",
-        "recommendationId",
-        "impression",
-        "eventAttributionSource",
-    ];
+    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] =
+        &EVENT_COLUMNS_FILLED_OUTSIDE_PROPERTIES;
 
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
         tracker.holds_event_id(event_id)
@@ -257,16 +277,8 @@ impl EventStreamRecord for StoredActionInteraction {
     /// event value nor a metric attribution, so an `EVENT_VALUE` or
     /// `EVENT_ATTRIBUTION_SOURCE` column of its dataset could only be filled from its
     /// properties.
-    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
-        "eventId",
-        "actionId",
-        "userId",
-        "sessionId",
-        "eventType",
-        "timestamp",
-        "recommendationId",
-        "impression",
-    ];
+    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] =
+        &ACTION_INTERACTION_COLUMNS_FILLED_OUTSIDE_PROPERTIES;
 
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
         tracker.holds_action_interaction_event_id(event_id)

@@ -133,6 +133,43 @@ pub const RESERVED_PROPERTY_KEYS: [&str; 6] = [
     "impression",
 ];
 
+/// The columns one event stream's records state OUTSIDE their `properties` map, composed
+/// from the ONE statement of which keys are reserved: [`RESERVED_PROPERTY_KEYS`] — reserved
+/// precisely because the record carries those fields as its own members — followed by
+/// `own_members`, the remaining members of that record's own shape.
+///
+/// Both halves of the reserved rule are then read off ONE list: the half that refuses a
+/// `properties` key naming a reserved keyword ([`reserved_property_key`]) and the half that
+/// asks no properties map for a column one of them names ([`validate_properties`], through
+/// [`EventStreamRecord::COLUMNS_FILLED_OUTSIDE_PROPERTIES`]). A keyword added to or removed
+/// from the reserved set therefore cannot leave a stream's exempt columns behind it, which
+/// is the one way the two halves could disagree — a dataset column named after a reserved
+/// keyword being required of a properties map that is simultaneously forbidden to carry a
+/// key for it.
+///
+/// `COLUMNS` is the length of the composed list and is checked at compile time against the
+/// reserved keywords plus `own_members`, so a list declared with any other length does not
+/// build.
+pub const fn columns_filled_outside_properties<const OWN: usize, const COLUMNS: usize>(
+    own_members: [&'static str; OWN],
+) -> [&'static str; COLUMNS] {
+    assert!(
+        COLUMNS == RESERVED_PROPERTY_KEYS.len() + OWN,
+        "a stream states the reserved keywords plus its record's own remaining members"
+    );
+    let mut columns = [""; COLUMNS];
+    let mut index = 0;
+    while index < RESERVED_PROPERTY_KEYS.len() {
+        columns[index] = RESERVED_PROPERTY_KEYS[index];
+        index += 1;
+    }
+    while index < COLUMNS {
+        columns[index] = own_members[index - RESERVED_PROPERTY_KEYS.len()];
+        index += 1;
+    }
+    columns
+}
+
 /// The characters of the dataset FIELD a `properties` key names: the key without its
 /// word separators and with its case folded.
 ///

@@ -1235,3 +1235,115 @@ async fn the_event_id_column_is_asked_of_no_properties_map() {
         }
     }
 }
+
+/// The spelling a dataset's schema declares the field a reserved `properties` keyword names
+/// in: the upper-snake form of the keyword (`userId` becomes `USER_ID`), which is how a
+/// Personalize interactions schema writes its fields and which
+/// [`crate::state::names_same_field`] folds to the same field as the keyword itself.
+fn schema_field_of(keyword: &str) -> String {
+    let mut field = String::new();
+    for character in keyword.chars() {
+        if character.is_ascii_uppercase() && !field.is_empty() {
+            field.push('_');
+        }
+        field.push(character.to_ascii_uppercase());
+    }
+    field
+}
+
+/// Both halves of the reserved-keyword rule read ONE statement of which keys are reserved,
+/// so they agree for EVERY keyword of it, in either stream: a `properties` map carrying a
+/// key that names a reserved keyword is refused `InvalidInputException` (400) with the
+/// service's own sentence, and a column of the dataset named after that same keyword — which
+/// the record states in a member of its own, which is why the keyword is reserved — is
+/// filled from the record and asked of no properties map, so a record sending no properties
+/// at all is answered 200 and ingested however that column is declared.
+///
+/// The cases are driven from [`crate::state::RESERVED_PROPERTY_KEYS`] itself rather than
+/// from a list written out here, so a keyword added to or removed from the reserved set is
+/// carried into both halves by this suite as well: a column named after a reserved keyword
+/// can never be simultaneously required of a properties map and forbidden in one.
+#[tokio::test]
+async fn a_column_named_by_a_reserved_keyword_is_asked_of_no_properties_map_in_either_stream() {
+    for stream in Stream::ALL {
+        for keyword in crate::state::RESERVED_PROPERTY_KEYS {
+            let field = schema_field_of(keyword);
+            assert!(
+                crate::state::names_same_field(keyword, &field),
+                "case {keyword:?}: expected {field:?} to be another spelling of it"
+            );
+
+            // The exempting half, spanning the spelling the schema declares the column in
+            // and the Avro type it declares (a bare type name admits no null, so the column
+            // requires a value of every record that does not state it elsewhere).
+            for column in [keyword.to_string(), field.clone()] {
+                for declared_type in [r#""string""#, r#""long""#] {
+                    let case = format!(
+                        "{} against the required column {column} declared {declared_type}",
+                        stream.route()
+                    );
+                    let emulator = Emulator::new();
+                    emulator.seed_dataset(
+                        stream.dataset_arn(),
+                        Some(&schema_of_one_column(stream, &column, declared_type)),
+                    );
+                    emulator.seed_tracker(Some(GROUP));
+
+                    let reply = emulator
+                        .post(stream.route(), &stream.body(vec![stream.record(None)]))
+                        .await;
+
+                    assert_eq!(
+                        (reply.status, reply.body.as_str()),
+                        (200, ""),
+                        "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                        reply.status,
+                        reply.error_type,
+                        reply.body
+                    );
+                    let stored = emulator.stored_properties(stream);
+                    assert_eq!(
+                        stored,
+                        vec![None],
+                        "case {case:?}: expected one record ingested carrying no properties, \
+                         got {stored:?}"
+                    );
+                }
+            }
+
+            // The forbidding half, in both spellings of that one field.
+            for key in [keyword.to_string(), field.clone()] {
+                let case = format!("{} properties keyed {key:?}", stream.route());
+                let emulator = Emulator::new();
+                emulator.seed_dataset(
+                    stream.dataset_arn(),
+                    Some(&schema_of_one_column(stream, &field, r#""string""#)),
+                );
+                emulator.seed_tracker(Some(GROUP));
+
+                let properties = format!(r#"{{"{key}":"a value"}}"#);
+                let reply = emulator
+                    .post(
+                        stream.route(),
+                        &stream.body(vec![stream.record(Some(&properties))]),
+                    )
+                    .await;
+
+                assert_eq!(
+                    (reply.status, reply.error_type.as_str(), reply.message()),
+                    (
+                        400,
+                        "InvalidInputException",
+                        crate::state::reserved_property_key_message(keyword)
+                    ),
+                    "case {case:?}: expected the reserved-keyword refusal, got {reply:?}"
+                );
+                let stored = emulator.stored_properties(stream);
+                assert!(
+                    stored.is_empty(),
+                    "case {case:?}: a refused batch ingests nothing, got {stored:?}"
+                );
+            }
+        }
+    }
+}
