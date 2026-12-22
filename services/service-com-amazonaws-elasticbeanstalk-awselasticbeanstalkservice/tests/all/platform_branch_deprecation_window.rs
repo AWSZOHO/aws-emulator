@@ -1,33 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DEPRECATION WINDOW of a platform branch: the state between support and
-//! retirement, and what an account can still do with a branch that is in it.
+//! What decides the SUPPORT STATE a platform branch is published in, and what
+//! the deprecation window — the state between support and retirement — is.
 //!
 //! The rules under test:
 //!
-//! * a branch runs through `PlatformBranchSummary$LifecycleState`'s documented
-//!   value set in one direction — "beta | supported | deprecated | retired" —
-//!   so `deprecated` is the window in which support for the branch has ended and
-//!   its retirement is announced while an account can still launch it, and no
-//!   branch reaches retirement without passing through that window: the oldest
-//!   runtime generation a platform still offers a version of is published
-//!   `Deprecated`, not `Supported` and not `Retired`;
-//! * because the run is one-directional and a platform issues its ordinals
-//!   oldest-lowest ("a larger `BranchOrder` value designates a newer platform
-//!   branch within the platform"), a branch earlier in the life cycle never
-//!   ranks BELOW one later in it within the same platform;
-//! * a branch in the window is still launchable, so the version catalog
-//!   publishes a version of it and that version reports the branch's own state,
-//!   while a retired branch publishes none — which makes `supported` and
-//!   `deprecated` together exactly the launchable half of the catalog.
+//! * `PlatformBranchSummary$LifecycleState` is "the support life cycle state of
+//!   the platform branch", out of the documented value set "beta | supported |
+//!   deprecated | retired": it is a property of the BRANCH — whether Elastic
+//!   Beanstalk still supports the runtime and operating-system generation that
+//!   branch runs — and not of where the branch ranks among the ones its platform
+//!   publishes. So every release a platform still offers on a supported
+//!   generation is published `Supported`, however many newer releases stand
+//!   beside it, and being the OLDEST one a platform still offers a version of is
+//!   not itself a state;
+//! * a branch whose generation has reached end of life is published `Retired`,
+//!   the state under which no environment can be launched — a state of its own,
+//!   not the same as `Deprecated`, which is the announced-retirement window a
+//!   branch passes through while an account can still launch it;
+//! * because the life cycle runs in one direction and a platform issues its
+//!   ordinals oldest-lowest ("a larger `BranchOrder` value designates a newer
+//!   platform branch within the platform"), a branch earlier in the life cycle
+//!   never ranks BELOW one later in it within the same platform;
+//! * a branch an account can still launch publishes a platform version that
+//!   reports the branch's own state, while a retired branch publishes none — so
+//!   the states a branch can still be launched in select exactly the launchable
+//!   half of the catalog.
 //!
 //! SOURCE of the rows: Elastic Beanstalk's own published platform inventory (the
 //! "Elastic Beanstalk supported platforms" and "Retired platform branches"
 //! documents), which is what the real `ListPlatformBranches` enumerates. The
-//! rows span the forms the window takes across the catalog — a Linux runtime
-//! release, both editions of a Windows Server generation, a JDK distribution, a
-//! servlet-container/JDK pairing — and none of them is a branch the divergence
-//! report cited; the invariants are asserted over the WHOLE catalog the server
+//! rows span the forms the oldest still-offered release takes across the catalog
+//! — a Linux runtime release, both editions of a Windows Server generation, a
+//! JDK distribution, a servlet-container/JDK pairing, and the interpreted
+//! runtimes — and the invariants are asserted over the WHOLE catalog the server
 //! reports, so they hold as it grows.
 //!
 //! The HTTP harness and the branch reader are [`crate::lifecycle`]'s and
@@ -40,12 +46,15 @@ use crate::platform_branches::{
     filter_params, full_catalog, list, of_platform, reported, Branch, LIFECYCLE_STATES,
 };
 
-/// The branches the catalog publishes in the deprecation window: the platform
-/// and the branch name, one row per form such a branch takes.
-const DEPRECATED_BRANCHES: &[(&str, &str)] = &[
+/// The OLDEST release each platform still offers a version of: the platform and
+/// the branch name, one row per form such a branch takes. Every one of them runs
+/// a generation Elastic Beanstalk still supports, so every one of them is
+/// published in the supported state even though a newer release of the same
+/// platform stands above it.
+const OLDEST_OFFERED_BRANCHES: &[(&str, &str)] = &[
     (".NET Core on Linux", ".NET 8 running on 64bit Amazon Linux 2023"),
-    // A Windows Server generation is published in two editions, and the whole
-    // generation enters the window together.
+    // A Windows Server generation is published in two editions, and both
+    // editions carry the state of the generation they run.
     (
         ".NET on Windows Server",
         "IIS 10.0 running on 64bit Windows Server 2019",
@@ -65,9 +74,9 @@ const DEPRECATED_BRANCHES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Branches past the window, for the contrast the rule turns on: a retired
-/// branch of a platform that also has one in the window, so the two states are
-/// told apart within one platform rather than across the catalog.
+/// Branches past support, for the contrast the rule turns on: a retired branch
+/// of a platform that also publishes the oldest-offered branch above, so the two
+/// states are told apart within one platform rather than across the catalog.
 const RETIRED_BRANCHES: &[(&str, &str)] = &[
     (".NET Core on Linux", ".NET 6 running on 64bit Amazon Linux 2023"),
     ("Node.js", "Node.js 20 running on 64bit Amazon Linux 2023"),
@@ -81,6 +90,12 @@ fn stage(reported_state: &str) -> Option<usize> {
     ["Beta", "Supported", "Deprecated", "Retired"]
         .iter()
         .position(|state| *state == reported_state)
+}
+
+/// The states a branch an account can still LAUNCH is published in: the branch
+/// is supported, or its retirement is announced and has not fallen due yet.
+fn launchable_states() -> [String; 2] {
+    [reported("supported"), reported("deprecated")]
 }
 
 /// The branch `branch_name` as the platform's own filter reports it.
@@ -125,13 +140,15 @@ async fn published_versions(
     (names, states)
 }
 
-/// RULE: the oldest runtime generation a platform still offers is published in
-/// the deprecation window, behind a branch the platform still supports.
+/// RULE: the oldest release a platform still offers a version of carries the
+/// state of the generation it runs — supported, since that generation is
+/// supported — and not a state derived from its rank behind the newer releases
+/// of the same platform.
 #[tokio::test]
-async fn the_generation_behind_a_platforms_supported_set_is_published_deprecated() {
+async fn the_oldest_release_a_platform_still_offers_is_published_supported() {
     let emulator = Emulator::new();
 
-    for (platform_name, branch_name) in DEPRECATED_BRANCHES {
+    for (platform_name, branch_name) in OLDEST_OFFERED_BRANCHES {
         let case = format!("{platform_name}/{branch_name}");
         let reported_branches = of_platform(&emulator, platform_name).await;
         let names: Vec<&str> = reported_branches
@@ -143,29 +160,31 @@ async fn the_generation_behind_a_platforms_supported_set_is_published_deprecated
         });
         assert_eq!(
             branch.lifecycle_state,
-            reported("deprecated"),
-            "case {case:?}: expected the deprecation-window state, got {:?}",
+            reported("supported"),
+            "case {case:?}: expected the supported state, got {:?}",
             branch.lifecycle_state
         );
-        // The window sits BEHIND the branches the platform still supports, so
-        // the platform publishes a supported branch above this one.
-        let supported_above = reported_branches.iter().any(|other| {
-            other.lifecycle_state == reported("supported")
-                && other.branch_order > branch.branch_order
+        // The row sits at the boundary of what the platform still offers: the
+        // generation behind it has reached end of life, so the platform
+        // publishes a retired branch below this one. That is what makes the
+        // state asserted above a statement about the branch rather than about a
+        // branch with newer ones above it.
+        let retired_below = reported_branches.iter().any(|other| {
+            other.lifecycle_state == reported("retired") && other.branch_order < branch.branch_order
         });
         assert!(
-            supported_above,
-            "case {case:?}: expected a supported branch of the platform above ordinal {}, got \
+            retired_below,
+            "case {case:?}: expected a retired branch of the platform below ordinal {}, got \
              {reported_branches:?}",
             branch.branch_order
         );
     }
 }
 
-/// RULE: a branch past the window is retired, which is a state of its own — the
+/// RULE: a branch past support is retired, which is a state of its own — the
 /// two are not one.
 #[tokio::test]
-async fn a_branch_past_the_window_is_published_retired_rather_than_deprecated() {
+async fn a_branch_past_support_is_published_retired_rather_than_deprecated() {
     let emulator = Emulator::new();
 
     for (platform_name, branch_name) in RETIRED_BRANCHES {
@@ -229,20 +248,19 @@ async fn a_branch_earlier_in_the_life_cycle_never_ranks_below_a_later_one() {
     }
 }
 
-/// RULE: a branch in the window is still launchable, so the version catalog
-/// publishes a version of it reporting the branch's own state, while a retired
-/// branch publishes none.
+/// RULE: a branch an account can still launch publishes a platform version that
+/// reports the branch's own state, while a retired branch publishes none.
 #[tokio::test]
-async fn a_branch_in_the_window_still_publishes_a_version_and_a_retired_one_does_not() {
+async fn a_launchable_branch_publishes_a_version_and_a_retired_one_does_not() {
     let emulator = Emulator::new();
 
-    for (platform_name, branch_name) in DEPRECATED_BRANCHES {
+    for (platform_name, branch_name) in OLDEST_OFFERED_BRANCHES {
         let case = format!("{platform_name}/{branch_name}");
         let (names, states) = published_versions(&emulator, &case, Some(branch_name)).await;
         assert!(
             !names.is_empty(),
-            "case {case:?}: expected the version catalog to publish a version of a branch in the \
-             deprecation window, got none"
+            "case {case:?}: expected the version catalog to publish a version of a launchable \
+             branch, got none"
         );
         assert!(
             names.iter().all(|reported| reported == branch_name),
@@ -250,10 +268,7 @@ async fn a_branch_in_the_window_still_publishes_a_version_and_a_retired_one_does
              {names:?}"
         );
         assert!(
-            states
-                .iter()
-                .all(|state| *state == reported("deprecated"))
-                && !states.is_empty(),
+            states.iter().all(|state| *state == reported("supported")) && !states.is_empty(),
             "case {case:?}: expected every version to report the branch's own state, got \
              {states:?}"
         );
@@ -270,11 +285,12 @@ async fn a_branch_in_the_window_still_publishes_a_version_and_a_retired_one_does
     }
 }
 
-/// RULE: `supported` and `deprecated` together are exactly the launchable half
-/// of the catalog — the branches the version catalog publishes a version of —
-/// so a `LifecycleState` filter over the two selects that half and nothing else.
+/// RULE: the states a branch can still be launched in — supported, and the
+/// announced-retirement window behind it — together select exactly the
+/// launchable half of the catalog, the branches the version catalog publishes a
+/// version of.
 #[tokio::test]
-async fn the_supported_and_deprecated_states_together_select_the_launchable_catalog() {
+async fn the_launchable_states_together_select_the_launchable_catalog() {
     let emulator = Emulator::new();
     let catalog = full_catalog(&emulator).await;
 
@@ -288,12 +304,10 @@ async fn the_supported_and_deprecated_states_together_select_the_launchable_cata
     let selected = crate::platform_branches::branches(&answer, "supported or deprecated");
     // The filter is the SERVER's: it selects exactly the branches whose own
     // state is one of the two.
+    let launchable = launchable_states();
     let expected: Vec<Branch> = catalog
         .iter()
-        .filter(|branch| {
-            branch.lifecycle_state == reported("supported")
-                || branch.lifecycle_state == reported("deprecated")
-        })
+        .filter(|branch| launchable.contains(&branch.lifecycle_state))
         .cloned()
         .collect();
     assert_eq!(
@@ -304,9 +318,8 @@ async fn the_supported_and_deprecated_states_together_select_the_launchable_cata
     assert!(
         selected
             .iter()
-            .any(|branch| branch.lifecycle_state == reported("deprecated")),
-        "case \"filter\": expected the catalog to publish a branch in the deprecation window, \
-         got {selected:?}"
+            .any(|branch| branch.lifecycle_state == reported("supported")),
+        "case \"filter\": expected the catalog to publish a launchable branch, got {selected:?}"
     );
 
     // ... and that half is the launchable one: a branch that runs an
@@ -335,8 +348,9 @@ async fn the_supported_and_deprecated_states_together_select_the_launchable_cata
 }
 
 /// The four documented states partition the catalog, so a state the catalog
-/// publishes no branch in answers an empty page: the window is a state like any
-/// other, not a gap in the value set.
+/// publishes no branch in — the announced-retirement window, which no branch of
+/// the published inventory stands in — answers an empty page: it is a state like
+/// any other, not a gap in the value set.
 #[tokio::test]
 async fn every_documented_state_selects_exactly_its_own_branches() {
     let emulator = Emulator::new();

@@ -2559,6 +2559,16 @@ const RESOURCE_BOUND_OPTION_NAMESPACES: &[(&str, &str)] = &[
     // The update policy is an attribute of the group it rolls, not a resource of
     // its own, so its options configure that same group.
     (NAMESPACE_ROLLING_UPDATE, STACK_RESOURCE_AUTO_SCALING_GROUP),
+    // The Auto Scaling trigger IS the pair of CloudWatch alarms that watch the
+    // group's metric: which metric is watched, the statistic taken of it, the
+    // unit it is read in, the period it is sampled over, how many periods are
+    // evaluated and how long it may stay beyond its limit are all properties of
+    // those alarms, so every option of the namespace that is not one alarm's own
+    // threshold or one scaling policy's own increment
+    // ([`RESOURCE_BOUND_OPTIONS`]) configures the alarm the trigger scales in at.
+    // RECORDED BEHAVIOUR, same source as the rest of this binding: the recorded
+    // sets report those options on [`STACK_RESOURCE_TRIGGER_LOW`].
+    (NAMESPACE_AUTOSCALING_TRIGGER, STACK_RESOURCE_TRIGGER_LOW),
     (NAMESPACE_ELB_HEALTH_CHECK, STACK_RESOURCE_LOAD_BALANCER),
     (NAMESPACE_ELB_LOAD_BALANCER, STACK_RESOURCE_LOAD_BALANCER),
     // The listener the balancer serves on and the policies its connections are

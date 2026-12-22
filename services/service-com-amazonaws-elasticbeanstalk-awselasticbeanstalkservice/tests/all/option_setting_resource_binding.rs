@@ -34,9 +34,10 @@
 //!
 //! Each row of that table is a different point in the class: a namespace whose
 //! whole option set configures one resource, a namespace whose options are spread
-//! across four resources of the stack (the two scaling policies and the two
-//! alarms the Auto Scaling trigger drives), one option of a namespace bound where
-//! its siblings are not, and options bound to no resource at all.
+//! across five resources of the stack (the two scaling policies and the two
+//! alarms the Auto Scaling trigger drives, with its alarm-level options on the
+//! alarm it scales in at), one option of a namespace bound where its siblings are
+//! not, and options bound to no resource at all.
 //!
 //! The HTTP harness (`Emulator`) is `all/lifecycle.rs`'s, the option encoders and
 //! the settings reader are `all/configuration_templates.rs`'s and the detail
@@ -102,16 +103,19 @@ const BINDINGS: &[(&str, &str, &str, &str)] = &[
         "AWSEBCloudwatchAlarmHigh",
         "AWSEBCloudwatchAlarmHigh",
     ),
-    (
-        TRIGGER,
-        "LowerThreshold",
-        "AWSEBCloudwatchAlarmLow",
-        "AWSEBCloudwatchAlarmLow",
-    ),
-    // An option of that namespace which configures BOTH alarms, so it names
-    // neither: `ResourceName` names one resource.
-    (TRIGGER, "Period", "", ""),
-    (TRIGGER, "MeasureName", "", ""),
+    (TRIGGER, "LowerThreshold", ALARM_LOW, ALARM_LOW),
+    // The options of that namespace which configure the ALARMS the trigger
+    // drives rather than one alarm's own threshold: the metric watched, the
+    // statistic and unit it is read in, the period it is sampled over, how many
+    // periods are evaluated and how long it may stay beyond its limit are
+    // properties of a CloudWatch alarm, and the recorded answers report them on
+    // the alarm the trigger scales in at.
+    (TRIGGER, "MeasureName", ALARM_LOW, ALARM_LOW),
+    (TRIGGER, "Statistic", ALARM_LOW, ALARM_LOW),
+    (TRIGGER, "Unit", ALARM_LOW, ALARM_LOW),
+    (TRIGGER, "Period", ALARM_LOW, ALARM_LOW),
+    (TRIGGER, "EvaluationPeriods", ALARM_LOW, ALARM_LOW),
+    (TRIGGER, "BreachDuration", ALARM_LOW, ALARM_LOW),
     ("aws:elb:healthcheck", "Interval", BALANCER, BALANCER),
     ("aws:elb:healthcheck", "Target", BALANCER, BALANCER),
     ("aws:elb:loadbalancer", "CrossZone", BALANCER, BALANCER),
@@ -166,6 +170,9 @@ const BALANCER: &str = "AWSEBLoadBalancer";
 const LAUNCH_CONFIGURATION: &str = "AWSEBAutoScalingLaunchConfiguration";
 /// See [`GROUP`].
 const LAUNCH_TEMPLATE: &str = "AWSEBEC2LaunchTemplate";
+/// See [`GROUP`]: the CloudWatch alarm the Auto Scaling trigger scales the group
+/// in at, which the alarm-level options of that trigger are set on.
+const ALARM_LOW: &str = "AWSEBCloudwatchAlarmLow";
 
 /// Which kind of configuration set a case reads, with the action that creates one
 /// and the member that names it on the create and on the read.
