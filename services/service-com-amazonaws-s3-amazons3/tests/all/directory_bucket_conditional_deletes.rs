@@ -13,12 +13,13 @@
 //! `DeleteObjectRequest$IfMatchSize` and on `ObjectIdentifier$LastModifiedTime` /
 //! `$Size`, which carry the same two conditions for a batch delete). A delete addressed to a
 //! bucket whose kind does not support a member it carries asks for functionality the service
-//! does not implement there, which is `NotImplemented`, and nothing is deleted: a condition
-//! that cannot be judged must not be dropped and the object removed anyway. WHERE the refusal
-//! lands differs with what carried the member: a HEADER refuses the whole request, HTTP 501
-//! with "a header you provided implies functionality that is not implemented" and the
-//! `<Header>` naming it, while a field of the batch's own DOCUMENT is that one key's failure
-//! in the `<Error>` entry S3 answers per key with — the batch itself being served.
+//! does not implement there, and nothing is deleted: a condition that cannot be judged must not
+//! be dropped and the object removed anyway. WHAT the refusal is differs with what carried the
+//! member: a HEADER refuses the request HTTP 501 with "a header you provided implies
+//! functionality that is not implemented" and the `<Header>` naming it, while a field of the
+//! batch's own DOCUMENT makes the document one the schema that endpoint publishes does not
+//! declare — 400 `MalformedXML` for the whole request, with nothing the batch named taken away
+//! (recorded response).
 //!
 //! The sentence the 501 carries names the header CLASS rather than the member, so the
 //! document carries the `<Header>` naming the one that asked for it — the only part of the
@@ -31,7 +32,8 @@
 //! `DeleteObjects` alike.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_HEADER_MESSAGE,
+    MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, MALFORMED_XML_STATUS, NOT_IMPLEMENTED_CODE,
+    NOT_IMPLEMENTED_HEADER_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -193,12 +195,11 @@ async fn a_condition_only_directory_buckets_support_is_not_implemented_on_a_gene
         );
     }
 
-    // The same two members in a BATCH delete, which carries them per identifier: S3 answers
-    // such an identifier PER KEY — "for each key, Amazon S3 performs a delete operation and
-    // returns the result of that delete, success or failure, in the response" — so the batch
-    // itself is served, the conditioned key is its own `NotImplemented` failure and is left
-    // exactly as it was, and the identifier beside it that carries no condition is carried
-    // out.
+    // The same two members in a BATCH delete, which carries them per identifier: naming one of
+    // them makes the DOCUMENT one the schema a general purpose bucket's endpoint publishes does
+    // not declare, so the whole request is refused for the document — 400 `MalformedXML` under
+    // that code's own fixed sentence — and neither the conditioned key nor the identifier
+    // beside it that carries no condition is taken away.
     let batch_keys = ["batch/conditioned.bin", "batch/plain.bin"];
     for (case, conditioned) in [
         (
@@ -225,35 +226,33 @@ async fn a_condition_only_directory_buckets_support_is_not_implemented_on_a_gene
         let answered = delete_objects(&router, name, &payload).await;
         assert_eq!(
             answered.status,
-            200,
-            "case {case:?}: a batch naming a field this bucket kind does not serve is itself \
-             served, got {} with body {:?}",
+            MALFORMED_XML_STATUS,
+            "case {case:?}: a document naming a field this bucket kind does not declare is \
+             refused whole, got {} with body {:?}",
             answered.status,
             text(&answered)
         );
-        let body = text(&answered);
-        assert!(
-            body.contains(NOT_IMPLEMENTED_CODE),
-            "case {case:?}: the conditioned key must be reported {NOT_IMPLEMENTED_CODE}, got \
-             body {body:?}"
-        );
-        assert!(
-            body.contains(batch_keys[0]),
-            "case {case:?}: the entry must name the key that carried the field, got body \
-             {body:?}"
-        );
-        let conditioned_after = get_object(&router, name, batch_keys[0], "", &[]).await;
         assert_eq!(
-            conditioned_after.status, 200,
-            "case {case:?}: the conditioned key must be left exactly as it was, got {}",
-            conditioned_after.status
+            answered.error_code(),
+            MALFORMED_XML_CODE,
+            "case {case:?}: expected the code {MALFORMED_XML_CODE}, got {:?} in body {:?}",
+            answered.error_code(),
+            text(&answered)
         );
-        let plain_after = get_object(&router, name, batch_keys[1], "", &[]).await;
         assert_eq!(
-            plain_after.status, 404,
-            "case {case:?}: the identifier carrying no condition must be carried out, got {}",
-            plain_after.status
+            answered.error_message(),
+            MALFORMED_XML_MESSAGE,
+            "case {case:?}: expected the published sentence, got {:?}",
+            answered.error_message()
         );
+        for key in batch_keys {
+            let after = get_object(&router, name, key, "", &[]).await;
+            assert_eq!(
+                after.status, 200,
+                "case {case:?}: a refused document must leave {key:?} exactly as it was, got {}",
+                after.status
+            );
+        }
     }
 }
 

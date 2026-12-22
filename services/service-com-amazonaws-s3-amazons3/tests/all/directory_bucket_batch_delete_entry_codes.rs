@@ -15,10 +15,12 @@
 //!
 //! Which conditional members a bucket kind serves is per MEMBER:
 //! `ObjectIdentifier$LastModifiedTime` and `$Size` state "this functionality is only supported
-//! for directory buckets", so an identifier of a batch addressed to a GENERAL PURPOSE bucket
-//! that carries one of them is that key's `NotImplemented` failure there, while `$ETag` states
-//! no such restriction — its own note is about what the tags of S3 Express One Zone look like
-//! — and is judged by both kinds of bucket. The rows below drive both halves.
+//! for directory buckets", so a document naming one of them is not a document the schema a
+//! GENERAL PURPOSE bucket's endpoint publishes declares: the WHOLE request is refused there,
+//! 400 `MalformedXML` under that code's own fixed sentence, with nothing the batch named taken
+//! away. `$ETag` states no such restriction — its own note is about what the tags of S3 Express
+//! One Zone look like — and is judged by both kinds of bucket. The rows below drive both
+//! halves.
 //!
 //! The rows differ along what the rule generalises over: the kind of bucket the batch
 //! addresses, WHICH conditional member fails (`ETag`, `LastModifiedTime` in either of the two
@@ -32,8 +34,9 @@
 //! what the guarded key holds afterwards.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    batch_delete_precondition_code, NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_FORM_FIELD_MESSAGE,
-    PRECONDITION_FAILED_MESSAGE, PRECONDITION_FAILED_STATUS, PRECONDITION_FAILED_STATUS_LINE,
+    batch_delete_precondition_code, MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE,
+    MALFORMED_XML_STATUS, PRECONDITION_FAILED_MESSAGE, PRECONDITION_FAILED_STATUS,
+    PRECONDITION_FAILED_STATUS_LINE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -106,8 +109,8 @@ impl Guard {
     /// Whether this guard states a condition through a member S3 documents for DIRECTORY
     /// buckets alone (`ObjectIdentifier$LastModifiedTime`, `$Size`) rather than through the
     /// entity tag every kind of bucket judges — which is what decides whether a general
-    /// purpose bucket judges the condition or answers that the field implies functionality it
-    /// does not implement.
+    /// purpose bucket judges the condition or refuses the whole document for naming an
+    /// element the schema its endpoint publishes does not declare.
     fn through_a_directory_bucket_member(self) -> bool {
         !matches!(self, Self::ForeignEtag | Self::OtherKeysEtag)
     }
@@ -193,8 +196,8 @@ async fn a_batch_entry_reports_a_failed_precondition_under_the_bucket_kinds_own_
         // condition can fail there...
         (Kind::GeneralPurpose, Guard::ForeignEtag),
         (Kind::GeneralPurpose, Guard::OtherKeysEtag),
-        // ...and the two members it does not serve at all are that key's own
-        // `NotImplemented` there, whatever their values would have compared to.
+        // ...and a document naming either of the two members it does not declare at all is
+        // refused whole there, whatever their values would have compared to.
         (Kind::GeneralPurpose, Guard::SizeShort),
         (Kind::GeneralPurpose, Guard::TimeHttpDate),
         // A directory bucket judges all three members.
@@ -271,6 +274,49 @@ async fn a_batch_entry_reports_a_failed_precondition_under_the_bucket_kinds_own_
         let positions = identifiers.len();
         identifiers.rotate_right(index % positions);
         let answer = delete_objects(&router, &name, &identifiers.concat()).await;
+
+        // A document naming a member the ADDRESSED endpoint's schema does not declare does not
+        // validate there, so the whole request is refused for the document and not one key of
+        // it: every key the batch named — the guarded one and the two whose identifiers are
+        // unimpeachable — is still exactly as it was.
+        if matches!(kind, Kind::GeneralPurpose) && guard.through_a_directory_bucket_member() {
+            assert_eq!(
+                answer.status,
+                MALFORMED_XML_STATUS,
+                "case {case:?}: expected HTTP {MALFORMED_XML_STATUS} for a document naming a \
+                 member a general purpose bucket's schema does not declare, got {} with body \
+                 {:?}",
+                answer.status,
+                text(&answer)
+            );
+            assert_eq!(
+                answer.error_code(),
+                MALFORMED_XML_CODE,
+                "case {case:?}: expected the code {MALFORMED_XML_CODE}, got {:?} in body {:?}",
+                answer.error_code(),
+                text(&answer)
+            );
+            assert_eq!(
+                answer.error_message(),
+                MALFORMED_XML_MESSAGE,
+                "case {case:?}: expected the published sentence {MALFORMED_XML_MESSAGE:?}, got \
+                 {:?}",
+                answer.error_message()
+            );
+            for key in BATCH_KEYS {
+                let after = get_object(&router, &name, key, "", &[]).await;
+                assert_eq!(
+                    after.status,
+                    200,
+                    "case {case:?}: a refused document must leave {key:?} exactly as it was, got \
+                     {} with body {:?}",
+                    after.status,
+                    text(&after)
+                );
+            }
+            continue;
+        }
+
         assert_eq!(
             answer.status,
             200,
@@ -282,21 +328,12 @@ async fn a_batch_entry_reports_a_failed_precondition_under_the_bucket_kinds_own_
         // The identifier that FAILED is the entry, and it is the guarded one alone: the
         // identifier whose own entity tag HOLDS is judged by both kinds of bucket and carried
         // out, as is the one that carries no condition. WHAT the guarded entry reports is the
-        // bucket kind's own token for a failed precondition where the condition was JUDGED,
-        // and `NotImplemented` where the general purpose bucket does not serve the member the
-        // condition was stated through.
-        let expected: Vec<(String, String, String)> = vec![match (kind, guard) {
-            (Kind::GeneralPurpose, guard) if guard.through_a_directory_bucket_member() => (
-                GUARDED.to_string(),
-                NOT_IMPLEMENTED_CODE.to_string(),
-                NOT_IMPLEMENTED_FORM_FIELD_MESSAGE.to_string(),
-            ),
-            (kind, _) => (
-                GUARDED.to_string(),
-                batch_delete_precondition_code(matches!(kind, Kind::Directory)).to_string(),
-                PRECONDITION_FAILED_MESSAGE.to_string(),
-            ),
-        }];
+        // bucket kind's own token for a failed precondition.
+        let expected: Vec<(String, String, String)> = vec![(
+            GUARDED.to_string(),
+            batch_delete_precondition_code(matches!(kind, Kind::Directory)).to_string(),
+            PRECONDITION_FAILED_MESSAGE.to_string(),
+        )];
         assert_eq!(
             entry_errors(&answer),
             expected,

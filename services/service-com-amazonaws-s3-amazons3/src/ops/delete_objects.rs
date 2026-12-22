@@ -27,6 +27,14 @@
 //! the result as deleted" — which is the same confirmation an identifier naming only a key
 //! gets, and what makes a repeated delete of one version idempotent.
 //!
+//! The conditional members an identifier may carry are read against the ADDRESSED bucket:
+//! `LastModifiedTime` and `Size` are "only supported for directory buckets", so a document
+//! naming one of them is a document the schema a general purpose bucket's endpoint publishes
+//! does not declare and the whole request is refused `MalformedXML` (400) there, while an
+//! identifier that pins a `VersionId` and states a condition beside it asks for a conditional
+//! delete of ONE VERSION, which is that key's own `NotImplemented` entry. Both rules are
+//! stated where they are applied, below.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -414,29 +422,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
             return Err(refusal);
         }
 
-        // WHICH conditional members of ONE IDENTIFIER a general purpose bucket serves, as the
-        // model states it member by member: `$LastModifiedTime` and `$Size` each carry "this
-        // functionality is only supported for directory buckets", so an identifier of a batch
-        // addressed to a general purpose bucket that carries one of THEM asks for
-        // functionality the service does not implement there. `$ETag` carries no such note —
-        // "an entity tag (ETag) … makes the request method conditional on `ETags`", with only
-        // a remark on what the tags of one storage class look like — and the single-object
-        // delete says the same of its own `If-Match`, which "is supported for both general
-        // purpose and directory buckets" (`DeleteObject`'s own documentation). An entity tag
-        // is therefore judged on EVERY kind of bucket, below.
+        // WHICH conditional members of ONE IDENTIFIER the ADDRESSED endpoint's schema declares,
+        // as the model states it member by member: `$LastModifiedTime` and `$Size` each carry
+        // "this functionality is only supported for directory buckets", so a document that
+        // names one of them is a document the schema a GENERAL PURPOSE bucket's endpoint
+        // publishes does not declare — it does not validate there, which is `MalformedXML`
+        // (400) under that code's own fixed sentence, for the WHOLE request, with nothing the
+        // batch named taken away (recorded response). `$ETag` carries no such note — "an entity
+        // tag (ETag) … makes the request method conditional on `ETags`", with only a remark on
+        // what the tags of one storage class look like — and the single-object delete says the
+        // same of its own `If-Match`, which "is supported for both general purpose and
+        // directory buckets" (`DeleteObject`'s own documentation). An entity tag is therefore
+        // part of the document either kind of bucket validates, and is judged below.
         //
-        // What a general purpose bucket does not implement is answered per KEY rather than by
-        // refusing the request: "for each key, Amazon S3 performs a delete operation and
-        // returns the result of that delete, success or failure, in the response", so the
-        // identifier that carried the field is THIS key's failure — `NotImplemented` with the
-        // sentence S3 publishes for a field of a request DOCUMENT that implies unimplemented
-        // functionality ([`crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE`]) — and nothing
-        // of that key is taken away, while the identifiers beside it are carried out in the
-        // same batch. A single-object delete refuses those same two members as the HEADERS
-        // they arrive on there.
+        // Judged after the bucket is resolved, because WHICH schema the document is validated
+        // against is the addressed endpoint's: a directory bucket declares all three members
+        // and judges them as conditions.
+        if !directory_bucket
+            && identifiers.iter().any(|identifier| {
+                identifier.last_modified_time.is_some() || identifier.size.is_some()
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
+        // A conditional delete PINNED TO ONE VERSION is functionality S3 does not implement:
+        // an identifier that names a `VersionId` and states a condition beside it asks for the
+        // version it names to be removed only if that condition holds, and S3 answers that the
+        // field implies functionality it has not implemented (recorded response) — the
+        // `NotImplemented` code with the sentence it publishes for a field of a request
+        // DOCUMENT ([`crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE`]), where the same ask
+        // through a HEADER is refused as the header it arrived on.
+        //
+        // Per KEY rather than by refusing the request: the pairing is one IDENTIFIER's, and
+        // "for each key, Amazon S3 performs a delete operation and returns the result of that
+        // delete, success or failure, in the response" — so it is that key's own `Errors`
+        // entry, nothing of that key is taken away, and the identifiers beside it are carried
+        // out in the same batch.
         let unserved_condition = |identifier: &super::types::ObjectIdentifier| {
-            !directory_bucket
-                && (identifier.last_modified_time.is_some() || identifier.size.is_some())
+            identifier.version_id.is_some()
+                && (identifier.e_tag.is_some()
+                    || identifier.last_modified_time.is_some()
+                    || identifier.size.is_some())
         };
 
         // "For each key, Amazon S3 performs a delete operation and returns the result of
@@ -503,9 +534,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 });
                 continue;
             }
-            // The conditional members only a DIRECTORY bucket serves: this key's own failure
-            // on a general purpose bucket, reported beside the keys that did delete, with
-            // nothing of it removed (see `unserved_condition` above).
+            // A condition PINNED to one version: this key's own failure, reported beside the
+            // keys that did delete, with nothing of it removed (see `unserved_condition`
+            // above).
             if unserved_condition(identifier) {
                 errors.push(Error {
                     key: Some(key.to_string()),
