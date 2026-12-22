@@ -12,10 +12,13 @@
 //! none of them), and, for a value outside the form its parameter's modelled `@pattern`
 //! admits, the bound the value missed (`length must be at least <min> characters long`,
 //! `length must be less than or equal to <max> characters long`) or the character set it
-//! strayed out of (`must only contain alpha-numeric characters`). The only variable parts
+//! strayed out of (`must only contain alpha-numeric characters`), and, for a value outside
+//! the set its parameter's modelled enum declares, the values that parameter admits
+//! (`must be one of [<values>]`). The only variable parts
 //! are the quoted parameter path, which is the path from the operation's own input in the
-//! API's own (PascalCase) member spelling, and the bound, which is the member's own modelled
-//! one; the submitted value appears in no clause above.
+//! API's own (PascalCase) member spelling — or, for a parameter bound to the query string,
+//! the name it is sent under — and the bound or value set, which is the member's own
+//! modelled one; the submitted value appears in no clause above.
 //!
 //! The rows span what the rule generalises over: every operation that cross-checks a
 //! nested member set against the request's own discriminator (`CreateJob`'s
@@ -1307,5 +1310,245 @@ async fn a_value_outside_a_parameters_modelled_form_is_stated_as_a_parameter_fau
     assert!(
         sets.is_empty(),
         "case ListDataSets after the refusals: expected no data set, got {sets:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A value outside the set a parameter's modelled enum declares: the same sentence, for
+// every member that targets an enumerated type.
+// ---------------------------------------------------------------------------
+
+/// The clause stated for a parameter whose value is outside the set its member's modelled
+/// enum declares: the parameter as the API addresses it, and the values that member admits,
+/// in the order the model declares them. The rejected value appears nowhere in it.
+fn one_of(parameter: &str, admitted: &[&str]) -> String {
+    format!("{parameter:?} must be one of [{}]", admitted.join(", "))
+}
+
+/// Every value `ServerSideEncryptionTypes` admits, in the order the model declares them.
+/// Source: `smithy_query(query="shape", shape="ServerSideEncryptionTypes")`.
+const ENCRYPTION_TYPES: &[&str] = &["aws:kms", "AES256"];
+
+/// The same for `AssetType` (`smithy_query(query="shape", shape="AssetType")`).
+const ASSET_TYPE_VALUES_IN_MODEL_ORDER: &[&str] = &[
+    "S3_SNAPSHOT",
+    "REDSHIFT_DATA_SHARE",
+    "API_GATEWAY_API",
+    "S3_DATA_ACCESS",
+    "LAKE_FORMATION_DATA_PERMISSION",
+];
+
+/// The same for `NotificationType` (`smithy_query(query="shape", shape="NotificationType")`).
+const NOTIFICATION_TYPE_VALUES_IN_MODEL_ORDER: &[&str] =
+    &["DATA_DELAY", "DATA_UPDATE", "DEPRECATION", "SCHEMA_CHANGE"];
+
+/// The same for a job's `Type` (`smithy_query(query="shape", shape="Type")`).
+const JOB_TYPE_VALUES_IN_MODEL_ORDER: &[&str] = &[
+    "IMPORT_ASSETS_FROM_S3",
+    "IMPORT_ASSET_FROM_SIGNED_URL",
+    "EXPORT_ASSETS_TO_S3",
+    "EXPORT_ASSET_TO_SIGNED_URL",
+    "EXPORT_REVISIONS_TO_S3",
+    "IMPORT_ASSETS_FROM_REDSHIFT_DATA_SHARES",
+    "IMPORT_ASSET_FROM_API_GATEWAY_API",
+    "CREATE_S3_DATA_ACCESS_FROM_S3_BUCKET",
+    "IMPORT_ASSETS_FROM_LAKE_FORMATION_TAG_POLICY",
+];
+
+/// The same for the acceptance states the received-grant listing filters by
+/// (`smithy_query(query="shape", shape="AcceptanceStateFilterValue")`).
+const ACCEPTANCE_STATES_IN_MODEL_ORDER: &[&str] = &["PENDING_RECEIVER_ACCEPTANCE", "ACCEPTED"];
+
+/// An `Action` whose auto-export encrypts under `encryption_type`, otherwise well formed.
+fn action_encrypted_with(encryption_type: &str) -> Value {
+    json!({
+        "ExportRevisionToS3": {
+            "RevisionDestination": { "Bucket": "export-bucket" },
+            "Encryption": { "Type": encryption_type },
+        }
+    })
+}
+
+/// The rows for a value outside a modelled value set, one per member that targets an
+/// enumerated type on a different operation, binding and depth.
+fn value_set_cases(data_set_id: &str, revision_id: &str, event_action_id: &str) -> Vec<Case> {
+    let published = json!({ "RevisionPublished": { "DataSetId": data_set_id } });
+    vec![
+        Case {
+            label: "CreateEventAction whose auto-export names an encryption type outside the set"
+                .to_string(),
+            method: "POST",
+            uri: "/v1/event-actions".to_string(),
+            body: Some(json!({
+                "Event": published,
+                "Action": action_encrypted_with("AES512"),
+            })),
+            expected: expected_message(&[one_of(
+                "Action.ExportRevisionToS3.Encryption.Type",
+                ENCRYPTION_TYPES,
+            )]),
+        },
+        Case {
+            label: "UpdateEventAction naming the same type outside the same set".to_string(),
+            method: "PATCH",
+            uri: format!("/v1/event-actions/{event_action_id}"),
+            body: Some(json!({ "Action": action_encrypted_with("sse-kms") })),
+            expected: expected_message(&[one_of(
+                "Action.ExportRevisionToS3.Encryption.Type",
+                ENCRYPTION_TYPES,
+            )]),
+        },
+        Case {
+            label: "CreateJob whose export details name an encryption type outside the set"
+                .to_string(),
+            method: "POST",
+            uri: "/v1/jobs".to_string(),
+            body: Some(json!({
+                "Type": "EXPORT_ASSETS_TO_S3",
+                "Details": {
+                    "ExportAssetsToS3": {
+                        "AssetDestinations": [],
+                        "DataSetId": data_set_id,
+                        "RevisionId": revision_id,
+                        "Encryption": { "Type": "AES-256" },
+                    }
+                },
+            })),
+            expected: expected_message(&[one_of(
+                "Details.ExportAssetsToS3.Encryption.Type",
+                ENCRYPTION_TYPES,
+            )]),
+        },
+        Case {
+            label: "CreateJob whose Type is outside the set".to_string(),
+            method: "POST",
+            uri: "/v1/jobs".to_string(),
+            body: Some(json!({ "Type": "EXPORT_ASSETS_TO_GLACIER", "Details": {} })),
+            expected: expected_message(&[one_of("Type", JOB_TYPE_VALUES_IN_MODEL_ORDER)]),
+        },
+        Case {
+            label: "CreateDataSet whose AssetType is outside the set".to_string(),
+            method: "POST",
+            uri: "/v1/data-sets".to_string(),
+            body: Some(json!({
+                "AssetType": "S3_SNAPSHOTS",
+                "Description": "an asset type nothing admits",
+                "Name": "outside-the-asset-types",
+            })),
+            expected: expected_message(&[one_of(
+                "AssetType",
+                ASSET_TYPE_VALUES_IN_MODEL_ORDER,
+            )]),
+        },
+        Case {
+            label: "SendDataSetNotification whose Type is outside the set".to_string(),
+            method: "POST",
+            uri: format!("/v1/data-sets/{data_set_id}/notification"),
+            body: Some(json!({ "Type": "DATA_REMOVAL" })),
+            expected: expected_message(&[one_of(
+                "Type",
+                NOTIFICATION_TYPE_VALUES_IN_MODEL_ORDER,
+            )]),
+        },
+        Case {
+            // The one parameter of this family bound to the QUERY STRING: a caller sends it
+            // under that name, so that name is what the clause states.
+            label: "ListReceivedDataGrants filtered by a state outside the set".to_string(),
+            method: "GET",
+            uri: "/v1/received-data-grants?acceptanceState=NOT_A_STATE".to_string(),
+            body: None,
+            expected: expected_message(&[one_of(
+                "acceptanceState",
+                ACCEPTANCE_STATES_IN_MODEL_ORDER,
+            )]),
+        },
+    ]
+}
+
+/// RULE: a value outside the set a parameter's modelled enum declares is a fault of the
+/// request's own parameters, so it is refused as a 400 `ValidationException` carrying the same
+/// sentence every other such fault carries — the fixed opening, then one clause naming the
+/// parameter as this API addresses it (the model's own member path for a parameter of the
+/// body, the name it is sent under for one bound to the query string) and listing the values
+/// the member admits, in the model's own order. The rejected value is quoted in no clause, the
+/// sentence travels in the `Message` member the model declares, and none of the framework's
+/// generic constraint prose reaches the caller.
+#[tokio::test]
+async fn a_value_outside_a_parameters_modelled_value_set_is_stated_as_a_parameter_fault() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "value-set-faults").await;
+    entitle_data_set(&engine, &data_set_id);
+    let created = call(
+        &router,
+        "POST",
+        "/v1/event-actions",
+        Some(json!({
+            "Event": { "RevisionPublished": { "DataSetId": data_set_id } },
+            "Action": an_action(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case setup: expected 201 from CreateEventAction, got {} body {:?}",
+        created.status, created.body
+    );
+    let event_action_id = created.string("Id");
+
+    for case in value_set_cases(&data_set_id, &revision_id, &event_action_id) {
+        let answer = assert_refused(&router, &case).await;
+        // The member the model declares and requires for this shape — read without the
+        // tolerant fallback, because that is the member a client of the modelled exception
+        // reads, whether a handler or the boundary walk found the fault.
+        assert_modelled_message_member(&answer, &case.label);
+        let message = answer.string("Message");
+        for prose in GENERIC_CONSTRAINT_PROSE {
+            assert!(
+                !message.contains(prose),
+                "case {}: expected none of the framework's generic constraint prose, got \
+                 {prose:?} in {message:?}",
+                case.label
+            );
+        }
+    }
+
+    // Every value the model DOES admit is admitted: the sentence belongs to the value outside
+    // the set, not to the member.
+    for encryption_type in ENCRYPTION_TYPES {
+        let mut encryption = json!({ "Type": encryption_type });
+        if *encryption_type == "aws:kms" {
+            encryption["KmsKeyArn"] =
+                json!("arn:aws:kms:us-west-2:000000000000:key/12345678-1234-1234-1234-123456789012");
+        }
+        let admitted = call(
+            &router,
+            "POST",
+            "/v1/event-actions",
+            Some(json!({
+                "Event": { "RevisionPublished": { "DataSetId": data_set_id } },
+                "Action": {
+                    "ExportRevisionToS3": {
+                        "RevisionDestination": { "Bucket": "export-bucket" },
+                        "Encryption": encryption,
+                    }
+                },
+            })),
+        )
+        .await;
+        assert_eq!(
+            admitted.status, 201,
+            "case an admitted encryption type {encryption_type:?}: expected 201, got {} body \
+             {:?}",
+            admitted.status, admitted.body
+        );
+    }
+
+    // A request refused for its parameters is not served: no job was created by the rows
+    // above, though one of them named a well-formed export.
+    assert_eq!(
+        stored_jobs(&engine),
+        0,
+        "case the store after the refusals: expected no job, got {}",
+        stored_jobs(&engine)
     );
 }

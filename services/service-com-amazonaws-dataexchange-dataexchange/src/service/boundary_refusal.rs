@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service words a request the framework refused BEFORE any handler ran — a
-//! request that omits a parameter the model requires, and one whose value falls outside the
-//! form a member's modelled `@pattern` admits.
+//! request that omits a parameter the model requires, one whose value falls outside the
+//! form a member's modelled `@pattern` admits, and one whose value falls outside the set a
+//! member's modelled enum declares.
 //!
 //! A parameter the request has to carry and does not is found in two places: by a
 //! handler, for a nested member set no model trait can express (the `Details` member a
@@ -15,6 +16,14 @@
 //! constraint on a value (`Value null at '<path>' failed to satisfy constraint: …`) and
 //! names the member by the lowerCamel path its walk builds.
 //!
+//! A value outside the set a member's modelled enum declares is the same kind of fault, and
+//! is stated in the same sentence, with the clause naming the parameter and the values that
+//! member admits — `crate::state::not_in_admitted_value_set`, the clause this service's own
+//! handlers already state such a fault with (`crate::ops::list_data_sets`,
+//! `crate::ops::create_job`) — so a value set checked by the framework's walk and one checked
+//! by a handler are refused in the one wording. The rejected value is quoted in neither: what
+//! the clause states is the set the parameter admits.
+//!
 //! A value outside a member's modelled `@pattern` is the same kind of fault — a parameter of
 //! the request is not one this API admits — and is stated in the same sentence, with the
 //! clause naming what the value failed. For a form the model writes as a run of one character
@@ -23,13 +32,20 @@
 //! strayed out of where that set is one this API names; for any other form — one carrying
 //! literal structure, one branching between shapes — it is the expression itself, which fixes
 //! no bound to name ([`super::pattern_length`] decides which the form is). The parameter is
-//! named as the model spells the member, as in every other clause of this sentence.
+//! named as this API addresses it, as in every other clause of this sentence (below).
 //!
-//! Those two classes are reworded here, and a refusal is reworded only when EVERY violation
+//! Those three classes are reworded here, and a refusal is reworded only when EVERY violation
 //! it carries is one of them. Every OTHER violation class the walk reports keeps the
 //! framework's wording, which is what this service's recorded refusals of a value outside a
 //! modelled `@range` carry (`tests/all/optional_page_size.rs` pins that for the page size of
 //! every list operation).
+//!
+//! Whichever the class, the parameter is named as THIS API addresses it: a parameter of the
+//! request body or of its path by the member path the model declares, in the model's own
+//! (PascalCase) spelling, which is also how a caller sends it; and a parameter bound only to
+//! the QUERY STRING (`crate::state::QUERY_ONLY_PARAMETERS`) by the name a caller sends it
+//! under, which is the name this service's own handlers state a fault of one with. Neither is
+//! the lowerCamel member path the framework's walk builds.
 //!
 //! The sentence this module chooses reaches the caller in the body member this service's
 //! model declares for it through [`super::error_message_member`]: the framework's own
@@ -53,9 +69,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// check is a phase of its own, so a request that omits one is refused for THAT and the
 /// sentence names only the parameters it has to carry and does not. A refusal naming no
 /// absent parameter is stated as the same sentence over the parameters whose values are
-/// outside their members' modelled form, one clause each, and only when every violation it
-/// carries is one of those. Anything else — a value outside a declared `@range`, a refused
-/// caller — keeps the framework's wording.
+/// outside their members' modelled form or outside the set their members' modelled enum
+/// declares, one clause each, and only when every violation it carries is one of those.
+/// Anything else — a value outside a declared `@range`, a refused caller — keeps the
+/// framework's wording.
 pub(crate) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -81,12 +98,13 @@ fn parameter_fault_clauses(violations: &[Violation]) -> Vec<String> {
     if !absent.is_empty() {
         return absent;
     }
-    malformed_parameters(violations)
+    inadmissible_values(violations)
 }
 
 /// The clause for every parameter whose value is outside the form its member's modelled
-/// `@pattern` admits, in the order the walk found them and each stated once — or no clause at
-/// all unless EVERY violation of the refusal is one of those.
+/// `@pattern` admits or outside the set its member's modelled enum declares, in the order the
+/// walk found them and each stated once — or no clause at all unless EVERY violation of the
+/// refusal is one of those.
 ///
 /// A refusal even partly about another constraint keeps the framework's wording whole: a
 /// sentence stating one of two faults would report a partial fault as the whole of what was
@@ -94,25 +112,41 @@ fn parameter_fault_clauses(violations: &[Violation]) -> Vec<String> {
 /// `service_common::validation_message::parameter_pattern_refusal` states for every service
 /// that words this class.
 ///
-/// A violation the walk reports no value for declines the refusal for the same reason: a
-/// `@sensitive` member's value never reaches a refusal, so there is neither a length to judge
-/// nor anything to quote, and this service cannot say what was wrong with it.
-fn malformed_parameters(violations: &[Violation]) -> Vec<String> {
+/// A violation of the FORM the walk reports no value for declines the refusal for the same
+/// reason: a `@sensitive` member's value never reaches a refusal, so there is neither a length
+/// to judge nor anything to quote, and this service cannot say what was wrong with it. A
+/// violation of the value SET needs none: its clause states the values the member admits,
+/// which the model declares, and quotes nothing of the request.
+fn inadmissible_values(violations: &[Violation]) -> Vec<String> {
     let mut clauses: Vec<String> = Vec::new();
     for violation in violations {
-        let ViolationKind::Pattern(pattern) = &violation.kind else {
-            return Vec::new();
+        let parameter = api_parameter_name(&violation.path);
+        let clause = match &violation.kind {
+            ViolationKind::Pattern(pattern) => {
+                let Some(value) = violation.value.as_deref() else {
+                    return Vec::new();
+                };
+                outside_the_admitted_form(&parameter, value, pattern)
+            }
+            ViolationKind::EnumValue(admitted) => {
+                outside_the_admitted_value_set(&parameter, admitted)
+            }
+            _ => return Vec::new(),
         };
-        let Some(value) = violation.value.as_deref() else {
-            return Vec::new();
-        };
-        let clause =
-            outside_the_admitted_form(&api_parameter_path(&violation.path), value, pattern);
         if !clauses.contains(&clause) {
             clauses.push(clause);
         }
     }
     clauses
+}
+
+/// The clause stating that `parameter` carries a value the set its member's modelled enum
+/// declares does not hold: the values that member admits, in the order the MODEL declares
+/// them, which is the order the framework's walk reports them in
+/// (`aws_smithy_schema_server::constraints::EnumTrait`).
+fn outside_the_admitted_value_set(parameter: &str, admitted: &[String]) -> String {
+    let admitted: Vec<&str> = admitted.iter().map(String::as_str).collect();
+    crate::state::not_in_admitted_value_set(parameter, &admitted)
 }
 
 /// Which clause states `value`'s fault against the form `pattern` admits.
@@ -156,12 +190,33 @@ fn absent_parameters(violations: &[Violation]) -> Vec<String> {
         if violation.kind != ViolationKind::MissingRequiredMember {
             continue;
         }
-        let path = api_parameter_path(&violation.path);
+        let path = api_parameter_name(&violation.path);
         if !named.contains(&path) {
             named.push(path);
         }
     }
     named
+}
+
+/// A violation's path as THIS API addresses the parameter it reports: the name a parameter
+/// bound only to the query string is sent under, and [`api_parameter_path`] for every other.
+///
+/// A query parameter is reached through no member path — a caller sends it as
+/// `?<name>=<value>` — so that name names it, and it is the name this service's own handlers
+/// state a fault of one with (`crate::ops::list_data_sets`,
+/// `crate::state::MAX_ACCEPTANCE_STATE_FILTER_VALUES`'s refusal). The framework's walk already
+/// spells such a path with that name, since every query-bound member of this model binds the
+/// lowerCamel spelling of its member name, so it is recognised through
+/// [`crate::state::QUERY_ONLY_PARAMETERS`] rather than re-derived. A value inside a
+/// query-bound LIST is reported one step deeper (`acceptanceState.1.member`) and is still that
+/// one parameter: a repeated query parameter is sent under the one name, so the position it
+/// was sent at names no second parameter.
+fn api_parameter_name(path: &str) -> String {
+    let sent_as = path.split('.').next().unwrap_or(path);
+    if crate::state::QUERY_ONLY_PARAMETERS.contains(&sent_as) {
+        return sent_as.to_string();
+    }
+    api_parameter_path(path)
 }
 
 /// A violation's path as THIS API names the parameter it reports:
@@ -241,6 +296,35 @@ mod tests {
         ];
         for (reported, expected) in cases {
             let named = api_parameter_path(reported);
+            assert_eq!(
+                named, expected,
+                "case {reported:?}: expected {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: a parameter is named as THIS API addresses it — the name a parameter bound only
+    /// to the query string is sent under, and the model's own member path for every other —
+    /// whatever the walk reported about it.
+    ///
+    /// The rows differ along the binding: a parameter sent only as a query parameter (alone
+    /// and as one value of a repeated one), a name the model binds BOTH to the query string of
+    /// one operation and to the path or body of another, and a member of the body.
+    #[test]
+    fn a_parameter_is_named_as_the_api_addresses_it() {
+        let cases = [
+            ("acceptanceState", "acceptanceState"),
+            ("acceptanceState.2.member", "acceptanceState"),
+            ("tagKeys", "tagKeys"),
+            ("maxResults", "maxResults"),
+            // Bound to the query string on `ListJobs` and to the path on `GetDataSet`, which
+            // the walk spells identically: named as the model declares the member.
+            ("dataSetId", "DataSetId"),
+            ("revisionId", "RevisionId"),
+            ("assetType", "AssetType"),
+        ];
+        for (reported, expected) in cases {
+            let named = api_parameter_name(reported);
             assert_eq!(
                 named, expected,
                 "case {reported:?}: expected {expected:?}, got {named:?}"
@@ -457,5 +541,169 @@ mod tests {
                 "case {case}: expected the framework's wording, got {stated:?}"
             );
         }
+    }
+
+    /// One value outside the set a member's modelled enum declares, as the framework reports
+    /// it: the values that member admits, in the order the model declares them, and the value
+    /// the request sent.
+    fn outside_value_set(path: &str, value: &str, admitted: &[&str]) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind: ViolationKind::EnumValue(admitted.iter().map(|v| (*v).to_string()).collect()),
+            value: Some(value.to_string()),
+            sensitive: false,
+        }
+    }
+
+    /// RULE: a value outside the set a member's modelled enum declares is stated as the same
+    /// parameter-fault sentence, whose clause names the parameter as this API addresses it —
+    /// the model's own member path for a parameter of the body, the name it is sent under for
+    /// one bound only to the query string — and lists the values the member admits, in the
+    /// model's own order, with the rejected value quoted nowhere.
+    ///
+    /// The rows differ along what the rule generalises over: the enum the member targets and
+    /// how many values it declares, where the parameter sits (a member of the input, a member
+    /// of a nested structure, a value of a list bound to the query string), and the value the
+    /// request sent (one of another enum's set, one differing only in case, and the empty
+    /// value).
+    ///
+    /// Sources for the value sets: `smithy_query(query="shape",
+    /// shape="ServerSideEncryptionTypes,AssetType,ProtocolType,AcceptanceStateFilterValue")`.
+    #[test]
+    fn a_value_outside_its_modelled_value_set_is_stated_as_a_parameter_fault() {
+        const ENCRYPTION_TYPES: &[&str] = &["aws:kms", "AES256"];
+        const ASSET_TYPES: &[&str] = &[
+            "S3_SNAPSHOT",
+            "REDSHIFT_DATA_SHARE",
+            "API_GATEWAY_API",
+            "S3_DATA_ACCESS",
+            "LAKE_FORMATION_DATA_PERMISSION",
+        ];
+        const PROTOCOL_TYPES: &[&str] = &["REST"];
+        const ACCEPTANCE_STATES: &[&str] = &["PENDING_RECEIVER_ACCEPTANCE", "ACCEPTED"];
+
+        // (case, reported path, value sent, admitted set, expected clause)
+        let rows: &[(&str, &str, &str, &[&str], &str)] = &[
+            (
+                "a member of a nested structure",
+                "action.exportRevisionToS3.encryption.type",
+                "AES512",
+                ENCRYPTION_TYPES,
+                "\"Action.ExportRevisionToS3.Encryption.Type\" must be one of [aws:kms, AES256]",
+            ),
+            (
+                "a member of the input itself",
+                "assetType",
+                "S3_SNAPSHOTS",
+                ASSET_TYPES,
+                "\"AssetType\" must be one of [S3_SNAPSHOT, REDSHIFT_DATA_SHARE, \
+                 API_GATEWAY_API, S3_DATA_ACCESS, LAKE_FORMATION_DATA_PERMISSION]",
+            ),
+            (
+                "a set of one value, and a value differing only in case",
+                "details.importAssetFromApiGatewayApi.protocolType",
+                "rest",
+                PROTOCOL_TYPES,
+                "\"Details.ImportAssetFromApiGatewayApi.ProtocolType\" must be one of [REST]",
+            ),
+            (
+                "a value of a list bound to the query string, sent under its one name",
+                "acceptanceState.1.member",
+                "NOT_A_STATE",
+                ACCEPTANCE_STATES,
+                "\"acceptanceState\" must be one of [PENDING_RECEIVER_ACCEPTANCE, ACCEPTED]",
+            ),
+            (
+                "the empty value",
+                "action.exportRevisionToS3.encryption.type",
+                "",
+                ENCRYPTION_TYPES,
+                "\"Action.ExportRevisionToS3.Encryption.Type\" must be one of [aws:kms, AES256]",
+            ),
+        ];
+
+        for (case, path, value, admitted, clause) in rows {
+            let refusal = Refusal::Invalid(vec![outside_value_set(path, value, admitted)]);
+            let stated =
+                stated_refusal(&refusal).expect("a value outside its value set is reworded");
+            let expected =
+                crate::state::parameters_not_valid_message(&[(*clause).to_string()]);
+            assert_eq!(
+                stated.code, VALIDATION_EXCEPTION,
+                "case {case}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                stated.code
+            );
+            assert_eq!(
+                stated.message, expected,
+                "case {case}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+            assert!(
+                !stated.message.contains(value) || value.is_empty(),
+                "case {case}: the rejected value belongs in no clause, got {:?}",
+                stated.message
+            );
+        }
+    }
+
+    /// RULE: the value-set class joins the sentence like every other clause of it — several
+    /// faults of one request state several clauses, one parameter is stated once however often
+    /// the walk reports it, and a refusal even partly about a constraint this service does not
+    /// word keeps the framework's wording whole.
+    #[test]
+    fn the_value_set_clause_joins_the_one_sentence() {
+        const ENCRYPTION_TYPES: &[&str] = &["aws:kms", "AES256"];
+        let outside_set = outside_value_set(
+            "action.exportRevisionToS3.encryption.type",
+            "AES512",
+            ENCRYPTION_TYPES,
+        );
+        let malformed = outside_pattern("jobId", "abc123", ID_PATTERN);
+
+        let both = stated_refusal(&Refusal::Invalid(vec![
+            outside_set.clone(),
+            malformed.clone(),
+        ]))
+        .expect("two faults this service words are reworded");
+        assert_eq!(
+            both.message,
+            crate::state::parameters_not_valid_message(&[
+                "\"Action.ExportRevisionToS3.Encryption.Type\" must be one of [aws:kms, AES256]"
+                    .to_string(),
+                "\"JobId\" length must be at least 30 characters long".to_string(),
+            ]),
+            "case a value outside its set beside a value outside its form: got {:?}",
+            both.message
+        );
+
+        let twice = stated_refusal(&Refusal::Invalid(vec![
+            outside_set.clone(),
+            outside_set.clone(),
+        ]))
+        .expect("one fault reported twice is reworded");
+        assert_eq!(
+            twice.message,
+            crate::state::parameters_not_valid_message(&[
+                "\"Action.ExportRevisionToS3.Encryption.Type\" must be one of [aws:kms, AES256]"
+                    .to_string(),
+            ]),
+            "case one parameter reported twice: got {:?}",
+            twice.message
+        );
+
+        let mixed = stated_refusal(&Refusal::Invalid(vec![
+            outside_set,
+            Violation {
+                path: "maxResults".to_string(),
+                kind: ViolationKind::MaxValue("200".to_string()),
+                value: Some("201".to_string()),
+                sensitive: false,
+            },
+        ]));
+        assert!(
+            mixed.is_none(),
+            "case a value outside its set beside a value past its range: expected the \
+             framework's wording, got {mixed:?}"
+        );
     }
 }

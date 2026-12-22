@@ -96,6 +96,34 @@ pub const ORIGIN_VALUES_IN_MODEL_ORDER: &[&str] = &["OWNED", "ENTITLED"];
 /// of it names.
 pub const ACCEPTANCE_STATE_QUERY: &str = "acceptanceState";
 
+/// The parameters this service binds to the request's QUERY STRING and nowhere else, under
+/// the name a caller sends each of them as.
+///
+/// A query parameter is reached through no member path at all — a caller sends it as
+/// `?<name>=<value>` — so that name is what a refusal NAMES it by, which is how this
+/// service states a fault of [`ORIGIN_QUERY`] (recorded) and of
+/// [`ACCEPTANCE_STATE_QUERY`]; a parameter of the request body or of its path is named by
+/// the member path the model declares instead.
+///
+/// Source: the `httpQuery` bindings of this service's inputs
+/// (`smithy_query(query="operation", operation="ListDataSets,ListJobs,ListEventActions,
+/// ListDataSetRevisions,ListRevisionAssets,ListDataGrants,ListReceivedDataGrants,
+/// UntagResource")`), less `dataSetId` and `revisionId`: those two name a `@httpLabel`
+/// and a body member of other operations as well, and the framework's walk spells both
+/// bindings of such a name identically, so they are named by the model's own member
+/// spelling (`DataSetId`, `RevisionId`) as every other member is.
+pub const QUERY_ONLY_PARAMETERS: &[&str] = &[
+    ACCEPTANCE_STATE_QUERY,
+    // `ListEventActions`'s event-source filter.
+    "eventSourceId",
+    MAX_RESULTS_QUERY,
+    // The continuation every list operation of this service takes.
+    "nextToken",
+    ORIGIN_QUERY,
+    // `UntagResource`'s keys to remove.
+    "tagKeys",
+];
+
 /// One stored data set. `revisions` holds the revision records; `revision_order`
 /// is their creation order, so a list page is stable across calls.
 #[derive(Debug, Clone)]
@@ -1601,13 +1629,21 @@ pub fn member_set_message(missing: &[&str], unsupported: bool) -> Option<String>
     (!clauses.is_empty()).then(|| parameters_not_valid_message(&clauses))
 }
 
+/// The clause stating that a parameter's value is outside the set the model admits for
+/// it: the parameter named as this API addresses it, quoted as every clause of this
+/// sentence quotes a parameter, and the values the member's modelled enum declares.
+///
+/// `admitted` is the model's own value set, in the model's own order, so the clause
+/// states the contract rather than a remembered example; the rejected value is NOT
+/// quoted — what the sentence says is what the parameter admits.
+pub fn not_in_admitted_value_set(parameter: &str, admitted: &[&str]) -> String {
+    format!("{parameter:?} must be one of [{}]", admitted.join(", "))
+}
+
 /// The whole `Message` of the refusal of a parameter whose value is outside the set
 /// the model admits for it; see [`parameter_not_in_value_set`].
 pub fn parameter_not_in_value_set_message(parameter: &str, admitted: &[&str]) -> String {
-    parameters_not_valid_message(&[format!(
-        "{parameter:?} must be one of [{}]",
-        admitted.join(", ")
-    )])
+    parameters_not_valid_message(&[not_in_admitted_value_set(parameter, admitted)])
 }
 
 /// The modelled 400 for a request parameter whose value is outside the set the model

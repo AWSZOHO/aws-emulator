@@ -1223,16 +1223,20 @@ async fn an_acceptance_state_filter_the_parameter_does_not_admit_is_refused() {
             "case {case}: expected no page at all, got {:?}",
             answer.member("DataGrantSummaries")
         );
-        // A value outside the modelled value set is refused by the boundary walk, before
-        // this operation's handler runs, in the wording this service keeps for a value-set
-        // fault (`src/service/boundary_refusal.rs` rewords the absent-parameter and
-        // malformed-parameter classes only).
+        // A value outside the modelled value set is refused by the boundary walk, before this
+        // operation's handler runs, and is stated in the sentence this service states a fault
+        // of the request's own parameters with (`src/service/boundary_refusal.rs`): the
+        // parameter under the name it is sent as, and the states the model admits.
         let stated = message(&answer);
-        assert!(
-            stated.starts_with("1 validation error detected: ")
-                && stated.contains("acceptanceState"),
-            "case {case}: expected the constraint refusal naming the parameter, got \
-             {stated:?}"
+        assert_eq!(
+            stated,
+            format!(
+                "The following parameter(s) are not valid: \"{}\" must be one of [{}].",
+                "acceptanceState",
+                ACCEPTANCE_STATE_FILTER_VALUES.join(", ")
+            ),
+            "case {case}: expected the parameter-fault sentence naming the admitted states, \
+             got {stated:?}"
         );
     }
 }
