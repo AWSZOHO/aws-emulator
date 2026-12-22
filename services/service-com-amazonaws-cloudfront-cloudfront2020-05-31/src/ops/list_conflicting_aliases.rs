@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConflictingAliases
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConflictingAliases`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConflictingAliases::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the alias associations of this account's standard distributions that conflict with the
+//! alias a request asks about: the same name, and a wildcard alternate domain name on either side
+//! of the overlap. One page of them, read from the stored distributions.
 //!
 //! ## Shape of an operation
 //!
@@ -134,6 +129,52 @@ impl From<ListConflictingAliasesErrorModeled> for ListConflictingAliasesError {
     }
 }
 
+/// The pagination token a page that left conflicting aliases behind hands back: the conflicting
+/// alias and the id of the distribution holding it, which is the pair one conflict is ordered by
+/// in the store.
+///
+/// `NextMarker` is "where to begin in the list of conflicting aliases" rather than an id of
+/// anything, and an alias by itself is no resume point — one alias can be associated with more
+/// than one distribution — so the token names both halves of the place the page ended at. A
+/// domain name carries no `|`, so the first one separates them.
+fn resume_token(conflict: &ConflictingAlias) -> String {
+    format!(
+        "{}|{}",
+        conflict.alias.as_deref().unwrap_or_default(),
+        conflict.distribution_id.as_deref().unwrap_or_default()
+    )
+}
+
+/// The place in the ordering a `Marker` resumes at: the alias, lowercased as the store orders
+/// it, and the id of the distribution the page ended at.
+///
+/// "Use this field when paginating results to indicate where to begin in the list of conflicting
+/// aliases. The response includes conflicting aliases in the list that occur after the marker"
+/// — the member names a POSITION in that order, so every value names one: a token this listing
+/// handed out ([`resume_token`]) names the pair it ended at, and a value carrying no separator
+/// names the alias alone, which is the position just before every association of that alias. No
+/// value is refused, because no value is outside the order a position is read in.
+fn resume_point(marker: &str) -> (String, String) {
+    let (alias, distribution_id) = marker
+        .split_once('|')
+        .unwrap_or((marker, ""));
+    (alias.to_lowercase(), distribution_id.to_string())
+}
+
+/// The place one reported conflict stands at in that same order, so a resume point and a
+/// conflict are compared as one key: the alias as the store orders it, then the distribution's
+/// id.
+fn conflict_position(conflict: &ConflictingAlias) -> (String, String) {
+    (
+        conflict.alias.as_deref().unwrap_or_default().to_lowercase(),
+        conflict
+            .distribution_id
+            .as_deref()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 /// The `ListConflictingAliases` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -168,20 +209,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConflictingAliases` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConflictingAliasesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConflictingAliases"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::state::store_unavailable());
+        };
+
+        // "The maximum number of conflicting aliases that you want in the response" — the member
+        // BOUNDS the page rather than demanding one, so the size served is this request's value
+        // clamped to this emulator's own page ceiling. A value the parameter cannot take is
+        // refused with the one sentence this service states that constraint in, whether it is
+        // outside the `@range` the parameter declares or unreadable as an integer at the request
+        // boundary (see `crate::service::envelope`).
+        let max_items = input.max_items.unwrap_or(crate::state::MAX_ITEMS);
+        let Some(page_size) = crate::state::page_size(input.max_items) else {
+            return Err(ListConflictingAliasesErrorModeled::InvalidArgument(
+                crate::state::invalid_max_items(),
+            )
+            .into());
+        };
+
+        let store = state.lock();
+
+        // "The ID of a standard distribution in your account": the distribution is resolved from
+        // the STORE, and an identifier that resolves to none is answered under the one not-found
+        // code this operation models — the identifier it cannot READ for a value outside the
+        // alphabet CloudFront writes an entity identifier in, and the distribution that is ABSENT
+        // for every other one ([`crate::state::unresolved_distribution_id`], the reading every
+        // operation addressed by a distribution identifier shares). Nothing of the distribution's
+        // own configuration is read beyond its existence: the certificate that has to cover the
+        // alias names an ACM or IAM certificate this service holds no record of, so no reading of
+        // the stored distribution settles whether it includes the alias asked about.
+        if !store.distributions.contains_key(&input.distribution_id) {
+            return Err(ListConflictingAliasesErrorModeled::NoSuchDistribution(
+                crate::state::unresolved_distribution_id(
+                    crate::state::ADDRESSED_BY_DISTRIBUTION_ID,
+                    &input.distribution_id,
+                ),
+            )
+            .into());
+        }
+
+        // Every alias association of a STANDARD distribution that conflicts with the alias asked
+        // about, in the one order the store defines them in. "The ListConflictingAliases API
+        // operation only supports standard distributions", so a distribution TENANT's domain is
+        // none of this listing's business even though the same overlap rule covers it — which is
+        // what `ListDomainConflicts` reports instead.
+        let mut conflicts: Vec<ConflictingAlias> = store
+            .domain_conflicts(&input.alias)
+            .into_iter()
+            .filter(|conflict| {
+                conflict.resource_type == crate::state::DISTRIBUTION_RESOURCE_TYPE_DISTRIBUTION
+            })
+            .map(|conflict| ConflictingAlias {
+                // "The alias (also called a CNAME)" the association holds, as the distribution
+                // carries it.
+                alias: Some(conflict.domain),
+                // "The ID of a distribution associated with the alias" and "the ID of the Amazon
+                // Web Services account that owns the distribution". CloudFront hides these
+                // partially "which allows you to identify the standard distribution and accounts
+                // that you own", so the ones this account owns are identifiable — and every
+                // distribution this store holds is this account's, so each is reported whole.
+                distribution_id: Some(conflict.resource_id),
+                account_id: Some(conflict.account_id),
+            })
+            .collect();
+
+        // `Marker` names where the previous page ENDED, so this page starts after it and walking
+        // the pages enumerates every conflicting association exactly once.
+        if let Some(marker) = crate::state::resume_marker(input.marker.as_deref()) {
+            let resume = resume_point(marker);
+            conflicts.retain(|conflict| conflict_position(conflict) > resume);
+        }
+        let more_remain = conflicts.len() > page_size;
+        conflicts.truncate(page_size);
+
+        Ok(ListConflictingAliasesOutput {
+            conflicting_aliases_list: Some(ConflictingAliasesList {
+                // "If there are more items in the list than the ones in this response, this
+                // element is present" — the place this page ended at, and nothing at all on a
+                // page that ends the list. A page that left conflicts behind is a FULL page, so
+                // it has a last conflict to name.
+                next_marker: conflicts.last().filter(|_| more_remain).map(resume_token),
+                // "The maximum number of conflicting aliases requested."
+                max_items: Some(max_items),
+                // "The number of conflicting aliases returned in the response": the length of
+                // `Items`.
+                quantity: Some(i32::try_from(conflicts.len()).unwrap_or(i32::MAX)),
+                // "Contains the conflicting aliases in the list." A page that lists nothing
+                // carries no `Items` element at all, rather than an empty one — the form every
+                // other listing of this service takes for a store holding none.
+                items: if conflicts.is_empty() {
+                    None
+                } else {
+                    Some(conflicts)
+                },
+            }),
+        })
     }
 }

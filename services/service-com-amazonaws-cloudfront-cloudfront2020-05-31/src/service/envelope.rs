@@ -41,14 +41,16 @@
 //! input-correction path. Four such refusals have a modelled CloudFront answer, and each
 //! is read off the REQUEST and the refusal rather than off the operation:
 //!
-//! * a `MaxItems` the parameter's integer type cannot take is answered as the listing it was
+//! * a `MaxItems` the parameter cannot take is answered as the listing it was
 //!   sent to answers it: the listings of the CONNECTION surface report the READ failure, naming
 //!   the text nothing could read as an integer under `MalformedInput` (400,
 //!   [`crate::state::unreadable_integer_message`]), and every other listing reports the
 //!   page-size rule as `InvalidArgument` (400), in the same words a list handler refuses a
 //!   value that parses but names no page with ([`crate::state::MAX_ITEMS_INVALID_MESSAGE`]) —
 //!   and only where the refusal shows that value as the one it refused, so a request refused
-//!   for something else keeps the cause its caller has to fix;
+//!   for something else keeps the cause its caller has to fix. A page size outside the `@range`
+//!   its parameter declares is the same defect read one step later, so it reports that same
+//!   page-size rule ([`refused_over_the_page_size_bound`]);
 //! * a value outside the SET its member admits is no value of that member at all: the value
 //!   set is part of the schema this API publishes for the request, so a request naming a
 //!   value outside it is one this API cannot read, and the answer is `MalformedXML` (400)
@@ -597,6 +599,27 @@ fn refused_over_max_items(req: &RtRequest, refusal: &str) -> Option<String> {
         .then_some(value)
 }
 
+/// The member a listing's page size travels in, as a refusal about that value names it: the
+/// request boundary states a member bound to a query parameter by the member's own name, which
+/// the model spells [`MAX_ITEMS_PARAM`] and the boundary renders in its lowerCamel form.
+const MAX_ITEMS_MEMBER: &str = "maxItems";
+
+/// Whether `refusal` refuses the request over the page size's declared RANGE: a clause about the
+/// page-size member reporting a `@range` bound ([`RANGE_MARKERS`]).
+///
+/// A listing whose `MaxItems` targets a bounded integer (`ListConflictingAliases`' is
+/// `listConflictingAliasesMaxItemsInteger`, `@range` max 100 —
+/// `smithy_query(query="operation",operation="ListConflictingAliases")`) refuses a value outside
+/// that bound at the request boundary rather than in its handler, which is the same defect a
+/// handler of this API reports for a value no page can hold: the page size the request asks for
+/// is not one the parameter can take. Read off the refusal's own clause, so it holds for every
+/// operation that binds a page size under a bound the model declares.
+fn refused_over_the_page_size_bound(refusal: &str) -> bool {
+    clauses_about(refusal, MAX_ITEMS_MEMBER)
+        .iter()
+        .any(|clause| RANGE_MARKERS.iter().any(|marker| clause.contains(marker)))
+}
+
 /// The routes of the listings that report a `MaxItems` their integer parameter cannot take as
 /// the PARSE failure it is ([`MALFORMED_INPUT`]), rather than as the argument error the rest of
 /// this API's listings state ([`crate::state::MAX_ITEMS_INVALID_MESSAGE`]).
@@ -708,6 +731,16 @@ const STATED_VALUE_ORDERS: &[&[&str]] = &[
     // `s3`, `mediastore`, `mediapackagev2`, `lambda` plus the API Gateway origin type the
     // service admits beyond it — see `smithy-model/LOCAL-ADDITIONS.md`).
     &["s3", "execute-api", "lambda", "mediastore", "mediapackagev2"],
+    // `EventType`, the event a Lambda@Edge function association runs on: the service lists the
+    // origin-facing events first, the response of each pair before its request, which is not the
+    // order the schema declares (`smithy_query(query="shape",shape="EventType")` ->
+    // viewer-request, viewer-response, origin-request, origin-response).
+    &[
+        "origin-response",
+        "origin-request",
+        "viewer-request",
+        "viewer-response",
+    ],
 ];
 
 /// `refusal` with the enum's admitted values listed in the order this service publishes that
@@ -1136,6 +1169,20 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
         } else {
             error_response(REFUSED, INVALID_ARGUMENT, crate::state::MAX_ITEMS_INVALID_MESSAGE)
         });
+    }
+
+    // The page size the request asks for is outside the BOUND its parameter declares, which the
+    // request boundary refuses before the listing's own handler reads it. That is the same defect
+    // the handlers report for a page size no page can hold — the value is not one the parameter
+    // can take — so it is answered the way every listing of this API answers that: the modelled
+    // `InvalidArgument` under the page-size rule, rather than as a request document this API
+    // cannot read. The sentence names no value, so nothing the caller submitted reaches the wire.
+    if refused_over_the_page_size_bound(refusal) {
+        return Some(error_response(
+            REFUSED,
+            INVALID_ARGUMENT,
+            crate::state::MAX_ITEMS_INVALID_MESSAGE,
+        ));
     }
 
     // A value the model's enum does not admit is no value of that member at all: the value

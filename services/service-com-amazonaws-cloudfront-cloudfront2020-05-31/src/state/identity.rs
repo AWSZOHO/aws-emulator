@@ -70,6 +70,43 @@ pub fn key_value_store_arn(id: &str) -> String {
     ::engine::emulator_arn("cloudfront", "", &format!("key-value-store/{id}"))
 }
 
+/// The name this service reports for the member a key value store association carries its store's
+/// ARN in, as a refusal about that value names the parameter rather than the model's member name
+/// (`KeyValueStoreAssociation$KeyValueStoreARN`).
+pub const KEY_VALUE_STORE_ASSOCIATION_ARN_PARAMETER: &str = "KeyValueStoreAssociationArn";
+
+/// Whether `arn` is written as the ARN a key value store is addressed by: the one form
+/// [`key_value_store_arn`] mints — this partition, this service's ARN namespace, no region, an
+/// account id, the store resource type — over the generated `Id` that resource type keys its
+/// stores by ([`is_minted_uuid`]).
+///
+/// The ACCOUNT segment is read as the twelve digits an account id is written in rather than as
+/// this emulator's own: which account holds a store is what the LOOKUP settles, so an ARN naming
+/// another account's store is an ARN this API reads and holds no store under. Every other segment
+/// is this API's own form, the partition included — an ARN names the partition the API serves, and
+/// one naming another is no store ARN this API can READ at all, which is a different condition
+/// from an ARN it reads and resolves to nothing. So a configuration submitting one is refused as
+/// the invalid parameter it carries ([`invalid_parameter_received_message`]) rather than as a store
+/// that is absent. Read from the VALUE alone, before any lookup, so every payload that associates
+/// a store — a CloudFront function's configuration and a connection function's alike — refuses the
+/// same values.
+pub fn is_key_value_store_arn(arn: &str) -> bool {
+    let account = ::engine::emulator_account_id();
+    let minted = key_value_store_arn("");
+    let Some((head, tail)) = minted.split_once(account) else {
+        return false;
+    };
+    let Some(rest) = arn.strip_prefix(head) else {
+        return false;
+    };
+    let Some((submitted_account, id)) = rest.split_once(tail) else {
+        return false;
+    };
+    submitted_account.len() == account.len()
+        && submitted_account.bytes().all(|byte| byte.is_ascii_digit())
+        && is_minted_uuid(id)
+}
+
 /// The path of a key value store resource under this service's API version.
 ///
 /// A create's `Location` addresses the new resource by the identifier the SERVICE minted

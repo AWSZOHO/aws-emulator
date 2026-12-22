@@ -31,11 +31,13 @@
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record, while a value opening under no namespace letter of this mint claims none and is
 //! resolved against their store — outside the
-//! alphabet, in lower case, around separators, as the UUID the kinds keyed outside that letter
-//! mint carry theirs in, and at any width under
+//! alphabet, in lower case, around separators, and at any width under
 //! a letter no kind of this service issues an identifier under — where the record the store holds
 //! none under is the record that is simply
-//! absent.
+//! absent. Where the two surfaces part is the UUID the kinds keyed OUTSIDE that letter mint carry
+//! their identifier in: the public key's routes read it as the form of one of THOSE kinds and
+//! report the identifier they cannot read, while the field-level encryption records' routes read
+//! the namespace alone and resolve it against their store.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -240,9 +242,9 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 
 /// The UUID form CloudFront issues the identifiers of its other kinds in: written in lower-case
 /// hex around separators, so OUTSIDE the alphabet an entity identifier is written in and under no
-/// namespace letter of this mint. A route that reads the ALPHABET reports the identifier it cannot
-/// read for it, while one that reads only the namespace a value claims resolves it against the
-/// store.
+/// namespace letter of this mint. A route that reads the form an identifier of its own kind is
+/// issued in reports the identifier it cannot read for it, while one that reads only the namespace
+/// a value claims resolves it against the store.
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 /// The namespace letters this service issues an identifier under, each the leading character of
@@ -319,11 +321,12 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
     );
 }
 
-/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read the NAMESPACE
-/// the submitted value claims — a value opening under a namespace letter of this mint that is not
-/// written exactly as a public key's identifier is issued (this kind's letter over a body of the
-/// issued width) was issued for something else — or whether it really
-/// NAMES another kind's record, and report the identifier they cannot READ for those two alone;
+/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read the FORM the
+/// submitted value is written in — a value opening under a namespace letter of the letter mint that
+/// is not written exactly as a public key's identifier is issued (this kind's letter over a body of
+/// the issued width), and a value drawn as the UUID the kinds keyed OUTSIDE that mint have their
+/// identifiers issued in, were each issued for something else — or whether it really
+/// NAMES another kind's record, and report the identifier they cannot READ for those alone;
 /// every other value is resolved against the store and the key it holds none under is the key
 /// reported ABSENT, whatever width or alphabet it is written in.
 #[tokio::test]
@@ -371,7 +374,7 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         "a UUID nobody was issued, the form CloudFront issues its other kinds' identifiers in"
             .to_string(),
         UUID_FORM.to_string(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     // And the class ruled out: an identifier this account really holds for another kind of this
     // service, which NAMES that record and so could never have named a key.

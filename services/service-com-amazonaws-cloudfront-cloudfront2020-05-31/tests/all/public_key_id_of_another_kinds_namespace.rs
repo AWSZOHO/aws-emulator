@@ -127,13 +127,13 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             UNREADABLE_IDENTIFIER,
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
-        // which claims no namespace of the letter mint — so nothing in the VALUE says which kind
-        // could have answered to it and no public key was ever issued a value of that other form
-        // either, which makes it the key store's to answer for however live the group is.
+        // the form those kinds have their identifiers issued in and a public key is issued none
+        // of — so the VALUE itself says it was issued for one of them, which rules a public key out
+        // however live the group is.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.
@@ -244,9 +244,10 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
 }
 
 /// RULE: over all four operations addressed by a public key `Id`, the one 404 code carries the
-/// unreadable-identifier sentence for a value that claims a namespace of the letter mint a public
-/// key does not own, and the absent-key sentence for every other value the account holds no key
-/// under — including one drawn from a mint of another kind's own, whatever record this account
+/// unreadable-identifier sentence for a value written in a form a public key is issued none of — a
+/// namespace of the letter mint a public key does not own, and the UUID the kinds keyed outside
+/// that mint have their identifiers issued in — and the absent-key sentence for every other value
+/// the account holds no key under, whatever record this account
 /// holds under it.
 #[tokio::test]
 async fn an_identifier_of_another_kind_is_reported_unreadable_by_a_public_key_route() {

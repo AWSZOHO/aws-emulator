@@ -12,28 +12,27 @@
 //! an `Id` that is a plain `string` `@httpLabel` with NO `@pattern` and NO `@length`) — so one
 //! code and one status carry two sentences and the MESSAGE is the whole of what tells them apart.
 //! An identifier CloudFront issued is written in the form of the kind it was issued for, so the
-//! identifier a route reports it cannot READ is the answer to a value that CLAIMS a namespace of
-//! this service's letter mint a public key does not own — another kind's namespace letter, at any
-//! width, or the public key's own letter over a body of a width no identifier is issued at —
-//! and nothing else: every other value is carried through to the store, under a letter no kind of
-//! this service issues an identifier under at any width, the UUID the kinds keyed outside that
-//! letter mint carry
-//! their identifier in included, and the key the account holds none under is the key
-//! reported ABSENT. WHICH identifier of a form this kind IS issued in was ever issued is a
-//! property of the STORE.
+//! identifier a route reports it cannot READ is the answer to a value written in a form a public
+//! key is issued none of: a namespace of this service's letter mint a public key does not own —
+//! another kind's namespace letter, at any width, or the public key's own letter over a body of a
+//! width no identifier is issued at — and the UUID the kinds keyed outside that letter mint carry
+//! their identifier in. Every other value is carried through to the store, under a letter no kind
+//! of this service issues an identifier under at any width included, and the key the account holds
+//! none under is the key reported ABSENT. WHICH identifier of a form this kind IS issued in was
+//! ever issued is a property of the STORE.
 //!
 //! What this suite adds to the sibling tables
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
 //! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over ONE value whose
 //! characters never change while the records this account holds of another kind do: the id of a
-//! key group is drawn as a UUID, which claims no namespace of the entity mint, so the VALUE alone
-//! says nothing about which kind could have answered to it — and no public key is ever issued an
-//! identifier of that other mint either, so the key store is what answers for it. While this
+//! key group is drawn as a UUID, the form the kinds keyed outside the letter mint have their
+//! identifiers issued in and a public key is issued none of — so the VALUE alone settles that no
+//! key could have answered to it. While this
 //! account really holds that group and once the group is deleted, the identical value earns the
-//! very same sentence, the key that is ABSENT: a read of the public key namespace does not change
-//! its answer because a resource of another mint came or went. A value written as another kind of
-//! the letter mint issues its identifiers is the identifier the route cannot read in both states,
-//! because its own characters settle it.
+//! very same sentence, the identifier the route cannot READ: a read of the public key namespace
+//! does not change its answer because a resource of another mint came or went. A value written as
+//! another kind of the letter mint issues its identifiers earns that same sentence in both states
+//! too, because its own characters settle it just as surely.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
 //! been issued as a public key's and names no record can be written: the public key's own
@@ -302,14 +301,13 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
 
 /// RULE, read over values whose characters never change while the records this account holds of
 /// another kind do: WHICH sentence the one not-found code carries is settled by the submitted
-/// VALUE and by the records of the LETTER mint it names, never by a record of the OTHER mint this
-/// service keys by a UUID. A key group's id is drawn as that UUID, so it claims no namespace of
-/// the letter mint and no public key was ever issued one of its form: the key store answers for it
-/// with the absent-key sentence while this account HOLDS that group and once the group is deleted
-/// alike. The identifier AWS PUBLISHES for a managed cache policy is of that same form and is
-/// resolved against the key store in both states too; a value written exactly as another kind
-/// of this service's letter mint issues its identifiers is the identifier the route cannot read in
-/// both states, its own characters settling it.
+/// VALUE and by the records of the LETTER mint it names, never by whether a record of the OTHER
+/// mint this service keys by a UUID stands. A key group's id is drawn as that UUID, the form a
+/// public key is issued none of, so it is the identifier the route cannot READ while this account
+/// HOLDS that group and once the group is deleted alike. The identifier AWS PUBLISHES for a
+/// managed cache policy is of that same form and earns that same sentence in both states too; so
+/// does a value written exactly as another kind of this service's letter mint issues its
+/// identifiers, its own characters settling it.
 #[tokio::test]
 async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
     let router = emulator();
@@ -330,7 +328,7 @@ async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
         .id;
 
     // A key group over that key: its id is a UUID, the form the kinds keyed outside the letter
-    // mint have their identifiers issued in, which claims no namespace of the entity mint.
+    // mint have their identifiers issued in, which no public key is ever issued.
     let created_group = create_group(
         &router,
         &Group {
@@ -367,14 +365,14 @@ async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
         (
             "the id of a key group of this account",
             crossed.as_str(),
-            NO_SUCH_PUBLIC_KEY,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id of a policy AWS publishes",
             published,
-            NO_SUCH_PUBLIC_KEY,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a value written as another kind of this service's mint issues its identifiers",

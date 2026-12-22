@@ -68,7 +68,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, config, create_distribution, emulator, Answer, API_VERSION,
+    call, config, create_distribution, emulator, is_minted_uuid, Answer, API_VERSION,
 };
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config_document, simple,
@@ -172,6 +172,15 @@ impl Kind {
                 | Self::FieldLevelEncryptionConfig
                 | Self::PublicKey
         )
+    }
+
+    /// Whether this kind's routes refuse a value written in the OTHER form CloudFront issues an
+    /// identifier in — the UUID its key groups, its policy kinds and its key value stores are keyed
+    /// by — as their recorded answers report: the public key's do, because that form is one of
+    /// THOSE kinds' and a public key is issued none of it, while the field-level encryption
+    /// records' and the distribution's carry such a value through to the store.
+    fn reads_the_other_issued_form(self) -> bool {
+        matches!(self, Self::PublicKey)
     }
 
     /// Address `id` through this kind's read.
@@ -425,7 +434,8 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             case: "a UUID, the shape the policy kinds' identifiers take".to_string(),
             // The form the kinds of this service's OTHER mint are issued in, which claims no
             // namespace of the letter mint: to a route that weighs the alphabet it is outside it,
-            // and to one that reads the namespace a value claims it claims none.
+            // to one that reads the namespace a value claims it claims none, and to one that reads
+            // the form an identifier of its own kind is issued in it is another mint's.
             id: "00000000-0000-0000-0000-000000000000".to_string(),
             outside_the_alphabet: true,
             claims_another_namespace: false,
@@ -488,8 +498,9 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
 /// it is outside the alphabet an entity identifier is written in and under no namespace letter of
-/// the letter mint: the distribution's routes refuse it for the alphabet, while the public key's
-/// and the field-level encryption records' resolve it against their store unless it NAMES a record
+/// the letter mint: the distribution's routes refuse it for the alphabet, the public key's refuse
+/// it as the form of a kind keyed outside its own mint, and the field-level encryption records'
+/// resolve it against their store unless it NAMES a record
 /// another kind of this account really holds and the addressed kind's routes read that.
 fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     if live.names_another_kinds_record(kind, &row.id) && kind.refuses_another_kinds_record() {
@@ -499,6 +510,9 @@ fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
         return UNREADABLE_IDENTIFIER;
     }
     if row.claims_another_namespace && kind.reads_the_claimed_namespace() {
+        return UNREADABLE_IDENTIFIER;
+    }
+    if is_minted_uuid(&row.id) && kind.reads_the_other_issued_form() {
         return UNREADABLE_IDENTIFIER;
     }
     kind.absent()

@@ -713,8 +713,9 @@ async fn a_key_a_stored_record_references_cannot_be_deleted() {
 }
 
 /// An `Id` the store holds no public key for is `NoSuchPublicKey` (HTTP 404) carrying the
-/// sentence the value decides — the absent-key sentence for every value that was not written as
-/// another kind's identifier, and the unreadable-identifier sentence for one that was — never a
+/// sentence the value decides — the absent-key sentence for every value written in a form a public
+/// key IS issued in, and the unreadable-identifier sentence for one written as another kind's
+/// identifier — never a
 /// 204, which would claim something was removed.
 #[tokio::test]
 async fn an_id_no_key_holds_is_refused() {
@@ -726,9 +727,11 @@ async fn an_id_no_key_holds_is_refused() {
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
     // Each row: the case, the `Id` submitted, and the sentence it is refused with — every value
-    // that was not written as another kind's identifier is the STORE's to answer for and is the
-    // key reported ABSENT, while a value written exactly as an identifier CloudFront issues for
-    // another of this service's kinds is the identifier this route reports it cannot read.
+    // written in no form another kind has an identifier issued in is the STORE's to answer for and
+    // is the key reported ABSENT, while a value written exactly as an identifier CloudFront issues
+    // for another of this service's kinds — under that kind's namespace letter, or as the UUID the
+    // kinds keyed outside the letter mint carry theirs in — is the identifier this route reports it
+    // cannot read.
     let absent: [(&str, String, &str); 7] = [
         (
             "a public key id never minted",
@@ -763,7 +766,7 @@ async fn an_id_no_key_holds_is_refused() {
         (
             "a key group id of the issued form this account holds no group under",
             "4fbc5e5c-1ee4-4f3b-9e9f-4a2a3b3b7c11".to_string(),
-            NO_SUCH_PUBLIC_KEY_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
     ];
 

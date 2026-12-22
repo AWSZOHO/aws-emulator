@@ -332,6 +332,11 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// * more key value store associations than a function may carry
     ///   ([`MAX_KEY_VALUE_STORE_ASSOCIATIONS`]), which CloudFront words itself
     ///   ([`TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE`]);
+    /// * an association whose ARN is no store ARN this API can read
+    ///   ([`super::is_key_value_store_arn`]), which is refused as the invalid parameter it carries
+    ///   ([`super::invalid_parameter_received_message`]) BEFORE the ARN is resolved: a value
+    ///   outside the form this API publishes for a store ARN names no store and never could,
+    ///   so reporting it as a store that is absent would tell the caller to create one;
     /// * an association naming a key value store this service does not hold — the ARN is
     ///   compared against the STORED ARN of a key value store, never taken on trust from
     ///   the request.
@@ -356,6 +361,11 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             return Some(TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE.to_string());
         }
         for arn in associated_key_value_store_arns(config) {
+            if !super::is_key_value_store_arn(arn) {
+                return Some(super::invalid_parameter_received_message(
+                    super::KEY_VALUE_STORE_ASSOCIATION_ARN_PARAMETER,
+                ));
+            }
             if self.key_value_store_by_arn(arn).is_none() {
                 return Some(super::invalid_argument_message(format!(
                     "the key value store {arn} does not exist"
